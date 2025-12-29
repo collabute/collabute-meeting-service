@@ -1,0 +1,14 @@
+import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
+import type { Request } from 'express';
+
+export interface RequestUser {
+  id: string;
+  organizationId: string;
+}
+
+export const CurrentUser = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext): RequestUser | undefined => {
+    const request = ctx.switchToHttp().getRequest<Request>();
+    return (request as Request & { user?: RequestUser }).user;
+  },
+);

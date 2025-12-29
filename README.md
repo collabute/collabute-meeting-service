@@ -1,0 +1,146 @@
+# Collabute Meeting Service
+
+Meeting service for Collabute AI - handles meetings, transcription, audio processing, and real-time features.
+
+## Overview
+
+This is a microservice extracted from the Collabute monolith. It handles:
+
+- Meeting CRUD operations and lifecycle management
+- Audio chunk upload and storage (S3)
+- Batch transcription (OpenAI Whisper)
+- Real-time transcription (Deepgram)
+- Meeting processing workflow (Inngest)
+
+## Architecture
+
+```
+┌─────────────────────────────────────────┐
+│            API Gateway                   │
+│   (handles auth, routes requests)       │
+└─────────────────┬───────────────────────┘
+                  │
+                  ▼
+┌─────────────────────────────────────────┐
+│         Meeting Service                  │
+│  ┌─────────┐ ┌─────────┐ ┌──────────┐  │
+│  │Meetings │ │ Audio   │ │Transcrip.│  │
+│  │ Module  │ │ Module  │ │  Module  │  │
+│  └────┬────┘ └────┬────┘ └────┬─────┘  │
+│       └───────────┼───────────┘        │
+│                   │                     │
+│           ┌───────▼───────┐            │
+│           │   Inngest     │            │
+│           │  (Workflows)  │            │
+│           └───────────────┘            │
+└─────────────────┬───────────────────────┘
+                  │
+    ┌─────────────┼─────────────┐
+    ▼             ▼             ▼
+┌────────┐  ┌──────────┐  ┌──────────┐
+│  S3    │  │PostgreSQL│  │  Redis   │
+│(audio) │  │ (shared) │  │ (shared) │
+└────────┘  └──────────┘  └──────────┘
+```
+
+## API Endpoints
+
+### Meetings
+
+- `POST /meetings` - Create meeting
+- `GET /meetings` - List meetings
+- `GET /meetings/:id` - Get meeting details
+- `PATCH /meetings/:id` - Update meeting
+- `DELETE /meetings/:id` - Delete meeting
+- `POST /meetings/:id/start` - Start meeting
+- `POST /meetings/:id/end` - End meeting (triggers processing)
+- `POST /meetings/:id/participants` - Add participant
+
+### Audio
+
+- `POST /meetings/:id/audio/chunks` - Upload audio chunk
+- `GET /meetings/:id/audio/chunks` - List audio chunks
+
+### Health
+
+- `GET /health` - Health check
+- `GET /healthz` - Health check (Kubernetes style)
+
+## Setup
+
+```bash
+# Install dependencies
+bun install
+
+# Copy environment variables
+cp .env.example .env
+
+# Start development
+bun run start:dev
+
+# Build for production
+bun run build
+bun run start:prod
+```
+
+## Environment Variables
+
+| Variable               | Required | Description                                  |
+| ---------------------- | -------- | -------------------------------------------- |
+| `DATABASE_URL`         | Yes      | PostgreSQL connection string                 |
+| `OPENAI_API_KEY`       | Yes      | OpenAI API key for Whisper                   |
+| `REDIS_URL`            | No       | Redis URL for real-time features             |
+| `DEEPGRAM_API_KEY`     | No       | Deepgram API key for real-time transcription |
+| `S3_*`                 | No       | S3 configuration for audio storage           |
+| `TASK_SERVICE_URL`     | No       | URL of Task Management Service               |
+| `INTERNAL_SERVICE_KEY` | No       | Shared secret for service-to-service auth    |
+
+## Service Communication
+
+### Incoming (from API Gateway)
+
+All requests come through the API Gateway with user context in headers:
+
+- `x-user-id`: Authenticated user ID
+- `x-organization-id`: User's active organization
+
+### Outgoing (to other services)
+
+After meeting processing, notifies Task Service:
+
+```
+POST {TASK_SERVICE_URL}/internal/tasks/extract
+{
+  meetingId: string,
+  organizationId: string,
+  transcription: string
+}
+```
+
+## Database Schema
+
+This service owns:
+
+- `meetings` - Meeting records
+- `meeting_participants` - Meeting attendees
+- `audio_chunks` - Audio segment metadata
+- `transcriptions` - Transcription results
+- `transcription_segments` - Speaker-diarized segments
+
+Reads from (owned by API Gateway):
+
+- `user` - User info
+- `organization` - Organization info
+- `member` - Membership info
+
+## Deployment (Railway)
+
+```bash
+# Deploy
+railway up
+
+# Set environment variables
+railway variables set DATABASE_URL=...
+```
+
+The service runs on port 3001 by default.

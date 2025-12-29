@@ -1,0 +1,62 @@
+import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { serve } from 'inngest/express';
+import { pino } from 'pino';
+import cookieParser from 'cookie-parser';
+import { AppModule } from './app.module';
+import { inngest } from './inngest/inngest.client';
+import { createInngestFunctions } from './inngest/inngest.functions';
+import { TranscriptionService } from './transcription';
+import { DrizzleService } from './database';
+import { PinoLoggerService } from './common/services/pino-logger.service';
+
+async function bootstrap() {
+  const logger = pino({
+    transport:
+      process.env.NODE_ENV === 'production'
+        ? undefined
+        : {
+            target: 'pino-pretty',
+            options: {
+              colorize: true,
+              singleLine: true,
+              translateTime: 'HH:MM:ss Z',
+              ignore: 'pid,hostname',
+            },
+          },
+    level: process.env.LOG_LEVEL || 'info',
+  });
+
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  app.useLogger(new PinoLoggerService(logger));
+  app.use(cookieParser());
+  app.useBodyParser('json', { limit: '50mb' }); // Larger limit for audio chunks
+
+  // Enable CORS for API Gateway
+  app.enableCors({
+    origin: process.env.API_GATEWAY_URL || '*',
+    credentials: true,
+  });
+
+  // Setup Inngest
+  const inngestFunctions = createInngestFunctions({
+    transcription: app.get(TranscriptionService),
+    drizzle: app.get(DrizzleService),
+  });
+
+  app.use(
+    '/api/inngest',
+    serve({
+      client: inngest,
+      functions: inngestFunctions,
+    }),
+  );
+
+  const port = process.env.PORT ?? 3001;
+  await app.listen(port);
+  logger.info(`Meeting Service listening on port ${port}`);
+  logger.info(`Health check available at /health and /healthz`);
+}
+
+void bootstrap();
