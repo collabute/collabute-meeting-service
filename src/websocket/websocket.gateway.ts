@@ -1,0 +1,372 @@
+import {
+  WebSocketGateway,
+  WebSocketServer,
+  SubscribeMessage,
+  OnGatewayConnection,
+  OnGatewayDisconnect,
+  ConnectedSocket,
+  MessageBody,
+} from '@nestjs/websockets';
+import { Logger } from '@nestjs/common';
+import { Server, Socket } from 'socket.io';
+import { eq } from 'drizzle-orm';
+import { DrizzleService, meetings } from '../database';
+import { ConfigService } from '@nestjs/config';
+import {
+  ClientEvents,
+  MeetingJoinSchema,
+  MeetingLeaveSchema,
+  AuthenticateSchema,
+  AudioChunkSchema,
+  AudioEndSchema,
+} from './websocket.types';
+import { RealtimeTranscriptionService } from '../transcription/realtime-transcription.service';
+import { WebSocketService } from './websocket.service';
+
+interface AuthenticatedSocket extends Socket {
+  data: {
+    userId?: string;
+    organizationId?: string;
+    authenticated?: boolean;
+  };
+}
+
+function getAllowedOrigins(): string[] {
+  const origins: string[] = [];
+
+  if (process.env.FRONTEND_URL) {
+    origins.push(process.env.FRONTEND_URL);
+  }
+  if (process.env.APP_URL) {
+    origins.push(process.env.APP_URL);
+  }
+
+  if (process.env.NODE_ENV === 'development') {
+    origins.push('http://localhost:3000');
+    origins.push('http://localhost:3001');
+    origins.push('http://127.0.0.1:3000');
+    origins.push('http://127.0.0.1:3001');
+    // Electron apps may have file:// or no origin
+    origins.push('file://');
+  }
+
+  return origins;
+}
+
+@WebSocketGateway({
+  namespace: '/ws',
+  cors: {
+    origin: (
+      origin: string | undefined,
+      callback: (err: Error | null, allow?: boolean) => void,
+    ) => {
+      const allowedOrigins = getAllowedOrigins();
+
+      // Allow requests with no origin (Electron, mobile apps, curl, etc.)
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+
+      if (allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+
+      // Allow Electron file:// origins
+      if (origin.startsWith('file://')) {
+        callback(null, true);
+        return;
+      }
+
+      // Allow custom app schemes
+      if (origin.startsWith('collabute://')) {
+        callback(null, true);
+        return;
+      }
+
+      // In development, be more permissive
+      if (process.env.NODE_ENV === 'development') {
+        console.log(`[WebSocket] Allowing origin in dev mode: ${origin}`);
+        callback(null, true);
+        return;
+      }
+
+      callback(new Error('CORS origin not allowed'));
+    },
+    credentials: true,
+  },
+})
+export class AppWebSocketGateway
+  implements OnGatewayConnection, OnGatewayDisconnect
+{
+  private readonly logger = new Logger(AppWebSocketGateway.name);
+
+  @WebSocketServer()
+  private _server?: Server;
+
+  get server(): Server {
+    if (!this._server) {
+      throw new Error('WebSocket server not initialized');
+    }
+    return this._server;
+  }
+
+  constructor(
+    private readonly drizzle: DrizzleService,
+    private readonly wsService: WebSocketService,
+    private readonly realtimeTranscription: RealtimeTranscriptionService,
+    private readonly configService: ConfigService,
+  ) {}
+
+  async handleConnection(client: AuthenticatedSocket): Promise<void> {
+    const token = client.handshake.auth.token as string | undefined;
+    if (token) {
+      await this.authenticateClient(client, token);
+    }
+  }
+
+  handleDisconnect(client: AuthenticatedSocket): void {
+    for (const room of client.rooms) {
+      if (room.startsWith('meeting:')) {
+        void client.leave(room);
+      }
+    }
+  }
+
+  @SubscribeMessage(ClientEvents.AUTHENTICATE)
+  async handleAuthenticate(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const { token } = AuthenticateSchema.parse(data);
+      const success = await this.authenticateClient(client, token);
+      return { success };
+    } catch {
+      return { success: false, error: 'Invalid authentication data' };
+    }
+  }
+
+  @SubscribeMessage(ClientEvents.MEETING_JOIN)
+  async handleMeetingJoin(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!client.data.authenticated) {
+      return { success: false, error: 'Not authenticated' };
+    }
+
+    try {
+      const { meetingId } = MeetingJoinSchema.parse(data);
+
+      const [meeting] = await this.drizzle.db
+        .select()
+        .from(meetings)
+        .where(eq(meetings.id, meetingId))
+        .limit(1);
+
+      if (!meeting || meeting.organizationId !== client.data.organizationId) {
+        return { success: false, error: 'Meeting not found' };
+      }
+
+      await client.join(`meeting:${meetingId}`);
+      this.logger.log(`Client ${client.id} joined meeting ${meetingId}`);
+
+      return { success: true };
+    } catch {
+      return { success: false, error: 'Invalid meeting data' };
+    }
+  }
+
+  @SubscribeMessage(ClientEvents.MEETING_LEAVE)
+  async handleMeetingLeave(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean }> {
+    try {
+      const { meetingId } = MeetingLeaveSchema.parse(data);
+      await client.leave(`meeting:${meetingId}`);
+      this.logger.log(`Client ${client.id} left meeting ${meetingId}`);
+      return { success: true };
+    } catch {
+      return { success: false };
+    }
+  }
+
+  @SubscribeMessage(ClientEvents.AUDIO_CHUNK)
+  async handleAudioChunk(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!client.data.authenticated) {
+      return { success: false, error: 'Not authenticated' };
+    }
+
+    if (!this.realtimeTranscription.isAvailable()) {
+      return { success: false, error: 'Real-time transcription not available' };
+    }
+
+    try {
+      const chunk = AudioChunkSchema.parse(data);
+
+      const [meeting] = await this.drizzle.db
+        .select()
+        .from(meetings)
+        .where(eq(meetings.id, chunk.meetingId))
+        .limit(1);
+
+      if (!meeting || meeting.organizationId !== client.data.organizationId) {
+        return { success: false, error: 'Meeting not found' };
+      }
+
+      if (meeting.status !== 'IN_PROGRESS') {
+        return { success: false, error: 'Meeting is not in progress' };
+      }
+
+      const meetingRoom = `meeting:${chunk.meetingId}`;
+      if (!client.rooms.has(meetingRoom)) {
+        await client.join(meetingRoom);
+        this.logger.log(
+          `Client ${client.id} auto-joined meeting ${chunk.meetingId}`,
+        );
+      }
+
+      this.ensureCallbackRegistered(chunk.meetingId);
+      this.realtimeTranscription.processAudioChunk(chunk);
+
+      this.wsService.emitAudioChunkReceived(chunk.meetingId, {
+        meetingId: chunk.meetingId,
+        sequenceNumber: chunk.sequenceNumber,
+        duration: chunk.duration,
+        totalDuration: 0,
+      });
+
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Invalid data';
+      this.logger.error(`Failed to process audio chunk: ${message}`);
+      return { success: false, error: 'Invalid audio chunk data' };
+    }
+  }
+
+  @SubscribeMessage(ClientEvents.AUDIO_END)
+  async handleAudioEnd(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!client.data.authenticated) {
+      return { success: false, error: 'Not authenticated' };
+    }
+
+    try {
+      const { meetingId } = AudioEndSchema.parse(data);
+
+      const [meeting] = await this.drizzle.db
+        .select()
+        .from(meetings)
+        .where(eq(meetings.id, meetingId))
+        .limit(1);
+
+      if (!meeting || meeting.organizationId !== client.data.organizationId) {
+        return { success: false, error: 'Meeting not found' };
+      }
+
+      this.realtimeTranscription.closeAllSessions(meetingId);
+      this.realtimeTranscription.unregisterCallback(meetingId);
+
+      this.logger.log(`Audio stream ended for meeting ${meetingId}`);
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Invalid data';
+      this.logger.error(`Failed to handle audio end: ${message}`);
+      return { success: false, error: 'Invalid data' };
+    }
+  }
+
+  private ensureCallbackRegistered(meetingId: string): void {
+    if (this.realtimeTranscription.hasCallback(meetingId)) {
+      return;
+    }
+
+    this.realtimeTranscription.registerCallback(meetingId, (payload) => {
+      this.wsService.emitRealtimeTranscript(meetingId, payload);
+    });
+  }
+
+  /**
+   * Authenticate client using API Gateway session validation
+   * In microservice architecture, we validate via API Gateway internal endpoint
+   */
+  private async authenticateClient(
+    client: AuthenticatedSocket,
+    token: string,
+  ): Promise<boolean> {
+    try {
+      const apiGatewayUrl = this.configService.get<string>('API_GATEWAY_URL');
+      const internalKey = this.configService.get<string>(
+        'INTERNAL_SERVICE_KEY',
+      );
+
+      if (!apiGatewayUrl) {
+        this.logger.warn(
+          'API_GATEWAY_URL not configured - using token as user info',
+        );
+        // Fallback: Parse token as JSON containing user info (for development)
+        try {
+          const userInfo = JSON.parse(Buffer.from(token, 'base64').toString());
+          if (userInfo.userId && userInfo.organizationId) {
+            client.data.userId = userInfo.userId;
+            client.data.organizationId = userInfo.organizationId;
+            client.data.authenticated = true;
+
+            await client.join(`user:${userInfo.userId}`);
+            await client.join(`org:${userInfo.organizationId}`);
+
+            this.logger.log(
+              `Client ${client.id} authenticated as user ${userInfo.userId}`,
+            );
+            return true;
+          }
+        } catch {
+          // Token is not base64 JSON, continue to fail
+        }
+        return false;
+      }
+
+      // Validate session via API Gateway
+      const response = await fetch(`${apiGatewayUrl}/internal/auth/validate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': internalKey || '',
+        },
+        body: JSON.stringify({ token }),
+      });
+
+      if (!response.ok) {
+        return false;
+      }
+
+      const { userId, organizationId } = (await response.json()) as {
+        userId: string;
+        organizationId: string;
+      };
+
+      client.data.userId = userId;
+      client.data.organizationId = organizationId;
+      client.data.authenticated = true;
+
+      await client.join(`user:${userId}`);
+      if (organizationId) {
+        await client.join(`org:${organizationId}`);
+      }
+
+      this.logger.log(`Client ${client.id} authenticated as user ${userId}`);
+      return true;
+    } catch {
+      this.logger.warn(`Authentication failed for client ${client.id}`);
+      return false;
+    }
+  }
+}

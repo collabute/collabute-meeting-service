@@ -1,6 +1,17 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
+// Zod v4: Use z.url() for URL validation (returns ZodURL, coerce to string)
+const urlString = z
+  .url()
+  .transform((url) => url.toString())
+  .pipe(z.string());
+
+const optionalUrlString = z
+  .union([z.url(), z.literal('')])
+  .optional()
+  .transform((url) => url?.toString());
+
 export const EnvSchema = z.object({
   // Server
   PORT: z.coerce.number().default(3001),
@@ -9,7 +20,7 @@ export const EnvSchema = z.object({
     .default('development'),
 
   // Database (shared with other services)
-  DATABASE_URL: z.string().url(),
+  DATABASE_URL: urlString,
 
   // Redis (for live session state)
   REDIS_URL: z.string().optional(),
@@ -20,34 +31,38 @@ export const EnvSchema = z.object({
   // Deepgram (for real-time transcription)
   DEEPGRAM_API_KEY: z.string().optional(),
 
-  // Vercel AI Gateway
+  // Vercel AI Gateway (for Q&A streaming)
+  VERCEL_AI_GATEWAY_URL: optionalUrlString,
   VERCEL_AI_GATEWAY_KEY: z.string().optional(),
-
-  // OpenRouter API (for Q&A)
-  OPENROUTER_API_KEY: z.string().optional(),
 
   // Inngest
   INNGEST_EVENT_KEY: z.string().optional(),
   INNGEST_SIGNING_KEY: z.string().optional(),
 
   // S3 Storage (for audio chunks)
-  S3_ENDPOINT: z.string().url().optional().or(z.literal('')),
+  S3_ENDPOINT: optionalUrlString,
   S3_BUCKET: z.string().optional(),
   S3_ACCESS_KEY: z.string().optional(),
   S3_SECRET_KEY: z.string().optional(),
   S3_REGION: z.string().default('auto'),
 
   // Service URLs (for cross-service communication)
-  TASK_SERVICE_URL: z.string().url().optional(),
-  COMMUNICATION_SERVICE_URL: z.string().url().optional(),
-  API_GATEWAY_URL: z.string().url().optional(),
+  TASK_SERVICE_URL: optionalUrlString,
+  COMMUNICATION_SERVICE_URL: optionalUrlString,
+  API_GATEWAY_URL: optionalUrlString,
 
   // Internal service authentication
   INTERNAL_SERVICE_KEY: z.string().min(32).optional(),
 
   // App URLs
-  APP_URL: z.string().url().default('http://localhost:3001'),
-  FRONTEND_URL: z.string().url().default('http://localhost:3000'),
+  APP_URL: z
+    .url()
+    .default('http://localhost:3001')
+    .transform((url) => url.toString()),
+  FRONTEND_URL: z
+    .url()
+    .default('http://localhost:3000')
+    .transform((url) => url.toString()),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

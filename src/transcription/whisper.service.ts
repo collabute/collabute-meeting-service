@@ -29,7 +29,13 @@ export class WhisperService {
   async transcribe(audioBuffer: Buffer): Promise<WhisperResult> {
     this.logger.log(`Transcribing audio buffer of ${audioBuffer.length} bytes`);
 
-    const file = new File([audioBuffer], 'audio.webm', { type: 'audio/webm' });
+    // Create a fresh ArrayBuffer copy to avoid SharedArrayBuffer compatibility issues
+    const arrayBuffer = new ArrayBuffer(audioBuffer.length);
+    const view = new Uint8Array(arrayBuffer);
+    for (let i = 0; i < audioBuffer.length; i++) {
+      view[i] = audioBuffer[i];
+    }
+    const file = new File([arrayBuffer], 'audio.webm', { type: 'audio/webm' });
 
     const response = await this.openai.audio.transcriptions.create({
       file,

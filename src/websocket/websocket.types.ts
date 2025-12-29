@@ -1,0 +1,135 @@
+import { z } from 'zod';
+
+// Server -> Client events
+export const ServerEvents = {
+  MEETING_STARTED: 'meeting:started',
+  MEETING_ENDED: 'meeting:ended',
+  AUDIO_CHUNK_RECEIVED: 'audio:chunk_received',
+  TRANSCRIPTION_PROGRESS: 'transcription:progress',
+  TRANSCRIPTION_COMPLETE: 'transcription:complete',
+  REALTIME_TRANSCRIPT: 'realtime:transcript',
+  TASK_EXTRACTED: 'task:extracted',
+  TASK_UPDATED: 'task:updated',
+  NOTIFICATION_SENT: 'notification:sent',
+  ERROR: 'error',
+} as const;
+
+// Client -> Server events
+export const ClientEvents = {
+  MEETING_JOIN: 'meeting:join',
+  MEETING_LEAVE: 'meeting:leave',
+  TASK_SUBSCRIBE: 'task:subscribe',
+  AUTHENTICATE: 'authenticate',
+  AUDIO_CHUNK: 'audio:chunk',
+  AUDIO_END: 'audio:end',
+} as const;
+
+// Event payload schemas
+export const MeetingJoinSchema = z.object({
+  meetingId: z.string(),
+});
+
+export const MeetingLeaveSchema = z.object({
+  meetingId: z.string(),
+});
+
+export const AuthenticateSchema = z.object({
+  token: z.string(),
+});
+
+// Audio chunk payload from desktop app
+export const AudioChunkSchema = z.object({
+  meetingId: z.string(),
+  sequenceNumber: z.number().int().nonnegative(),
+  source: z.enum(['system', 'microphone']),
+  timestamp: z.number(),
+  duration: z.number(),
+  sampleRate: z.number().default(16000),
+  channels: z.number().default(1),
+  samples: z.number(),
+  data: z.string(), // base64 encoded Float32Array
+  mimeType: z.string().default('audio/wav'),
+});
+
+export type AudioChunkPayload = z.infer<typeof AudioChunkSchema>;
+
+// Audio end payload
+export const AudioEndSchema = z.object({
+  meetingId: z.string(),
+});
+
+export type AudioEndPayload = z.infer<typeof AudioEndSchema>;
+
+// Payload types
+export interface MeetingStartedPayload {
+  meetingId: string;
+  title: string | null;
+  startedAt: string;
+}
+
+export interface MeetingEndedPayload {
+  meetingId: string;
+  endedAt: string;
+}
+
+export interface AudioChunkReceivedPayload {
+  meetingId: string;
+  sequenceNumber: number;
+  duration: number;
+  totalDuration: number;
+}
+
+export interface TranscriptionProgressPayload {
+  meetingId: string;
+  progress: number;
+  chunksProcessed: number;
+  totalChunks: number;
+}
+
+// Real-time transcription segment (sent during live transcription)
+export interface RealtimeTranscriptPayload {
+  id: string;
+  meetingId: string;
+  text: string;
+  speaker: 'me' | 'them' | 'unknown';
+  startTime: number;
+  endTime: number;
+  confidence: number;
+  isFinal: boolean;
+  source: 'system' | 'microphone';
+}
+
+export interface TranscriptionCompletePayload {
+  meetingId: string;
+  wordCount: number;
+  durationSeconds: number;
+}
+
+export interface TaskExtractedPayload {
+  meetingId: string;
+  task: {
+    id: string;
+    title: string;
+    assigneeId: string | null;
+    assigneeName: string | null;
+    priority: string;
+    confidence: number;
+  };
+}
+
+export interface TaskUpdatedPayload {
+  taskId: string;
+  status: string;
+  updatedAt: string;
+}
+
+export interface NotificationSentPayload {
+  taskId: string;
+  channel: string;
+  status: string;
+}
+
+export interface ErrorPayload {
+  code: string;
+  message: string;
+}

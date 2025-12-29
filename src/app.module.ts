@@ -8,6 +8,9 @@ import { MeetingsModule } from './meetings';
 import { TranscriptionModule } from './transcription';
 import { AudioModule } from './audio';
 import { InngestModule } from './inngest';
+import { AiModule } from './ai';
+import { WebSocketModule } from './websocket';
+import { QaModule } from './qa';
 import { AppController } from './app.controller';
 
 @Module({
@@ -37,6 +40,9 @@ import { AppController } from './app.controller';
     TranscriptionModule,
     AudioModule,
     InngestModule,
+    AiModule,
+    WebSocketModule,
+    QaModule,
   ],
   controllers: [AppController],
 })
