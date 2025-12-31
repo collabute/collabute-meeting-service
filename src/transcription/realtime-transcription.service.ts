@@ -1,36 +1,63 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { RedisService } from '../redis';
+import {
+  createClient,
+  LiveTranscriptionEvents,
+  type DeepgramClient,
+  type ListenLiveClient,
+  type LiveTranscriptionEvent,
+} from '@deepgram/sdk';
+import { createId } from '@paralleldrive/cuid2';
+import { TranscriptStoreService } from '../transcript-store';
 import type {
-  AudioChunkInput,
+  AudioChunkPayload,
   LiveTranscriptChunk,
+  RealtimeTranscriptPayload,
 } from './transcription.types';
 
-const LIVE_TRANSCRIPT_TTL = 24 * 60 * 60; // 24 hours
+interface LiveSession {
+  meetingId: string;
+  connection: ListenLiveClient;
+  source: 'system' | 'microphone';
+  startTime: number;
+  lastActivityAt: number;
+}
 
-type TranscriptCallback = (chunk: LiveTranscriptChunk) => void;
+type TranscriptCallback = (payload: RealtimeTranscriptPayload) => void;
 
 @Injectable()
-export class RealtimeTranscriptionService {
+export class RealtimeTranscriptionService implements OnModuleDestroy {
   private readonly logger = new Logger(RealtimeTranscriptionService.name);
+  private readonly client: DeepgramClient | null;
+  private readonly sessions = new Map<string, LiveSession>();
   private readonly callbacks = new Map<string, TranscriptCallback>();
-  private readonly deepgramEnabled: boolean;
+  private cleanupInterval: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly configService: ConfigService,
-    private readonly redis: RedisService,
+    private readonly transcriptStore: TranscriptStoreService,
   ) {
-    this.deepgramEnabled = !!this.configService.get<string>('DEEPGRAM_API_KEY');
-
-    if (!this.deepgramEnabled) {
+    const apiKey = this.configService.get<string>('DEEPGRAM_API_KEY');
+    if (!apiKey) {
       this.logger.warn(
         'DEEPGRAM_API_KEY not configured - real-time transcription disabled',
       );
+      this.client = null;
+    } else {
+      this.client = createClient(apiKey);
+      this.startCleanupInterval();
+    }
+  }
+
+  onModuleDestroy(): void {
+    this.stopCleanupInterval();
+    for (const session of this.sessions.values()) {
+      this.closeSession(session.meetingId, session.source);
     }
   }
 
   isAvailable(): boolean {
-    return this.deepgramEnabled && this.redis.isAvailable();
+    return this.client !== null;
   }
 
   registerCallback(meetingId: string, callback: TranscriptCallback): void {
@@ -45,53 +72,272 @@ export class RealtimeTranscriptionService {
     return this.callbacks.has(meetingId);
   }
 
-  async processAudioChunk(chunk: AudioChunkInput): Promise<void> {
-    if (!this.isAvailable()) {
-      this.logger.debug('Real-time transcription not available');
+  processAudioChunk(chunk: AudioChunkPayload): void {
+    if (!this.client) {
+      this.logger.warn('Deepgram not available, skipping audio chunk');
       return;
     }
 
-    // Store metadata
-    const metaKey = `live:meeting:${chunk.meetingId}:meta`;
-    await this.redis.hset(metaKey, 'lastUpdated', Date.now().toString());
-    await this.redis.expire(metaKey, LIVE_TRANSCRIPT_TTL);
+    const sessionKey = this.getSessionKey(chunk.meetingId, chunk.source);
+    let session = this.sessions.get(sessionKey);
 
-    // In a full implementation, this would:
-    // 1. Send audio to Deepgram WebSocket
-    // 2. Receive transcription results
-    // 3. Store in Redis
-    // 4. Call registered callback
+    if (!session) {
+      const newSession = this.createSession(chunk.meetingId, chunk.source);
+      if (!newSession) {
+        this.logger.error('Failed to create Deepgram session');
+        return;
+      }
+      session = newSession;
+    }
 
-    this.logger.debug(
-      `Processed audio chunk ${chunk.sequenceNumber} for meeting ${chunk.meetingId}`,
-    );
+    session.lastActivityAt = Date.now();
+
+    const audioBuffer = this.decodeAudioChunk(chunk);
+    if (!audioBuffer) {
+      return;
+    }
+
+    try {
+      const arrayBuffer = audioBuffer.buffer.slice(
+        audioBuffer.byteOffset,
+        audioBuffer.byteOffset + audioBuffer.byteLength,
+      );
+      session.connection.send(arrayBuffer);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Failed to send audio to Deepgram: ${message}`);
+      this.closeSession(chunk.meetingId, chunk.source);
+    }
   }
 
-  async getTranscriptsInTimeWindow(
-    meetingId: string,
-    minutes: number,
-  ): Promise<LiveTranscriptChunk[]> {
-    const key = `live:meeting:${meetingId}`;
-    const now = Date.now();
-    const windowStart = now - minutes * 60 * 1000;
+  closeSession(meetingId: string, source: 'system' | 'microphone'): void {
+    const sessionKey = this.getSessionKey(meetingId, source);
+    const session = this.sessions.get(sessionKey);
 
-    const allChunks = await this.redis.lrangeJSON<LiveTranscriptChunk>(
-      key,
-      0,
-      -1,
-    );
-
-    return allChunks.filter((chunk) => chunk.timestamp >= windowStart);
-  }
-
-  async storeLiveChunk(chunk: LiveTranscriptChunk): Promise<void> {
-    const key = `live:meeting:${chunk.meetingId}`;
-    await this.redis.lpushJSON(key, chunk);
-    await this.redis.expire(key, LIVE_TRANSCRIPT_TTL);
+    if (session) {
+      try {
+        session.connection.requestClose();
+      } catch {
+        // Ignore close errors
+      }
+      this.sessions.delete(sessionKey);
+      this.logger.log(
+        `Closed Deepgram session for meeting ${meetingId} (${source})`,
+      );
+    }
   }
 
   closeAllSessions(meetingId: string): void {
-    this.logger.log(`Closing all sessions for meeting ${meetingId}`);
-    // Clean up any active Deepgram connections
+    this.closeSession(meetingId, 'system');
+    this.closeSession(meetingId, 'microphone');
+    this.unregisterCallback(meetingId);
+  }
+
+  private createSession(
+    meetingId: string,
+    source: 'system' | 'microphone',
+  ): LiveSession | null {
+    if (!this.client) {
+      return null;
+    }
+
+    const sessionKey = this.getSessionKey(meetingId, source);
+
+    try {
+      const connection = this.client.listen.live({
+        model: 'nova-3',
+        language: 'en',
+        smart_format: true,
+        punctuate: true,
+        diarize: true,
+        interim_results: true,
+        utterance_end_ms: 1000,
+        vad_events: true,
+        encoding: 'linear16',
+        sample_rate: 16000,
+        channels: 1,
+      });
+
+      const session: LiveSession = {
+        meetingId,
+        connection,
+        source,
+        startTime: Date.now(),
+        lastActivityAt: Date.now(),
+      };
+
+      this.setupConnectionHandlers(session);
+      this.sessions.set(sessionKey, session);
+
+      this.logger.log(
+        `Created Deepgram live session for meeting ${meetingId} (${source})`,
+      );
+
+      return session;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Failed to create Deepgram session: ${message}`);
+      return null;
+    }
+  }
+
+  private setupConnectionHandlers(session: LiveSession): void {
+    const { connection, meetingId, source } = session;
+
+    connection.on(LiveTranscriptionEvents.Open, () => {
+      this.logger.log(
+        `Deepgram session started for meeting ${meetingId} (${source})`,
+      );
+    });
+
+    connection.on(
+      LiveTranscriptionEvents.Transcript,
+      (data: LiveTranscriptionEvent) => {
+        const alternative = data.channel?.alternatives?.[0];
+        if (!alternative?.transcript) {
+          return;
+        }
+
+        const words = alternative.words ?? [];
+        const startTime = words[0]?.start ?? 0;
+        const endTime = words[words.length - 1]?.end ?? startTime;
+
+        // Determine speaker based on source
+        const speakerNum = words[0]?.speaker;
+        let speaker: 'me' | 'them' | 'unknown' = 'unknown';
+        if (source === 'microphone') {
+          speaker = 'me';
+        } else if (speakerNum !== undefined) {
+          speaker = 'them';
+        }
+
+        const payload: RealtimeTranscriptPayload = {
+          id: createId(),
+          meetingId,
+          text: alternative.transcript,
+          speaker,
+          startTime: session.startTime / 1000 + startTime,
+          endTime: session.startTime / 1000 + endTime,
+          confidence: alternative.confidence ?? 0,
+          isFinal: data.is_final ?? false,
+          source,
+        };
+
+        // Log transcript results (final transcripts at INFO level, interim at DEBUG)
+        if (data.is_final) {
+          this.logger.log(
+            `[Deepgram] Final transcript (${source}/${speaker}): "${alternative.transcript}" [confidence: ${(alternative.confidence ?? 0).toFixed(2)}]`,
+          );
+        } else {
+          this.logger.debug(
+            `[Deepgram] Interim (${source}): "${alternative.transcript}"`,
+          );
+        }
+
+        // Emit to callback for WebSocket
+        const callback = this.callbacks.get(meetingId);
+        if (callback) {
+          callback(payload);
+        }
+
+        // Store final transcripts to Redis for AI
+        if (data.is_final) {
+          void this.storeTranscriptChunk({
+            ...payload,
+            timestamp: Date.now(),
+          });
+        }
+      },
+    );
+
+    connection.on(LiveTranscriptionEvents.Error, (error: Error) => {
+      this.logger.error(
+        `Deepgram error for meeting ${meetingId}: ${error.message}`,
+      );
+    });
+
+    connection.on(LiveTranscriptionEvents.Close, () => {
+      const sessionKey = this.getSessionKey(meetingId, source);
+      this.sessions.delete(sessionKey);
+    });
+  }
+
+  private async storeTranscriptChunk(
+    chunk: LiveTranscriptChunk,
+  ): Promise<void> {
+    try {
+      await this.transcriptStore.appendChunk({
+        meetingId: chunk.meetingId,
+        text: chunk.text,
+        speaker: chunk.speaker,
+        timestamp: chunk.timestamp,
+        isFinal: chunk.isFinal,
+      });
+    } catch (error) {
+      this.logger.error('Failed to store transcript chunk', error);
+    }
+  }
+
+  private decodeAudioChunk(chunk: AudioChunkPayload): Buffer | null {
+    try {
+      // Decode base64 to buffer containing Float32Array data
+      const float32Buffer = Buffer.from(chunk.data, 'base64');
+
+      // Convert Float32Array to Int16Array (PCM16) for Deepgram
+      const floatArray = new Float32Array(
+        float32Buffer.buffer,
+        float32Buffer.byteOffset,
+        float32Buffer.length / 4,
+      );
+
+      const int16Array = new Int16Array(floatArray.length);
+      for (let i = 0; i < floatArray.length; i++) {
+        // Clamp and convert float [-1, 1] to int16 [-32768, 32767]
+        const sample = Math.max(-1, Math.min(1, floatArray[i]));
+        int16Array[i] = Math.round(sample * 32767);
+      }
+
+      return Buffer.from(int16Array.buffer);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Failed to decode audio chunk: ${message}`);
+      return null;
+    }
+  }
+
+  private getSessionKey(
+    meetingId: string,
+    source: 'system' | 'microphone',
+  ): string {
+    return `${meetingId}:${source}`;
+  }
+
+  private startCleanupInterval(): void {
+    // Clean up stale sessions every 30 seconds
+    this.cleanupInterval = setInterval(() => {
+      const now = Date.now();
+      const staleThreshold = 60000; // 1 minute of inactivity
+
+      for (const [key, session] of this.sessions.entries()) {
+        if (now - session.lastActivityAt > staleThreshold) {
+          this.logger.log(
+            `Cleaning up stale session for meeting ${session.meetingId}`,
+          );
+          try {
+            session.connection.requestClose();
+          } catch {
+            // Ignore
+          }
+          this.sessions.delete(key);
+        }
+      }
+    }, 30000);
+  }
+
+  private stopCleanupInterval(): void {
+    if (this.cleanupInterval) {
+      clearInterval(this.cleanupInterval);
+      this.cleanupInterval = null;
+    }
   }
 }

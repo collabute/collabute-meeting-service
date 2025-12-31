@@ -1,16 +1,23 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { TranscriptionService } from './transcription.service';
 import { WhisperService } from './whisper.service';
+import { DeepgramService } from './deepgram.service';
 import { RealtimeTranscriptionService } from './realtime-transcription.service';
 import { AudioModule } from '../audio';
+import { TranscriptStoreModule } from '../transcript-store';
 
 @Module({
-  imports: [forwardRef(() => AudioModule)],
+  imports: [forwardRef(() => AudioModule), TranscriptStoreModule],
   providers: [
     TranscriptionService,
     WhisperService,
+    DeepgramService,
     RealtimeTranscriptionService,
   ],
-  exports: [TranscriptionService, RealtimeTranscriptionService],
+  exports: [
+    TranscriptionService,
+    DeepgramService,
+    RealtimeTranscriptionService,
+  ],
 })
 export class TranscriptionModule {}

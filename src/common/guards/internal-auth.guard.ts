@@ -37,7 +37,7 @@ export class InternalAuthGuard implements CanActivate {
       | string
       | undefined;
 
-    if (!userId || !organizationId) {
+    if (!userId) {
       throw new UnauthorizedException(
         'Missing user context headers. Request must come through API Gateway.',
       );
@@ -46,7 +46,7 @@ export class InternalAuthGuard implements CanActivate {
     // Attach user to request
     (request as Request & { user: RequestUser }).user = {
       id: userId,
-      organizationId,
+      organizationId: organizationId ?? 'default',
     };
 
     return true;

@@ -31,9 +31,8 @@ export const EnvSchema = z.object({
   // Deepgram (for real-time transcription)
   DEEPGRAM_API_KEY: z.string().optional(),
 
-  // Vercel AI Gateway (for Q&A streaming)
-  VERCEL_AI_GATEWAY_URL: optionalUrlString,
-  VERCEL_AI_GATEWAY_KEY: z.string().optional(),
+  // AI Gateway (for Q&A streaming) - auto-detected by AI SDK
+  AI_GATEWAY_API_KEY: z.string().optional(),
 
   // Inngest
   INNGEST_EVENT_KEY: z.string().optional(),

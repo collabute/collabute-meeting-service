@@ -145,10 +145,7 @@ export class QaController {
 
     const result = await this.qaService.getAnswer(meetingId, validated);
 
-    return {
-      answer: result.answer,
-      context: result.context,
-    };
+    return result;
   }
 
   /**
@@ -171,10 +168,7 @@ export class QaController {
     await this.verifyMeetingAccess(meetingId, user.organizationId);
 
     const rateLimit = await this.qaService.checkRateLimit(user.id);
-
-    // Check if there's any transcript available (check with 60 min window)
-    // This is a lightweight check - just seeing if any data exists
-    const transcriptAvailable = true; // We'd need to expose a check method
+    const transcriptAvailable = await this.qaService.hasTranscript(meetingId);
 
     return {
       available: rateLimit.remaining > 0,

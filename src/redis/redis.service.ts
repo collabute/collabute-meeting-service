@@ -113,6 +113,18 @@ export class RedisService implements OnModuleDestroy {
     return this.ensureClient().incr(key);
   }
 
+  async append(key: string, value: string): Promise<number> {
+    return this.ensureClient().append(key, value);
+  }
+
+  async hincrby(
+    key: string,
+    field: string,
+    increment: number,
+  ): Promise<number> {
+    return this.ensureClient().hincrby(key, field, increment);
+  }
+
   async publish(channel: string, message: string): Promise<number> {
     return this.ensureClient().publish(channel, message);
   }

@@ -18,6 +18,33 @@ export interface TranscriptionSegment {
   confidence?: number;
 }
 
+// Deepgram diarization types
+export interface DiarizedWord {
+  word: string;
+  start: number;
+  end: number;
+  confidence: number;
+  speaker: string;
+}
+
+export interface DiarizedSegment {
+  text: string;
+  startTime: number;
+  endTime: number;
+  speaker: string;
+  confidence: number;
+  words?: DiarizedWord[];
+}
+
+export interface DeepgramTranscriptionResult {
+  text: string;
+  segments: DiarizedSegment[];
+  language: string;
+  duration: number;
+  speakerCount: number;
+}
+
+// Live transcript types (real-time transcription)
 export interface LiveTranscriptChunk {
   id: string;
   meetingId: string;
@@ -39,11 +66,28 @@ export interface LiveTranscriptMetadata {
   totalDuration: number;
 }
 
-export interface AudioChunkInput {
+// Audio chunk payload for WebSocket
+export interface AudioChunkPayload {
   meetingId: string;
   sequenceNumber: number;
-  data: string; // Base64 encoded audio
-  mimeType: string;
+  source: 'system' | 'microphone';
+  timestamp: number;
   duration: number;
+  sampleRate: number;
+  channels: number;
+  samples: number;
+  data: string; // Base64 encoded Float32Array
+}
+
+// Real-time transcript payload (WebSocket event)
+export interface RealtimeTranscriptPayload {
+  id: string;
+  meetingId: string;
+  text: string;
+  speaker: 'me' | 'them' | 'unknown';
+  startTime: number;
+  endTime: number;
+  confidence: number;
+  isFinal: boolean;
   source: 'system' | 'microphone';
 }

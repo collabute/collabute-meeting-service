@@ -7,7 +7,6 @@ import {
   Body,
   Param,
   Query,
-  UsePipes,
 } from '@nestjs/common';
 import { MeetingsService } from './meetings.service';
 import {
@@ -27,10 +26,9 @@ export class MeetingsController {
   constructor(private readonly meetingsService: MeetingsService) {}
 
   @Post()
-  @UsePipes(new ZodValidationPipe(CreateMeetingSchema))
   async create(
     @CurrentUser() user: RequestUser,
-    @Body() input: CreateMeetingInput,
+    @Body(new ZodValidationPipe(CreateMeetingSchema)) input: CreateMeetingInput,
   ) {
     return this.meetingsService.create(user.organizationId, input);
   }
@@ -52,11 +50,10 @@ export class MeetingsController {
   }
 
   @Patch(':id')
-  @UsePipes(new ZodValidationPipe(UpdateMeetingSchema))
   async update(
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
-    @Body() input: UpdateMeetingInput,
+    @Body(new ZodValidationPipe(UpdateMeetingSchema)) input: UpdateMeetingInput,
   ) {
     return this.meetingsService.update(meetingId, user.organizationId, input);
   }
@@ -86,11 +83,11 @@ export class MeetingsController {
   }
 
   @Post(':id/participants')
-  @UsePipes(new ZodValidationPipe(AddParticipantSchema))
   async addParticipant(
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
-    @Body() input: AddParticipantInput,
+    @Body(new ZodValidationPipe(AddParticipantSchema))
+    input: AddParticipantInput,
   ) {
     return this.meetingsService.addParticipant(
       meetingId,

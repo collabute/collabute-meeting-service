@@ -2,10 +2,10 @@ import { Module } from '@nestjs/common';
 import { QaController } from './qa.controller';
 import { QaService } from './qa.service';
 import { AiModule } from '../ai';
-import { TranscriptionModule } from '../transcription';
+import { TranscriptStoreModule } from '../transcript-store';
 
 @Module({
-  imports: [AiModule, TranscriptionModule],
+  imports: [AiModule, TranscriptStoreModule],
   controllers: [QaController],
   providers: [QaService],
   exports: [QaService],
