@@ -1,0 +1,146 @@
+import {
+  pgTable,
+  text,
+  timestamp,
+  index,
+  unique,
+  boolean,
+} from 'drizzle-orm/pg-core';
+import { relations, type InferSelectModel } from 'drizzle-orm';
+import { createId } from './utils';
+import { users, organizations } from './auth';
+
+/**
+ * Calendar events synced from Google Calendar
+ * Used for meeting reminders and auto-recording suggestions
+ */
+export const calendarEvents = pgTable(
+  'calendar_events',
+  {
+    id: text('id').primaryKey().$defaultFn(createId),
+
+    // Google Calendar identifiers
+    googleEventId: text('google_event_id').notNull(),
+    googleCalendarId: text('google_calendar_id').notNull().default('primary'),
+
+    // Event details
+    title: text('title').notNull(),
+    description: text('description'),
+    startTime: timestamp('start_time', { withTimezone: true }).notNull(),
+    endTime: timestamp('end_time', { withTimezone: true }).notNull(),
+
+    // Meeting link (Google Meet, Zoom, etc.)
+    meetingUrl: text('meeting_url'),
+
+    // Attendees stored as JSON array of emails
+    attendees: text('attendees').array(),
+
+    // Location (if any)
+    location: text('location'),
+
+    // Notification tracking
+    reminder10minSentAt: timestamp('reminder_10min_sent_at', {
+      withTimezone: true,
+    }),
+    reminder1minSentAt: timestamp('reminder_1min_sent_at', {
+      withTimezone: true,
+    }),
+
+    // Whether user has dismissed/snoozed this event
+    isDismissed: boolean('is_dismissed').notNull().default(false),
+
+    // Sync metadata
+    syncToken: text('sync_token'),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+
+    // Ownership
+    userId: text('user_id').notNull(),
+    organizationId: text('organization_id'),
+
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    // Unique constraint on user + google event ID
+    unique('calendar_events_user_google_event_unique').on(
+      table.userId,
+      table.googleEventId,
+    ),
+    // Index for querying upcoming events
+    index('calendar_events_user_start_time_idx').on(
+      table.userId,
+      table.startTime,
+    ),
+    // Index for reminder queries
+    index('calendar_events_start_time_idx').on(table.startTime),
+    // Index for organization queries
+    index('calendar_events_organization_id_idx').on(table.organizationId),
+  ],
+);
+
+export const calendarEventsRelations = relations(calendarEvents, ({ one }) => ({
+  user: one(users, {
+    fields: [calendarEvents.userId],
+    references: [users.id],
+  }),
+  organization: one(organizations, {
+    fields: [calendarEvents.organizationId],
+    references: [organizations.id],
+  }),
+}));
+
+/**
+ * Tracks calendar sync state per user
+ * Stores the incremental sync token for efficient syncing
+ */
+export const calendarSyncState = pgTable(
+  'calendar_sync_state',
+  {
+    id: text('id').primaryKey().$defaultFn(createId),
+
+    userId: text('user_id').notNull().unique(),
+
+    // Google's sync token for incremental sync
+    syncToken: text('sync_token'),
+
+    // Last successful sync
+    lastSyncAt: timestamp('last_sync_at', { withTimezone: true }),
+
+    // Next scheduled sync
+    nextSyncAt: timestamp('next_sync_at', { withTimezone: true }),
+
+    // Error tracking
+    lastError: text('last_error'),
+    consecutiveErrors: text('consecutive_errors').default('0'),
+
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [index('calendar_sync_state_next_sync_idx').on(table.nextSyncAt)],
+);
+
+export const calendarSyncStateRelations = relations(
+  calendarSyncState,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [calendarSyncState.userId],
+      references: [users.id],
+    }),
+  }),
+);
+
+// Types
+export type CalendarEvent = InferSelectModel<typeof calendarEvents>;
+export type CalendarSyncState = InferSelectModel<typeof calendarSyncState>;

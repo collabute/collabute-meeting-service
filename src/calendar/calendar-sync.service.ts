@@ -1,0 +1,392 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { eq, and, gte, lte, sql } from 'drizzle-orm';
+import {
+  DrizzleService,
+  calendarEvents,
+  calendarSyncState,
+  type CalendarEvent,
+} from '../database';
+import type {
+  GoogleCalendarEvent,
+  GoogleCalendarListResponse,
+  SyncResult,
+} from './calendar.types';
+
+@Injectable()
+export class CalendarSyncService {
+  private readonly logger = new Logger(CalendarSyncService.name);
+
+  constructor(
+    private readonly drizzle: DrizzleService,
+    private readonly configService: ConfigService,
+  ) {}
+
+  /**
+   * Gets an access token from the gateway for a user
+   */
+  private async getAccessToken(userId: string): Promise<string | null> {
+    const gatewayUrl = this.configService.get('API_GATEWAY_URL');
+    const internalKey = this.configService.get('INTERNAL_SERVICE_KEY');
+
+    if (!gatewayUrl || !internalKey) {
+      this.logger.error(
+        'API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured',
+      );
+      return null;
+    }
+
+    try {
+      const response = await fetch(
+        `${gatewayUrl}/internal/integrations/google-calendar/access-token`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-key': internalKey,
+          },
+          body: JSON.stringify({ userId }),
+        },
+      );
+
+      if (!response.ok) {
+        if (response.status === 404) {
+          this.logger.debug(`No calendar connection for user ${userId}`);
+          return null;
+        }
+        throw new Error(`Gateway returned ${response.status}`);
+      }
+
+      const data = (await response.json()) as { accessToken: string };
+      return data.accessToken;
+    } catch (error) {
+      this.logger.error(
+        `Failed to get access token for user ${userId}:`,
+        error,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Syncs calendar events for a user
+   */
+  async syncUserCalendar(
+    userId: string,
+    organizationId?: string,
+  ): Promise<SyncResult> {
+    const result: SyncResult = {
+      synced: 0,
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      errors: [],
+    };
+
+    const accessToken = await this.getAccessToken(userId);
+    if (!accessToken) {
+      result.errors.push('No valid access token');
+      return result;
+    }
+
+    try {
+      // Get sync state
+      const syncState = await this.drizzle.db
+        .select()
+        .from(calendarSyncState)
+        .where(eq(calendarSyncState.userId, userId))
+        .limit(1);
+
+      const existingSyncToken = syncState[0]?.syncToken;
+
+      // Fetch events from Google Calendar
+      const events = await this.fetchGoogleCalendarEvents(
+        accessToken,
+        existingSyncToken ?? undefined,
+      );
+
+      // Process each event
+      for (const event of events.items) {
+        try {
+          await this.upsertCalendarEvent(userId, organizationId, event);
+          result.synced++;
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : 'Unknown error';
+          result.errors.push(`Failed to process event ${event.id}: ${message}`);
+        }
+      }
+
+      // Update sync state
+      const now = new Date();
+      const nextSync = new Date(now.getTime() + 2 * 60 * 60 * 1000); // 2 hours
+
+      if (syncState.length) {
+        await this.drizzle.db
+          .update(calendarSyncState)
+          .set({
+            syncToken: events.nextSyncToken ?? null,
+            lastSyncAt: now,
+            nextSyncAt: nextSync,
+            lastError: result.errors.length ? result.errors.join('; ') : null,
+            consecutiveErrors: result.errors.length ? '1' : '0',
+          })
+          .where(eq(calendarSyncState.userId, userId));
+      } else {
+        await this.drizzle.db.insert(calendarSyncState).values({
+          userId,
+          syncToken: events.nextSyncToken ?? null,
+          lastSyncAt: now,
+          nextSyncAt: nextSync,
+        });
+      }
+
+      this.logger.log(
+        `Synced ${result.synced} events for user ${userId} (created: ${result.created}, updated: ${result.updated})`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      result.errors.push(message);
+      this.logger.error(`Calendar sync failed for user ${userId}: ${message}`);
+
+      // Update error state
+      await this.drizzle.db
+        .update(calendarSyncState)
+        .set({
+          lastError: message,
+          consecutiveErrors: sql`COALESCE(${calendarSyncState.consecutiveErrors}::int, 0) + 1`,
+        })
+        .where(eq(calendarSyncState.userId, userId));
+    }
+
+    return result;
+  }
+
+  /**
+   * Fetches events from Google Calendar API
+   */
+  private async fetchGoogleCalendarEvents(
+    accessToken: string,
+    syncToken?: string,
+  ): Promise<GoogleCalendarListResponse> {
+    const url = new URL(
+      'https://www.googleapis.com/calendar/v3/calendars/primary/events',
+    );
+
+    if (syncToken) {
+      // Incremental sync
+      url.searchParams.set('syncToken', syncToken);
+    } else {
+      // Full sync - only get events from now to 7 days in the future
+      const now = new Date();
+      const oneWeekLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+      url.searchParams.set('timeMin', now.toISOString());
+      url.searchParams.set('timeMax', oneWeekLater.toISOString());
+      url.searchParams.set('singleEvents', 'true');
+      url.searchParams.set('orderBy', 'startTime');
+    }
+
+    url.searchParams.set('maxResults', '100');
+
+    const response = await fetch(url.toString(), {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+
+      // Handle 410 Gone - sync token expired, need full sync
+      if (response.status === 410) {
+        this.logger.warn('Sync token expired, performing full sync');
+        return this.fetchGoogleCalendarEvents(accessToken);
+      }
+
+      throw new Error(
+        `Google Calendar API error: ${response.status} - ${errorText}`,
+      );
+    }
+
+    return response.json() as Promise<GoogleCalendarListResponse>;
+  }
+
+  /**
+   * Upserts a calendar event in the database
+   */
+  private async upsertCalendarEvent(
+    userId: string,
+    organizationId: string | undefined,
+    event: GoogleCalendarEvent,
+  ): Promise<void> {
+    // Skip cancelled events
+    if (event.status === 'cancelled') {
+      await this.drizzle.db
+        .delete(calendarEvents)
+        .where(
+          and(
+            eq(calendarEvents.userId, userId),
+            eq(calendarEvents.googleEventId, event.id),
+          ),
+        );
+      return;
+    }
+
+    // Parse start and end times
+    const startTime = event.start.dateTime
+      ? new Date(event.start.dateTime)
+      : event.start.date
+        ? new Date(event.start.date)
+        : null;
+
+    const endTime = event.end.dateTime
+      ? new Date(event.end.dateTime)
+      : event.end.date
+        ? new Date(event.end.date)
+        : null;
+
+    if (!startTime || !endTime) {
+      this.logger.warn(`Event ${event.id} has no valid start/end time`);
+      return;
+    }
+
+    // Extract meeting URL
+    const meetingUrl = this.extractMeetingUrl(event);
+
+    // Extract attendee emails
+    const attendees = event.attendees?.map((a) => a.email) ?? [];
+
+    // Check if event already exists
+    const existing = await this.drizzle.db
+      .select({ id: calendarEvents.id })
+      .from(calendarEvents)
+      .where(
+        and(
+          eq(calendarEvents.userId, userId),
+          eq(calendarEvents.googleEventId, event.id),
+        ),
+      )
+      .limit(1);
+
+    const eventData = {
+      googleEventId: event.id,
+      googleCalendarId: 'primary',
+      title: event.summary || 'Untitled Event',
+      description: event.description ?? null,
+      startTime,
+      endTime,
+      meetingUrl,
+      attendees,
+      location: event.location ?? null,
+      lastSyncedAt: new Date(),
+      organizationId: organizationId ?? null,
+    };
+
+    if (existing.length) {
+      await this.drizzle.db
+        .update(calendarEvents)
+        .set(eventData)
+        .where(eq(calendarEvents.id, existing[0].id));
+    } else {
+      await this.drizzle.db.insert(calendarEvents).values({
+        ...eventData,
+        userId,
+      });
+    }
+  }
+
+  /**
+   * Extracts meeting URL from event (Google Meet, Zoom, etc.)
+   */
+  private extractMeetingUrl(event: GoogleCalendarEvent): string | null {
+    // Check for Google Meet link
+    if (event.hangoutLink) {
+      return event.hangoutLink;
+    }
+
+    // Check conference data entry points
+    if (event.conferenceData?.entryPoints) {
+      const videoEntry = event.conferenceData.entryPoints.find(
+        (ep) => ep.entryPointType === 'video',
+      );
+      if (videoEntry?.uri) {
+        return videoEntry.uri;
+      }
+    }
+
+    // Check location for Zoom/Teams links
+    if (event.location) {
+      const urlMatch = event.location.match(
+        /https?:\/\/([\w.-]+\.)?zoom\.us\/[^\s]+|https?:\/\/teams\.microsoft\.com\/[^\s]+/i,
+      );
+      if (urlMatch) {
+        return urlMatch[0];
+      }
+    }
+
+    // Check description for meeting links
+    if (event.description) {
+      const urlMatch = event.description.match(
+        /https?:\/\/([\w.-]+\.)?zoom\.us\/j\/[^\s<"]+|https?:\/\/meet\.google\.com\/[^\s<"]+|https?:\/\/teams\.microsoft\.com\/[^\s<"]+/i,
+      );
+      if (urlMatch) {
+        return urlMatch[0];
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Gets upcoming events for a user
+   */
+  async getUpcomingEvents(
+    userId: string,
+    minutesAhead: number = 60,
+  ): Promise<CalendarEvent[]> {
+    const now = new Date();
+    const cutoff = new Date(now.getTime() + minutesAhead * 60 * 1000);
+
+    return this.drizzle.db
+      .select()
+      .from(calendarEvents)
+      .where(
+        and(
+          eq(calendarEvents.userId, userId),
+          gte(calendarEvents.startTime, now),
+          lte(calendarEvents.startTime, cutoff),
+          eq(calendarEvents.isDismissed, false),
+        ),
+      )
+      .orderBy(calendarEvents.startTime);
+  }
+
+  /**
+   * Gets users who need calendar sync
+   */
+  async getUsersNeedingSync(): Promise<string[]> {
+    const now = new Date();
+
+    const users = await this.drizzle.db
+      .select({ userId: calendarSyncState.userId })
+      .from(calendarSyncState)
+      .where(lte(calendarSyncState.nextSyncAt, now));
+
+    return users.map((u: { userId: string }) => u.userId);
+  }
+
+  /**
+   * Marks an event as dismissed
+   */
+  async dismissEvent(eventId: string, userId: string): Promise<boolean> {
+    const result = await this.drizzle.db
+      .update(calendarEvents)
+      .set({ isDismissed: true })
+      .where(
+        and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)),
+      );
+
+    return (result.rowCount ?? 0) > 0;
+  }
+}

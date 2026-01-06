@@ -10,6 +10,7 @@ import {
   type TaskExtractedPayload,
   type TaskUpdatedPayload,
   type NotificationSentPayload,
+  type CalendarEventReminderPayload,
 } from './websocket.types';
 import type { Server } from 'socket.io';
 import { AppWebSocketGateway } from './websocket.gateway';
@@ -79,6 +80,14 @@ export class WebSocketService {
   // Notification events
   emitNotificationSent(userId: string, payload: NotificationSentPayload): void {
     this.emitToUser(userId, ServerEvents.NOTIFICATION_SENT, payload);
+  }
+
+  // Calendar events
+  emitCalendarEventReminder(
+    userId: string,
+    payload: CalendarEventReminderPayload,
+  ): void {
+    this.emitToUser(userId, ServerEvents.CALENDAR_EVENT_REMINDER, payload);
   }
 
   // Low-level emit methods

@@ -1,0 +1,106 @@
+import { z } from 'zod';
+
+/**
+ * Calendar module types
+ */
+
+// API Query/Input schemas
+export const CalendarEventsQuerySchema = z.object({
+  hoursAhead: z.coerce.number().min(1).max(168).default(24), // 1 hour to 7 days
+});
+
+export type CalendarEventsQueryInput = z.infer<
+  typeof CalendarEventsQuerySchema
+>;
+
+// API Response types
+export interface CalendarEventResponse {
+  id: string;
+  title: string;
+  description: string | null;
+  startTime: string;
+  endTime: string;
+  meetingUrl: string | null;
+  location: string | null;
+  attendees: string[] | null;
+  isDismissed: boolean;
+}
+
+export interface CalendarEventsResponse {
+  events: CalendarEventResponse[];
+}
+
+export interface DismissEventResponse {
+  success: boolean;
+}
+
+export interface SyncCalendarResponse {
+  success: boolean;
+  synced: number;
+  created: number;
+  updated: number;
+  deleted: number;
+  errors: string[];
+}
+
+// Google Calendar API types
+export interface GoogleCalendarEvent {
+  id: string;
+  summary: string;
+  description?: string;
+  start: {
+    dateTime?: string;
+    date?: string;
+    timeZone?: string;
+  };
+  end: {
+    dateTime?: string;
+    date?: string;
+    timeZone?: string;
+  };
+  attendees?: Array<{
+    email: string;
+    displayName?: string;
+    responseStatus?: string;
+  }>;
+  hangoutLink?: string;
+  conferenceData?: {
+    entryPoints?: Array<{
+      entryPointType: string;
+      uri: string;
+    }>;
+  };
+  location?: string;
+  status: string;
+  htmlLink?: string;
+}
+
+export interface GoogleCalendarListResponse {
+  kind: string;
+  etag: string;
+  summary: string;
+  updated: string;
+  timeZone: string;
+  accessRole: string;
+  nextSyncToken?: string;
+  nextPageToken?: string;
+  items: GoogleCalendarEvent[];
+}
+
+export interface CalendarEventReminder {
+  eventId: string;
+  title: string;
+  startTime: string;
+  endTime: string;
+  meetingUrl: string | null;
+  minutesUntil: number;
+  reminderType: '10min' | '1min';
+}
+
+export interface SyncResult {
+  synced: number;
+  created: number;
+  updated: number;
+  deleted: number;
+  errors: string[];
+}

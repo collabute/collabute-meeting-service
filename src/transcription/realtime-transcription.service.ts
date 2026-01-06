@@ -234,14 +234,15 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
           );
         }
 
-        // Emit to callback for WebSocket
-        const callback = this.callbacks.get(meetingId);
-        if (callback) {
-          callback(payload);
-        }
+        // Only emit and store final transcripts with actual content
+        if (data.is_final && alternative.transcript.trim()) {
+          // Emit to callback for WebSocket
+          const callback = this.callbacks.get(meetingId);
+          if (callback) {
+            callback(payload);
+          }
 
-        // Store final transcripts to Redis for AI
-        if (data.is_final) {
+          // Store final transcripts to Redis for AI
           void this.storeTranscriptChunk({
             ...payload,
             timestamp: Date.now(),

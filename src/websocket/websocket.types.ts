@@ -7,10 +7,11 @@ export const ServerEvents = {
   AUDIO_CHUNK_RECEIVED: 'audio:chunk_received',
   TRANSCRIPTION_PROGRESS: 'transcription:progress',
   TRANSCRIPTION_COMPLETE: 'transcription:complete',
-  REALTIME_TRANSCRIPT: 'realtime:transcript',
+  REALTIME_TRANSCRIPT: 'transcript:realtime',
   TASK_EXTRACTED: 'task:extracted',
   TASK_UPDATED: 'task:updated',
   NOTIFICATION_SENT: 'notification:sent',
+  CALENDAR_EVENT_REMINDER: 'calendar:event-reminder',
   ERROR: 'error',
 } as const;
 
@@ -132,4 +133,14 @@ export interface NotificationSentPayload {
 export interface ErrorPayload {
   code: string;
   message: string;
+}
+
+export interface CalendarEventReminderPayload {
+  eventId: string;
+  title: string;
+  startTime: string;
+  endTime: string;
+  meetingUrl: string | null;
+  minutesUntil: number;
+  reminderType: '10min' | '1min';
 }
