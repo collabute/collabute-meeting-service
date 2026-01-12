@@ -6,6 +6,7 @@ export const AskQuestionSchema = z.object({
     .string()
     .min(1, 'Question cannot be empty')
     .max(1000, 'Question too long (max 1000 characters)'),
+  context: z.string().max(5000).optional(), // Additional context like meeting brief
 });
 
 export type AskQuestionInput = z.infer<typeof AskQuestionSchema>;

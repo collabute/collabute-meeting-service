@@ -88,11 +88,15 @@ export class QaService {
       `Q&A request for meeting ${meetingId}: ${transcript.length} chars`,
     );
 
-    const userPrompt = this.buildUserPrompt(input.question, transcript);
+    const userPrompt = this.buildUserPrompt(
+      input.question,
+      transcript,
+      input.context,
+    );
 
     try {
       const generator = this.aiService.streamChatText({
-        model: 'vertex/gemini-3-flash',
+        model: 'vertex/gemini-2.0-flash',
         messages: [
           { role: 'system', content: QA_SYSTEM_PROMPT },
           { role: 'user', content: userPrompt },
@@ -130,11 +134,15 @@ export class QaService {
       throw new NotFoundException('No transcript available for this meeting');
     }
 
-    const userPrompt = this.buildUserPrompt(input.question, transcript);
+    const userPrompt = this.buildUserPrompt(
+      input.question,
+      transcript,
+      input.context,
+    );
 
     let fullAnswer = '';
     const generator = this.aiService.streamChatText({
-      model: 'vertex/gemini-3-flash',
+      model: 'vertex/gemini-2.0-flash',
       messages: [
         { role: 'system', content: QA_SYSTEM_PROMPT },
         { role: 'user', content: userPrompt },
@@ -156,10 +164,19 @@ export class QaService {
     return this.transcriptStore.hasTranscript(meetingId);
   }
 
-  private buildUserPrompt(question: string, transcript: string): string {
-    return `Meeting Transcript:
-${transcript}
+  private buildUserPrompt(
+    question: string,
+    transcript: string,
+    context?: string,
+  ): string {
+    let prompt = '';
 
-Question: ${question}`;
+    if (context) {
+      prompt += `Meeting Summary:\n${context}\n\n`;
+    }
+
+    prompt += `Meeting Transcript:\n${transcript}\n\nQuestion: ${question}`;
+
+    return prompt;
   }
 }
