@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { SpeakerLabel } from '../transcription/transcription.types';
 
 // Server -> Client events
 export const ServerEvents = {
@@ -92,7 +93,7 @@ export interface RealtimeTranscriptPayload {
   id: string;
   meetingId: string;
   text: string;
-  speaker: 'me' | 'them' | 'unknown';
+  speaker: SpeakerLabel;
   startTime: number;
   endTime: number;
   confidence: number;

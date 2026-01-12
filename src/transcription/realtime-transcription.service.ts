@@ -13,6 +13,7 @@ import type {
   AudioChunkPayload,
   LiveTranscriptChunk,
   RealtimeTranscriptPayload,
+  SpeakerLabel,
 } from './transcription.types';
 
 interface LiveSession {
@@ -202,13 +203,14 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         const startTime = words[0]?.start ?? 0;
         const endTime = words[words.length - 1]?.end ?? startTime;
 
-        // Determine speaker based on source
+        // Determine speaker based on source and diarization
         const speakerNum = words[0]?.speaker;
-        let speaker: 'me' | 'them' | 'unknown' = 'unknown';
+        let speaker: SpeakerLabel = 'unknown';
         if (source === 'microphone') {
           speaker = 'me';
         } else if (speakerNum !== undefined) {
-          speaker = 'them';
+          // Use diarization speaker number for system audio
+          speaker = `them-${speakerNum}`;
         }
 
         const payload: RealtimeTranscriptPayload = {

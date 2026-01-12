@@ -44,12 +44,15 @@ export interface DeepgramTranscriptionResult {
   speakerCount: number;
 }
 
+// Speaker label type matching frontend - supports diarization
+export type SpeakerLabel = 'me' | 'unknown' | `them-${number}`;
+
 // Live transcript types (real-time transcription)
 export interface LiveTranscriptChunk {
   id: string;
   meetingId: string;
   text: string;
-  speaker: 'me' | 'them' | 'unknown';
+  speaker: SpeakerLabel;
   startTime: number;
   endTime: number;
   confidence: number;
@@ -84,7 +87,7 @@ export interface RealtimeTranscriptPayload {
   id: string;
   meetingId: string;
   text: string;
-  speaker: 'me' | 'them' | 'unknown';
+  speaker: SpeakerLabel;
   startTime: number;
   endTime: number;
   confidence: number;

@@ -101,15 +101,19 @@ export class TranscriptStoreService {
     this.logger.debug(`Cleared transcript for meeting ${meetingId}`);
   }
 
-  private formatSpeaker(speaker: 'me' | 'them' | 'unknown'): string {
-    switch (speaker) {
-      case 'me':
-        return 'You';
-      case 'them':
-        return 'Other';
-      default:
-        return 'Unknown';
+  private formatSpeaker(speaker: string): string {
+    if (speaker === 'me') {
+      return 'You';
     }
+    if (speaker === 'unknown') {
+      return 'Unknown';
+    }
+    // Handle diarized speakers: them-0, them-1, etc.
+    if (speaker.startsWith('them-')) {
+      const num = parseInt(speaker.replace('them-', ''), 10);
+      return `Speaker ${num + 1}`;
+    }
+    return 'Unknown';
   }
 
   private formatTimestamp(unixMs: number): string {

@@ -1,7 +1,9 @@
+import type { SpeakerLabel } from '../transcription/transcription.types';
+
 export interface TranscriptChunk {
   meetingId: string;
   text: string;
-  speaker: 'me' | 'them' | 'unknown';
+  speaker: SpeakerLabel;
   timestamp: number;
   isFinal: boolean;
 }
