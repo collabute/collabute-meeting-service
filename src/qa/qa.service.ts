@@ -92,7 +92,7 @@ export class QaService {
 
     try {
       const generator = this.aiService.streamChatText({
-        model: 'vertex/gemini-2.0-flash',
+        model: 'vertex/gemini-3-flash',
         messages: [
           { role: 'system', content: QA_SYSTEM_PROMPT },
           { role: 'user', content: userPrompt },
@@ -134,7 +134,7 @@ export class QaService {
 
     let fullAnswer = '';
     const generator = this.aiService.streamChatText({
-      model: 'vertex/gemini-2.0-flash',
+      model: 'vertex/gemini-3-flash',
       messages: [
         { role: 'system', content: QA_SYSTEM_PROMPT },
         { role: 'user', content: userPrompt },
