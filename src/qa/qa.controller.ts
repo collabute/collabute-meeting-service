@@ -23,7 +23,7 @@ import {
   type QaResponse,
 } from './qa.types';
 
-@Controller('api/meetings')
+@Controller('meetings')
 @UseGuards(InternalAuthGuard)
 export class QaController {
   private readonly logger = new Logger(QaController.name);
