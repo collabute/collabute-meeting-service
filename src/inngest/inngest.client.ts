@@ -25,9 +25,13 @@ type Events = {
   };
 };
 
+const isDev = process.env.INNGEST_DEV === '1' || process.env.NODE_ENV === 'development';
+
 export const inngest = new Inngest({
   id: 'collabute-meeting-service',
   schemas: new EventSchemas().fromRecord<Events>(),
+  isDev,
+  baseUrl: process.env.INNGEST_BASE_URL,
 });
 
 export type InngestClient = typeof inngest;

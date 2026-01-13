@@ -1,0 +1,110 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Logger,
+  Post,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { CurrentUser, type RequestUser, InternalAuthGuard } from '../common';
+import { ChatService } from './chat.service';
+import { ChatMessageSchema, type ChatMessageInput } from './chat.types';
+
+@Controller('chat')
+@UseGuards(InternalAuthGuard)
+export class ChatController {
+  private readonly logger = new Logger(ChatController.name);
+
+  constructor(private readonly chatService: ChatService) {}
+
+  /**
+   * Stream chat response via Server-Sent Events
+   * POST /api/chat/stream
+   */
+  @Post('stream')
+  async streamChat(
+    @CurrentUser() user: RequestUser,
+    @Body() input: ChatMessageInput,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    // Validate input
+    const validated = ChatMessageSchema.parse(input);
+
+    this.logger.log(`Chat stream request from user ${user.id}`);
+
+    // Set SSE headers
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    try {
+      const userContext = {
+        userId: user.id,
+        userName: user.name ?? null,
+        userEmail: user.email ?? 'unknown@example.com',
+        organizationId: user.organizationId,
+        organizationName: user.organizationName ?? null,
+      };
+
+      const generator = this.chatService.streamChat(validated, userContext);
+
+      for await (const event of generator) {
+        const data = JSON.stringify(event);
+        res.write(`data: ${data}\n\n`);
+
+        const resWithFlush = res as Response & { flush?: () => void };
+        if (typeof resWithFlush.flush === 'function') {
+          resWithFlush.flush();
+        }
+
+        if (event.type === 'error' || event.type === 'done') {
+          break;
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Chat stream error: ${message}`);
+      res.write(
+        `data: ${JSON.stringify({ type: 'error', error: message })}\n\n`,
+      );
+    } finally {
+      res.end();
+    }
+  }
+
+  /**
+   * Non-streaming chat endpoint
+   * POST /api/chat
+   */
+  @Post()
+  async chat(
+    @CurrentUser() user: RequestUser,
+    @Body() input: ChatMessageInput,
+  ): Promise<{ message: string; conversationId: string }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const validated = ChatMessageSchema.parse(input);
+
+    this.logger.log(`Chat request from user ${user.id}`);
+
+    const userContext = {
+      userId: user.id,
+      userName: user.name ?? null,
+      userEmail: user.email ?? 'unknown@example.com',
+      organizationId: user.organizationId,
+      organizationName: user.organizationName ?? null,
+    };
+
+    return this.chatService.getResponse(validated, userContext);
+  }
+}

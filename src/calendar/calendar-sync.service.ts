@@ -23,7 +23,7 @@ export class CalendarSyncService {
   ) {}
 
   /**
-   * Gets an access token from the gateway for a user
+   * Gets an access token from the gateway for a user via WorkOS Pipes
    */
   private async getAccessToken(userId: string): Promise<string | null> {
     const gatewayUrl = this.configService.get('API_GATEWAY_URL');
@@ -38,26 +38,47 @@ export class CalendarSyncService {
 
     try {
       const response = await fetch(
-        `${gatewayUrl}/internal/integrations/google-calendar/access-token`,
+        `${gatewayUrl}/api/widgets/internal/access-token`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'x-internal-key': internalKey,
           },
-          body: JSON.stringify({ userId }),
+          body: JSON.stringify({
+            userId,
+            provider: 'google_calendar',
+          }),
         },
       );
 
       if (!response.ok) {
-        if (response.status === 404) {
-          this.logger.debug(`No calendar connection for user ${userId}`);
-          return null;
-        }
-        throw new Error(`Gateway returned ${response.status}`);
+        const errorText = await response.text();
+        this.logger.error(
+          `Gateway error for user ${userId}: ${response.status} - ${errorText}`,
+        );
+        return null;
       }
 
-      const data = (await response.json()) as { accessToken: string };
+      const data = (await response.json()) as {
+        accessToken: string | null;
+        error?: string;
+        requiresReauth?: boolean;
+      };
+
+      if (!data.accessToken) {
+        if (data.error === 'not_connected') {
+          this.logger.debug(`No calendar connection for user ${userId}`);
+        } else if (data.requiresReauth) {
+          this.logger.warn(`User ${userId} needs to reauthorize calendar`);
+        } else {
+          this.logger.warn(
+            `No access token for user ${userId}: ${data.error ?? 'unknown'}`,
+          );
+        }
+        return null;
+      }
+
       return data.accessToken;
     } catch (error) {
       this.logger.error(

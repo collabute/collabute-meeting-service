@@ -2,6 +2,7 @@ import type { TranscriptionService } from '../transcription';
 import type { DrizzleService } from '../database';
 import type { CalendarSyncService } from '../calendar/calendar-sync.service';
 import type { CalendarNotificationService } from '../calendar/calendar-notification.service';
+import type { MeetingAiService } from '../ai';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
 import {
   createCalendarReminderWorkflow,
@@ -11,6 +12,7 @@ import {
 export interface InngestDependencies {
   transcription: TranscriptionService;
   drizzle: DrizzleService;
+  meetingAi?: MeetingAiService;
   calendarSync?: CalendarSyncService;
   calendarNotification?: CalendarNotificationService;
 }

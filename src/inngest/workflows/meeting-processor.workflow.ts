@@ -1,5 +1,5 @@
 import { inngest } from '../inngest.client';
-import { meetings } from '../../database';
+import { meetings, meetingSummaries } from '../../database';
 import { eq } from 'drizzle-orm';
 import type { MeetingProcessingResult } from '../inngest.types';
 import type { InngestDependencies } from '../inngest.functions';
@@ -19,7 +19,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
       const { meetingId, organizationId } = event.data;
 
       try {
-        // Step 1: Transcribe the meeting
+        // Step 1: Save transcript from Redis to database
         const transcription = await step.run('transcribe', async () => {
           const result = await deps.transcription.processMeeting(
             meetingId,
@@ -28,7 +28,44 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           return result;
         });
 
-        // Step 2: Update meeting status to COMPLETED
+        // Step 2: AI Processing (cleanup, summary, embeddings)
+        await step.run('ai-processing', async () => {
+          if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
+            console.log('AI service not available, skipping AI processing');
+            return null;
+          }
+
+          if (!transcription.fullText?.trim()) {
+            console.log('Empty transcript, skipping AI processing');
+            return null;
+          }
+
+          try {
+            const result = await deps.meetingAi.processTranscript(
+              transcription.fullText,
+            );
+
+            await deps.drizzle.db.insert(meetingSummaries).values({
+              transcriptionId: transcription.id,
+              summary: result.summary,
+              cleanedText: result.cleanedText,
+              embedding: result.embedding.length > 0 ? result.embedding : null,
+              aiModel: result.aiModel,
+              embeddingModel:
+                result.embedding.length > 0 ? result.embeddingModel : null,
+              processedAt: new Date(),
+            });
+
+            console.log(`AI processing completed for meeting ${meetingId}`);
+            return result;
+          } catch (error) {
+            // Log but don't fail - AI processing is non-critical
+            console.error('AI processing failed:', error);
+            return null;
+          }
+        });
+
+        // Step 3: Update meeting status to COMPLETED
         await step.run('update-status', async () => {
           await deps.drizzle.db
             .update(meetings)
@@ -36,7 +73,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             .where(eq(meetings.id, meetingId));
         });
 
-        // Step 3: Notify Task Service to extract tasks (via HTTP)
+        // Step 4: Notify Task Service to extract tasks (via HTTP)
         await step.run('notify-task-service', async () => {
           const taskServiceUrl = process.env.TASK_SERVICE_URL;
           if (taskServiceUrl && transcription.fullText) {

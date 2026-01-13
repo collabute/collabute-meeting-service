@@ -12,6 +12,7 @@ import {
   DrizzleService,
   meetingParticipants,
   meetings,
+  meetingSummaries,
   transcriptions,
   type MeetingSource,
   type MeetingStatus,
@@ -152,7 +153,7 @@ export class MeetingsService {
       throw new ForbiddenException('Cannot access this meeting');
     }
 
-    const [participants, [{ participantCount }], [transcription]] =
+    const [participants, [{ participantCount }], [transcription], [summary]] =
       await Promise.all([
         this.drizzle.db
           .select()
@@ -167,6 +168,15 @@ export class MeetingsService {
           .from(transcriptions)
           .where(eq(transcriptions.meetingId, meetingId))
           .limit(1),
+        this.drizzle.db
+          .select({ summary: meetingSummaries.summary })
+          .from(meetingSummaries)
+          .innerJoin(
+            transcriptions,
+            eq(meetingSummaries.transcriptionId, transcriptions.id),
+          )
+          .where(eq(transcriptions.meetingId, meetingId))
+          .limit(1),
       ]);
 
     return {
@@ -177,6 +187,7 @@ export class MeetingsService {
         hasTranscription: Boolean(transcription),
       }),
       participants: participants.map((p) => this.mapToParticipantResponse(p)),
+      brief: summary?.summary ?? null,
     };
   }
 

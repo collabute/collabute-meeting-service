@@ -12,6 +12,7 @@ import { AiModule } from './ai';
 import { WebSocketModule } from './websocket';
 import { QaModule } from './qa';
 import { CalendarModule } from './calendar';
+import { ChatModule } from './chat';
 import { AppController } from './app.controller';
 
 @Module({
@@ -45,6 +46,7 @@ import { AppController } from './app.controller';
     WebSocketModule,
     QaModule,
     CalendarModule,
+    ChatModule,
   ],
   controllers: [AppController],
 })

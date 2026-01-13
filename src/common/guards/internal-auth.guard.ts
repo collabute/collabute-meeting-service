@@ -36,6 +36,11 @@ export class InternalAuthGuard implements CanActivate {
     const organizationId = request.headers['x-organization-id'] as
       | string
       | undefined;
+    const userEmail = request.headers['x-user-email'] as string | undefined;
+    const userName = request.headers['x-user-name'] as string | undefined;
+    const organizationName = request.headers['x-organization-name'] as
+      | string
+      | undefined;
 
     if (!userId) {
       throw new UnauthorizedException(
@@ -47,6 +52,9 @@ export class InternalAuthGuard implements CanActivate {
     (request as Request & { user: RequestUser }).user = {
       id: userId,
       organizationId: organizationId ?? 'default',
+      email: userEmail,
+      name: userName,
+      organizationName,
     };
 
     return true;

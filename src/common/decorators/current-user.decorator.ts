@@ -4,6 +4,9 @@ import type { Request } from 'express';
 export interface RequestUser {
   id: string;
   organizationId: string;
+  email?: string;
+  name?: string;
+  organizationName?: string;
 }
 
 export const CurrentUser = createParamDecorator(

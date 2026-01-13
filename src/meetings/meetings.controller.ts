@@ -7,8 +7,10 @@ import {
   Body,
   Param,
   Query,
+  NotFoundException,
 } from '@nestjs/common';
 import { MeetingsService } from './meetings.service';
+import { TranscriptionService } from '../transcription';
 import {
   CreateMeetingSchema,
   UpdateMeetingSchema,
@@ -23,7 +25,10 @@ import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
 
 @Controller('meetings')
 export class MeetingsController {
-  constructor(private readonly meetingsService: MeetingsService) {}
+  constructor(
+    private readonly meetingsService: MeetingsService,
+    private readonly transcriptionService: TranscriptionService,
+  ) {}
 
   @Post()
   async create(
@@ -39,6 +44,23 @@ export class MeetingsController {
     @Query(new ZodValidationPipe(MeetingQuerySchema)) query: MeetingQueryInput,
   ) {
     return this.meetingsService.findAll(user.organizationId, query);
+  }
+
+  @Get(':id/transcript')
+  async getTranscript(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+  ) {
+    const transcript = await this.transcriptionService.getTranscription(
+      meetingId,
+      user.organizationId,
+    );
+
+    if (!transcript) {
+      throw new NotFoundException('Transcript not found');
+    }
+
+    return transcript;
   }
 
   @Get(':id')

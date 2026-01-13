@@ -68,6 +68,7 @@ export interface MeetingResponse {
 
 export interface MeetingDetailResponse extends MeetingResponse {
   participants: ParticipantResponse[];
+  brief: string | null;
 }
 
 export interface PaginatedMeetingsResponse {

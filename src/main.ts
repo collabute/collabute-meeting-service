@@ -8,6 +8,7 @@ import { inngest } from './inngest/inngest.client';
 import { createInngestFunctions } from './inngest/inngest.functions';
 import { TranscriptionService } from './transcription';
 import { DrizzleService } from './database';
+import { MeetingAiService } from './ai';
 import { CalendarSyncService } from './calendar/calendar-sync.service';
 import { CalendarNotificationService } from './calendar/calendar-notification.service';
 import { PinoLoggerService } from './common/services/pino-logger.service';
@@ -45,6 +46,7 @@ async function bootstrap() {
   const inngestFunctions = createInngestFunctions({
     transcription: app.get(TranscriptionService),
     drizzle: app.get(DrizzleService),
+    meetingAi: app.get(MeetingAiService),
     calendarSync: app.get(CalendarSyncService),
     calendarNotification: app.get(CalendarNotificationService),
   });
