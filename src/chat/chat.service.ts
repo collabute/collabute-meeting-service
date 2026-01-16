@@ -71,7 +71,7 @@ export class ChatService {
 
       // Use the new streamChatWithTools method - AI decides when to call tools
       const stream = this.aiService.streamChatWithTools({
-        model: 'vertex/gemini-2.5-flash',
+        model: 'groq/gpt-oss-120b',
         messages,
         tools,
         maxSteps: 3,

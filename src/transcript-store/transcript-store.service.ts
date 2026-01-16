@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
 import { RedisService } from '../redis';
+import { DrizzleService } from '../database';
+import { transcriptions } from '../database/schema/transcriptions';
 import {
   TRANSCRIPT_KEYS,
   TRANSCRIPT_TTL,
@@ -11,7 +14,10 @@ import {
 export class TranscriptStoreService {
   private readonly logger = new Logger(TranscriptStoreService.name);
 
-  constructor(private readonly redis: RedisService) {}
+  constructor(
+    private readonly redis: RedisService,
+    private readonly drizzle: DrizzleService,
+  ) {}
 
   isAvailable(): boolean {
     return this.redis.isAvailable();
@@ -54,19 +60,66 @@ export class TranscriptStoreService {
   }
 
   /**
-   * Get full transcript text for AI consumption
+   * Get full transcript text (with timestamps)
+   * Checks Redis first (live meetings), then falls back to database (processed meetings)
    */
   async getTranscript(meetingId: string): Promise<string | null> {
+    // Fast path: check Redis first (live/recent meetings)
     const textKey = TRANSCRIPT_KEYS.text(meetingId);
-    return this.redis.get(textKey);
+    const cached = await this.redis.get(textKey);
+    if (cached) {
+      return cached;
+    }
+
+    // Fallback: check database (processed meetings)
+    const result = await this.drizzle.db
+      .select({ fullText: transcriptions.fullText })
+      .from(transcriptions)
+      .where(eq(transcriptions.meetingId, meetingId))
+      .limit(1);
+
+    return result[0]?.fullText ?? null;
+  }
+
+  /**
+   * Get transcript for AI consumption (timestamps stripped)
+   */
+  async getTranscriptForAi(meetingId: string): Promise<string | null> {
+    const transcript = await this.getTranscript(meetingId);
+    if (!transcript) {
+      return null;
+    }
+    return this.stripTimestamps(transcript);
+  }
+
+  /**
+   * Strip timestamps from transcript text
+   * Converts "[HH:MM:SS] Speaker: message" to "Speaker: message"
+   */
+  private stripTimestamps(text: string): string {
+    return text.replace(/^\[[\d:]+\]\s*/gm, '');
   }
 
   /**
    * Check if transcript exists for a meeting
+   * Checks Redis first (live meetings), then falls back to database (processed meetings)
    */
   async hasTranscript(meetingId: string): Promise<boolean> {
+    // Check Redis first
     const textKey = TRANSCRIPT_KEYS.text(meetingId);
-    return this.redis.exists(textKey);
+    const inRedis = await this.redis.exists(textKey);
+    if (inRedis) {
+      return true;
+    }
+
+    // Check database
+    const result = await this.drizzle.db
+      .select({ id: transcriptions.id })
+      .from(transcriptions)
+      .where(eq(transcriptions.meetingId, meetingId))
+      .limit(1);
+
+    return result.length > 0;
   }
 
   /**

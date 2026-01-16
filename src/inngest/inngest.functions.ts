@@ -3,6 +3,7 @@ import type { DrizzleService } from '../database';
 import type { CalendarSyncService } from '../calendar/calendar-sync.service';
 import type { CalendarNotificationService } from '../calendar/calendar-notification.service';
 import type { MeetingAiService } from '../ai';
+import type { WebSocketService } from '../websocket/websocket.service';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
 import {
   createCalendarReminderWorkflow,
@@ -15,6 +16,7 @@ export interface InngestDependencies {
   meetingAi?: MeetingAiService;
   calendarSync?: CalendarSyncService;
   calendarNotification?: CalendarNotificationService;
+  websocket?: WebSocketService;
 }
 
 export function createInngestFunctions(deps: InngestDependencies) {

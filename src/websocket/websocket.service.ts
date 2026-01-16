@@ -3,6 +3,7 @@ import {
   ServerEvents,
   type MeetingStartedPayload,
   type MeetingEndedPayload,
+  type MeetingStatusChangedPayload,
   type AudioChunkReceivedPayload,
   type TranscriptionProgressPayload,
   type TranscriptionCompletePayload,
@@ -35,6 +36,13 @@ export class WebSocketService {
 
   emitMeetingEnded(meetingId: string, payload: MeetingEndedPayload): void {
     this.emitToMeeting(meetingId, ServerEvents.MEETING_ENDED, payload);
+  }
+
+  emitMeetingStatusChanged(
+    userId: string,
+    payload: MeetingStatusChangedPayload,
+  ): void {
+    this.emitToUser(userId, ServerEvents.MEETING_STATUS_CHANGED, payload);
   }
 
   // Audio events

@@ -65,15 +65,33 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
         });
 
-        // Step 3: Update meeting status to COMPLETED
-        await step.run('update-status', async () => {
-          await deps.drizzle.db
+        // Step 3: Update meeting status to COMPLETED and get meeting info
+        const meetingInfo = await step.run('update-status', async () => {
+          const [updated] = await deps.drizzle.db
             .update(meetings)
             .set({ status: 'COMPLETED' })
-            .where(eq(meetings.id, meetingId));
+            .where(eq(meetings.id, meetingId))
+            .returning({ title: meetings.title, createdBy: meetings.createdBy });
+          return updated;
         });
 
-        // Step 4: Notify Task Service to extract tasks (via HTTP)
+        // Step 4: Notify user via WebSocket when transcript is ready
+        await step.run('notify-user', async () => {
+          if (!deps.websocket || !meetingInfo?.createdBy) {
+            console.log('WebSocket not available or no createdBy, skipping notification');
+            return;
+          }
+
+          deps.websocket.emitMeetingStatusChanged(meetingInfo.createdBy, {
+            meetingId,
+            title: meetingInfo.title || 'Untitled Meeting',
+            previousStatus: 'PROCESSING',
+            newStatus: 'COMPLETED',
+          });
+          console.log(`Notified user ${meetingInfo.createdBy} of transcript completion`);
+        });
+
+        // Step 5: Notify Task Service to extract tasks (via HTTP)
         await step.run('notify-task-service', async () => {
           const taskServiceUrl = process.env.TASK_SERVICE_URL;
           if (taskServiceUrl && transcription.fullText) {

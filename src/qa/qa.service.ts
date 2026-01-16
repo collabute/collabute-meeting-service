@@ -4,9 +4,12 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { eq, and, asc } from 'drizzle-orm';
 import { VercelAiService } from '../ai';
 import { TranscriptStoreService } from '../transcript-store';
 import { RedisService } from '../redis';
+import { DrizzleService } from '../database';
+import { meetingConversations } from '../database/schema/conversations';
 import {
   QA_SYSTEM_PROMPT,
   type AskQuestionInput,
@@ -19,6 +22,11 @@ interface RateLimitResult {
   resetAt: number;
 }
 
+interface ConversationMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 @Injectable()
 export class QaService {
   private readonly logger = new Logger(QaService.name);
@@ -27,6 +35,7 @@ export class QaService {
     private readonly aiService: VercelAiService,
     private readonly transcriptStore: TranscriptStoreService,
     private readonly redis: RedisService,
+    private readonly drizzle: DrizzleService,
   ) {}
 
   /**
@@ -67,6 +76,7 @@ export class QaService {
    */
   async *streamAnswer(
     meetingId: string,
+    userId: string,
     input: AskQuestionInput,
   ): AsyncGenerator<QaStreamEvent> {
     if (!this.aiService.isAvailable()) {
@@ -74,7 +84,7 @@ export class QaService {
       return;
     }
 
-    const transcript = await this.transcriptStore.getTranscript(meetingId);
+    const transcript = await this.transcriptStore.getTranscriptForAi(meetingId);
 
     if (!transcript) {
       yield {
@@ -88,25 +98,43 @@ export class QaService {
       `Q&A request for meeting ${meetingId}: ${transcript.length} chars`,
     );
 
-    const userPrompt = this.buildUserPrompt(
-      input.question,
+    // Get conversation history
+    const history = await this.getConversationHistory(meetingId, userId);
+
+    // Build system prompt with transcript context
+    const systemPrompt = this.buildSystemPromptWithContext(
       transcript,
       input.context,
     );
 
+    // Save user message to DB
+    await this.saveConversationMessage(meetingId, userId, 'user', input.question);
+
+    // Build messages array with history
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      { role: 'system', content: systemPrompt },
+      ...history.map((m) => ({ role: m.role, content: m.content })),
+      { role: 'user', content: input.question },
+    ];
+
+    let fullResponse = '';
+
     try {
       const generator = this.aiService.streamChatText({
-        model: 'vertex/gemini-2.0-flash',
-        messages: [
-          { role: 'system', content: QA_SYSTEM_PROMPT },
-          { role: 'user', content: userPrompt },
-        ],
+        model: 'groq/gpt-oss-120b',
+        messages,
         temperature: 0.3,
         maxOutputTokens: 2048,
       });
 
       for await (const chunk of generator) {
+        fullResponse += chunk;
         yield { type: 'chunk', content: chunk };
+      }
+
+      // Save assistant response to DB
+      if (fullResponse) {
+        await this.saveConversationMessage(meetingId, userId, 'assistant', fullResponse);
       }
 
       yield { type: 'done' };
@@ -122,36 +150,52 @@ export class QaService {
    */
   async getAnswer(
     meetingId: string,
+    userId: string,
     input: AskQuestionInput,
   ): Promise<{ answer: string; meetingId: string }> {
     if (!this.aiService.isAvailable()) {
       throw new ServiceUnavailableException('AI service not configured');
     }
 
-    const transcript = await this.transcriptStore.getTranscript(meetingId);
+    const transcript = await this.transcriptStore.getTranscriptForAi(meetingId);
 
     if (!transcript) {
       throw new NotFoundException('No transcript available for this meeting');
     }
 
-    const userPrompt = this.buildUserPrompt(
-      input.question,
+    // Get conversation history
+    const history = await this.getConversationHistory(meetingId, userId);
+
+    // Build system prompt with transcript context
+    const systemPrompt = this.buildSystemPromptWithContext(
       transcript,
       input.context,
     );
 
+    // Save user message to DB
+    await this.saveConversationMessage(meetingId, userId, 'user', input.question);
+
+    // Build messages array with history
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      { role: 'system', content: systemPrompt },
+      ...history.map((m) => ({ role: m.role, content: m.content })),
+      { role: 'user', content: input.question },
+    ];
+
     let fullAnswer = '';
     const generator = this.aiService.streamChatText({
-      model: 'vertex/gemini-2.0-flash',
-      messages: [
-        { role: 'system', content: QA_SYSTEM_PROMPT },
-        { role: 'user', content: userPrompt },
-      ],
+      model: 'groq/gpt-oss-120b',
+      messages,
       temperature: 0.5,
     });
 
     for await (const chunk of generator) {
       fullAnswer += chunk;
+    }
+
+    // Save assistant response to DB
+    if (fullAnswer) {
+      await this.saveConversationMessage(meetingId, userId, 'assistant', fullAnswer);
     }
 
     return { answer: fullAnswer, meetingId };
@@ -164,18 +208,62 @@ export class QaService {
     return this.transcriptStore.hasTranscript(meetingId);
   }
 
-  private buildUserPrompt(
-    question: string,
+  /**
+   * Get conversation history for a meeting and user
+   */
+  async getConversationHistory(
+    meetingId: string,
+    userId: string,
+  ): Promise<ConversationMessage[]> {
+    const messages = await this.drizzle.db
+      .select({
+        role: meetingConversations.role,
+        content: meetingConversations.content,
+      })
+      .from(meetingConversations)
+      .where(
+        and(
+          eq(meetingConversations.meetingId, meetingId),
+          eq(meetingConversations.userId, userId),
+        ),
+      )
+      .orderBy(asc(meetingConversations.createdAt))
+      .limit(20); // Keep last 20 messages for context
+
+    return messages as ConversationMessage[];
+  }
+
+  /**
+   * Save a conversation message to the database
+   */
+  private async saveConversationMessage(
+    meetingId: string,
+    userId: string,
+    role: 'user' | 'assistant',
+    content: string,
+  ): Promise<void> {
+    await this.drizzle.db.insert(meetingConversations).values({
+      meetingId,
+      userId,
+      role,
+      content,
+    });
+  }
+
+  /**
+   * Build system prompt with transcript context included
+   */
+  private buildSystemPromptWithContext(
     transcript: string,
     context?: string,
   ): string {
-    let prompt = '';
+    let prompt = QA_SYSTEM_PROMPT;
 
     if (context) {
-      prompt += `Meeting Summary:\n${context}\n\n`;
+      prompt += `\n\nMeeting Summary:\n${context}`;
     }
 
-    prompt += `Meeting Transcript:\n${transcript}\n\nQuestion: ${question}`;
+    prompt += `\n\nMeeting Transcript:\n${transcript}`;
 
     return prompt;
   }

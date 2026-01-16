@@ -79,7 +79,7 @@ export class QaController {
     res.flushHeaders();
 
     try {
-      const generator = this.qaService.streamAnswer(meetingId, validated);
+      const generator = this.qaService.streamAnswer(meetingId, user.id, validated);
 
       for await (const event of generator) {
         const data = JSON.stringify(event);
@@ -143,7 +143,7 @@ export class QaController {
       `Q&A request for meeting ${meetingId} from user ${user.id}`,
     );
 
-    const result = await this.qaService.getAnswer(meetingId, validated);
+    const result = await this.qaService.getAnswer(meetingId, user.id, validated);
 
     return result;
   }

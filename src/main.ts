@@ -11,6 +11,7 @@ import { DrizzleService } from './database';
 import { MeetingAiService } from './ai';
 import { CalendarSyncService } from './calendar/calendar-sync.service';
 import { CalendarNotificationService } from './calendar/calendar-notification.service';
+import { WebSocketService } from './websocket/websocket.service';
 import { PinoLoggerService } from './common/services/pino-logger.service';
 
 async function bootstrap() {
@@ -49,6 +50,7 @@ async function bootstrap() {
     meetingAi: app.get(MeetingAiService),
     calendarSync: app.get(CalendarSyncService),
     calendarNotification: app.get(CalendarNotificationService),
+    websocket: app.get(WebSocketService),
   });
 
   app.use(

@@ -5,6 +5,7 @@ import type { SpeakerLabel } from '../transcription/transcription.types';
 export const ServerEvents = {
   MEETING_STARTED: 'meeting:started',
   MEETING_ENDED: 'meeting:ended',
+  MEETING_STATUS_CHANGED: 'meeting:status-changed',
   AUDIO_CHUNK_RECEIVED: 'audio:chunk_received',
   TRANSCRIPTION_PROGRESS: 'transcription:progress',
   TRANSCRIPTION_COMPLETE: 'transcription:complete',
@@ -144,4 +145,11 @@ export interface CalendarEventReminderPayload {
   meetingUrl: string | null;
   minutesUntil: number;
   reminderType: '10min' | '1min';
+}
+
+export interface MeetingStatusChangedPayload {
+  meetingId: string;
+  title: string;
+  previousStatus: string;
+  newStatus: string;
 }

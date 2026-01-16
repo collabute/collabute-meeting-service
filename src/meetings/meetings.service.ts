@@ -18,6 +18,7 @@ import {
   type MeetingStatus,
 } from '../database';
 import { InngestService } from '../inngest';
+import { MeetingAiService } from '../ai';
 import type {
   AddParticipantInput,
   CreateMeetingInput,
@@ -37,10 +38,12 @@ export class MeetingsService {
     private readonly drizzle: DrizzleService,
     @Inject(forwardRef(() => InngestService))
     private readonly inngest: InngestService,
+    private readonly meetingAi: MeetingAiService,
   ) {}
 
   async create(
     organizationId: string,
+    userId: string,
     input: CreateMeetingInput,
   ): Promise<MeetingResponse> {
     const [meeting] = await this.drizzle.db
@@ -53,6 +56,7 @@ export class MeetingsService {
         scheduledStart: input.scheduledStart,
         scheduledEnd: input.scheduledEnd,
         organizationId,
+        createdBy: userId,
       })
       .returning();
 
@@ -395,6 +399,82 @@ export class MeetingsService {
       .returning();
 
     return this.mapToParticipantResponse(participant);
+  }
+
+  async regenerateSummary(
+    meetingId: string,
+    organizationId: string,
+  ): Promise<{ success: boolean; summary: string }> {
+    const [meeting] = await this.drizzle.db
+      .select()
+      .from(meetings)
+      .where(eq(meetings.id, meetingId))
+      .limit(1);
+
+    if (!meeting) {
+      throw new NotFoundException('Meeting not found');
+    }
+
+    if (meeting.organizationId !== organizationId) {
+      throw new ForbiddenException('Cannot access this meeting');
+    }
+
+    // Get transcription
+    const [transcription] = await this.drizzle.db
+      .select()
+      .from(transcriptions)
+      .where(eq(transcriptions.meetingId, meetingId))
+      .limit(1);
+
+    if (!transcription || !transcription.fullText) {
+      throw new BadRequestException('No transcript available for this meeting');
+    }
+
+    if (!this.meetingAi.isAvailable()) {
+      throw new BadRequestException('AI service not available');
+    }
+
+    this.logger.log(`Regenerating summary for meeting ${meetingId}`);
+
+    // Generate new summary
+    const result = await this.meetingAi.processTranscript(transcription.fullText);
+
+    // Check if summary already exists
+    const [existingSummary] = await this.drizzle.db
+      .select()
+      .from(meetingSummaries)
+      .where(eq(meetingSummaries.transcriptionId, transcription.id))
+      .limit(1);
+
+    if (existingSummary) {
+      // Update existing
+      await this.drizzle.db
+        .update(meetingSummaries)
+        .set({
+          summary: result.summary,
+          cleanedText: result.cleanedText,
+          embedding: result.embedding.length > 0 ? result.embedding : null,
+          aiModel: result.aiModel,
+          embeddingModel: result.embedding.length > 0 ? result.embeddingModel : null,
+          processedAt: new Date(),
+        })
+        .where(eq(meetingSummaries.id, existingSummary.id));
+    } else {
+      // Insert new
+      await this.drizzle.db.insert(meetingSummaries).values({
+        transcriptionId: transcription.id,
+        summary: result.summary,
+        cleanedText: result.cleanedText,
+        embedding: result.embedding.length > 0 ? result.embedding : null,
+        aiModel: result.aiModel,
+        embeddingModel: result.embedding.length > 0 ? result.embeddingModel : null,
+        processedAt: new Date(),
+      });
+    }
+
+    this.logger.log(`Summary regenerated for meeting ${meetingId}`);
+
+    return { success: true, summary: result.summary };
   }
 
   private mapToMeetingResponse(meeting: {

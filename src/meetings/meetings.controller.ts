@@ -35,7 +35,7 @@ export class MeetingsController {
     @CurrentUser() user: RequestUser,
     @Body(new ZodValidationPipe(CreateMeetingSchema)) input: CreateMeetingInput,
   ) {
-    return this.meetingsService.create(user.organizationId, input);
+    return this.meetingsService.create(user.organizationId, user.id, input);
   }
 
   @Get()
@@ -116,5 +116,13 @@ export class MeetingsController {
       user.organizationId,
       input,
     );
+  }
+
+  @Post(':id/regenerate-summary')
+  async regenerateSummary(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+  ) {
+    return this.meetingsService.regenerateSummary(meetingId, user.organizationId);
   }
 }

@@ -15,7 +15,7 @@ export interface AiProcessingResult {
 @Injectable()
 export class MeetingAiService {
   private readonly logger = new Logger(MeetingAiService.name);
-  private readonly model = 'google-vertex/gemini-3-flash';
+  private readonly model = 'groq/gpt-oss-120b';
   private readonly embeddingModel = 'text-embedding-3-small';
 
   constructor(
@@ -105,7 +105,10 @@ ${rawTranscript}`;
       });
       return summary;
     } catch (error) {
-      this.logger.error('Failed to generate summary:', error);
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorStack = error instanceof Error ? error.stack : '';
+      this.logger.error(`Failed to generate summary: ${errorMessage}`);
+      this.logger.error(`Summary error stack: ${errorStack}`);
       return 'Summary generation failed.';
     }
   }

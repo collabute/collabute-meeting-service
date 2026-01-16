@@ -39,6 +39,7 @@ export const meetings = pgTable(
       .$onUpdate(() => new Date()),
 
     organizationId: text('organization_id').notNull(),
+    createdBy: text('created_by'),
   },
   (table) => [
     index('meetings_organization_id_idx').on(table.organizationId),

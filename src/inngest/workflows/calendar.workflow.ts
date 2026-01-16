@@ -61,11 +61,14 @@ export function createCalendarSyncWorkflow(deps: CalendarDependencies) {
           errors: number;
         }> = [];
 
-        for (const userId of usersToSync) {
+        for (const user of usersToSync) {
           try {
-            const result = await deps.calendarSync.syncUserCalendar(userId);
+            const result = await deps.calendarSync.syncUserCalendar(
+              user.userId,
+              user.organizationId ?? undefined,
+            );
             syncResults.push({
-              userId,
+              userId: user.userId,
               synced: result.synced,
               errors: result.errors.length,
             });
@@ -73,10 +76,10 @@ export function createCalendarSyncWorkflow(deps: CalendarDependencies) {
             const message =
               error instanceof Error ? error.message : 'Unknown error';
             logger.error(
-              `Failed to sync calendar for user ${userId}: ${message}`,
+              `Failed to sync calendar for user ${user.userId}: ${message}`,
             );
             syncResults.push({
-              userId,
+              userId: user.userId,
               synced: 0,
               errors: 1,
             });

@@ -64,7 +64,7 @@ export class VercelAiService {
 
   /**
    * Stream chat completion using AI SDK streamText
-   * Model format: "provider/model" (e.g., "google-vertex/gemini-2.0-flash")
+   * Model format: "provider/model" (e.g., "groq/gpt-oss-120b")
    */
   async *streamChatText(
     request: ChatCompletionRequest,
@@ -90,7 +90,7 @@ export class VercelAiService {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * Model format: "provider/model" (e.g., "google-vertex/gemini-2.0-flash")
+   * Model format: "provider/model" (e.g., "groq/gpt-oss-120b")
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
     if (!this.gateway) {

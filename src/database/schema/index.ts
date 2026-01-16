@@ -6,3 +6,4 @@ export * from './audio';
 export * from './transcriptions';
 export * from './summaries';
 export * from './calendar';
+export * from './conversations';

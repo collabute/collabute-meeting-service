@@ -23,9 +23,12 @@ export class CalendarSyncService {
   ) {}
 
   /**
-   * Gets an access token from the gateway for a user via WorkOS Pipes
+   * Gets an access token from the gateway for a user via direct Google OAuth
    */
-  private async getAccessToken(userId: string): Promise<string | null> {
+  private async getAccessToken(
+    userId: string,
+    _organizationId?: string,
+  ): Promise<string | null> {
     const gatewayUrl = this.configService.get('API_GATEWAY_URL');
     const internalKey = this.configService.get('INTERNAL_SERVICE_KEY');
 
@@ -37,18 +40,16 @@ export class CalendarSyncService {
     }
 
     try {
+      // Use direct Google OAuth endpoint
       const response = await fetch(
-        `${gatewayUrl}/api/widgets/internal/access-token`,
+        `${gatewayUrl}/api/google-oauth/access-token`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'x-internal-key': internalKey,
           },
-          body: JSON.stringify({
-            userId,
-            provider: 'google_calendar',
-          }),
+          body: JSON.stringify({ userId }),
         },
       );
 
@@ -63,14 +64,11 @@ export class CalendarSyncService {
       const data = (await response.json()) as {
         accessToken: string | null;
         error?: string;
-        requiresReauth?: boolean;
       };
 
       if (!data.accessToken) {
         if (data.error === 'not_connected') {
           this.logger.debug(`No calendar connection for user ${userId}`);
-        } else if (data.requiresReauth) {
-          this.logger.warn(`User ${userId} needs to reauthorize calendar`);
         } else {
           this.logger.warn(
             `No access token for user ${userId}: ${data.error ?? 'unknown'}`,
@@ -104,7 +102,7 @@ export class CalendarSyncService {
       errors: [],
     };
 
-    const accessToken = await this.getAccessToken(userId);
+    const accessToken = await this.getAccessToken(userId, organizationId);
     if (!accessToken) {
       result.errors.push('No valid access token');
       return result;
@@ -146,6 +144,7 @@ export class CalendarSyncService {
         await this.drizzle.db
           .update(calendarSyncState)
           .set({
+            organizationId: organizationId ?? null,
             syncToken: events.nextSyncToken ?? null,
             lastSyncAt: now,
             nextSyncAt: nextSync,
@@ -156,6 +155,7 @@ export class CalendarSyncService {
       } else {
         await this.drizzle.db.insert(calendarSyncState).values({
           userId,
+          organizationId: organizationId ?? null,
           syncToken: events.nextSyncToken ?? null,
           lastSyncAt: now,
           nextSyncAt: nextSync,
@@ -386,15 +386,20 @@ export class CalendarSyncService {
   /**
    * Gets users who need calendar sync
    */
-  async getUsersNeedingSync(): Promise<string[]> {
+  async getUsersNeedingSync(): Promise<
+    Array<{ userId: string; organizationId: string | null }>
+  > {
     const now = new Date();
 
     const users = await this.drizzle.db
-      .select({ userId: calendarSyncState.userId })
+      .select({
+        userId: calendarSyncState.userId,
+        organizationId: calendarSyncState.organizationId,
+      })
       .from(calendarSyncState)
       .where(lte(calendarSyncState.nextSyncAt, now));
 
-    return users.map((u: { userId: string }) => u.userId);
+    return users;
   }
 
   /**
