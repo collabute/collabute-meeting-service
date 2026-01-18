@@ -3,11 +3,12 @@ import { ChatController } from './chat.controller';
 import { ChatService } from './chat.service';
 import { AiModule } from '../ai';
 import { CalendarModule } from '../calendar';
+import { GmailModule } from '../gmail';
 import { MeetingsModule } from '../meetings';
 import { RedisModule } from '../redis';
 
 @Module({
-  imports: [AiModule, CalendarModule, MeetingsModule, RedisModule],
+  imports: [AiModule, CalendarModule, GmailModule, MeetingsModule, RedisModule],
   controllers: [ChatController],
   providers: [ChatService],
   exports: [ChatService],

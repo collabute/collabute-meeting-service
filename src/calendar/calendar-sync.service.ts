@@ -366,10 +366,15 @@ export class CalendarSyncService {
     userId: string,
     minutesAhead: number = 60,
   ): Promise<CalendarEvent[]> {
-    const now = new Date();
-    const cutoff = new Date(now.getTime() + minutesAhead * 60 * 1000);
+    // Validate minutesAhead is a positive number, default to 60 if invalid
+    const validMinutes = typeof minutesAhead === 'number' && !isNaN(minutesAhead) && minutesAhead > 0
+      ? minutesAhead
+      : 60;
 
-    return this.drizzle.db
+    const now = new Date();
+    const cutoff = new Date(now.getTime() + validMinutes * 60 * 1000);
+
+    const events = await this.drizzle.db
       .select()
       .from(calendarEvents)
       .where(
@@ -381,6 +386,24 @@ export class CalendarSyncService {
         ),
       )
       .orderBy(calendarEvents.startTime);
+
+    this.logger.debug(
+      `Found ${events.length} upcoming events for user ${userId} (next ${validMinutes} minutes)`,
+    );
+
+    return events;
+  }
+
+  /**
+   * Forces a full calendar sync by clearing the sync token
+   */
+  async forceFullSync(userId: string): Promise<void> {
+    await this.drizzle.db
+      .update(calendarSyncState)
+      .set({ syncToken: null })
+      .where(eq(calendarSyncState.userId, userId));
+
+    this.logger.log(`Cleared sync token for user ${userId}, next sync will be full`);
   }
 
   /**
@@ -414,5 +437,41 @@ export class CalendarSyncService {
       );
 
     return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
+   * Gets calendar events for a specific date (includes past and future events for that day)
+   */
+  async getEventsForDate(
+    userId: string,
+    date?: Date,
+  ): Promise<CalendarEvent[]> {
+    // Validate date or use current date
+    const targetDate = date && !isNaN(date.getTime()) ? date : new Date();
+
+    // Create start and end of day boundaries
+    const startOfDay = new Date(targetDate);
+    startOfDay.setHours(0, 0, 0, 0);
+
+    const endOfDay = new Date(targetDate);
+    endOfDay.setHours(23, 59, 59, 999);
+
+    const events = await this.drizzle.db
+      .select()
+      .from(calendarEvents)
+      .where(
+        and(
+          eq(calendarEvents.userId, userId),
+          gte(calendarEvents.startTime, startOfDay),
+          lte(calendarEvents.startTime, endOfDay),
+        ),
+      )
+      .orderBy(calendarEvents.startTime);
+
+    this.logger.debug(
+      `Found ${events.length} events for user ${userId} on ${targetDate.toDateString()}`,
+    );
+
+    return events;
   }
 }

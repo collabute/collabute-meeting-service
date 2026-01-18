@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import { VercelAiService, type ToolDefinition } from '../ai';
 import { CalendarSyncService } from '../calendar';
+import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import { RedisService } from '../redis';
 import {
@@ -23,6 +24,7 @@ export class ChatService {
   constructor(
     private readonly aiService: VercelAiService,
     private readonly calendarService: CalendarSyncService,
+    private readonly gmailService: GmailService,
     private readonly meetingsService: MeetingsService,
     private readonly redis: RedisService,
   ) {}
@@ -136,14 +138,14 @@ export class ChatService {
     return {
       getUpcomingCalendarEvents: {
         description:
-          'Get upcoming calendar events for the user. Use this when the user asks about their schedule, upcoming meetings, what they have today/tomorrow, or any calendar-related questions.',
+          'Fetches upcoming events from user\'s Google Calendar. Returns event titles, times, attendees, and meeting links. Use for any query about future schedule, availability, or calendar state.',
         parameters: z.object({
           hoursAhead: z
             .number()
             .min(1)
             .max(168)
             .default(48)
-            .describe('How many hours ahead to look for events (default 48)'),
+            .describe('Time window in hours to fetch events for'),
         }),
         execute: async (args: unknown) => {
           const { hoursAhead } = args as { hoursAhead: number };
@@ -151,16 +153,31 @@ export class ChatService {
         },
       },
 
+      getCalendarEventsForDate: {
+        description:
+          'Fetches calendar events for a specific date or today. Returns past and future events for that day. Use for "did I have a meeting", "what meetings today/yesterday", or any date-specific query.',
+        parameters: z.object({
+          date: z
+            .string()
+            .optional()
+            .describe('ISO date (YYYY-MM-DD). Defaults to today.'),
+        }),
+        execute: async (args: unknown) => {
+          const { date } = args as { date?: string };
+          return this.executeCalendarDateTool(userContext, date);
+        },
+      },
+
       getRecentMeetings: {
         description:
-          'Get a list of recent recorded meetings. Use this when the user asks about their past meetings, meeting history, or wants to see what meetings they have recorded.',
+          'Retrieves recorded meetings from Collabute with transcription status. Returns meeting titles, dates, participant counts, and whether transcript/summary exists. Use for queries about past recorded meetings or meeting history.',
         parameters: z.object({
           limit: z
             .number()
             .min(1)
             .max(10)
             .default(5)
-            .describe('Maximum number of meetings to return'),
+            .describe('Number of meetings to return'),
         }),
         execute: async (args: unknown) => {
           const { limit } = args as { limit: number };
@@ -170,18 +187,57 @@ export class ChatService {
 
       getMeetingSummary: {
         description:
-          'Get the summary and details of a specific meeting or the most recent meeting. Use this when the user asks what happened in a meeting, wants a recap, or asks to summarize a meeting.',
+          'Fetches detailed summary and transcript brief of a specific recorded meeting. Returns topics discussed, decisions, action items. Use when user needs content/details from a specific meeting.',
         parameters: z.object({
           meetingId: z
             .string()
             .optional()
             .describe(
-              'The ID of the meeting to get summary for. If not provided, gets the most recent meeting.',
+              'Meeting ID to fetch. Omit to get most recent meeting.',
             ),
         }),
         execute: async (args: unknown) => {
           const { meetingId } = args as { meetingId?: string };
           return this.executeMeetingSummaryTool(userContext, meetingId);
+        },
+      },
+
+      searchEmails: {
+        description:
+          'Searches user\'s Gmail inbox. Returns email subjects, senders, dates, and snippets. Use for queries about emails, correspondence, or finding specific messages.',
+        parameters: z.object({
+          query: z
+            .string()
+            .describe(
+              'Gmail search query. Supports: from:, to:, subject:, has:attachment, newer_than:, older_than:, or plain text search.',
+            ),
+          maxResults: z
+            .number()
+            .min(1)
+            .max(20)
+            .default(10)
+            .describe('Maximum emails to return'),
+        }),
+        execute: async (args: unknown) => {
+          const { query, maxResults } = args as { query: string; maxResults: number };
+          return this.executeGmailTool(userContext, query, maxResults);
+        },
+      },
+
+      getTaskSuggestions: {
+        description:
+          'Fetches AI-generated task suggestions/action items from meetings. Returns suggested tasks with title, description, priority, due date, and confidence score. Use for queries about action items, todos, tasks from meetings, or things to follow up on.',
+        parameters: z.object({
+          meetingId: z
+            .string()
+            .optional()
+            .describe(
+              'Specific meeting ID to get suggestions from. Omit for recent pending suggestions.',
+            ),
+        }),
+        execute: async (args: unknown) => {
+          const { meetingId } = args as { meetingId?: string };
+          return this.executeTaskSuggestionsTool(userContext, meetingId);
         },
       },
     };
@@ -192,8 +248,13 @@ export class ChatService {
    */
   private async executeCalendarTool(
     userContext: UserContext,
-    hoursAhead: number,
+    hoursAhead: unknown,
   ) {
+    // Defensive validation - ensure hoursAhead is a valid positive number
+    const validHours = typeof hoursAhead === 'number' && !isNaN(hoursAhead) && hoursAhead > 0
+      ? Math.min(hoursAhead, 168)
+      : 48;
+
     try {
       // Sync calendar first to get fresh data
       let syncError: string | null = null;
@@ -229,30 +290,51 @@ export class ChatService {
         }
       }
 
-      const events = await this.calendarService.getUpcomingEvents(
+      let events = await this.calendarService.getUpcomingEvents(
         userContext.userId,
-        hoursAhead * 60,
+        validHours * 60,
       );
+
+      // If no events found, try a full sync (incremental sync might have missed events)
+      if (events.length === 0) {
+        this.logger.debug('No events found, forcing full sync');
+        await this.calendarService.forceFullSync(userContext.userId);
+        await this.calendarService.syncUserCalendar(
+          userContext.userId,
+          userContext.organizationId,
+        );
+        events = await this.calendarService.getUpcomingEvents(
+          userContext.userId,
+          validHours * 60,
+        );
+      }
+
+      // Helper to safely parse and validate dates
+      const toValidDate = (value: unknown): Date | null => {
+        if (!value) return null;
+        const date = value instanceof Date ? value : new Date(value as string);
+        return isNaN(date.getTime()) ? null : date;
+      };
 
       // Safely serialize dates with validation
       const serializedEvents = events
-        .filter((e) => {
-          const isValidStart = e.startTime instanceof Date && !isNaN(e.startTime.getTime());
-          const isValidEnd = e.endTime instanceof Date && !isNaN(e.endTime.getTime());
-          if (!isValidStart || !isValidEnd) {
+        .map((e) => {
+          const startTime = toValidDate(e.startTime);
+          const endTime = toValidDate(e.endTime);
+          if (!startTime || !endTime) {
             this.logger.warn(`Skipping event ${e.id} with invalid date`);
-            return false;
+            return null;
           }
-          return true;
+          return {
+            id: e.id,
+            title: e.title,
+            startTime: startTime.toISOString(),
+            endTime: endTime.toISOString(),
+            meetingUrl: e.meetingUrl || null,
+            attendeeCount: e.attendees?.length || 0,
+          };
         })
-        .map((e) => ({
-          id: e.id,
-          title: e.title,
-          startTime: e.startTime.toISOString(),
-          endTime: e.endTime.toISOString(),
-          meetingUrl: e.meetingUrl || null,
-          attendeeCount: e.attendees?.length || 0,
-        }));
+        .filter((e): e is NonNullable<typeof e> => e !== null);
 
       return {
         type: 'calendar_events',
@@ -262,6 +344,96 @@ export class ChatService {
       this.logger.error(`Calendar tool error: ${error}`);
       return {
         type: 'calendar_events',
+        events: [],
+        error: 'Failed to fetch calendar events. Please try again.',
+      };
+    }
+  }
+
+  /**
+   * Parse relative date strings (today, tomorrow, yesterday) or ISO dates
+   */
+  private parseRelativeDate(dateStr?: string): Date | undefined {
+    if (!dateStr) return undefined;
+
+    const normalized = dateStr.toLowerCase().trim();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    switch (normalized) {
+      case 'today':
+        return today;
+      case 'tomorrow':
+        return new Date(today.getTime() + 24 * 60 * 60 * 1000);
+      case 'yesterday':
+        return new Date(today.getTime() - 24 * 60 * 60 * 1000);
+      default: {
+        const parsed = new Date(dateStr);
+        return isNaN(parsed.getTime()) ? undefined : parsed;
+      }
+    }
+  }
+
+  /**
+   * Execute calendar date tool - fetches events for a specific date (past + future)
+   */
+  private async executeCalendarDateTool(
+    userContext: UserContext,
+    dateStr?: string,
+  ) {
+    try {
+      const date = this.parseRelativeDate(dateStr);
+
+      // Validate date if provided but invalid
+      if (dateStr && !date) {
+        return {
+          type: 'calendar_events_for_date',
+          events: [],
+          error: 'Invalid date format. Use YYYY-MM-DD or relative terms (today, tomorrow, yesterday).',
+        };
+      }
+
+      const events = await this.calendarService.getEventsForDate(
+        userContext.userId,
+        date,
+      );
+
+      // Helper to safely parse and validate dates
+      const toValidDate = (value: unknown): Date | null => {
+        if (!value) return null;
+        const d = value instanceof Date ? value : new Date(value as string);
+        return isNaN(d.getTime()) ? null : d;
+      };
+
+      const targetDate = date ?? new Date();
+      const serializedEvents = events
+        .map((e) => {
+          const startTime = toValidDate(e.startTime);
+          const endTime = toValidDate(e.endTime);
+          if (!startTime || !endTime) {
+            this.logger.warn(`Skipping event ${e.id} with invalid date`);
+            return null;
+          }
+          return {
+            id: e.id,
+            title: e.title,
+            startTime: startTime.toISOString(),
+            endTime: endTime.toISOString(),
+            meetingUrl: e.meetingUrl || null,
+            attendeeCount: e.attendees?.length || 0,
+          };
+        })
+        .filter((e): e is NonNullable<typeof e> => e !== null);
+
+      return {
+        type: 'calendar_events_for_date',
+        date: targetDate.toISOString().split('T')[0],
+        events: serializedEvents,
+      };
+    } catch (error) {
+      this.logger.error(`Calendar date tool error: ${error}`);
+      return {
+        type: 'calendar_events_for_date',
         events: [],
         error: 'Failed to fetch calendar events. Please try again.',
       };
@@ -370,6 +542,133 @@ export class ChatService {
         type: 'meeting_summary',
         meeting: null,
         error: 'Failed to fetch meeting details',
+      };
+    }
+  }
+
+  /**
+   * Execute Gmail tool - searches emails
+   */
+  private async executeGmailTool(
+    userContext: UserContext,
+    query: string,
+    maxResults: number,
+  ) {
+    try {
+      const result = await this.gmailService.searchEmails(
+        userContext.userId,
+        query,
+        maxResults,
+      );
+
+      if (result.messages.length === 0) {
+        return {
+          type: 'emails',
+          emails: [],
+          query,
+          message: 'No emails found matching your search.',
+        };
+      }
+
+      return {
+        type: 'emails',
+        emails: result.messages.map((m) => ({
+          subject: m.subject,
+          from: m.from,
+          date: m.date.toISOString(),
+          snippet: m.snippet,
+        })),
+        resultCount: result.resultSizeEstimate,
+      };
+    } catch (error) {
+      this.logger.error(`Gmail tool error: ${error}`);
+      return {
+        type: 'emails',
+        emails: [],
+        error: 'Gmail not connected. Connect in Settings > Integrations.',
+      };
+    }
+  }
+
+  /**
+   * Execute task suggestions tool - fetches pending suggestions from task service
+   */
+  private async executeTaskSuggestionsTool(
+    userContext: UserContext,
+    meetingId?: string,
+  ) {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!taskServiceUrl) {
+      this.logger.warn('TASK_SERVICE_URL not configured');
+      return {
+        type: 'task_suggestions',
+        suggestions: [],
+        meetingId: null,
+        meetingTitle: null,
+        error: 'Task service not available',
+      };
+    }
+
+    try {
+      // Build query params
+      const params = new URLSearchParams({
+        organizationId: userContext.organizationId,
+        status: 'PENDING',
+      });
+      if (meetingId) {
+        params.append('meetingId', meetingId);
+      }
+
+      const response = await fetch(`${taskServiceUrl}/suggestions?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+        },
+      });
+
+      if (!response.ok) {
+        this.logger.error(`Task service error: ${response.status}`);
+        return {
+          type: 'task_suggestions',
+          suggestions: [],
+          meetingId: null,
+          meetingTitle: null,
+          error: 'Failed to fetch task suggestions',
+        };
+      }
+
+      const suggestions = await response.json();
+
+      // Get meeting title if meetingId provided
+      let meetingTitle: string | null = null;
+      if (meetingId) {
+        try {
+          const meeting = await this.meetingsService.findById(
+            meetingId,
+            userContext.organizationId,
+          );
+          meetingTitle = meeting.title || null;
+        } catch {
+          // Meeting not found, continue without title
+        }
+      }
+
+      return {
+        type: 'task_suggestions',
+        suggestions,
+        meetingId: meetingId || null,
+        meetingTitle,
+      };
+    } catch (error) {
+      this.logger.error(`Task suggestions tool error: ${error}`);
+      return {
+        type: 'task_suggestions',
+        suggestions: [],
+        meetingId: null,
+        meetingTitle: null,
+        error: 'Failed to fetch task suggestions',
       };
     }
   }

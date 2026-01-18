@@ -436,8 +436,11 @@ export class MeetingsService {
 
     this.logger.log(`Regenerating summary for meeting ${meetingId}`);
 
-    // Generate new summary
-    const result = await this.meetingAi.processTranscript(transcription.fullText);
+    // Generate new summary and title (pass current title as fallback)
+    const result = await this.meetingAi.processTranscript(
+      transcription.fullText,
+      meeting.title || undefined,
+    );
 
     // Check if summary already exists
     const [existingSummary] = await this.drizzle.db
@@ -472,7 +475,13 @@ export class MeetingsService {
       });
     }
 
-    this.logger.log(`Summary regenerated for meeting ${meetingId}`);
+    // Update meeting title with AI-generated title
+    await this.drizzle.db
+      .update(meetings)
+      .set({ title: result.title })
+      .where(eq(meetings.id, meetingId));
+
+    this.logger.log(`Summary and title regenerated for meeting ${meetingId}`);
 
     return { success: true, summary: result.summary };
   }

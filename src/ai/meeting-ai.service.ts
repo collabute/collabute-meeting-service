@@ -7,6 +7,7 @@ import { VercelAiService } from './vercel-ai.service';
 export interface AiProcessingResult {
   cleanedText: string;
   summary: string;
+  title: string;
   embedding: number[];
   aiModel: string;
   embeddingModel: string;
@@ -27,29 +28,34 @@ export class MeetingAiService {
     return this.vercelAi.isAvailable();
   }
 
-  async processTranscript(rawTranscript: string): Promise<AiProcessingResult> {
+  async processTranscript(
+    rawTranscript: string,
+    calendarEventTitle?: string,
+  ): Promise<AiProcessingResult> {
     if (!this.vercelAi.isAvailable()) {
       throw new Error('AI service not configured');
     }
 
     this.logger.log('Starting AI processing of transcript');
 
-    // Run cleaning and summary generation in parallel
-    const [cleanedText, summary] = await Promise.all([
+    // Run cleaning, summary, and title generation in parallel
+    const [cleanedText, summary, title] = await Promise.all([
       this.cleanTranscript(rawTranscript),
       this.generateSummary(rawTranscript),
+      this.generateTitle(rawTranscript, calendarEventTitle),
     ]);
 
     // Generate embedding from cleaned text
     const embedding = await this.generateEmbedding(cleanedText);
 
     this.logger.log(
-      `AI processing complete: summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims`,
+      `AI processing complete: title="${title}", summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims`,
     );
 
     return {
       cleanedText,
       summary,
+      title,
       embedding,
       aiModel: this.model,
       embeddingModel: this.embeddingModel,
@@ -57,14 +63,17 @@ export class MeetingAiService {
   }
 
   private async cleanTranscript(rawTranscript: string): Promise<string> {
-    const prompt = `Clean this meeting transcript by:
-1. Remove filler words (um, uh, like, you know, basically, actually, literally, so, right)
-2. Fix obvious grammar mistakes
-3. Remove false starts and repetitions
-4. Keep the speaker labels and timestamps intact
-5. Preserve the original meaning and context
+    const prompt = `Clean this meeting transcript. Output only the cleaned transcript.
 
-Return ONLY the cleaned transcript, nothing else.
+RULES:
+1. Remove filler words: um, uh, like, you know, basically, actually, literally, so, right, I mean
+2. Remove false starts and immediate self-corrections
+3. Fix obvious grammar errors without changing meaning
+4. Preserve speaker labels but remove timestamps
+5. Maintain original meaning—do not paraphrase or summarize
+6. Keep technical terms, proper nouns, and numbers unchanged
+
+OUTPUT: The cleaned transcript only. No commentary, no explanations.
 
 Transcript:
 ${rawTranscript}`;
@@ -84,15 +93,27 @@ ${rawTranscript}`;
   }
 
   private async generateSummary(rawTranscript: string): Promise<string> {
-    const prompt = `Generate a concise meeting summary from this transcript.
+    const prompt = `Summarize this meeting transcript.
 
-Include:
-- Main topics discussed (2-4 bullet points)
-- Key decisions made (if any)
-- Action items mentioned (if any)
-- Important conclusions
+STRUCTURE (use markdown):
+## Topics Discussed
+- 2-4 bullet points of main topics
 
-Keep it brief (150-250 words max). Use markdown formatting.
+## Decisions Made
+- List decisions explicitly stated (omit section if none)
+
+## Action Items
+- List commitments with owner if mentioned (omit section if none)
+
+## Key Takeaways
+- 1-2 sentences on outcomes or conclusions
+
+RULES:
+1. Only include information explicitly in the transcript
+2. Do not infer or speculate
+3. Omit sections with no content rather than writing "None"
+4. 150-250 words maximum
+5. No preamble or meta-commentary
 
 Transcript:
 ${rawTranscript}`;
@@ -110,6 +131,41 @@ ${rawTranscript}`;
       this.logger.error(`Failed to generate summary: ${errorMessage}`);
       this.logger.error(`Summary error stack: ${errorStack}`);
       return 'Summary generation failed.';
+    }
+  }
+
+  private async generateTitle(
+    rawTranscript: string,
+    calendarEventTitle?: string,
+  ): Promise<string> {
+    const prompt = `Generate a concise, descriptive title for this meeting.
+
+RULES:
+1. 3-6 words maximum
+2. Capture the main topic or purpose of the meeting
+3. Use active, specific language (e.g., "Q4 Budget Review" not "Meeting About Budget")
+4. No generic words like "Meeting", "Discussion", "Call" unless essential
+5. Capitalize like a title (Title Case)
+6. If the transcript is too short or unclear, use the calendar event title if provided
+${calendarEventTitle ? `\nCALENDAR EVENT TITLE (use as fallback or reference): ${calendarEventTitle}` : ''}
+
+OUTPUT: Only the title, nothing else. No quotes, no explanation.
+
+Transcript:
+${rawTranscript.slice(0, 8000)}`;
+
+    try {
+      const title = await this.vercelAi.generateChatText({
+        model: this.model,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.3,
+      });
+      // Clean up: remove quotes, trim, ensure reasonable length
+      const cleanedTitle = title.replace(/^["']|["']$/g, '').trim().slice(0, 100);
+      return cleanedTitle || calendarEventTitle || 'Untitled Meeting';
+    } catch (error) {
+      this.logger.error('Failed to generate title:', error);
+      return calendarEventTitle || 'Untitled Meeting';
     }
   }
 

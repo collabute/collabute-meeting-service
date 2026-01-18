@@ -1,5 +1,10 @@
 import { inngest } from '../inngest.client';
-import { meetings, meetingSummaries } from '../../database';
+import {
+  meetings,
+  meetingSummaries,
+  meetingParticipants,
+  transcriptionSegments,
+} from '../../database';
 import { eq } from 'drizzle-orm';
 import type { MeetingProcessingResult } from '../inngest.types';
 import type { InngestDependencies } from '../inngest.functions';
@@ -28,8 +33,17 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           return result;
         });
 
-        // Step 2: AI Processing (cleanup, summary, embeddings)
-        await step.run('ai-processing', async () => {
+        // Step 2: Get current meeting info (calendar event title as fallback)
+        const currentMeeting = await step.run('get-meeting-info', async () => {
+          const [meeting] = await deps.drizzle.db
+            .select({ title: meetings.title, createdBy: meetings.createdBy })
+            .from(meetings)
+            .where(eq(meetings.id, meetingId));
+          return meeting;
+        });
+
+        // Step 3: AI Processing (cleanup, summary, title, embeddings)
+        const aiResult = await step.run('ai-processing', async () => {
           if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
             console.log('AI service not available, skipping AI processing');
             return null;
@@ -41,8 +55,10 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
 
           try {
+            // Pass current title (from calendar event) as fallback for title generation
             const result = await deps.meetingAi.processTranscript(
               transcription.fullText,
+              currentMeeting?.title || undefined,
             );
 
             await deps.drizzle.db.insert(meetingSummaries).values({
@@ -65,17 +81,21 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
         });
 
-        // Step 3: Update meeting status to COMPLETED and get meeting info
+        // Step 4: Update meeting status to COMPLETED and set AI-generated title
         const meetingInfo = await step.run('update-status', async () => {
           const [updated] = await deps.drizzle.db
             .update(meetings)
-            .set({ status: 'COMPLETED' })
+            .set({
+              status: 'COMPLETED',
+              // Use AI-generated title, fallback to current title
+              title: aiResult?.title || currentMeeting?.title || 'Untitled Meeting',
+            })
             .where(eq(meetings.id, meetingId))
             .returning({ title: meetings.title, createdBy: meetings.createdBy });
           return updated;
         });
 
-        // Step 4: Notify user via WebSocket when transcript is ready
+        // Step 5: Notify user via WebSocket when transcript is ready
         await step.run('notify-user', async () => {
           if (!deps.websocket || !meetingInfo?.createdBy) {
             console.log('WebSocket not available or no createdBy, skipping notification');
@@ -91,28 +111,90 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           console.log(`Notified user ${meetingInfo.createdBy} of transcript completion`);
         });
 
-        // Step 5: Notify Task Service to extract tasks (via HTTP)
-        await step.run('notify-task-service', async () => {
+        // Step 6: Generate task suggestions via Task Service
+        await step.run('generate-suggestions', async () => {
           const taskServiceUrl = process.env.TASK_SERVICE_URL;
-          if (taskServiceUrl && transcription.fullText) {
-            try {
-              await fetch(`${taskServiceUrl}/internal/tasks/extract`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-internal-service-key':
-                    process.env.INTERNAL_SERVICE_KEY || '',
-                },
-                body: JSON.stringify({
-                  meetingId,
-                  organizationId,
-                  transcription: transcription.fullText,
-                }),
-              });
-            } catch (error) {
-              // Log but don't fail the workflow if task service is unavailable
-              console.error('Failed to notify task service:', error);
+          if (!taskServiceUrl || !transcription.fullText) {
+            console.log('Task service URL not configured or no transcript, skipping suggestions');
+            return;
+          }
+
+          try {
+            // Fetch meeting participants
+            const participants = await deps.drizzle.db
+              .select({
+                displayName: meetingParticipants.displayName,
+                email: meetingParticipants.email,
+                platformUserId: meetingParticipants.matchedUserId,
+              })
+              .from(meetingParticipants)
+              .where(eq(meetingParticipants.meetingId, meetingId));
+
+            // Fetch transcript segments with timing (limit to 100 most relevant)
+            const segments = await deps.drizzle.db
+              .select({
+                text: transcriptionSegments.text,
+                startTime: transcriptionSegments.startTime,
+                endTime: transcriptionSegments.endTime,
+                speakerLabel: transcriptionSegments.speakerLabel,
+              })
+              .from(transcriptionSegments)
+              .where(eq(transcriptionSegments.transcriptionId, transcription.id))
+              .limit(100);
+
+            // Get meeting start time
+            const [meetingDetails] = await deps.drizzle.db
+              .select({
+                actualStart: meetings.actualStart,
+                scheduledStart: meetings.scheduledStart,
+              })
+              .from(meetings)
+              .where(eq(meetings.id, meetingId));
+
+            const meetingStartTime =
+              meetingDetails?.actualStart ||
+              meetingDetails?.scheduledStart ||
+              new Date();
+
+            // Call suggestions/generate endpoint with enhanced context
+            const response = await fetch(`${taskServiceUrl}/suggestions/generate`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-internal-service-key': process.env.INTERNAL_SERVICE_KEY || '',
+              },
+              body: JSON.stringify({
+                meetingId,
+                organizationId,
+                userId: meetingInfo?.createdBy,
+                transcriptSummary: aiResult?.summary || transcription.fullText,
+                // Enhanced context for intelligent suggestions
+                participants: participants.map((p) => ({
+                  displayName: p.displayName,
+                  email: p.email,
+                  platformUserId: p.platformUserId,
+                })),
+                transcriptSegments: segments.map((s) => ({
+                  text: s.text,
+                  startTime: s.startTime,
+                  endTime: s.endTime,
+                  speakerLabel: s.speakerLabel,
+                })),
+                meetingStartTime: meetingStartTime.toISOString(),
+              }),
+            });
+
+            if (!response.ok) {
+              console.error('Failed to generate suggestions:', await response.text());
+            } else {
+              const result = await response.json();
+              console.log(
+                `Generated ${result.generatedCount} suggestions for meeting ${meetingId}`,
+              );
             }
+          } catch (error) {
+            // Log but don't fail the workflow if suggestion generation fails
+            console.error('Failed to generate suggestions:', error);
           }
         });
 
