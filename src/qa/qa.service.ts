@@ -5,7 +5,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { eq, and, asc } from 'drizzle-orm';
-import { VercelAiService } from '../ai';
+import { VercelAiService, LangfuseService } from '../ai';
 import { TranscriptStoreService } from '../transcript-store';
 import { RedisService } from '../redis';
 import { DrizzleService } from '../database';
@@ -33,6 +33,7 @@ export class QaService {
 
   constructor(
     private readonly aiService: VercelAiService,
+    private readonly langfuse: LangfuseService,
     private readonly transcriptStore: TranscriptStoreService,
     private readonly redis: RedisService,
     private readonly drizzle: DrizzleService,
@@ -84,9 +85,19 @@ export class QaService {
       return;
     }
 
+    // Create Langfuse trace
+    const trace = this.langfuse.createTrace({
+      name: 'qa',
+      userId,
+      sessionId: `qa_${meetingId}_${userId}`,
+      input: { question: input.question, meetingId },
+      metadata: { meetingId },
+    });
+
     const transcript = await this.transcriptStore.getTranscriptForAi(meetingId);
 
     if (!transcript) {
+      trace?.update({ output: { error: 'No transcript available' } });
       yield {
         type: 'error',
         error: 'No transcript available for this meeting',
@@ -117,6 +128,13 @@ export class QaService {
       { role: 'user', content: input.question },
     ];
 
+    // Create generation span
+    const generation = trace?.generation({
+      name: 'qa-completion',
+      model: 'groq/gpt-oss-120b',
+      input: { question: input.question, historyLength: history.length },
+    });
+
     let fullResponse = '';
 
     try {
@@ -137,10 +155,17 @@ export class QaService {
         await this.saveConversationMessage(meetingId, userId, 'assistant', fullResponse);
       }
 
+      generation?.end({ output: fullResponse });
+      trace?.update({ output: { response: fullResponse } });
+      this.langfuse.flush().catch(() => {});
+
       yield { type: 'done' };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`AI streaming error: ${message}`);
+      generation?.end({ output: null, statusMessage: message });
+      trace?.update({ output: { error: message } });
+      this.langfuse.flush().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }

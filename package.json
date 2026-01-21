@@ -46,6 +46,7 @@
     "express": "^5.2.1",
     "inngest": "^3.48.1",
     "ioredis": "^5.8.2",
+    "langfuse": "^3.38.6",
     "nestjs-pino": "^4.5.0",
     "openai": "^6.15.0",
     "pg": "^8.16.3",

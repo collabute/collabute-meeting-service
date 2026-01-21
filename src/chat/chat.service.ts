@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
-import { VercelAiService, type ToolDefinition } from '../ai';
+import { VercelAiService, LangfuseService, type ToolDefinition } from '../ai';
 import { CalendarSyncService } from '../calendar';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
@@ -23,6 +23,7 @@ export class ChatService {
 
   constructor(
     private readonly aiService: VercelAiService,
+    private readonly langfuse: LangfuseService,
     private readonly calendarService: CalendarSyncService,
     private readonly gmailService: GmailService,
     private readonly meetingsService: MeetingsService,
@@ -46,6 +47,18 @@ export class ChatService {
       input.conversationId ||
       `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
+    // Create Langfuse trace for this conversation
+    const trace = this.langfuse.createTrace({
+      name: 'chat',
+      userId: userContext.userId,
+      sessionId: conversationId,
+      input: { message: input.message },
+      metadata: {
+        organizationId: userContext.organizationId,
+        userName: userContext.userName,
+      },
+    });
+
     // Get conversation history
     const history = await this.getConversationHistory(conversationId);
 
@@ -60,7 +73,7 @@ export class ChatService {
     );
 
     // Define tools that the AI can use
-    const tools = this.buildTools(userContext);
+    const tools = this.buildTools(userContext, trace);
 
     try {
       const messages = [
@@ -70,6 +83,14 @@ export class ChatService {
           content: m.content,
         })),
       ];
+
+      // Create generation span for the LLM call
+      const generation = trace?.generation({
+        name: 'chat-completion',
+        model: 'groq/gpt-oss-120b',
+        input: messages,
+        metadata: { toolCount: Object.keys(tools).length },
+      });
 
       // Use the new streamChatWithTools method - AI decides when to call tools
       const stream = this.aiService.streamChatWithTools({
@@ -81,6 +102,7 @@ export class ChatService {
       });
 
       let fullResponse = '';
+      const toolCalls: Array<{ name: string; args: unknown; result: unknown }> = [];
 
       for await (const event of stream) {
         switch (event.type) {
@@ -92,6 +114,11 @@ export class ChatService {
             break;
 
           case 'tool_result':
+            toolCalls.push({
+              name: event.toolResult!.name || 'unknown',
+              args: {},
+              result: event.toolResult!.result,
+            });
             yield {
               type: 'tool_result',
               toolResult: {
@@ -109,15 +136,32 @@ export class ChatService {
             break;
 
           case 'error':
+            generation?.end({ output: null, statusMessage: event.error });
+            trace?.update({ output: { error: event.error } });
             yield { type: 'error', error: event.error };
             break;
 
           case 'done':
+            // End the generation span
+            generation?.end({
+              output: fullResponse,
+              metadata: { toolCalls },
+            });
+
+            // Update trace with final output
+            trace?.update({
+              output: { response: fullResponse, toolCalls },
+            });
+
             // Save conversation history
             if (fullResponse) {
               history.push({ role: 'assistant', content: fullResponse });
               await this.saveConversationHistory(conversationId, history);
             }
+
+            // Flush Langfuse events
+            this.langfuse.flush().catch(() => {});
+
             yield { type: 'done', content: conversationId };
             break;
         }
@@ -125,6 +169,8 @@ export class ChatService {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Chat streaming error: ${message}`);
+      trace?.update({ output: { error: message } });
+      this.langfuse.flush().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -134,7 +180,29 @@ export class ChatService {
    */
   private buildTools(
     userContext: UserContext,
+    trace?: ReturnType<LangfuseService['createTrace']>,
   ): Record<string, ToolDefinition> {
+    // Helper to wrap tool execution with Langfuse span
+    const wrapWithSpan = <T>(
+      toolName: string,
+      fn: (args: unknown) => Promise<T>,
+    ) => {
+      return async (args: unknown): Promise<T> => {
+        const span = trace?.span({
+          name: `tool:${toolName}`,
+          input: args,
+        });
+        try {
+          const result = await fn(args);
+          span?.end({ output: result });
+          return result;
+        } catch (error) {
+          span?.end({ output: null, statusMessage: String(error) });
+          throw error;
+        }
+      };
+    };
+
     return {
       getUpcomingCalendarEvents: {
         description:
@@ -147,10 +215,10 @@ export class ChatService {
             .default(48)
             .describe('Time window in hours to fetch events for'),
         }),
-        execute: async (args: unknown) => {
+        execute: wrapWithSpan('getUpcomingCalendarEvents', async (args: unknown) => {
           const { hoursAhead } = args as { hoursAhead: number };
           return this.executeCalendarTool(userContext, hoursAhead);
-        },
+        }),
       },
 
       getCalendarEventsForDate: {
@@ -162,10 +230,10 @@ export class ChatService {
             .optional()
             .describe('ISO date (YYYY-MM-DD). Defaults to today.'),
         }),
-        execute: async (args: unknown) => {
+        execute: wrapWithSpan('getCalendarEventsForDate', async (args: unknown) => {
           const { date } = args as { date?: string };
           return this.executeCalendarDateTool(userContext, date);
-        },
+        }),
       },
 
       getRecentMeetings: {
@@ -179,10 +247,10 @@ export class ChatService {
             .default(5)
             .describe('Number of meetings to return'),
         }),
-        execute: async (args: unknown) => {
+        execute: wrapWithSpan('getRecentMeetings', async (args: unknown) => {
           const { limit } = args as { limit: number };
           return this.executeMeetingsTool(userContext, limit);
-        },
+        }),
       },
 
       getMeetingSummary: {
@@ -196,10 +264,10 @@ export class ChatService {
               'Meeting ID to fetch. Omit to get most recent meeting.',
             ),
         }),
-        execute: async (args: unknown) => {
+        execute: wrapWithSpan('getMeetingSummary', async (args: unknown) => {
           const { meetingId } = args as { meetingId?: string };
           return this.executeMeetingSummaryTool(userContext, meetingId);
-        },
+        }),
       },
 
       searchEmails: {
@@ -218,10 +286,10 @@ export class ChatService {
             .default(10)
             .describe('Maximum emails to return'),
         }),
-        execute: async (args: unknown) => {
+        execute: wrapWithSpan('searchEmails', async (args: unknown) => {
           const { query, maxResults } = args as { query: string; maxResults: number };
           return this.executeGmailTool(userContext, query, maxResults);
-        },
+        }),
       },
 
       getTaskSuggestions: {
@@ -235,10 +303,109 @@ export class ChatService {
               'Specific meeting ID to get suggestions from. Omit for recent pending suggestions.',
             ),
         }),
-        execute: async (args: unknown) => {
+        execute: wrapWithSpan('getTaskSuggestions', async (args: unknown) => {
           const { meetingId } = args as { meetingId?: string };
           return this.executeTaskSuggestionsTool(userContext, meetingId);
-        },
+        }),
+      },
+
+      getProjectStatus: {
+        description:
+          'Returns project health metrics from Linear: total task count, breakdown by status (backlog/todo/in_progress/in_review/done), breakdown by priority, and count of overdue tasks.',
+        parameters: z.object({}),
+        execute: wrapWithSpan('getProjectStatus', async () => {
+          return this.executeProjectStatusTool(userContext);
+        }),
+      },
+
+      getMyTasks: {
+        description:
+          'Returns tasks assigned to the current user from Linear with title, status, priority, due date, and external URL.',
+        parameters: z.object({
+          includeCompleted: z
+            .boolean()
+            .default(false)
+            .describe('Include completed/cancelled tasks'),
+          limit: z
+            .number()
+            .min(1)
+            .max(20)
+            .default(10)
+            .describe('Maximum tasks to return'),
+        }),
+        execute: wrapWithSpan('getMyTasks', async (args: unknown) => {
+          const { includeCompleted, limit } = args as { includeCompleted: boolean; limit: number };
+          return this.executeMyTasksTool(userContext, includeCompleted, limit);
+        }),
+      },
+
+      getRecentActivity: {
+        description:
+          'Returns tasks from Linear that were updated within a time window, showing recent changes and activity across the project.',
+        parameters: z.object({
+          hoursAgo: z
+            .number()
+            .min(1)
+            .max(168)
+            .default(24)
+            .describe('Look back period in hours'),
+          limit: z
+            .number()
+            .min(1)
+            .max(20)
+            .default(10)
+            .describe('Maximum tasks to return'),
+        }),
+        execute: wrapWithSpan('getRecentActivity', async (args: unknown) => {
+          const { hoursAgo, limit } = args as { hoursAgo: number; limit: number };
+          return this.executeRecentActivityTool(userContext, hoursAgo, limit);
+        }),
+      },
+
+      getOverdueTasks: {
+        description:
+          'Returns tasks from Linear that are past their due date and not yet completed. Shows title, status, priority, due date, and how overdue each task is.',
+        parameters: z.object({
+          limit: z
+            .number()
+            .min(1)
+            .max(50)
+            .default(20)
+            .describe('Maximum tasks to return'),
+        }),
+        execute: wrapWithSpan('getOverdueTasks', async (args: unknown) => {
+          const { limit } = args as { limit: number };
+          return this.executeOverdueTasksTool(userContext, limit);
+        }),
+      },
+
+      searchTasks: {
+        description:
+          'Searches and filters tasks from Linear by status and/or priority. Use this when user asks for tasks in a specific state like "to do", "in progress", "backlog", "done", "high priority tasks", etc.',
+        parameters: z.object({
+          status: z
+            .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
+            .optional()
+            .describe('Filter by task status'),
+          priority: z
+            .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+            .optional()
+            .describe('Filter by priority level'),
+          limit: z
+            .number()
+            .min(1)
+            .max(50)
+            .default(20)
+            .describe('Maximum tasks to return'),
+        }),
+        execute: wrapWithSpan('searchTasks', async (args: unknown) => {
+          const { status, priority, limit } = args as {
+            status?: string;
+            priority?: string;
+            limit: number;
+          };
+          return this.executeSearchTasksTool(userContext, { status, priority, limit });
+        }),
       },
     };
   }
@@ -669,6 +836,371 @@ export class ChatService {
         meetingId: null,
         meetingTitle: null,
         error: 'Failed to fetch task suggestions',
+      };
+    }
+  }
+
+  /**
+   * Execute project status tool - fetches task statistics from Linear
+   */
+  private async executeProjectStatusTool(userContext: UserContext) {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!taskServiceUrl) {
+      return {
+        type: 'project_status',
+        stats: null,
+        error: 'Task service not available',
+      };
+    }
+
+    try {
+      const response = await fetch(
+        `${taskServiceUrl}/external-tasks/stats`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        this.logger.error(`Task service stats error: ${response.status}`);
+        return {
+          type: 'project_status',
+          stats: null,
+          error: 'Failed to fetch project status',
+        };
+      }
+
+      const stats = await response.json();
+      return {
+        type: 'project_status',
+        stats,
+      };
+    } catch (error) {
+      this.logger.error(`Project status tool error: ${error}`);
+      return {
+        type: 'project_status',
+        stats: null,
+        error: 'Failed to fetch project status',
+      };
+    }
+  }
+
+  /**
+   * Execute my tasks tool - fetches tasks assigned to current user
+   */
+  private async executeMyTasksTool(
+    userContext: UserContext,
+    includeCompleted: boolean,
+    limit: number,
+  ) {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!taskServiceUrl) {
+      return {
+        type: 'my_tasks',
+        tasks: [],
+        overdue: 0,
+        error: 'Task service not available',
+      };
+    }
+
+    try {
+      const params = new URLSearchParams({
+        includeCompleted: String(includeCompleted),
+        limit: String(limit),
+      });
+
+      const response = await fetch(
+        `${taskServiceUrl}/external-tasks/my-tasks?${params}`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        this.logger.error(`Task service my-tasks error: ${response.status}`);
+        return {
+          type: 'my_tasks',
+          tasks: [],
+          overdue: 0,
+          error: 'Failed to fetch your tasks',
+        };
+      }
+
+      const data = await response.json();
+      return {
+        type: 'my_tasks',
+        tasks: data.tasks.map((t: Record<string, unknown>) => ({
+          id: t.id,
+          title: t.title,
+          status: t.status,
+          priority: t.priority,
+          dueDate: t.dueDate,
+          externalKey: t.externalKey,
+          externalUrl: t.externalUrl,
+        })),
+        overdue: data.overdue,
+      };
+    } catch (error) {
+      this.logger.error(`My tasks tool error: ${error}`);
+      return {
+        type: 'my_tasks',
+        tasks: [],
+        overdue: 0,
+        error: 'Failed to fetch your tasks',
+      };
+    }
+  }
+
+  /**
+   * Execute recent activity tool - fetches recently updated tasks
+   */
+  private async executeRecentActivityTool(
+    userContext: UserContext,
+    hoursAgo: number,
+    limit: number,
+  ) {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!taskServiceUrl) {
+      return {
+        type: 'recent_activity',
+        tasks: [],
+        error: 'Task service not available',
+      };
+    }
+
+    try {
+      const params = new URLSearchParams({
+        hoursAgo: String(hoursAgo),
+        limit: String(limit),
+      });
+
+      const response = await fetch(
+        `${taskServiceUrl}/external-tasks/activity?${params}`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        this.logger.error(`Task service activity error: ${response.status}`);
+        return {
+          type: 'recent_activity',
+          tasks: [],
+          error: 'Failed to fetch recent activity',
+        };
+      }
+
+      const data = await response.json();
+      return {
+        type: 'recent_activity',
+        tasks: data.tasks.map((t: Record<string, unknown>) => ({
+          id: t.id,
+          title: t.title,
+          status: t.status,
+          priority: t.priority,
+          externalKey: t.externalKey,
+          externalUrl: t.externalUrl,
+          externalUpdatedAt: t.externalUpdatedAt,
+        })),
+        hoursAgo,
+      };
+    } catch (error) {
+      this.logger.error(`Recent activity tool error: ${error}`);
+      return {
+        type: 'recent_activity',
+        tasks: [],
+        error: 'Failed to fetch recent activity',
+      };
+    }
+  }
+
+  /**
+   * Execute overdue tasks tool - fetches tasks past their due date
+   */
+  private async executeOverdueTasksTool(
+    userContext: UserContext,
+    limit: number,
+  ) {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!taskServiceUrl) {
+      return {
+        type: 'overdue_tasks',
+        tasks: [],
+        total: 0,
+        error: 'Task service not available',
+      };
+    }
+
+    try {
+      const params = new URLSearchParams({
+        limit: String(limit),
+      });
+
+      const response = await fetch(
+        `${taskServiceUrl}/external-tasks/overdue?${params}`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        this.logger.error(`Task service overdue error: ${response.status}`);
+        return {
+          type: 'overdue_tasks',
+          tasks: [],
+          total: 0,
+          error: 'Failed to fetch overdue tasks',
+        };
+      }
+
+      const data = await response.json();
+      const now = new Date();
+
+      return {
+        type: 'overdue_tasks',
+        tasks: data.tasks.map((t: Record<string, unknown>) => {
+          const dueDate = t.dueDate ? new Date(t.dueDate as string) : null;
+          const daysOverdue = dueDate
+            ? Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24))
+            : null;
+
+          return {
+            id: t.id,
+            title: t.title,
+            status: t.status,
+            priority: t.priority,
+            dueDate: t.dueDate,
+            daysOverdue,
+            externalKey: t.externalKey,
+            externalUrl: t.externalUrl,
+          };
+        }),
+        total: data.total,
+      };
+    } catch (error) {
+      this.logger.error(`Overdue tasks tool error: ${error}`);
+      return {
+        type: 'overdue_tasks',
+        tasks: [],
+        total: 0,
+        error: 'Failed to fetch overdue tasks',
+      };
+    }
+  }
+
+  /**
+   * Execute search tasks tool - searches/filters tasks by status and priority
+   */
+  private async executeSearchTasksTool(
+    userContext: UserContext,
+    options: { status?: string; priority?: string; limit: number },
+  ) {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!taskServiceUrl) {
+      return {
+        type: 'task_search',
+        tasks: [],
+        total: 0,
+        error: 'Task service not available',
+      };
+    }
+
+    try {
+      const params = new URLSearchParams({
+        limit: String(options.limit),
+      });
+
+      // Normalize status to uppercase (LLM might send "Done" instead of "DONE")
+      if (options.status) {
+        params.append('status', options.status.toUpperCase());
+      }
+
+      const response = await fetch(
+        `${taskServiceUrl}/external-tasks?${params}`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        this.logger.error(`Task service search error: ${response.status}`);
+        return {
+          type: 'task_search',
+          tasks: [],
+          total: 0,
+          error: 'Failed to search tasks',
+        };
+      }
+
+      const data = await response.json();
+
+      // Filter by priority in-memory if specified (endpoint doesn't support it)
+      let tasks = data.tasks as Array<Record<string, unknown>>;
+      if (options.priority) {
+        const normalizedPriority = options.priority.toUpperCase();
+        tasks = tasks.filter((t) => t.priority === normalizedPriority);
+      }
+
+      return {
+        type: 'task_search',
+        filters: {
+          status: options.status || 'any',
+          priority: options.priority || 'any',
+        },
+        tasks: tasks.map((t) => ({
+          id: t.id,
+          title: t.title,
+          status: t.status,
+          priority: t.priority,
+          dueDate: t.dueDate,
+          externalKey: t.externalKey,
+          externalUrl: t.externalUrl,
+          assigneeName: t.assigneeName,
+        })),
+        total: tasks.length,
+      };
+    } catch (error) {
+      this.logger.error(`Search tasks tool error: ${error}`);
+      return {
+        type: 'task_search',
+        tasks: [],
+        total: 0,
+        error: 'Failed to search tasks',
       };
     }
   }

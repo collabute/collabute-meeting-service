@@ -9,6 +9,7 @@ import {
   createCalendarReminderWorkflow,
   createCalendarSyncWorkflow,
 } from './workflows/calendar.workflow';
+import { createSuggestionNotificationWorkflow } from './workflows/suggestion-notification.workflow';
 
 export interface InngestDependencies {
   transcription: TranscriptionService;
@@ -32,6 +33,15 @@ export function createInngestFunctions(deps: InngestDependencies) {
       createCalendarSyncWorkflow({
         calendarSync: deps.calendarSync,
         calendarNotification: deps.calendarNotification,
+      }),
+    );
+  }
+
+  // Add suggestion notification workflow if WebSocket is available
+  if (deps.websocket) {
+    functions.push(
+      createSuggestionNotificationWorkflow({
+        websocket: deps.websocket,
       }),
     );
   }

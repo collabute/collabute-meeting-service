@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { embed } from 'ai';
 import { openai } from '@ai-sdk/openai';
 import { VercelAiService } from './vercel-ai.service';
+import { LangfuseService } from './langfuse.service';
 
 export interface AiProcessingResult {
   cleanedText: string;
@@ -21,6 +22,7 @@ export class MeetingAiService {
 
   constructor(
     private readonly vercelAi: VercelAiService,
+    private readonly langfuse: LangfuseService,
     private readonly configService: ConfigService,
   ) {}
 
@@ -31,6 +33,7 @@ export class MeetingAiService {
   async processTranscript(
     rawTranscript: string,
     calendarEventTitle?: string,
+    meetingId?: string,
   ): Promise<AiProcessingResult> {
     if (!this.vercelAi.isAvailable()) {
       throw new Error('AI service not configured');
@@ -38,28 +41,62 @@ export class MeetingAiService {
 
     this.logger.log('Starting AI processing of transcript');
 
-    // Run cleaning, summary, and title generation in parallel
-    const [cleanedText, summary, title] = await Promise.all([
-      this.cleanTranscript(rawTranscript),
-      this.generateSummary(rawTranscript),
-      this.generateTitle(rawTranscript, calendarEventTitle),
-    ]);
+    // Create Langfuse trace
+    const trace = this.langfuse.createTrace({
+      name: 'meeting-processing',
+      input: { transcriptLength: rawTranscript.length, calendarEventTitle },
+      metadata: { meetingId },
+    });
 
-    // Generate embedding from cleaned text
-    const embedding = await this.generateEmbedding(cleanedText);
+    try {
+      // Run cleaning, summary, and title generation in parallel with spans
+      const cleanSpan = trace?.span({ name: 'clean-transcript' });
+      const summarySpan = trace?.span({ name: 'generate-summary' });
+      const titleSpan = trace?.span({ name: 'generate-title' });
 
-    this.logger.log(
-      `AI processing complete: title="${title}", summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims`,
-    );
+      const [cleanedText, summary, title] = await Promise.all([
+        this.cleanTranscript(rawTranscript).then((r) => {
+          cleanSpan?.end({ output: { length: r.length } });
+          return r;
+        }),
+        this.generateSummary(rawTranscript).then((r) => {
+          summarySpan?.end({ output: { length: r.length } });
+          return r;
+        }),
+        this.generateTitle(rawTranscript, calendarEventTitle).then((r) => {
+          titleSpan?.end({ output: { title: r } });
+          return r;
+        }),
+      ]);
 
-    return {
-      cleanedText,
-      summary,
-      title,
-      embedding,
-      aiModel: this.model,
-      embeddingModel: this.embeddingModel,
-    };
+      // Generate embedding from cleaned text
+      const embeddingSpan = trace?.span({ name: 'generate-embedding' });
+      const embedding = await this.generateEmbedding(cleanedText);
+      embeddingSpan?.end({ output: { dimensions: embedding.length } });
+
+      this.logger.log(
+        `AI processing complete: title="${title}", summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims`,
+      );
+
+      trace?.update({
+        output: { title, summaryLength: summary.length, embeddingDims: embedding.length },
+      });
+      this.langfuse.flush().catch(() => {});
+
+      return {
+        cleanedText,
+        summary,
+        title,
+        embedding,
+        aiModel: this.model,
+        embeddingModel: this.embeddingModel,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      trace?.update({ output: { error: message } });
+      this.langfuse.flush().catch(() => {});
+      throw error;
+    }
   }
 
   private async cleanTranscript(rawTranscript: string): Promise<string> {

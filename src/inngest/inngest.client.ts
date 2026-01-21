@@ -23,6 +23,21 @@ type Events = {
       error: string;
     };
   };
+
+  // Cross-service event from communication-service
+  // Emitted when a new Slack suggestion is ready for a user
+  'notification/suggestion.ready': {
+    data: {
+      userId: string;
+      organizationId: string;
+      suggestion: {
+        id: string;
+        contextType: string;
+        contextId: string;
+        preview: string;
+      };
+    };
+  };
 };
 
 const isDev = process.env.INNGEST_DEV === '1' || process.env.NODE_ENV === 'development';

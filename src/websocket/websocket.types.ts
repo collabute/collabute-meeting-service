@@ -14,6 +14,7 @@ export const ServerEvents = {
   TASK_UPDATED: 'task:updated',
   NOTIFICATION_SENT: 'notification:sent',
   CALENDAR_EVENT_REMINDER: 'calendar:event-reminder',
+  SUGGESTION_READY: 'suggestion:ready',
   ERROR: 'error',
 } as const;
 
@@ -152,4 +153,12 @@ export interface MeetingStatusChangedPayload {
   title: string;
   previousStatus: string;
   newStatus: string;
+}
+
+// Slack suggestion ready notification (from communication-service)
+export interface SuggestionReadyPayload {
+  id: string;
+  contextType: string;
+  contextId: string;
+  preview: string;
 }

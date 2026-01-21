@@ -12,6 +12,7 @@ import {
   type TaskUpdatedPayload,
   type NotificationSentPayload,
   type CalendarEventReminderPayload,
+  type SuggestionReadyPayload,
 } from './websocket.types';
 import type { Server } from 'socket.io';
 import { AppWebSocketGateway } from './websocket.gateway';
@@ -96,6 +97,11 @@ export class WebSocketService {
     payload: CalendarEventReminderPayload,
   ): void {
     this.emitToUser(userId, ServerEvents.CALENDAR_EVENT_REMINDER, payload);
+  }
+
+  // Slack suggestion events (from communication-service via Inngest)
+  emitSuggestionReady(userId: string, payload: SuggestionReadyPayload): void {
+    this.emitToUser(userId, ServerEvents.SUGGESTION_READY, payload);
   }
 
   // Low-level emit methods
