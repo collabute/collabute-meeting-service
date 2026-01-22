@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-// Request validation schema
+// Request validation schema for web client
 export const ChatMessageSchema = z.object({
   message: z
     .string()
@@ -10,6 +10,25 @@ export const ChatMessageSchema = z.object({
 });
 
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
+
+// Request validation schema for agent clients (Slack, API)
+export const AgentStreamRequestSchema = z.object({
+  message: z
+    .string()
+    .min(1, 'Message cannot be empty')
+    .max(4000, 'Message too long (max 4000 characters)'),
+  conversationId: z.string().optional(), // UUID for conversation tracking
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string(),
+      }),
+    )
+    .default([]),
+});
+
+export type AgentStreamRequest = z.infer<typeof AgentStreamRequestSchema>;
 
 // Response types
 export interface ChatStreamEvent {

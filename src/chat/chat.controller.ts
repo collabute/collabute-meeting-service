@@ -10,7 +10,12 @@ import {
 import type { Response } from 'express';
 import { CurrentUser, type RequestUser, InternalAuthGuard } from '../common';
 import { ChatService } from './chat.service';
-import { ChatMessageSchema, type ChatMessageInput } from './chat.types';
+import {
+  ChatMessageSchema,
+  AgentStreamRequestSchema,
+  type ChatMessageInput,
+  type AgentStreamRequest,
+} from './chat.types';
 
 @Controller('chat')
 @UseGuards(InternalAuthGuard)
@@ -106,5 +111,77 @@ export class ChatController {
     };
 
     return this.chatService.getResponse(validated, userContext);
+  }
+
+  /**
+   * Stream chat for agent clients (Slack, API)
+   * POST /api/chat/agent-stream
+   *
+   * Differences from /stream:
+   * - Accepts conversation history in request body (client manages history)
+   * - Generates/returns conversation ID for future context graph integration
+   * - Stores conversation in Redis for tracing
+   */
+  @Post('agent-stream')
+  async agentStream(
+    @CurrentUser() user: RequestUser,
+    @Body() input: AgentStreamRequest,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const validated = AgentStreamRequestSchema.parse(input);
+
+    this.logger.log(
+      `Agent stream request from user ${user.id}, conversationId=${validated.conversationId ?? 'new'}`,
+    );
+
+    // Set SSE headers
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    try {
+      const userContext = {
+        userId: user.id,
+        userName: user.name ?? null,
+        userEmail: user.email ?? 'unknown@example.com',
+        organizationId: user.organizationId,
+        organizationName: user.organizationName ?? null,
+      };
+
+      const generator = this.chatService.streamAgentChat(
+        validated.message,
+        validated.history,
+        userContext,
+        validated.conversationId,
+      );
+
+      for await (const event of generator) {
+        const data = JSON.stringify(event);
+        res.write(`data: ${data}\n\n`);
+
+        const resWithFlush = res as Response & { flush?: () => void };
+        if (typeof resWithFlush.flush === 'function') {
+          resWithFlush.flush();
+        }
+
+        if (event.type === 'error' || event.type === 'done') {
+          break;
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Agent stream error: ${message}`);
+      res.write(
+        `data: ${JSON.stringify({ type: 'error', error: message })}\n\n`,
+      );
+    } finally {
+      res.end();
+    }
   }
 }

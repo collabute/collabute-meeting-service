@@ -5,6 +5,7 @@ import { CalendarSyncService } from '../calendar';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import { RedisService } from '../redis';
+import { CommunicationServiceClient } from '../common';
 import {
   CHAT_SYSTEM_PROMPT,
   type ChatMessageInput,
@@ -28,6 +29,7 @@ export class ChatService {
     private readonly gmailService: GmailService,
     private readonly meetingsService: MeetingsService,
     private readonly redis: RedisService,
+    private readonly communicationService: CommunicationServiceClient,
   ) {}
 
   /**
@@ -405,6 +407,173 @@ export class ChatService {
             limit: number;
           };
           return this.executeSearchTasksTool(userContext, { status, priority, limit });
+        }),
+      },
+
+      // ========================================================================
+      // Slack Tools
+      // ========================================================================
+
+      getSlackConversations: {
+        description:
+          'Fetches recent messages from a Slack channel or DM. Returns message text, author, and timestamps. Use for queries about Slack conversations, recent discussions, or "what did we discuss in #channel".',
+        parameters: z.object({
+          channelId: z
+            .string()
+            .describe('Slack channel ID (e.g., C01234567). Get from listSlackChannels if unknown.'),
+          limit: z
+            .number()
+            .min(1)
+            .max(50)
+            .default(20)
+            .describe('Number of messages to fetch'),
+        }),
+        execute: wrapWithSpan('getSlackConversations', async (args: unknown) => {
+          const { channelId, limit } = args as { channelId: string; limit: number };
+          return this.executeSlackConversationsTool(userContext, channelId, limit);
+        }),
+      },
+
+      searchSlackMessages: {
+        description:
+          'Searches Slack messages across the workspace by keyword or phrase. Returns matching messages with context. Use for "find messages about X", "search Slack for Y", or "who mentioned Z".',
+        parameters: z.object({
+          query: z
+            .string()
+            .min(1)
+            .describe('Search query - keywords or phrase to search for'),
+          channelId: z
+            .string()
+            .optional()
+            .describe('Optional: limit search to specific channel'),
+          limit: z
+            .number()
+            .min(1)
+            .max(50)
+            .default(20)
+            .describe('Maximum results to return'),
+        }),
+        execute: wrapWithSpan('searchSlackMessages', async (args: unknown) => {
+          const { query, channelId, limit } = args as {
+            query: string;
+            channelId?: string;
+            limit: number;
+          };
+          return this.executeSlackSearchTool(userContext, query, channelId, limit);
+        }),
+      },
+
+      listSlackChannels: {
+        description:
+          'Lists Slack channels the user has access to. Returns channel names and IDs. Use to find channel IDs before fetching conversations, or to answer "what Slack channels do I have".',
+        parameters: z.object({
+          includePrivate: z
+            .boolean()
+            .default(true)
+            .describe('Include private channels'),
+        }),
+        execute: wrapWithSpan('listSlackChannels', async (args: unknown) => {
+          const { includePrivate } = args as { includePrivate: boolean };
+          return this.executeSlackListChannelsTool(userContext, includePrivate);
+        }),
+      },
+
+      getSlackChannelInfo: {
+        description:
+          'Gets detailed information about a Slack channel including topic, purpose, and member count. Use for "tell me about #channel" or to understand channel context.',
+        parameters: z.object({
+          channelId: z
+            .string()
+            .describe('Slack channel ID'),
+        }),
+        execute: wrapWithSpan('getSlackChannelInfo', async (args: unknown) => {
+          const { channelId } = args as { channelId: string };
+          return this.executeSlackChannelInfoTool(userContext, channelId);
+        }),
+      },
+
+      listSlackUsers: {
+        description:
+          'Lists Slack workspace members. Returns user names, emails, and IDs. Use for "who is on Slack", "find user X", or to get user IDs for other queries.',
+        parameters: z.object({
+          limit: z
+            .number()
+            .min(1)
+            .max(200)
+            .default(100)
+            .describe('Maximum users to return'),
+        }),
+        execute: wrapWithSpan('listSlackUsers', async (args: unknown) => {
+          const { limit } = args as { limit: number };
+          return this.executeSlackListUsersTool(userContext, limit);
+        }),
+      },
+
+      getSlackUserInfo: {
+        description:
+          'Gets detailed information about a specific Slack user including name, email, and profile. Use for "who is user X" or to look up user details.',
+        parameters: z.object({
+          userId: z
+            .string()
+            .describe('Slack user ID (e.g., U01234567)'),
+        }),
+        execute: wrapWithSpan('getSlackUserInfo', async (args: unknown) => {
+          const { userId } = args as { userId: string };
+          return this.executeSlackUserInfoTool(userContext, userId);
+        }),
+      },
+
+      getSlackThreadReplies: {
+        description:
+          'Gets all replies in a Slack thread. Use when user asks about a specific thread conversation or wants to see the full discussion.',
+        parameters: z.object({
+          channelId: z
+            .string()
+            .describe('Slack channel ID where the thread is'),
+          threadTs: z
+            .string()
+            .describe('Thread timestamp (ts) of the parent message'),
+          limit: z
+            .number()
+            .min(1)
+            .max(100)
+            .default(50)
+            .describe('Maximum replies to return'),
+        }),
+        execute: wrapWithSpan('getSlackThreadReplies', async (args: unknown) => {
+          const { channelId, threadTs, limit } = args as {
+            channelId: string;
+            threadTs: string;
+            limit: number;
+          };
+          return this.executeSlackThreadRepliesTool(userContext, channelId, threadTs, limit);
+        }),
+      },
+
+      sendSlackMessage: {
+        description:
+          'Sends a message to a Slack channel or DM. USE SPARINGLY - only when user explicitly asks to send a message. Always confirm the message content and destination with the user first.',
+        parameters: z.object({
+          channelId: z
+            .string()
+            .describe('Slack channel ID to send to'),
+          text: z
+            .string()
+            .min(1)
+            .max(4000)
+            .describe('Message text to send'),
+          threadTs: z
+            .string()
+            .optional()
+            .describe('Optional: thread timestamp to reply to'),
+        }),
+        execute: wrapWithSpan('sendSlackMessage', async (args: unknown) => {
+          const { channelId, text, threadTs } = args as {
+            channelId: string;
+            text: string;
+            threadTs?: string;
+          };
+          return this.executeSlackSendMessageTool(userContext, channelId, text, threadTs);
         }),
       },
     };
@@ -1206,6 +1375,157 @@ export class ChatService {
   }
 
   /**
+   * Stream chat for agent clients (Slack, API)
+   * Uses externally-provided history instead of Redis lookup
+   * Generates conversation ID for future context graph integration
+   */
+  async *streamAgentChat(
+    message: string,
+    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+    userContext: UserContext,
+    existingConversationId?: string,
+  ): AsyncGenerator<ChatStreamEvent> {
+    if (!this.aiService.isAvailable()) {
+      yield { type: 'error', error: 'AI service not configured' };
+      return;
+    }
+
+    // Generate or use existing conversation ID
+    const conversationId =
+      existingConversationId ||
+      `conv_${crypto.randomUUID()}`;
+
+    // Create Langfuse trace
+    const trace = this.langfuse.createTrace({
+      name: 'agent-chat',
+      userId: userContext.userId,
+      sessionId: conversationId,
+      input: { message, historyLength: history.length },
+      metadata: {
+        organizationId: userContext.organizationId,
+        userName: userContext.userName,
+        source: 'agent',
+      },
+    });
+
+    // Build system prompt with user context
+    const systemPrompt = this.buildSystemPrompt(userContext);
+
+    // Use provided history + new message
+    const fullHistory = [
+      ...history,
+      { role: 'user' as const, content: message },
+    ];
+
+    this.logger.debug(
+      `Agent chat from user ${userContext.userId}: ${message.substring(0, 50)}...`,
+    );
+
+    // Build tools
+    const tools = this.buildTools(userContext, trace);
+
+    try {
+      const messages = [
+        { role: 'system' as const, content: systemPrompt },
+        ...fullHistory.map((m) => ({
+          role: m.role as 'user' | 'assistant',
+          content: m.content,
+        })),
+      ];
+
+      const generation = trace?.generation({
+        name: 'agent-chat-completion',
+        model: 'groq/gpt-oss-120b',
+        input: messages,
+        metadata: { toolCount: Object.keys(tools).length },
+      });
+
+      const stream = this.aiService.streamChatWithTools({
+        model: 'groq/gpt-oss-120b',
+        messages,
+        tools,
+        maxSteps: 5, // More steps for agent clients
+        temperature: 0.7,
+      });
+
+      let fullResponse = '';
+      const toolCalls: Array<{ name: string; args: unknown; result: unknown }> =
+        [];
+
+      for await (const event of stream) {
+        switch (event.type) {
+          case 'tool_call':
+            yield {
+              type: 'tool_call',
+              toolCall: event.toolCall,
+            };
+            break;
+
+          case 'tool_result':
+            toolCalls.push({
+              name: event.toolResult!.name || 'unknown',
+              args: {},
+              result: event.toolResult!.result,
+            });
+            yield {
+              type: 'tool_result',
+              toolResult: {
+                id: event.toolResult!.id,
+                result: event.toolResult!.result,
+              },
+            };
+            break;
+
+          case 'chunk':
+            if (event.content) {
+              fullResponse += event.content;
+              yield { type: 'chunk', content: event.content };
+            }
+            break;
+
+          case 'error':
+            generation?.end({ output: null, statusMessage: event.error });
+            trace?.update({ output: { error: event.error } });
+            yield { type: 'error', error: event.error };
+            break;
+
+          case 'done':
+            generation?.end({
+              output: fullResponse,
+              metadata: { toolCalls },
+            });
+
+            trace?.update({
+              output: { response: fullResponse, toolCalls },
+            });
+
+            // Save to Redis for context graph future integration
+            if (fullResponse) {
+              const updatedHistory = [
+                ...fullHistory,
+                { role: 'assistant' as const, content: fullResponse },
+              ];
+              await this.saveConversationHistory(conversationId, updatedHistory);
+            }
+
+            this.langfuse.flush().catch(() => {});
+
+            // Return conversation ID in done event for client to store
+            yield { type: 'done', content: conversationId };
+            break;
+        }
+      }
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Agent chat streaming error: ${errorMessage}`);
+      trace?.update({ output: { error: errorMessage } });
+      this.langfuse.flush().catch(() => {});
+      yield { type: 'error', error: 'Failed to generate response' };
+    }
+  }
+
+  /**
    * Non-streaming chat for simpler use cases
    */
   async getResponse(
@@ -1274,6 +1594,361 @@ export class ChatService {
       await this.redis.set(key, JSON.stringify(trimmedHistory), 86400);
     } catch (error) {
       this.logger.warn(`Failed to save conversation history: ${error}`);
+    }
+  }
+
+  // ============================================================================
+  // Slack Tool Execution Methods
+  // ============================================================================
+
+  /**
+   * Execute Slack conversations tool - fetches messages from channel
+   */
+  private async executeSlackConversationsTool(
+    userContext: UserContext,
+    channelId: string,
+    limit: number,
+  ) {
+    try {
+      const result = await this.communicationService.getConversations(
+        { organizationId: userContext.organizationId },
+        channelId,
+        limit,
+      );
+
+      if (result.error) {
+        return {
+          type: 'slack_conversations',
+          messages: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'slack_conversations',
+        channelId,
+        channelName: result.channelName,
+        messages: result.messages.map((m) => ({
+          text: m.text,
+          author: m.userName ?? m.userId,
+          timestamp: m.timestamp,
+          hasThread: !!m.replyCount && m.replyCount > 0,
+          replyCount: m.replyCount,
+        })),
+        messageCount: result.messages.length,
+        hasMore: result.hasMore,
+      };
+    } catch (error) {
+      this.logger.error(`Slack conversations tool error: ${error}`);
+      return {
+        type: 'slack_conversations',
+        messages: [],
+        error: 'Failed to fetch Slack conversations. Slack may not be connected.',
+      };
+    }
+  }
+
+  /**
+   * Execute Slack search tool - searches messages
+   */
+  private async executeSlackSearchTool(
+    userContext: UserContext,
+    query: string,
+    channelId: string | undefined,
+    limit: number,
+  ) {
+    try {
+      const result = await this.communicationService.searchMessages(
+        { organizationId: userContext.organizationId },
+        query,
+        { channelId, limit },
+      );
+
+      if (result.error) {
+        return {
+          type: 'slack_search',
+          query,
+          messages: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'slack_search',
+        query,
+        messages: result.messages.map((m) => ({
+          text: m.text,
+          author: m.userName ?? m.userId,
+          channel: m.channelName ?? m.channelId,
+          timestamp: m.timestamp,
+        })),
+        total: result.total,
+        resultCount: result.messages.length,
+      };
+    } catch (error) {
+      this.logger.error(`Slack search tool error: ${error}`);
+      return {
+        type: 'slack_search',
+        query,
+        messages: [],
+        error: 'Failed to search Slack messages. Slack may not be connected.',
+      };
+    }
+  }
+
+  /**
+   * Execute Slack list channels tool
+   */
+  private async executeSlackListChannelsTool(
+    userContext: UserContext,
+    includePrivate: boolean,
+  ) {
+    try {
+      const result = await this.communicationService.listChannels(
+        { organizationId: userContext.organizationId },
+        includePrivate,
+      );
+
+      if (result.error) {
+        return {
+          type: 'slack_channels',
+          channels: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'slack_channels',
+        channels: result.channels.map((c) => ({
+          id: c.id,
+          name: c.name,
+          isPrivate: c.isPrivate,
+        })),
+        channelCount: result.channels.length,
+      };
+    } catch (error) {
+      this.logger.error(`Slack list channels tool error: ${error}`);
+      return {
+        type: 'slack_channels',
+        channels: [],
+        error: 'Failed to list Slack channels. Slack may not be connected.',
+      };
+    }
+  }
+
+  /**
+   * Execute Slack channel info tool
+   */
+  private async executeSlackChannelInfoTool(
+    userContext: UserContext,
+    channelId: string,
+  ) {
+    try {
+      const result = await this.communicationService.getChannelInfo(
+        { organizationId: userContext.organizationId },
+        channelId,
+      );
+
+      if (result.error || !result.channel) {
+        return {
+          type: 'slack_channel_info',
+          channel: null,
+          error: result.error ?? 'Channel not found',
+        };
+      }
+
+      return {
+        type: 'slack_channel_info',
+        channel: {
+          id: result.channel.id,
+          name: result.channel.name,
+          isPrivate: result.channel.isPrivate,
+          topic: result.channel.topic,
+          purpose: result.channel.purpose,
+          memberCount: result.channel.memberCount,
+        },
+      };
+    } catch (error) {
+      this.logger.error(`Slack channel info tool error: ${error}`);
+      return {
+        type: 'slack_channel_info',
+        channel: null,
+        error: 'Failed to get channel info. Slack may not be connected.',
+      };
+    }
+  }
+
+  /**
+   * Execute Slack list users tool
+   */
+  private async executeSlackListUsersTool(
+    userContext: UserContext,
+    limit: number,
+  ) {
+    try {
+      const result = await this.communicationService.listUsers(
+        { organizationId: userContext.organizationId },
+        limit,
+      );
+
+      if (result.error) {
+        return {
+          type: 'slack_users',
+          users: [],
+          error: result.error,
+        };
+      }
+
+      // Filter out bots and deleted users for cleaner response
+      const activeUsers = result.users.filter((u) => !u.isBot && !u.isDeleted);
+
+      return {
+        type: 'slack_users',
+        users: activeUsers.map((u) => ({
+          id: u.id,
+          name: u.name,
+          realName: u.realName,
+          email: u.email,
+        })),
+        userCount: activeUsers.length,
+      };
+    } catch (error) {
+      this.logger.error(`Slack list users tool error: ${error}`);
+      return {
+        type: 'slack_users',
+        users: [],
+        error: 'Failed to list Slack users. Slack may not be connected.',
+      };
+    }
+  }
+
+  /**
+   * Execute Slack user info tool
+   */
+  private async executeSlackUserInfoTool(
+    userContext: UserContext,
+    userId: string,
+  ) {
+    try {
+      const result = await this.communicationService.getUserInfo(
+        { organizationId: userContext.organizationId },
+        userId,
+      );
+
+      if (result.error || !result.user) {
+        return {
+          type: 'slack_user_info',
+          user: null,
+          error: result.error ?? 'User not found',
+        };
+      }
+
+      return {
+        type: 'slack_user_info',
+        user: {
+          id: result.user.id,
+          name: result.user.name,
+          realName: result.user.realName,
+          email: result.user.email,
+          isBot: result.user.isBot,
+          displayName: result.user.profile?.displayName,
+        },
+      };
+    } catch (error) {
+      this.logger.error(`Slack user info tool error: ${error}`);
+      return {
+        type: 'slack_user_info',
+        user: null,
+        error: 'Failed to get user info. Slack may not be connected.',
+      };
+    }
+  }
+
+  /**
+   * Execute Slack thread replies tool
+   */
+  private async executeSlackThreadRepliesTool(
+    userContext: UserContext,
+    channelId: string,
+    threadTs: string,
+    limit: number,
+  ) {
+    try {
+      const result = await this.communicationService.getThreadReplies(
+        { organizationId: userContext.organizationId },
+        channelId,
+        threadTs,
+        limit,
+      );
+
+      if (result.error) {
+        return {
+          type: 'slack_thread_replies',
+          messages: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'slack_thread_replies',
+        channelId,
+        threadTs,
+        messages: result.messages.map((m) => ({
+          text: m.text,
+          author: m.userName ?? m.userId,
+          timestamp: m.timestamp,
+        })),
+        replyCount: result.messages.length,
+      };
+    } catch (error) {
+      this.logger.error(`Slack thread replies tool error: ${error}`);
+      return {
+        type: 'slack_thread_replies',
+        messages: [],
+        error: 'Failed to get thread replies. Slack may not be connected.',
+      };
+    }
+  }
+
+  /**
+   * Execute Slack send message tool
+   */
+  private async executeSlackSendMessageTool(
+    userContext: UserContext,
+    channelId: string,
+    text: string,
+    threadTs?: string,
+  ) {
+    try {
+      const result = await this.communicationService.sendMessage(
+        { organizationId: userContext.organizationId },
+        channelId,
+        text,
+        threadTs,
+      );
+
+      if (result.error || !result.success) {
+        return {
+          type: 'slack_send_message',
+          success: false,
+          error: result.error ?? 'Failed to send message',
+        };
+      }
+
+      return {
+        type: 'slack_send_message',
+        success: true,
+        channelId,
+        messageTs: result.messageTs,
+        message: 'Message sent successfully',
+      };
+    } catch (error) {
+      this.logger.error(`Slack send message tool error: ${error}`);
+      return {
+        type: 'slack_send_message',
+        success: false,
+        error: 'Failed to send Slack message. Slack may not be connected.',
+      };
     }
   }
 }
