@@ -8,6 +8,7 @@ import { eq, and, asc } from 'drizzle-orm';
 import { VercelAiService, LangfuseService } from '../ai';
 import { TranscriptStoreService } from '../transcript-store';
 import { RedisService } from '../redis';
+import { DEFAULT_CHAT_MODEL } from '../common/constants';
 import { DrizzleService } from '../database';
 import { meetingConversations } from '../database/schema/conversations';
 import {
@@ -131,7 +132,7 @@ export class QaService {
     // Create generation span
     const generation = trace?.generation({
       name: 'qa-completion',
-      model: 'groq/gpt-oss-120b',
+      model: DEFAULT_CHAT_MODEL,
       input: { question: input.question, historyLength: history.length },
     });
 
@@ -139,9 +140,8 @@ export class QaService {
 
     try {
       const generator = this.aiService.streamChatText({
-        model: 'groq/gpt-oss-120b',
+        model: DEFAULT_CHAT_MODEL,
         messages,
-        temperature: 0.3,
         maxOutputTokens: 2048,
       });
 
@@ -209,9 +209,8 @@ export class QaService {
 
     let fullAnswer = '';
     const generator = this.aiService.streamChatText({
-      model: 'groq/gpt-oss-120b',
+      model: DEFAULT_CHAT_MODEL,
       messages,
-      temperature: 0.5,
     });
 
     for await (const chunk of generator) {
@@ -285,10 +284,10 @@ export class QaService {
     let prompt = QA_SYSTEM_PROMPT;
 
     if (context) {
-      prompt += `\n\nMeeting Summary:\n${context}`;
+      prompt += `\n\n--- MEETING SUMMARY (quick reference) ---\n${context}`;
     }
 
-    prompt += `\n\nMeeting Transcript:\n${transcript}`;
+    prompt += `\n\n--- FULL TRANSCRIPT (primary source of truth) ---\n${transcript}`;
 
     return prompt;
   }

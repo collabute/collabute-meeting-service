@@ -6,6 +6,12 @@ import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import { RedisService } from '../redis';
 import { CommunicationServiceClient } from '../common';
+import { DEFAULT_CHAT_MODEL } from '../common/constants';
+import {
+  ContextGraphPublisherService,
+  type ToolCallData,
+  type ContextSourceRef,
+} from '../context-graph';
 import {
   CHAT_SYSTEM_PROMPT,
   type ChatMessageInput,
@@ -16,6 +22,31 @@ import {
 interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
+}
+
+interface GraphContext {
+  recentMeetings: Array<{
+    id: string;
+    title: string;
+    summary?: string;
+    startTime: string;
+  }>;
+  pendingTasks: Array<{
+    id: string;
+    title: string;
+    status: string;
+    priority: string;
+  }>;
+  recentDecisions: Array<{
+    id: string;
+    title: string;
+    description: string;
+    decisionType: string;
+  }>;
+  frequentTopics: Array<{
+    id: string;
+    name: string;
+  }>;
 }
 
 @Injectable()
@@ -30,7 +61,56 @@ export class ChatService {
     private readonly meetingsService: MeetingsService,
     private readonly redis: RedisService,
     private readonly communicationService: CommunicationServiceClient,
+    private readonly contextGraph: ContextGraphPublisherService,
   ) {}
+
+  /**
+   * Fetch user context from the context graph (via gateway).
+   * Returns null if unavailable - chat continues without context enrichment.
+   */
+  private async fetchGraphContext(
+    userContext: UserContext,
+  ): Promise<GraphContext | null> {
+    const gatewayUrl = process.env.API_GATEWAY_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!gatewayUrl || !serviceKey) {
+      this.logger.debug(
+        'Gateway URL or service key not configured, skipping context fetch',
+      );
+      return null;
+    }
+
+    try {
+      const response = await fetch(`${gatewayUrl}/internal/context/user`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': serviceKey,
+        },
+        body: JSON.stringify({
+          userId: userContext.userId,
+          organizationId: userContext.organizationId,
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+
+      if (!response.ok) {
+        this.logger.debug(`Context fetch failed: ${response.status}`);
+        return null;
+      }
+
+      const context = (await response.json()) as GraphContext;
+      this.logger.debug(
+        `Fetched context: ${context.recentMeetings.length} meetings, ` +
+          `${context.recentDecisions.length} decisions`,
+      );
+      return context;
+    } catch (error) {
+      this.logger.debug(`Context fetch error: ${error}`);
+      return null;
+    }
+  }
 
   /**
    * Stream chat response with AI-driven tool calling
@@ -64,8 +144,11 @@ export class ChatService {
     // Get conversation history
     const history = await this.getConversationHistory(conversationId);
 
-    // Build system prompt with user context
-    const systemPrompt = this.buildSystemPrompt(userContext);
+    // Fetch graph context (non-blocking, returns null if unavailable)
+    const graphContext = await this.fetchGraphContext(userContext);
+
+    // Build system prompt with user context and graph context
+    const systemPrompt = this.buildSystemPrompt(userContext, graphContext);
 
     // Add user message to history
     history.push({ role: 'user', content: input.message });
@@ -89,26 +172,35 @@ export class ChatService {
       // Create generation span for the LLM call
       const generation = trace?.generation({
         name: 'chat-completion',
-        model: 'groq/gpt-oss-120b',
+        model: DEFAULT_CHAT_MODEL,
         input: messages,
         metadata: { toolCount: Object.keys(tools).length },
       });
 
       // Use the new streamChatWithTools method - AI decides when to call tools
       const stream = this.aiService.streamChatWithTools({
-        model: 'groq/gpt-oss-120b',
+        model: DEFAULT_CHAT_MODEL,
         messages,
         tools,
-        maxSteps: 3,
-        temperature: 0.7,
+        maxSteps: 4,
       });
 
       let fullResponse = '';
-      const toolCalls: Array<{ name: string; args: unknown; result: unknown }> = [];
+      const toolCalls: ToolCallData[] = [];
+      const contextSources: ContextSourceRef[] = [];
+      const pendingToolArgs = new Map<string, Record<string, unknown>>();
+      const startTime = Date.now();
 
       for await (const event of stream) {
         switch (event.type) {
           case 'tool_call':
+            // Store arguments keyed by tool call ID for later pairing with results
+            if (event.toolCall?.id) {
+              pendingToolArgs.set(
+                event.toolCall.id,
+                (event.toolCall.arguments ?? {}) as Record<string, unknown>,
+              );
+            }
             yield {
               type: 'tool_call',
               toolCall: event.toolCall,
@@ -116,16 +208,25 @@ export class ChatService {
             break;
 
           case 'tool_result':
+            if (!event.toolResult) break;
             toolCalls.push({
-              name: event.toolResult!.name || 'unknown',
-              args: {},
-              result: event.toolResult!.result,
+              id: event.toolResult.id,
+              toolName: event.toolResult.name || 'unknown',
+              arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
+              result: event.toolResult.result as Record<string, unknown>,
+              success: true,
             });
+            pendingToolArgs.delete(event.toolResult.id);
+            // Extract context sources from tool results
+            this.extractContextSources(
+              event.toolResult.result as Record<string, unknown>,
+              contextSources,
+            );
             yield {
               type: 'tool_result',
               toolResult: {
-                id: event.toolResult!.id,
-                result: event.toolResult!.result,
+                id: event.toolResult.id,
+                result: event.toolResult.result,
               },
             };
             break;
@@ -144,6 +245,14 @@ export class ChatService {
             break;
 
           case 'done':
+            // Fallback: if tools ran but model returned no text, yield a fallback message
+            if (!fullResponse && toolCalls.length > 0) {
+              const fallback =
+                "I found some results but couldn't put together a response. Could you rephrase your question?";
+              fullResponse = fallback;
+              yield { type: 'chunk', content: fallback };
+            }
+
             // End the generation span
             generation?.end({
               output: fullResponse,
@@ -160,6 +269,27 @@ export class ChatService {
               history.push({ role: 'assistant', content: fullResponse });
               await this.saveConversationHistory(conversationId, history);
             }
+
+            // Publish to context graph
+            this.contextGraph
+              .publishChatCompleted({
+                traceId: trace?.id ?? conversationId,
+                conversationId,
+                userId: userContext.userId,
+                organizationId: userContext.organizationId,
+                model: DEFAULT_CHAT_MODEL,
+                input: input.message,
+                output: fullResponse,
+                duration: Date.now() - startTime,
+                toolCalls,
+                contextSources,
+              })
+              .catch((err) =>
+                this.logger.error(
+                  'Failed to publish chat.completed event',
+                  err,
+                ),
+              );
 
             // Flush Langfuse events
             this.langfuse.flush().catch(() => {});
@@ -208,8 +338,8 @@ export class ChatService {
     return {
       getUpcomingCalendarEvents: {
         description:
-          'Fetches upcoming events from user\'s Google Calendar. Returns event titles, times, attendees, and meeting links. Use for any query about future schedule, availability, or calendar state.',
-        parameters: z.object({
+          'Get upcoming calendar events. Returns titles, times, attendees, links.',
+        inputSchema: z.object({
           hoursAhead: z
             .number()
             .min(1)
@@ -217,31 +347,37 @@ export class ChatService {
             .default(48)
             .describe('Time window in hours to fetch events for'),
         }),
-        execute: wrapWithSpan('getUpcomingCalendarEvents', async (args: unknown) => {
-          const { hoursAhead } = args as { hoursAhead: number };
-          return this.executeCalendarTool(userContext, hoursAhead);
-        }),
+        execute: wrapWithSpan(
+          'getUpcomingCalendarEvents',
+          async (args: unknown) => {
+            const { hoursAhead } = args as { hoursAhead: number };
+            return this.executeCalendarTool(userContext, hoursAhead);
+          },
+        ),
       },
 
       getCalendarEventsForDate: {
         description:
-          'Fetches calendar events for a specific date or today. Returns past and future events for that day. Use for "did I have a meeting", "what meetings today/yesterday", or any date-specific query.',
-        parameters: z.object({
+          'Get calendar events for a specific date (today, yesterday, any date).',
+        inputSchema: z.object({
           date: z
             .string()
             .optional()
             .describe('ISO date (YYYY-MM-DD). Defaults to today.'),
         }),
-        execute: wrapWithSpan('getCalendarEventsForDate', async (args: unknown) => {
-          const { date } = args as { date?: string };
-          return this.executeCalendarDateTool(userContext, date);
-        }),
+        execute: wrapWithSpan(
+          'getCalendarEventsForDate',
+          async (args: unknown) => {
+            const { date } = args as { date?: string };
+            return this.executeCalendarDateTool(userContext, date);
+          },
+        ),
       },
 
       getRecentMeetings: {
         description:
-          'Retrieves recorded meetings from Collabute with transcription status. Returns meeting titles, dates, participant counts, and whether transcript/summary exists. Use for queries about past recorded meetings or meeting history.',
-        parameters: z.object({
+          'Get recent Collabute-recorded meetings. Returns titles, dates, participants.',
+        inputSchema: z.object({
           limit: z
             .number()
             .min(1)
@@ -257,14 +393,12 @@ export class ChatService {
 
       getMeetingSummary: {
         description:
-          'Fetches detailed summary and transcript brief of a specific recorded meeting. Returns topics discussed, decisions, action items. Use when user needs content/details from a specific meeting.',
-        parameters: z.object({
+          'Get detailed summary of a specific meeting. Returns topics, decisions, action items.',
+        inputSchema: z.object({
           meetingId: z
             .string()
             .optional()
-            .describe(
-              'Meeting ID to fetch. Omit to get most recent meeting.',
-            ),
+            .describe('Meeting ID to fetch. Omit to get most recent meeting.'),
         }),
         execute: wrapWithSpan('getMeetingSummary', async (args: unknown) => {
           const { meetingId } = args as { meetingId?: string };
@@ -272,14 +406,36 @@ export class ChatService {
         }),
       },
 
-      searchEmails: {
+      searchMeetings: {
         description:
-          'Searches user\'s Gmail inbox. Returns email subjects, senders, dates, and snippets. Use for queries about emails, correspondence, or finding specific messages.',
-        parameters: z.object({
+          'Search recorded meetings by keyword. Returns matching meetings with IDs.',
+        inputSchema: z.object({
           query: z
             .string()
+            .min(1)
+            .describe('Keyword to search in meeting titles'),
+          limit: z
+            .number()
+            .min(1)
+            .max(10)
+            .default(5)
+            .describe('Maximum meetings to return'),
+        }),
+        execute: wrapWithSpan('searchMeetings', async (args: unknown) => {
+          const { query, limit } = args as { query: string; limit: number };
+          return this.executeSearchMeetingsTool(userContext, query, limit);
+        }),
+      },
+
+      searchEmails: {
+        description:
+          'Search Gmail inbox. Supports Gmail query syntax (from:, subject:, newer_than:, etc) or plain keywords.',
+        inputSchema: z.object({
+          query: z
+            .string()
+            .min(1)
             .describe(
-              'Gmail search query. Supports: from:, to:, subject:, has:attachment, newer_than:, older_than:, or plain text search.',
+              'Search query — extract relevant keywords from the user message.',
             ),
           maxResults: z
             .number()
@@ -289,15 +445,18 @@ export class ChatService {
             .describe('Maximum emails to return'),
         }),
         execute: wrapWithSpan('searchEmails', async (args: unknown) => {
-          const { query, maxResults } = args as { query: string; maxResults: number };
+          const { query, maxResults } = args as {
+            query: string;
+            maxResults: number;
+          };
           return this.executeGmailTool(userContext, query, maxResults);
         }),
       },
 
       getTaskSuggestions: {
         description:
-          'Fetches AI-generated task suggestions/action items from meetings. Returns suggested tasks with title, description, priority, due date, and confidence score. Use for queries about action items, todos, tasks from meetings, or things to follow up on.',
-        parameters: z.object({
+          'Get AI-suggested action items extracted from meeting transcripts.',
+        inputSchema: z.object({
           meetingId: z
             .string()
             .optional()
@@ -313,17 +472,16 @@ export class ChatService {
 
       getProjectStatus: {
         description:
-          'Returns project health metrics from Linear: total task count, breakdown by status (backlog/todo/in_progress/in_review/done), breakdown by priority, and count of overdue tasks.',
-        parameters: z.object({}),
+          'Get project health metrics from Linear: task counts by status and priority.',
+        inputSchema: z.object({}),
         execute: wrapWithSpan('getProjectStatus', async () => {
           return this.executeProjectStatusTool(userContext);
         }),
       },
 
       getMyTasks: {
-        description:
-          'Returns tasks assigned to the current user from Linear with title, status, priority, due date, and external URL.',
-        parameters: z.object({
+        description: 'Get tasks assigned to the current user from Linear.',
+        inputSchema: z.object({
           includeCompleted: z
             .boolean()
             .default(false)
@@ -336,15 +494,18 @@ export class ChatService {
             .describe('Maximum tasks to return'),
         }),
         execute: wrapWithSpan('getMyTasks', async (args: unknown) => {
-          const { includeCompleted, limit } = args as { includeCompleted: boolean; limit: number };
+          const { includeCompleted, limit } = args as {
+            includeCompleted: boolean;
+            limit: number;
+          };
           return this.executeMyTasksTool(userContext, includeCompleted, limit);
         }),
       },
 
       getRecentActivity: {
         description:
-          'Returns tasks from Linear that were updated within a time window, showing recent changes and activity across the project.',
-        parameters: z.object({
+          'Get recently updated tasks from Linear. Shows what changed recently.',
+        inputSchema: z.object({
           hoursAgo: z
             .number()
             .min(1)
@@ -359,15 +520,18 @@ export class ChatService {
             .describe('Maximum tasks to return'),
         }),
         execute: wrapWithSpan('getRecentActivity', async (args: unknown) => {
-          const { hoursAgo, limit } = args as { hoursAgo: number; limit: number };
+          const { hoursAgo, limit } = args as {
+            hoursAgo: number;
+            limit: number;
+          };
           return this.executeRecentActivityTool(userContext, hoursAgo, limit);
         }),
       },
 
       getOverdueTasks: {
         description:
-          'Returns tasks from Linear that are past their due date and not yet completed. Shows title, status, priority, due date, and how overdue each task is.',
-        parameters: z.object({
+          'Get overdue tasks from Linear — past due date, not yet completed.',
+        inputSchema: z.object({
           limit: z
             .number()
             .min(1)
@@ -383,10 +547,17 @@ export class ChatService {
 
       searchTasks: {
         description:
-          'Searches and filters tasks from Linear by status and/or priority. Use this when user asks for tasks in a specific state like "to do", "in progress", "backlog", "done", "high priority tasks", etc.',
-        parameters: z.object({
+          'Search and filter tasks from Linear by status and/or priority.',
+        inputSchema: z.object({
           status: z
-            .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
+            .enum([
+              'BACKLOG',
+              'TODO',
+              'IN_PROGRESS',
+              'IN_REVIEW',
+              'DONE',
+              'CANCELLED',
+            ])
             .optional()
             .describe('Filter by task status'),
           priority: z
@@ -406,7 +577,11 @@ export class ChatService {
             priority?: string;
             limit: number;
           };
-          return this.executeSearchTasksTool(userContext, { status, priority, limit });
+          return this.executeSearchTasksTool(userContext, {
+            status,
+            priority,
+            limit,
+          });
         }),
       },
 
@@ -415,12 +590,13 @@ export class ChatService {
       // ========================================================================
 
       getSlackConversations: {
-        description:
-          'Fetches recent messages from a Slack channel or DM. Returns message text, author, and timestamps. Use for queries about Slack conversations, recent discussions, or "what did we discuss in #channel".',
-        parameters: z.object({
+        description: 'Get recent messages from a Slack channel or DM.',
+        inputSchema: z.object({
           channelId: z
             .string()
-            .describe('Slack channel ID (e.g., C01234567). Get from listSlackChannels if unknown.'),
+            .describe(
+              'Slack channel ID (e.g., C01234567). Get from listSlackChannels if unknown.',
+            ),
           limit: z
             .number()
             .min(1)
@@ -428,16 +604,25 @@ export class ChatService {
             .default(20)
             .describe('Number of messages to fetch'),
         }),
-        execute: wrapWithSpan('getSlackConversations', async (args: unknown) => {
-          const { channelId, limit } = args as { channelId: string; limit: number };
-          return this.executeSlackConversationsTool(userContext, channelId, limit);
-        }),
+        execute: wrapWithSpan(
+          'getSlackConversations',
+          async (args: unknown) => {
+            const { channelId, limit } = args as {
+              channelId: string;
+              limit: number;
+            };
+            return this.executeSlackConversationsTool(
+              userContext,
+              channelId,
+              limit,
+            );
+          },
+        ),
       },
 
       searchSlackMessages: {
-        description:
-          'Searches Slack messages across the workspace by keyword or phrase. Returns matching messages with context. Use for "find messages about X", "search Slack for Y", or "who mentioned Z".',
-        parameters: z.object({
+        description: 'Search Slack messages across the workspace by keyword.',
+        inputSchema: z.object({
           query: z
             .string()
             .min(1)
@@ -459,14 +644,19 @@ export class ChatService {
             channelId?: string;
             limit: number;
           };
-          return this.executeSlackSearchTool(userContext, query, channelId, limit);
+          return this.executeSlackSearchTool(
+            userContext,
+            query,
+            channelId,
+            limit,
+          );
         }),
       },
 
       listSlackChannels: {
         description:
-          'Lists Slack channels the user has access to. Returns channel names and IDs. Use to find channel IDs before fetching conversations, or to answer "what Slack channels do I have".',
-        parameters: z.object({
+          'List Slack channels the user has access to. Returns names and IDs.',
+        inputSchema: z.object({
           includePrivate: z
             .boolean()
             .default(true)
@@ -480,11 +670,9 @@ export class ChatService {
 
       getSlackChannelInfo: {
         description:
-          'Gets detailed information about a Slack channel including topic, purpose, and member count. Use for "tell me about #channel" or to understand channel context.',
-        parameters: z.object({
-          channelId: z
-            .string()
-            .describe('Slack channel ID'),
+          'Get details about a Slack channel: topic, purpose, member count.',
+        inputSchema: z.object({
+          channelId: z.string().describe('Slack channel ID'),
         }),
         execute: wrapWithSpan('getSlackChannelInfo', async (args: unknown) => {
           const { channelId } = args as { channelId: string };
@@ -494,8 +682,8 @@ export class ChatService {
 
       listSlackUsers: {
         description:
-          'Lists Slack workspace members. Returns user names, emails, and IDs. Use for "who is on Slack", "find user X", or to get user IDs for other queries.',
-        parameters: z.object({
+          'List Slack workspace members with names, emails, and IDs.',
+        inputSchema: z.object({
           limit: z
             .number()
             .min(1)
@@ -510,12 +698,9 @@ export class ChatService {
       },
 
       getSlackUserInfo: {
-        description:
-          'Gets detailed information about a specific Slack user including name, email, and profile. Use for "who is user X" or to look up user details.',
-        parameters: z.object({
-          userId: z
-            .string()
-            .describe('Slack user ID (e.g., U01234567)'),
+        description: 'Get details about a specific Slack user.',
+        inputSchema: z.object({
+          userId: z.string().describe('Slack user ID (e.g., U01234567)'),
         }),
         execute: wrapWithSpan('getSlackUserInfo', async (args: unknown) => {
           const { userId } = args as { userId: string };
@@ -524,9 +709,8 @@ export class ChatService {
       },
 
       getSlackThreadReplies: {
-        description:
-          'Gets all replies in a Slack thread. Use when user asks about a specific thread conversation or wants to see the full discussion.',
-        parameters: z.object({
+        description: 'Get replies in a Slack thread.',
+        inputSchema: z.object({
           channelId: z
             .string()
             .describe('Slack channel ID where the thread is'),
@@ -540,28 +724,30 @@ export class ChatService {
             .default(50)
             .describe('Maximum replies to return'),
         }),
-        execute: wrapWithSpan('getSlackThreadReplies', async (args: unknown) => {
-          const { channelId, threadTs, limit } = args as {
-            channelId: string;
-            threadTs: string;
-            limit: number;
-          };
-          return this.executeSlackThreadRepliesTool(userContext, channelId, threadTs, limit);
-        }),
+        execute: wrapWithSpan(
+          'getSlackThreadReplies',
+          async (args: unknown) => {
+            const { channelId, threadTs, limit } = args as {
+              channelId: string;
+              threadTs: string;
+              limit: number;
+            };
+            return this.executeSlackThreadRepliesTool(
+              userContext,
+              channelId,
+              threadTs,
+              limit,
+            );
+          },
+        ),
       },
 
       sendSlackMessage: {
         description:
-          'Sends a message to a Slack channel or DM. USE SPARINGLY - only when user explicitly asks to send a message. Always confirm the message content and destination with the user first.',
-        parameters: z.object({
-          channelId: z
-            .string()
-            .describe('Slack channel ID to send to'),
-          text: z
-            .string()
-            .min(1)
-            .max(4000)
-            .describe('Message text to send'),
+          'Send a message to a Slack channel or DM. Only use when user explicitly asks to send a message.',
+        inputSchema: z.object({
+          channelId: z.string().describe('Slack channel ID to send to'),
+          text: z.string().min(1).max(4000).describe('Message text to send'),
           threadTs: z
             .string()
             .optional()
@@ -573,7 +759,12 @@ export class ChatService {
             text: string;
             threadTs?: string;
           };
-          return this.executeSlackSendMessageTool(userContext, channelId, text, threadTs);
+          return this.executeSlackSendMessageTool(
+            userContext,
+            channelId,
+            text,
+            threadTs,
+          );
         }),
       },
     };
@@ -587,9 +778,10 @@ export class ChatService {
     hoursAhead: unknown,
   ) {
     // Defensive validation - ensure hoursAhead is a valid positive number
-    const validHours = typeof hoursAhead === 'number' && !isNaN(hoursAhead) && hoursAhead > 0
-      ? Math.min(hoursAhead, 168)
-      : 48;
+    const validHours =
+      typeof hoursAhead === 'number' && !isNaN(hoursAhead) && hoursAhead > 0
+        ? Math.min(hoursAhead, 168)
+        : 48;
 
     try {
       // Sync calendar first to get fresh data
@@ -599,7 +791,7 @@ export class ChatService {
           userContext.userId,
           userContext.organizationId,
         );
-        
+
         // Check if sync had errors (like no connection)
         if (syncResult.errors.length > 0) {
           syncError = syncResult.errors.join('; ');
@@ -612,16 +804,23 @@ export class ChatService {
 
       // If sync failed due to no connection, return helpful message
       if (syncError) {
-        const notConnectedErrors = ['No valid access token', 'not_installed', 'not_connected'];
-        const isNotConnected = notConnectedErrors.some(e => syncError!.includes(e));
-        
+        const notConnectedErrors = [
+          'No valid access token',
+          'not_installed',
+          'not_connected',
+        ];
+        const isNotConnected = notConnectedErrors.some((e) =>
+          syncError!.includes(e),
+        );
+
         if (isNotConnected) {
           this.logger.debug('Calendar not connected, returning early');
           return {
             type: 'calendar_events',
             events: [],
             notConnected: true,
-            error: 'Google Calendar is not connected. Please connect your calendar in Settings > Integrations.',
+            error:
+              'Google Calendar is not connected. Please connect your calendar in Settings > Integrations.',
           };
         }
       }
@@ -645,12 +844,7 @@ export class ChatService {
         );
       }
 
-      // Helper to safely parse and validate dates
-      const toValidDate = (value: unknown): Date | null => {
-        if (!value) return null;
-        const date = value instanceof Date ? value : new Date(value as string);
-        return isNaN(date.getTime()) ? null : date;
-      };
+      const toValidDate = this.toValidDate;
 
       // Safely serialize dates with validation
       const serializedEvents = events
@@ -725,7 +919,8 @@ export class ChatService {
         return {
           type: 'calendar_events_for_date',
           events: [],
-          error: 'Invalid date format. Use YYYY-MM-DD or relative terms (today, tomorrow, yesterday).',
+          error:
+            'Invalid date format. Use YYYY-MM-DD or relative terms (today, tomorrow, yesterday).',
         };
       }
 
@@ -866,7 +1061,8 @@ export class ChatService {
           status: meeting.status,
           actualStart: safeISOString(meeting.actualStart),
           scheduledStart: safeISOString(meeting.scheduledStart),
-          createdAt: safeISOString(meeting.createdAt) || new Date().toISOString(),
+          createdAt:
+            safeISOString(meeting.createdAt) || new Date().toISOString(),
           participantCount: meeting.participants.length,
           hasTranscription: meeting.hasTranscription,
           brief: meeting.brief,
@@ -883,6 +1079,58 @@ export class ChatService {
   }
 
   /**
+   * Execute search meetings tool - searches meetings by title keyword
+   */
+  private async executeSearchMeetingsTool(
+    userContext: UserContext,
+    query: string,
+    limit: number,
+  ) {
+    try {
+      // Fetch a larger set and filter by title keyword
+      const result = await this.meetingsService.findAll(
+        userContext.organizationId,
+        { page: 1, limit: 20 },
+      );
+
+      const queryLower = query.toLowerCase();
+      const matched = result.meetings
+        .filter((m) => m.title?.toLowerCase().includes(queryLower))
+        .slice(0, limit);
+
+      const safeISOString = (date: Date | null | undefined): string | null => {
+        if (!date || !(date instanceof Date) || isNaN(date.getTime()))
+          return null;
+        return date.toISOString();
+      };
+
+      return {
+        type: 'meeting_search',
+        query,
+        meetings: matched.map((m) => ({
+          id: m.id,
+          title: m.title || 'Untitled Meeting',
+          status: m.status,
+          actualStart: safeISOString(m.actualStart),
+          createdAt: safeISOString(m.createdAt) || new Date().toISOString(),
+          participantCount: m.participantCount || 0,
+          hasTranscription: m.hasTranscription || false,
+        })),
+        total: matched.length,
+      };
+    } catch (error) {
+      this.logger.error(`Search meetings tool error: ${error}`);
+      return {
+        type: 'meeting_search',
+        query,
+        meetings: [],
+        total: 0,
+        error: 'Failed to search meetings',
+      };
+    }
+  }
+
+  /**
    * Execute Gmail tool - searches emails
    */
   private async executeGmailTool(
@@ -890,6 +1138,14 @@ export class ChatService {
     query: string,
     maxResults: number,
   ) {
+    // Check if Gmail is connected first
+    const connectionStatus = await this.checkGmailConnection(
+      userContext.userId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('emails', 'GMAIL');
+    }
+
     try {
       const result = await this.gmailService.searchEmails(
         userContext.userId,
@@ -921,7 +1177,7 @@ export class ChatService {
       return {
         type: 'emails',
         emails: [],
-        error: 'Gmail not connected. Connect in Settings > Integrations.',
+        error: 'Failed to search emails. Please try again.',
       };
     }
   }
@@ -1013,6 +1269,14 @@ export class ChatService {
    * Execute project status tool - fetches task statistics from Linear
    */
   private async executeProjectStatusTool(userContext: UserContext) {
+    // Check if Linear is connected first
+    const connectionStatus = await this.checkLinearConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('project_status', 'LINEAR');
+    }
+
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
@@ -1025,17 +1289,14 @@ export class ChatService {
     }
 
     try {
-      const response = await fetch(
-        `${taskServiceUrl}/external-tasks/stats`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-          },
+      const response = await fetch(`${taskServiceUrl}/external-tasks/stats`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         this.logger.error(`Task service stats error: ${response.status}`);
@@ -1069,6 +1330,14 @@ export class ChatService {
     includeCompleted: boolean,
     limit: number,
   ) {
+    // Check if Linear is connected first
+    const connectionStatus = await this.checkLinearConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('my_tasks', 'LINEAR');
+    }
+
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
@@ -1142,6 +1411,14 @@ export class ChatService {
     hoursAgo: number,
     limit: number,
   ) {
+    // Check if Linear is connected first
+    const connectionStatus = await this.checkLinearConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('recent_activity', 'LINEAR');
+    }
+
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
@@ -1211,6 +1488,14 @@ export class ChatService {
     userContext: UserContext,
     limit: number,
   ) {
+    // Check if Linear is connected first
+    const connectionStatus = await this.checkLinearConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('overdue_tasks', 'LINEAR');
+    }
+
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
@@ -1258,7 +1543,9 @@ export class ChatService {
         tasks: data.tasks.map((t: Record<string, unknown>) => {
           const dueDate = t.dueDate ? new Date(t.dueDate as string) : null;
           const daysOverdue = dueDate
-            ? Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24))
+            ? Math.floor(
+                (now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24),
+              )
             : null;
 
           return {
@@ -1292,6 +1579,14 @@ export class ChatService {
     userContext: UserContext,
     options: { status?: string; priority?: string; limit: number },
   ) {
+    // Check if Linear is connected first
+    const connectionStatus = await this.checkLinearConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('task_search', 'LINEAR');
+    }
+
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
@@ -1392,8 +1687,7 @@ export class ChatService {
 
     // Generate or use existing conversation ID
     const conversationId =
-      existingConversationId ||
-      `conv_${crypto.randomUUID()}`;
+      existingConversationId || `conv_${crypto.randomUUID()}`;
 
     // Create Langfuse trace
     const trace = this.langfuse.createTrace({
@@ -1408,8 +1702,11 @@ export class ChatService {
       },
     });
 
-    // Build system prompt with user context
-    const systemPrompt = this.buildSystemPrompt(userContext);
+    // Fetch graph context (non-blocking, returns null if unavailable)
+    const graphContext = await this.fetchGraphContext(userContext);
+
+    // Build system prompt with user context and graph context
+    const systemPrompt = this.buildSystemPrompt(userContext, graphContext);
 
     // Use provided history + new message
     const fullHistory = [
@@ -1426,7 +1723,6 @@ export class ChatService {
 
     try {
       const messages = [
-        { role: 'system' as const, content: systemPrompt },
         ...fullHistory.map((m) => ({
           role: m.role as 'user' | 'assistant',
           content: m.content,
@@ -1435,26 +1731,33 @@ export class ChatService {
 
       const generation = trace?.generation({
         name: 'agent-chat-completion',
-        model: 'groq/gpt-oss-120b',
+        model: DEFAULT_CHAT_MODEL,
         input: messages,
         metadata: { toolCount: Object.keys(tools).length },
       });
 
       const stream = this.aiService.streamChatWithTools({
-        model: 'groq/gpt-oss-120b',
+        model: DEFAULT_CHAT_MODEL,
         messages,
+        system: systemPrompt,
         tools,
-        maxSteps: 5, // More steps for agent clients
-        temperature: 0.7,
       });
 
       let fullResponse = '';
-      const toolCalls: Array<{ name: string; args: unknown; result: unknown }> =
-        [];
+      const toolCalls: ToolCallData[] = [];
+      const contextSources: ContextSourceRef[] = [];
+      const pendingToolArgs = new Map<string, Record<string, unknown>>();
+      const startTime = Date.now();
 
       for await (const event of stream) {
         switch (event.type) {
           case 'tool_call':
+            if (event.toolCall?.id) {
+              pendingToolArgs.set(
+                event.toolCall.id,
+                (event.toolCall.arguments ?? {}) as Record<string, unknown>,
+              );
+            }
             yield {
               type: 'tool_call',
               toolCall: event.toolCall,
@@ -1462,16 +1765,25 @@ export class ChatService {
             break;
 
           case 'tool_result':
+            if (!event.toolResult) break;
             toolCalls.push({
-              name: event.toolResult!.name || 'unknown',
-              args: {},
-              result: event.toolResult!.result,
+              id: event.toolResult.id,
+              toolName: event.toolResult.name || 'unknown',
+              arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
+              result: event.toolResult.result as Record<string, unknown>,
+              success: true,
             });
+            pendingToolArgs.delete(event.toolResult.id);
+            // Extract context sources from tool results
+            this.extractContextSources(
+              event.toolResult.result as Record<string, unknown>,
+              contextSources,
+            );
             yield {
               type: 'tool_result',
               toolResult: {
-                id: event.toolResult!.id,
-                result: event.toolResult!.result,
+                id: event.toolResult.id,
+                result: event.toolResult.result,
               },
             };
             break;
@@ -1490,6 +1802,14 @@ export class ChatService {
             break;
 
           case 'done':
+            // Fallback: if tools ran but model returned no text, yield a fallback message
+            if (!fullResponse && toolCalls.length > 0) {
+              const fallback =
+                "I found some results but couldn't put together a response. Could you rephrase your question?";
+              fullResponse = fallback;
+              yield { type: 'chunk', content: fallback };
+            }
+
             generation?.end({
               output: fullResponse,
               metadata: { toolCalls },
@@ -1499,14 +1819,38 @@ export class ChatService {
               output: { response: fullResponse, toolCalls },
             });
 
-            // Save to Redis for context graph future integration
+            // Save to Redis for context graph integration
             if (fullResponse) {
               const updatedHistory = [
                 ...fullHistory,
                 { role: 'assistant' as const, content: fullResponse },
               ];
-              await this.saveConversationHistory(conversationId, updatedHistory);
+              await this.saveConversationHistory(
+                conversationId,
+                updatedHistory,
+              );
             }
+
+            // Publish to context graph
+            this.contextGraph
+              .publishChatCompleted({
+                traceId: trace?.id ?? conversationId,
+                conversationId,
+                userId: userContext.userId,
+                organizationId: userContext.organizationId,
+                model: DEFAULT_CHAT_MODEL,
+                input: message,
+                output: fullResponse,
+                duration: Date.now() - startTime,
+                toolCalls,
+                contextSources,
+              })
+              .catch((err) =>
+                this.logger.error(
+                  'Failed to publish chat.completed event',
+                  err,
+                ),
+              );
 
             this.langfuse.flush().catch(() => {});
 
@@ -1548,7 +1892,10 @@ export class ChatService {
     return { message: fullMessage, conversationId };
   }
 
-  private buildSystemPrompt(userContext: UserContext): string {
+  private buildSystemPrompt(
+    userContext: UserContext,
+    graphContext?: GraphContext | null,
+  ): string {
     const now = new Date();
     const dateTimeStr = now.toLocaleString('en-US', {
       weekday: 'long',
@@ -1560,13 +1907,135 @@ export class ChatService {
       timeZoneName: 'short',
     });
 
-    return CHAT_SYSTEM_PROMPT.replace(
+    let basePrompt = CHAT_SYSTEM_PROMPT.replace(
       '{{userName}}',
       userContext.userName || 'User',
     )
       .replace('{{userEmail}}', userContext.userEmail)
-      .replace('{{organizationName}}', userContext.organizationName || 'Unknown')
+      .replace(
+        '{{organizationName}}',
+        userContext.organizationName || 'Unknown',
+      )
       .replace('{{currentDateTime}}', dateTimeStr);
+
+    // Append graph context with explicit instructions to prefer it over tool calls
+    if (graphContext) {
+      const contextParts: string[] = [];
+
+      if (graphContext.recentMeetings.length > 0) {
+        const meetingList = graphContext.recentMeetings
+          .slice(0, 3)
+          .map(
+            (m) =>
+              `- "${m.title}" (${new Date(m.startTime).toLocaleDateString()})${m.summary ? `: ${m.summary.slice(0, 100)}...` : ''}`,
+          )
+          .join('\n');
+        contextParts.push(
+          `Recent meetings (answer directly if user asks about these — skip getRecentMeetings):\n${meetingList}`,
+        );
+      }
+
+      if (graphContext.recentDecisions.length > 0) {
+        const decisionList = graphContext.recentDecisions
+          .slice(0, 3)
+          .map((d) => `- ${d.title}: ${d.description.slice(0, 80)}...`)
+          .join('\n');
+        contextParts.push(
+          `Recent decisions (reference when relevant — no tool needed):\n${decisionList}`,
+        );
+      }
+
+      if (graphContext.pendingTasks.length > 0) {
+        const taskList = graphContext.pendingTasks
+          .slice(0, 5)
+          .map((t) => `- [${t.priority}] ${t.title} (${t.status})`)
+          .join('\n');
+        contextParts.push(
+          `Pending tasks (answer directly if user asks — skip getMyTasks):\n${taskList}`,
+        );
+      }
+
+      if (graphContext.frequentTopics.length > 0) {
+        const topicList = graphContext.frequentTopics
+          .slice(0, 5)
+          .map((t) => `- ${t.name}`)
+          .join('\n');
+        contextParts.push(`Frequent topics:\n${topicList}`);
+      }
+
+      if (contextParts.length > 0) {
+        basePrompt += `\n\nKNOWN CONTEXT (use this to skip redundant tool calls — prefer this data over fetching when it answers the question):\n${contextParts.join('\n\n')}`;
+      }
+    }
+
+    return basePrompt;
+  }
+
+  /**
+   * Extract context source references from tool results.
+   * Tracks which meetings, tasks, decisions were accessed during the chat.
+   */
+  private extractContextSources(
+    result: Record<string, unknown>,
+    contextSources: ContextSourceRef[],
+  ): void {
+    // Track meeting IDs from various tool results
+    if (result.meetingId && typeof result.meetingId === 'string') {
+      if (
+        !contextSources.some(
+          (s) => s.type === 'meeting' && s.id === result.meetingId,
+        )
+      ) {
+        contextSources.push({ type: 'meeting', id: result.meetingId });
+      }
+    }
+
+    // Track from meetings array (search results)
+    if (Array.isArray(result.meetings)) {
+      for (const meeting of result.meetings) {
+        if (meeting && typeof meeting === 'object' && 'id' in meeting) {
+          const id = (meeting as { id: string }).id;
+          if (
+            !contextSources.some((s) => s.type === 'meeting' && s.id === id)
+          ) {
+            contextSources.push({ type: 'meeting', id });
+          }
+        }
+      }
+    }
+
+    // Track task IDs from suggestions
+    if (Array.isArray(result.suggestions)) {
+      for (const suggestion of result.suggestions) {
+        if (
+          suggestion &&
+          typeof suggestion === 'object' &&
+          'id' in suggestion
+        ) {
+          const id = (suggestion as { id: string }).id;
+          if (!contextSources.some((s) => s.type === 'task' && s.id === id)) {
+            contextSources.push({ type: 'task', id });
+          }
+        }
+      }
+    }
+
+    // Track from events array (calendar events)
+    if (Array.isArray(result.events)) {
+      for (const event of result.events) {
+        if (event && typeof event === 'object' && 'meetingId' in event) {
+          const meetingId = (event as { meetingId: string }).meetingId;
+          if (
+            meetingId &&
+            !contextSources.some(
+              (s) => s.type === 'meeting' && s.id === meetingId,
+            )
+          ) {
+            contextSources.push({ type: 'meeting', id: meetingId });
+          }
+        }
+      }
+    }
   }
 
   private async getConversationHistory(
@@ -1584,13 +2053,26 @@ export class ChatService {
     return [];
   }
 
+  private toValidDate(value: unknown): Date | null {
+    if (!value) return null;
+    const date = value instanceof Date ? value : new Date(value as string);
+    return isNaN(date.getTime()) ? null : date;
+  }
+
   private async saveConversationHistory(
     conversationId: string,
     history: ConversationMessage[],
   ): Promise<void> {
     try {
       const key = `chat:history:${conversationId}`;
-      const trimmedHistory = history.slice(-20);
+      const MAX_MESSAGE_LENGTH = 4000;
+      const trimmedHistory = history.slice(-20).map((msg) => ({
+        ...msg,
+        content:
+          msg.content.length > MAX_MESSAGE_LENGTH
+            ? msg.content.slice(0, MAX_MESSAGE_LENGTH) + '...'
+            : msg.content,
+      }));
       await this.redis.set(key, JSON.stringify(trimmedHistory), 86400);
     } catch (error) {
       this.logger.warn(`Failed to save conversation history: ${error}`);
@@ -1609,6 +2091,13 @@ export class ChatService {
     channelId: string,
     limit: number,
   ) {
+    const connectionStatus = await this.checkSlackConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('slack_conversations', 'SLACK');
+    }
+
     try {
       const result = await this.communicationService.getConversations(
         { organizationId: userContext.organizationId },
@@ -1643,7 +2132,8 @@ export class ChatService {
       return {
         type: 'slack_conversations',
         messages: [],
-        error: 'Failed to fetch Slack conversations. Slack may not be connected.',
+        error:
+          'Failed to fetch Slack conversations. Slack may not be connected.',
       };
     }
   }
@@ -1657,6 +2147,13 @@ export class ChatService {
     channelId: string | undefined,
     limit: number,
   ) {
+    const connectionStatus = await this.checkSlackConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('slack_search', 'SLACK');
+    }
+
     try {
       const result = await this.communicationService.searchMessages(
         { organizationId: userContext.organizationId },
@@ -1703,6 +2200,13 @@ export class ChatService {
     userContext: UserContext,
     includePrivate: boolean,
   ) {
+    const connectionStatus = await this.checkSlackConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('slack_channels', 'SLACK');
+    }
+
     try {
       const result = await this.communicationService.listChannels(
         { organizationId: userContext.organizationId },
@@ -1743,6 +2247,13 @@ export class ChatService {
     userContext: UserContext,
     channelId: string,
   ) {
+    const connectionStatus = await this.checkSlackConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('slack_channel_info', 'SLACK');
+    }
+
     try {
       const result = await this.communicationService.getChannelInfo(
         { organizationId: userContext.organizationId },
@@ -1785,6 +2296,13 @@ export class ChatService {
     userContext: UserContext,
     limit: number,
   ) {
+    const connectionStatus = await this.checkSlackConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('slack_users', 'SLACK');
+    }
+
     try {
       const result = await this.communicationService.listUsers(
         { organizationId: userContext.organizationId },
@@ -1829,6 +2347,13 @@ export class ChatService {
     userContext: UserContext,
     userId: string,
   ) {
+    const connectionStatus = await this.checkSlackConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('slack_user_info', 'SLACK');
+    }
+
     try {
       const result = await this.communicationService.getUserInfo(
         { organizationId: userContext.organizationId },
@@ -1873,6 +2398,13 @@ export class ChatService {
     threadTs: string,
     limit: number,
   ) {
+    const connectionStatus = await this.checkSlackConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('slack_thread_replies', 'SLACK');
+    }
+
     try {
       const result = await this.communicationService.getThreadReplies(
         { organizationId: userContext.organizationId },
@@ -1919,6 +2451,13 @@ export class ChatService {
     text: string,
     threadTs?: string,
   ) {
+    const connectionStatus = await this.checkSlackConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('slack_send_message', 'SLACK');
+    }
+
     try {
       const result = await this.communicationService.sendMessage(
         { organizationId: userContext.organizationId },
@@ -1950,5 +2489,132 @@ export class ChatService {
         error: 'Failed to send Slack message. Slack may not be connected.',
       };
     }
+  }
+
+  // ============================================================================
+  // Integration Connection Status Checks
+  // ============================================================================
+
+  /**
+   * Check if Linear is connected for an organization
+   */
+  private async checkLinearConnection(
+    organizationId: string,
+  ): Promise<{ isConnected: boolean; error?: string }> {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!taskServiceUrl) {
+      return { isConnected: false, error: 'Task service not available' };
+    }
+
+    try {
+      const response = await fetch(`${taskServiceUrl}/linear/status`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-organization-id': organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+        },
+      });
+
+      if (!response.ok) {
+        return { isConnected: false, error: 'Failed to check Linear status' };
+      }
+
+      const status = (await response.json()) as { isConnected: boolean };
+      return { isConnected: status.isConnected };
+    } catch (error) {
+      this.logger.error(`Failed to check Linear connection: ${error}`);
+      return { isConnected: false, error: 'Failed to check Linear status' };
+    }
+  }
+
+  /**
+   * Check if Gmail/Google OAuth is connected for a user
+   */
+  private async checkGmailConnection(
+    userId: string,
+  ): Promise<{ isConnected: boolean; error?: string }> {
+    try {
+      // Try to get access token - if null, not connected
+      const gatewayUrl = process.env.API_GATEWAY_URL;
+      const internalKey = process.env.INTERNAL_SERVICE_KEY;
+
+      if (!gatewayUrl || !internalKey) {
+        return { isConnected: false, error: 'Gateway not configured' };
+      }
+
+      const response = await fetch(
+        `${gatewayUrl}/api/google-oauth/access-token`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-key': internalKey,
+          },
+          body: JSON.stringify({ userId }),
+        },
+      );
+
+      if (!response.ok) {
+        return { isConnected: false, error: 'Failed to check Gmail status' };
+      }
+
+      const data = (await response.json()) as {
+        accessToken: string | null;
+        error?: string;
+      };
+
+      if (data.error === 'not_connected' || !data.accessToken) {
+        return { isConnected: false };
+      }
+
+      return { isConnected: true };
+    } catch (error) {
+      this.logger.error(`Failed to check Gmail connection: ${error}`);
+      return { isConnected: false, error: 'Failed to check Gmail status' };
+    }
+  }
+
+  /**
+   * Check if Slack is connected for an organization
+   */
+  private async checkSlackConnection(
+    organizationId: string,
+  ): Promise<{ isConnected: boolean; error?: string }> {
+    try {
+      // Use the communication service to check Slack connection
+      const result = await this.communicationService.getConnectionStatus({
+        organizationId,
+      });
+
+      return { isConnected: result.isConnected, error: result.error };
+    } catch (error) {
+      this.logger.error(`Failed to check Slack connection: ${error}`);
+      return { isConnected: false, error: 'Failed to check Slack status' };
+    }
+  }
+
+  /**
+   * Create a standard "not connected" response for tools
+   */
+  private createNotConnectedResponse(
+    type: string,
+    integrationType: 'LINEAR' | 'GOOGLE' | 'SLACK' | 'GMAIL',
+  ) {
+    const integrationNames: Record<string, string> = {
+      LINEAR: 'Linear',
+      GOOGLE: 'Google Calendar',
+      SLACK: 'Slack',
+      GMAIL: 'Gmail',
+    };
+
+    return {
+      type,
+      notConnected: true,
+      integrationType,
+      integrationName: integrationNames[integrationType],
+      message: `You don't have ${integrationNames[integrationType]} connected yet.`,
+    };
   }
 }

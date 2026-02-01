@@ -1,15 +1,23 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { embed } from 'ai';
-import { openai } from '@ai-sdk/openai';
+import { embed, gateway } from 'ai';
+import { createId } from '@paralleldrive/cuid2';
 import { VercelAiService } from './vercel-ai.service';
 import { LangfuseService } from './langfuse.service';
+import { DEFAULT_CHAT_MODEL, DEFAULT_EMBEDDING_MODEL } from '../common/constants';
+
+export interface ExtractedTopic {
+  id: string;
+  name: string;
+  description: string;
+  embedding: number[];
+}
 
 export interface AiProcessingResult {
   cleanedText: string;
   summary: string;
   title: string;
   embedding: number[];
+  topics: ExtractedTopic[];
   aiModel: string;
   embeddingModel: string;
 }
@@ -17,13 +25,12 @@ export interface AiProcessingResult {
 @Injectable()
 export class MeetingAiService {
   private readonly logger = new Logger(MeetingAiService.name);
-  private readonly model = 'groq/gpt-oss-120b';
-  private readonly embeddingModel = 'text-embedding-3-small';
+  private readonly model = DEFAULT_CHAT_MODEL;
+  private readonly embeddingModel = DEFAULT_EMBEDDING_MODEL;
 
   constructor(
     private readonly vercelAi: VercelAiService,
     private readonly langfuse: LangfuseService,
-    private readonly configService: ConfigService,
   ) {}
 
   isAvailable(): boolean {
@@ -49,12 +56,13 @@ export class MeetingAiService {
     });
 
     try {
-      // Run cleaning, summary, and title generation in parallel with spans
+      // Run cleaning, summary, title, and topic extraction in parallel with spans
       const cleanSpan = trace?.span({ name: 'clean-transcript' });
       const summarySpan = trace?.span({ name: 'generate-summary' });
       const titleSpan = trace?.span({ name: 'generate-title' });
+      const topicsSpan = trace?.span({ name: 'extract-topics' });
 
-      const [cleanedText, summary, title] = await Promise.all([
+      const [cleanedText, summary, title, topics] = await Promise.all([
         this.cleanTranscript(rawTranscript).then((r) => {
           cleanSpan?.end({ output: { length: r.length } });
           return r;
@@ -67,6 +75,10 @@ export class MeetingAiService {
           titleSpan?.end({ output: { title: r } });
           return r;
         }),
+        this.extractTopics(rawTranscript).then((r) => {
+          topicsSpan?.end({ output: { topicsCount: r.length } });
+          return r;
+        }),
       ]);
 
       // Generate embedding from cleaned text
@@ -75,11 +87,11 @@ export class MeetingAiService {
       embeddingSpan?.end({ output: { dimensions: embedding.length } });
 
       this.logger.log(
-        `AI processing complete: title="${title}", summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims`,
+        `AI processing complete: title="${title}", summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims, topics=${topics.length}`,
       );
 
       trace?.update({
-        output: { title, summaryLength: summary.length, embeddingDims: embedding.length },
+        output: { title, summaryLength: summary.length, embeddingDims: embedding.length, topicsCount: topics.length },
       });
       this.langfuse.flush().catch(() => {});
 
@@ -88,6 +100,7 @@ export class MeetingAiService {
         summary,
         title,
         embedding,
+        topics,
         aiModel: this.model,
         embeddingModel: this.embeddingModel,
       };
@@ -103,14 +116,17 @@ export class MeetingAiService {
     const prompt = `Clean this meeting transcript. Output only the cleaned transcript.
 
 RULES:
-1. Remove filler words: um, uh, like, you know, basically, actually, literally, so, right, I mean
-2. Remove false starts and immediate self-corrections
+1. Remove filler words: um, uh, like (when filler), you know, basically, actually, literally, so (when filler), right (when filler), I mean
+2. Remove false starts and immediate self-corrections (e.g., "I think we should-- we need to" -> "We need to")
 3. Fix obvious grammar errors without changing meaning
-4. Preserve speaker labels but remove timestamps
-5. Maintain original meaning—do not paraphrase or summarize
-6. Keep technical terms, proper nouns, and numbers unchanged
+4. Preserve speaker labels exactly as-is
+5. Remove timestamps but preserve turn structure (one speaker per paragraph)
+6. Maintain original meaning — do NOT paraphrase, summarize, or rephrase
+7. Keep technical terms, proper nouns, acronyms, and numbers unchanged
+8. Preserve emphasis and tone markers ("really important", "absolutely not")
+9. If a sentence is unintelligible, keep it as-is rather than guessing
 
-OUTPUT: The cleaned transcript only. No commentary, no explanations.
+OUTPUT: The cleaned transcript only. No commentary, headers, or explanations.
 
 Transcript:
 ${rawTranscript}`;
@@ -119,7 +135,6 @@ ${rawTranscript}`;
       const cleanedText = await this.vercelAi.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
-        temperature: 0.3,
       });
       return cleanedText;
     } catch (error) {
@@ -130,27 +145,35 @@ ${rawTranscript}`;
   }
 
   private async generateSummary(rawTranscript: string): Promise<string> {
-    const prompt = `Summarize this meeting transcript.
+    const prompt = `Summarize this meeting transcript into a structured brief.
 
-STRUCTURE (use markdown):
+FORMAT (use markdown):
+
+## Overview
+One paragraph (2-3 sentences) capturing what this meeting was about and the key outcome.
+
 ## Topics Discussed
-- 2-4 bullet points of main topics
+- Bullet points of main topics with brief context (not just topic names)
 
 ## Decisions Made
-- List decisions explicitly stated (omit section if none)
+- Each decision stated clearly with rationale if mentioned
+- Include who made/proposed each decision if identifiable
+(Omit this section entirely if no decisions were made)
 
 ## Action Items
-- List commitments with owner if mentioned (omit section if none)
+- [Owner if known] Action description (deadline if mentioned)
+(Omit this section entirely if no action items)
 
-## Key Takeaways
-- 1-2 sentences on outcomes or conclusions
+## Open Questions
+- Unresolved questions or topics deferred to later
+(Omit this section entirely if none)
 
 RULES:
-1. Only include information explicitly in the transcript
-2. Do not infer or speculate
-3. Omit sections with no content rather than writing "None"
-4. 150-250 words maximum
-5. No preamble or meta-commentary
+1. Only include information explicitly stated in the transcript
+2. Omit sections with no content — do not write "None" or "N/A"
+3. Scale length to meeting: short (<15 min) ~100 words, medium ~200 words, long (>45 min) ~300 words
+4. Use specific language: "Agreed to use PostgreSQL" not "Discussed database options"
+5. No preamble ("Here's a summary of...") — start directly with the Overview
 
 Transcript:
 ${rawTranscript}`;
@@ -159,7 +182,6 @@ ${rawTranscript}`;
       const summary = await this.vercelAi.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
-        temperature: 0.5,
       });
       return summary;
     } catch (error) {
@@ -179,14 +201,14 @@ ${rawTranscript}`;
 
 RULES:
 1. 3-6 words maximum
-2. Capture the main topic or purpose of the meeting
-3. Use active, specific language (e.g., "Q4 Budget Review" not "Meeting About Budget")
-4. No generic words like "Meeting", "Discussion", "Call" unless essential
-5. Capitalize like a title (Title Case)
-6. If the transcript is too short or unclear, use the calendar event title if provided
-${calendarEventTitle ? `\nCALENDAR EVENT TITLE (use as fallback or reference): ${calendarEventTitle}` : ''}
+2. Capture the PRIMARY topic or decision, not the meeting type
+3. Good examples: "Q4 Revenue Forecast Review", "API Auth Architecture Decision", "Sprint 12 Kickoff Planning"
+4. Bad examples: "Team Meeting", "Weekly Sync", "Discussion About Things", "Meeting Notes"
+5. Title Case capitalization
+6. If transcript is too short/unclear AND a calendar title exists, refine the calendar title to be more specific
+${calendarEventTitle ? `\nCALENDAR EVENT TITLE (use as fallback or refinement source): ${calendarEventTitle}` : ''}
 
-OUTPUT: Only the title, nothing else. No quotes, no explanation.
+OUTPUT: Only the title. No quotes, no explanation, no punctuation at the end.
 
 Transcript:
 ${rawTranscript.slice(0, 8000)}`;
@@ -195,7 +217,6 @@ ${rawTranscript.slice(0, 8000)}`;
       const title = await this.vercelAi.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
-        temperature: 0.3,
       });
       // Clean up: remove quotes, trim, ensure reasonable length
       const cleanedTitle = title.replace(/^["']|["']$/g, '').trim().slice(0, 100);
@@ -207,25 +228,78 @@ ${rawTranscript.slice(0, 8000)}`;
   }
 
   private async generateEmbedding(text: string): Promise<number[]> {
-    const openaiApiKey = this.configService.get<string>('OPENAI_API_KEY');
-
-    if (!openaiApiKey) {
-      this.logger.warn('OPENAI_API_KEY not configured, skipping embedding');
-      return [];
-    }
-
     try {
       // Limit input for embedding model (max ~8000 tokens)
       const truncatedText = text.slice(0, 30000);
 
       const { embedding } = await embed({
-        model: openai.embedding(this.embeddingModel),
+        model: gateway.embeddingModel(`openai/${this.embeddingModel}`),
         value: truncatedText,
       });
 
       return embedding;
     } catch (error) {
       this.logger.error('Failed to generate embedding:', error);
+      return [];
+    }
+  }
+
+  private async extractTopics(rawTranscript: string): Promise<ExtractedTopic[]> {
+    const prompt = `Extract the 2-5 main topics discussed in this meeting transcript.
+
+For each topic provide:
+1. name: A concise label (2-4 words, specific not generic)
+2. description: What was discussed about this topic and any conclusions (1-2 sentences)
+
+QUALITY RULES:
+- "API Rate Limiting Strategy" is a good topic name
+- "Technical Discussion" is a bad topic name — too vague
+- Prioritize by discussion time and importance
+- Only include topics with meaningful discussion (not brief mentions)
+- Descriptions must capture the OUTCOME or STATE, not just "was discussed"
+
+Return ONLY valid JSON:
+{"topics": [{"name": "...", "description": "..."}]}
+
+If no clear topics: {"topics": []}
+
+Transcript:
+${rawTranscript.slice(0, 15000)}`;
+
+    try {
+      const response = await this.vercelAi.generateChatText({
+        model: this.model,
+        messages: [{ role: 'user', content: prompt }],
+      });
+
+      const jsonMatch = response.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        this.logger.warn('Could not parse topic extraction response');
+        return [];
+      }
+
+      const parsed = JSON.parse(jsonMatch[0]) as { topics: { name: string; description: string }[] };
+      const rawTopics = parsed.topics || [];
+
+      // Generate embeddings for each topic in parallel
+      const validTopics = rawTopics.slice(0, 5).filter((t) => t.name && t.description);
+      const topics = await Promise.all(
+        validTopics.map(async (topic) => {
+          const embeddingText = `${topic.name}: ${topic.description}`;
+          const embedding = await this.generateEmbedding(embeddingText);
+          return {
+            id: createId(),
+            name: topic.name.trim(),
+            description: topic.description.trim(),
+            embedding,
+          };
+        }),
+      );
+
+      this.logger.log(`Extracted ${topics.length} topics from transcript`);
+      return topics;
+    } catch (error) {
+      this.logger.error('Failed to extract topics:', error);
       return [];
     }
   }

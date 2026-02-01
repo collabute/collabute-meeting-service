@@ -40,6 +40,10 @@ export const meetings = pgTable(
 
     organizationId: text('organization_id').notNull(),
     createdBy: text('created_by'),
+
+    // Meeting quality signals (populated by post-meeting analysis)
+    qualityScore: text('quality_score'), // 'productive' | 'moderate' | 'needs-attention'
+    qualitySignals: text('quality_signals'), // JSON array of quality signals
   },
   (table) => [
     index('meetings_organization_id_idx').on(table.organizationId),

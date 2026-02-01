@@ -15,6 +15,7 @@ export const ServerEvents = {
   NOTIFICATION_SENT: 'notification:sent',
   CALENDAR_EVENT_REMINDER: 'calendar:event-reminder',
   SUGGESTION_READY: 'suggestion:ready',
+  MEETING_SHARE_READY: 'meeting:share-ready',
   ERROR: 'error',
 } as const;
 
@@ -161,4 +162,15 @@ export interface SuggestionReadyPayload {
   contextType: string;
   contextId: string;
   preview: string;
+}
+
+// Post-meeting share content ready
+export interface MeetingShareReadyPayload {
+  meetingId: string;
+  title: string;
+  formattedMessage: string;
+  decisions: string[];
+  actionItems: string[];
+  qualityScore: 'productive' | 'moderate' | 'needs-attention' | null;
+  qualitySignals: { type: string; message: string; severity: string }[];
 }

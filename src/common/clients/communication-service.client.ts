@@ -124,6 +124,15 @@ export interface ServiceCallContext {
 }
 
 /**
+ * Response type for Slack connection status check
+ */
+export interface SlackStatusResponse {
+  isConnected: boolean;
+  workspaceName?: string;
+  error?: string;
+}
+
+/**
  * Client for Communication Service internal Slack API.
  * Used by AI tools to access Slack data.
  */
@@ -138,6 +147,42 @@ export class CommunicationServiceClient {
       this.configService.get<string>('COMMUNICATION_SERVICE_URL') ??
       'http://localhost:3003';
     this.serviceKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
+  }
+
+  /**
+   * Check if Slack is connected for an organization
+   */
+  async getConnectionStatus(
+    ctx: ServiceCallContext,
+  ): Promise<SlackStatusResponse> {
+    try {
+      const response = await fetch(`${this.baseUrl}/internal/slack/status`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-organization-id': ctx.organizationId,
+          ...(this.serviceKey && { 'x-internal-service-key': this.serviceKey }),
+        },
+      });
+
+      if (!response.ok) {
+        // If we get a 404 or other error, Slack is likely not connected
+        if (response.status === 404 || response.status === 401) {
+          return { isConnected: false };
+        }
+        return {
+          isConnected: false,
+          error: `Service error: ${response.status}`,
+        };
+      }
+
+      const data = (await response.json()) as SlackStatusResponse;
+      return data;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Failed to check Slack connection status: ${message}`);
+      return { isConnected: false, error: message };
+    }
   }
 
   /**
@@ -215,7 +260,10 @@ export class CommunicationServiceClient {
     limit = 100,
   ): Promise<SlackUsersResponse> {
     const params = new URLSearchParams({ limit: String(limit) });
-    return this.call<SlackUsersResponse>(ctx, `/internal/slack/users?${params}`);
+    return this.call<SlackUsersResponse>(
+      ctx,
+      `/internal/slack/users?${params}`,
+    );
   }
 
   /**

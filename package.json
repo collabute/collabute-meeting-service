@@ -27,6 +27,8 @@
     "migrate": "bun run scripts/run-migrations.ts"
   },
   "dependencies": {
+    "@ai-sdk/fireworks": "^0.2.0",
+    "@ai-sdk/google-vertex": "^4.0.35",
     "@ai-sdk/openai": "^3.0.1",
     "@aws-sdk/client-s3": "^3.943.0",
     "@aws-sdk/s3-request-presigner": "^3.943.0",

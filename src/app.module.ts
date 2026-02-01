@@ -13,6 +13,7 @@ import { WebSocketModule } from './websocket';
 import { QaModule } from './qa';
 import { CalendarModule } from './calendar';
 import { ChatModule } from './chat';
+import { ContextGraphModule } from './context-graph';
 import { AppController } from './app.controller';
 
 @Module({
@@ -47,6 +48,7 @@ import { AppController } from './app.controller';
     QaModule,
     CalendarModule,
     ChatModule,
+    ContextGraphModule,
   ],
   controllers: [AppController],
 })

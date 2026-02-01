@@ -13,6 +13,7 @@ import {
   type NotificationSentPayload,
   type CalendarEventReminderPayload,
   type SuggestionReadyPayload,
+  type MeetingShareReadyPayload,
 } from './websocket.types';
 import type { Server } from 'socket.io';
 import { AppWebSocketGateway } from './websocket.gateway';
@@ -102,6 +103,11 @@ export class WebSocketService {
   // Slack suggestion events (from communication-service via Inngest)
   emitSuggestionReady(userId: string, payload: SuggestionReadyPayload): void {
     this.emitToUser(userId, ServerEvents.SUGGESTION_READY, payload);
+  }
+
+  // Post-meeting share content ready
+  emitMeetingShareReady(userId: string, payload: MeetingShareReadyPayload): void {
+    this.emitToUser(userId, ServerEvents.MEETING_SHARE_READY, payload);
   }
 
   // Low-level emit methods
