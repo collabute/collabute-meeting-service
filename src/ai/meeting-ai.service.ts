@@ -3,7 +3,7 @@ import { embed, gateway } from 'ai';
 import { createId } from '@paralleldrive/cuid2';
 import { VercelAiService } from './vercel-ai.service';
 import { LangfuseService } from './langfuse.service';
-import { DEFAULT_CHAT_MODEL, DEFAULT_EMBEDDING_MODEL } from '../common/constants';
+import { DEFAULT_CHAT_MODEL, DEFAULT_EMBEDDING_MODEL, EMBEDDING_DIMENSIONS } from '../common/constants';
 
 export interface ExtractedTopic {
   id: string;
@@ -235,6 +235,9 @@ ${rawTranscript.slice(0, 8000)}`;
       const { embedding } = await embed({
         model: gateway.embeddingModel(`openai/${this.embeddingModel}`),
         value: truncatedText,
+        providerOptions: {
+          openai: { dimensions: EMBEDDING_DIMENSIONS },
+        },
       });
 
       return embedding;
