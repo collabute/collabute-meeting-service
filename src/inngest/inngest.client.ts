@@ -40,7 +40,8 @@ type Events = {
   };
 };
 
-const isDev = process.env.INNGEST_DEV === '1' || process.env.NODE_ENV === 'development';
+
+const isDev = process.env.INNGEST_DEV === '1';
 
 export const inngest = new Inngest({
   id: 'collabute-meeting-service',
