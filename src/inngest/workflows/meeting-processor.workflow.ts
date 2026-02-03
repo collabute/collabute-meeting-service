@@ -413,10 +413,10 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             const durationMinutes =
               meetingDetails?.actualStart && meetingDetails?.actualEnd
                 ? Math.round(
-                  (meetingDetails.actualEnd.getTime() -
-                    meetingDetails.actualStart.getTime()) /
-                  60000,
-                )
+                    (meetingDetails.actualEnd.getTime() -
+                      meetingDetails.actualStart.getTime()) /
+                      60000,
+                  )
                 : 0;
 
             const result: MeetingQualityResult = deps.qualityAnalyzer.analyze({
