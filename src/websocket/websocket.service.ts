@@ -106,7 +106,10 @@ export class WebSocketService {
   }
 
   // Post-meeting share content ready
-  emitMeetingShareReady(userId: string, payload: MeetingShareReadyPayload): void {
+  emitMeetingShareReady(
+    userId: string,
+    payload: MeetingShareReadyPayload,
+  ): void {
     this.emitToUser(userId, ServerEvents.MEETING_SHARE_READY, payload);
   }
 

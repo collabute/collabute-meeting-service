@@ -3,7 +3,12 @@ import { embed, gateway } from 'ai';
 import { createId } from '@paralleldrive/cuid2';
 import { VercelAiService } from './vercel-ai.service';
 import { LangfuseService } from './langfuse.service';
-import { DEFAULT_CHAT_MODEL, DEFAULT_EMBEDDING_MODEL, EMBEDDING_DIMENSIONS } from '../common/constants';
+import {
+  DEFAULT_CHAT_MODEL,
+  DEFAULT_EMBEDDING_MODEL,
+  EMBEDDING_DIMENSIONS,
+} from '../common/constants';
+import { GatewayMemoryClient } from '../common';
 
 export interface ExtractedTopic {
   id: string;
@@ -31,6 +36,7 @@ export class MeetingAiService {
   constructor(
     private readonly vercelAi: VercelAiService,
     private readonly langfuse: LangfuseService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
 
   isAvailable(): boolean {
@@ -41,6 +47,8 @@ export class MeetingAiService {
     rawTranscript: string,
     calendarEventTitle?: string,
     meetingId?: string,
+    userId?: string,
+    organizationId?: string,
   ): Promise<AiProcessingResult> {
     if (!this.vercelAi.isAvailable()) {
       throw new Error('AI service not configured');
@@ -56,6 +64,34 @@ export class MeetingAiService {
     });
 
     try {
+      // Fetch memory context for summary, title, and topic extraction in parallel
+      const memoryContext = { summary: '', title: '', topics: '' };
+      if (userId && organizationId) {
+        const [summaryMem, titleMem, topicsMem] = await Promise.all([
+          this.gatewayMemory.getMemory({
+            userId,
+            organizationId,
+            intentType: 'summary',
+            meetingId,
+          }),
+          this.gatewayMemory.getMemory({
+            userId,
+            organizationId,
+            intentType: 'title',
+            meetingId,
+          }),
+          this.gatewayMemory.getMemory({
+            userId,
+            organizationId,
+            intentType: 'topic_extraction',
+            meetingId,
+          }),
+        ]);
+        memoryContext.summary = summaryMem.systemPromptAddendum;
+        memoryContext.title = titleMem.systemPromptAddendum;
+        memoryContext.topics = topicsMem.systemPromptAddendum;
+      }
+
       // Run cleaning, summary, title, and topic extraction in parallel with spans
       const cleanSpan = trace?.span({ name: 'clean-transcript' });
       const summarySpan = trace?.span({ name: 'generate-summary' });
@@ -67,15 +103,19 @@ export class MeetingAiService {
           cleanSpan?.end({ output: { length: r.length } });
           return r;
         }),
-        this.generateSummary(rawTranscript).then((r) => {
+        this.generateSummary(rawTranscript, memoryContext.summary).then((r) => {
           summarySpan?.end({ output: { length: r.length } });
           return r;
         }),
-        this.generateTitle(rawTranscript, calendarEventTitle).then((r) => {
+        this.generateTitle(
+          rawTranscript,
+          calendarEventTitle,
+          memoryContext.title,
+        ).then((r) => {
           titleSpan?.end({ output: { title: r } });
           return r;
         }),
-        this.extractTopics(rawTranscript).then((r) => {
+        this.extractTopics(rawTranscript, memoryContext.topics).then((r) => {
           topicsSpan?.end({ output: { topicsCount: r.length } });
           return r;
         }),
@@ -91,7 +131,12 @@ export class MeetingAiService {
       );
 
       trace?.update({
-        output: { title, summaryLength: summary.length, embeddingDims: embedding.length, topicsCount: topics.length },
+        output: {
+          title,
+          summaryLength: summary.length,
+          embeddingDims: embedding.length,
+          topicsCount: topics.length,
+        },
       });
       this.langfuse.flush().catch(() => {});
 
@@ -144,8 +189,16 @@ ${rawTranscript}`;
     }
   }
 
-  private async generateSummary(rawTranscript: string): Promise<string> {
-    const prompt = `Summarize this meeting transcript into a structured brief.
+  private async generateSummary(
+    rawTranscript: string,
+    memoryAddendum?: string,
+  ): Promise<string> {
+    let contextSection = '';
+    if (memoryAddendum) {
+      contextSection = `\n\nORGANIZATIONAL CONTEXT (use to align terminology and reference past meetings):\n${memoryAddendum}\n`;
+    }
+
+    const prompt = `Summarize this meeting transcript into a structured brief.${contextSection}
 
 FORMAT (use markdown):
 
@@ -185,7 +238,8 @@ ${rawTranscript}`;
       });
       return summary;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
       const errorStack = error instanceof Error ? error.stack : '';
       this.logger.error(`Failed to generate summary: ${errorMessage}`);
       this.logger.error(`Summary error stack: ${errorStack}`);
@@ -196,7 +250,13 @@ ${rawTranscript}`;
   private async generateTitle(
     rawTranscript: string,
     calendarEventTitle?: string,
+    memoryAddendum?: string,
   ): Promise<string> {
+    let contextSection = '';
+    if (memoryAddendum) {
+      contextSection = `\nRECENT MEETING TITLES (maintain naming consistency):\n${memoryAddendum}\n`;
+    }
+
     const prompt = `Generate a concise, descriptive title for this meeting.
 
 RULES:
@@ -206,7 +266,7 @@ RULES:
 4. Bad examples: "Team Meeting", "Weekly Sync", "Discussion About Things", "Meeting Notes"
 5. Title Case capitalization
 6. If transcript is too short/unclear AND a calendar title exists, refine the calendar title to be more specific
-${calendarEventTitle ? `\nCALENDAR EVENT TITLE (use as fallback or refinement source): ${calendarEventTitle}` : ''}
+${calendarEventTitle ? `\nCALENDAR EVENT TITLE (use as fallback or refinement source): ${calendarEventTitle}` : ''}${contextSection}
 
 OUTPUT: Only the title. No quotes, no explanation, no punctuation at the end.
 
@@ -219,7 +279,10 @@ ${rawTranscript.slice(0, 8000)}`;
         messages: [{ role: 'user', content: prompt }],
       });
       // Clean up: remove quotes, trim, ensure reasonable length
-      const cleanedTitle = title.replace(/^["']|["']$/g, '').trim().slice(0, 100);
+      const cleanedTitle = title
+        .replace(/^["']|["']$/g, '')
+        .trim()
+        .slice(0, 100);
       return cleanedTitle || calendarEventTitle || 'Untitled Meeting';
     } catch (error) {
       this.logger.error('Failed to generate title:', error);
@@ -247,8 +310,16 @@ ${rawTranscript.slice(0, 8000)}`;
     }
   }
 
-  private async extractTopics(rawTranscript: string): Promise<ExtractedTopic[]> {
-    const prompt = `Extract the 2-5 main topics discussed in this meeting transcript.
+  private async extractTopics(
+    rawTranscript: string,
+    memoryAddendum?: string,
+  ): Promise<ExtractedTopic[]> {
+    let contextSection = '';
+    if (memoryAddendum) {
+      contextSection = `\nEXISTING ORG TOPICS (reuse exact names when the same topic appears — avoid duplicates):\n${memoryAddendum}\n`;
+    }
+
+    const prompt = `Extract the 2-5 main topics discussed in this meeting transcript.${contextSection}
 
 For each topic provide:
 1. name: A concise label (2-4 words, specific not generic)
@@ -281,11 +352,15 @@ ${rawTranscript.slice(0, 15000)}`;
         return [];
       }
 
-      const parsed = JSON.parse(jsonMatch[0]) as { topics: { name: string; description: string }[] };
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        topics: { name: string; description: string }[];
+      };
       const rawTopics = parsed.topics || [];
 
       // Generate embeddings for each topic in parallel
-      const validTopics = rawTopics.slice(0, 5).filter((t) => t.name && t.description);
+      const validTopics = rawTopics
+        .slice(0, 5)
+        .filter((t) => t.name && t.description);
       const topics = await Promise.all(
         validTopics.map(async (topic) => {
           const embeddingText = `${topic.name}: ${topic.description}`;

@@ -5,7 +5,7 @@ import { CalendarSyncService } from '../calendar';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import { RedisService } from '../redis';
-import { CommunicationServiceClient } from '../common';
+import { CommunicationServiceClient, GatewayMemoryClient } from '../common';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
 import {
   ContextGraphPublisherService,
@@ -24,31 +24,6 @@ interface ConversationMessage {
   content: string;
 }
 
-interface GraphContext {
-  recentMeetings: Array<{
-    id: string;
-    title: string;
-    summary?: string;
-    startTime: string;
-  }>;
-  pendingTasks: Array<{
-    id: string;
-    title: string;
-    status: string;
-    priority: string;
-  }>;
-  recentDecisions: Array<{
-    id: string;
-    title: string;
-    description: string;
-    decisionType: string;
-  }>;
-  frequentTopics: Array<{
-    id: string;
-    name: string;
-  }>;
-}
-
 @Injectable()
 export class ChatService {
   private readonly logger = new Logger(ChatService.name);
@@ -62,55 +37,8 @@ export class ChatService {
     private readonly redis: RedisService,
     private readonly communicationService: CommunicationServiceClient,
     private readonly contextGraph: ContextGraphPublisherService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
-
-  /**
-   * Fetch user context from the context graph (via gateway).
-   * Returns null if unavailable - chat continues without context enrichment.
-   */
-  private async fetchGraphContext(
-    userContext: UserContext,
-  ): Promise<GraphContext | null> {
-    const gatewayUrl = process.env.API_GATEWAY_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
-
-    if (!gatewayUrl || !serviceKey) {
-      this.logger.debug(
-        'Gateway URL or service key not configured, skipping context fetch',
-      );
-      return null;
-    }
-
-    try {
-      const response = await fetch(`${gatewayUrl}/internal/context/user`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-internal-key': serviceKey,
-        },
-        body: JSON.stringify({
-          userId: userContext.userId,
-          organizationId: userContext.organizationId,
-        }),
-        signal: AbortSignal.timeout(5000),
-      });
-
-      if (!response.ok) {
-        this.logger.debug(`Context fetch failed: ${response.status}`);
-        return null;
-      }
-
-      const context = (await response.json()) as GraphContext;
-      this.logger.debug(
-        `Fetched context: ${context.recentMeetings.length} meetings, ` +
-          `${context.recentDecisions.length} decisions`,
-      );
-      return context;
-    } catch (error) {
-      this.logger.debug(`Context fetch error: ${error}`);
-      return null;
-    }
-  }
 
   /**
    * Stream chat response with AI-driven tool calling
@@ -144,11 +72,19 @@ export class ChatService {
     // Get conversation history
     const history = await this.getConversationHistory(conversationId);
 
-    // Fetch graph context (non-blocking, returns null if unavailable)
-    const graphContext = await this.fetchGraphContext(userContext);
+    // Fetch memory-enriched context (non-blocking, falls back gracefully)
+    const memory = await this.gatewayMemory.getMemory({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      intentType: 'chat',
+      query: input.message,
+    });
 
-    // Build system prompt with user context and graph context
-    const systemPrompt = this.buildSystemPrompt(userContext, graphContext);
+    // Build system prompt with user context and memory
+    const systemPrompt = this.buildSystemPrompt(
+      userContext,
+      memory.systemPromptAddendum || null,
+    );
 
     // Add user message to history
     history.push({ role: 'user', content: input.message });
@@ -1702,11 +1638,19 @@ export class ChatService {
       },
     });
 
-    // Fetch graph context (non-blocking, returns null if unavailable)
-    const graphContext = await this.fetchGraphContext(userContext);
+    // Fetch memory-enriched context
+    const memory = await this.gatewayMemory.getMemory({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      intentType: 'chat',
+      query: message,
+    });
 
-    // Build system prompt with user context and graph context
-    const systemPrompt = this.buildSystemPrompt(userContext, graphContext);
+    // Build system prompt with user context and memory
+    const systemPrompt = this.buildSystemPrompt(
+      userContext,
+      memory.systemPromptAddendum || null,
+    );
 
     // Use provided history + new message
     const fullHistory = [
@@ -1894,7 +1838,7 @@ export class ChatService {
 
   private buildSystemPrompt(
     userContext: UserContext,
-    graphContext?: GraphContext | null,
+    memoryAddendum?: string | null,
   ): string {
     const now = new Date();
     const dateTimeStr = now.toLocaleString('en-US', {
@@ -1918,54 +1862,9 @@ export class ChatService {
       )
       .replace('{{currentDateTime}}', dateTimeStr);
 
-    // Append graph context with explicit instructions to prefer it over tool calls
-    if (graphContext) {
-      const contextParts: string[] = [];
-
-      if (graphContext.recentMeetings.length > 0) {
-        const meetingList = graphContext.recentMeetings
-          .slice(0, 3)
-          .map(
-            (m) =>
-              `- "${m.title}" (${new Date(m.startTime).toLocaleDateString()})${m.summary ? `: ${m.summary.slice(0, 100)}...` : ''}`,
-          )
-          .join('\n');
-        contextParts.push(
-          `Recent meetings (answer directly if user asks about these — skip getRecentMeetings):\n${meetingList}`,
-        );
-      }
-
-      if (graphContext.recentDecisions.length > 0) {
-        const decisionList = graphContext.recentDecisions
-          .slice(0, 3)
-          .map((d) => `- ${d.title}: ${d.description.slice(0, 80)}...`)
-          .join('\n');
-        contextParts.push(
-          `Recent decisions (reference when relevant — no tool needed):\n${decisionList}`,
-        );
-      }
-
-      if (graphContext.pendingTasks.length > 0) {
-        const taskList = graphContext.pendingTasks
-          .slice(0, 5)
-          .map((t) => `- [${t.priority}] ${t.title} (${t.status})`)
-          .join('\n');
-        contextParts.push(
-          `Pending tasks (answer directly if user asks — skip getMyTasks):\n${taskList}`,
-        );
-      }
-
-      if (graphContext.frequentTopics.length > 0) {
-        const topicList = graphContext.frequentTopics
-          .slice(0, 5)
-          .map((t) => `- ${t.name}`)
-          .join('\n');
-        contextParts.push(`Frequent topics:\n${topicList}`);
-      }
-
-      if (contextParts.length > 0) {
-        basePrompt += `\n\nKNOWN CONTEXT (use this to skip redundant tool calls — prefer this data over fetching when it answers the question):\n${contextParts.join('\n\n')}`;
-      }
+    // Append memory-enriched context
+    if (memoryAddendum) {
+      basePrompt += `\n\nKNOWN CONTEXT (use this to skip redundant tool calls — prefer this data over fetching when it answers the question):\n${memoryAddendum}`;
     }
 
     return basePrompt;

@@ -367,9 +367,12 @@ export class CalendarSyncService {
     minutesAhead: number = 60,
   ): Promise<CalendarEvent[]> {
     // Validate minutesAhead is a positive number, default to 60 if invalid
-    const validMinutes = typeof minutesAhead === 'number' && !isNaN(minutesAhead) && minutesAhead > 0
-      ? minutesAhead
-      : 60;
+    const validMinutes =
+      typeof minutesAhead === 'number' &&
+      !isNaN(minutesAhead) &&
+      minutesAhead > 0
+        ? minutesAhead
+        : 60;
 
     const now = new Date();
     const cutoff = new Date(now.getTime() + validMinutes * 60 * 1000);
@@ -403,7 +406,9 @@ export class CalendarSyncService {
       .set({ syncToken: null })
       .where(eq(calendarSyncState.userId, userId));
 
-    this.logger.log(`Cleared sync token for user ${userId}, next sync will be full`);
+    this.logger.log(
+      `Cleared sync token for user ${userId}, next sync will be full`,
+    );
   }
 
   /**

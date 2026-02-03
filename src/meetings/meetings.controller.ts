@@ -123,6 +123,9 @@ export class MeetingsController {
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
   ) {
-    return this.meetingsService.regenerateSummary(meetingId, user.organizationId);
+    return this.meetingsService.regenerateSummary(
+      meetingId,
+      user.organizationId,
+    );
   }
 }

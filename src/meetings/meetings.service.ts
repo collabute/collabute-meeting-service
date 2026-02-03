@@ -46,26 +46,162 @@ export class MeetingsService {
     userId: string,
     input: CreateMeetingInput,
   ): Promise<MeetingResponse> {
-    const [meeting] = await this.drizzle.db
-      .insert(meetings)
-      .values({
-        title: input.title,
-        source: input.source,
-        externalId: input.externalId,
-        meetingUrl: input.meetingUrl,
-        scheduledStart: input.scheduledStart,
-        scheduledEnd: input.scheduledEnd,
-        organizationId,
-        createdBy: userId,
-      })
-      .returning();
+    try {
+      const [meeting] = await this.drizzle.db
+        .insert(meetings)
+        .values({
+          title: input.title,
+          source: input.source,
+          externalId: input.externalId,
+          meetingUrl: input.meetingUrl,
+          scheduledStart: input.scheduledStart,
+          scheduledEnd: input.scheduledEnd,
+          organizationId,
+          createdBy: userId,
+        })
+        .returning();
 
-    return this.mapToMeetingResponse({
-      ...meeting,
-      participantCount: 0,
-      taskCount: 0,
-      hasTranscription: false,
-    });
+      return this.mapToMeetingResponse({
+        ...meeting,
+        participantCount: 0,
+        taskCount: 0,
+        hasTranscription: false,
+      });
+    } catch (error) {
+      // Extract full error details - Drizzle wraps PostgreSQL errors
+      const errorDetails: Record<string, unknown> = {
+        message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      };
+
+      // Try to extract underlying PostgreSQL error from Drizzle wrapper
+      let pgError: unknown = error;
+
+      // Drizzle wraps errors - check for cause chain
+      if (error && typeof error === 'object') {
+        // Check for common error properties
+        if ('cause' in error && error.cause) {
+          pgError = error.cause;
+          errorDetails.cause = error.cause;
+        }
+        if ('code' in error) {
+          errorDetails.code = error.code;
+        }
+        if ('detail' in error) {
+          errorDetails.detail = error.detail;
+        }
+        if ('constraint' in error) {
+          errorDetails.constraint = error.constraint;
+        }
+        if ('table' in error) {
+          errorDetails.table = error.table;
+        }
+        if ('column' in error) {
+          errorDetails.column = error.column;
+        }
+
+        // Check nested error objects
+        if ('error' in error && error.error) {
+          pgError = error.error;
+          errorDetails.nestedError = error.error;
+        }
+      }
+
+      // Extract from nested error if found
+      if (pgError && typeof pgError === 'object') {
+        if ('code' in pgError) {
+          errorDetails.pgCode = pgError.code;
+        }
+        if ('detail' in pgError) {
+          errorDetails.pgDetail = pgError.detail;
+        }
+        if ('constraint' in pgError) {
+          errorDetails.pgConstraint = pgError.constraint;
+        }
+        if ('message' in pgError && typeof pgError.message === 'string') {
+          errorDetails.pgMessage = pgError.message;
+        }
+      }
+
+      // Log full error details - including the raw error object
+      this.logger.error(
+        `Failed to create meeting: ${JSON.stringify(errorDetails, null, 2)}`,
+      );
+      this.logger.error(
+        `Raw error object: ${JSON.stringify(error, Object.getOwnPropertyNames(error), 2)}`,
+      );
+      this.logger.error(
+        `Error stack: ${error instanceof Error ? error.stack : 'No stack trace'}`,
+      );
+
+      // Check for foreign key constraint violations
+      const errorMessage =
+        error instanceof Error
+          ? error.message.toLowerCase()
+          : String(error).toLowerCase();
+      const errorString = JSON.stringify(errorDetails).toLowerCase();
+      const pgCode = errorDetails.pgCode || errorDetails.code;
+      const pgDetail = String(
+        errorDetails.pgDetail || errorDetails.detail || '',
+      );
+      const pgMessage = String(
+        errorDetails.pgMessage || errorDetails.message || '',
+      ).toLowerCase();
+
+      // Check for PostgreSQL error code 23503 (foreign key violation)
+      if (pgCode === '23503' || pgCode === 23503) {
+        const detailStr = String(pgDetail).toLowerCase();
+        if (
+          detailStr.includes('organization_id') ||
+          pgMessage.includes('organization')
+        ) {
+          throw new BadRequestException(
+            `Organization ${organizationId} does not exist`,
+          );
+        }
+        if (
+          detailStr.includes('created_by') ||
+          detailStr.includes('user_id') ||
+          pgMessage.includes('user')
+        ) {
+          throw new BadRequestException(`User ${userId} does not exist`);
+        }
+        // Generic foreign key violation
+        throw new BadRequestException(
+          `Foreign key constraint violation: ${pgDetail || 'Referenced record does not exist'}`,
+        );
+      }
+
+      // Check error message strings for foreign key violations
+      if (
+        errorMessage.includes('foreign key') ||
+        errorMessage.includes('violates foreign key constraint') ||
+        errorString.includes('foreign key') ||
+        errorString.includes('violates foreign key constraint') ||
+        pgMessage.includes('foreign key')
+      ) {
+        if (
+          errorMessage.includes('organization_id') ||
+          errorString.includes('organization_id') ||
+          pgMessage.includes('organization')
+        ) {
+          throw new BadRequestException(
+            `Organization ${organizationId} does not exist`,
+          );
+        }
+        if (
+          errorMessage.includes('created_by') ||
+          errorMessage.includes('user_id') ||
+          errorString.includes('created_by') ||
+          errorString.includes('user_id') ||
+          pgMessage.includes('user')
+        ) {
+          throw new BadRequestException(`User ${userId} does not exist`);
+        }
+      }
+
+      throw error;
+    }
   }
 
   async findAll(
@@ -458,7 +594,8 @@ export class MeetingsService {
           cleanedText: result.cleanedText,
           embedding: result.embedding.length > 0 ? result.embedding : null,
           aiModel: result.aiModel,
-          embeddingModel: result.embedding.length > 0 ? result.embeddingModel : null,
+          embeddingModel:
+            result.embedding.length > 0 ? result.embeddingModel : null,
           processedAt: new Date(),
         })
         .where(eq(meetingSummaries.id, existingSummary.id));
@@ -470,7 +607,8 @@ export class MeetingsService {
         cleanedText: result.cleanedText,
         embedding: result.embedding.length > 0 ? result.embedding : null,
         aiModel: result.aiModel,
-        embeddingModel: result.embedding.length > 0 ? result.embeddingModel : null,
+        embeddingModel:
+          result.embedding.length > 0 ? result.embeddingModel : null,
         processedAt: new Date(),
       });
     }

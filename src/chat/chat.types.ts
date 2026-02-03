@@ -74,9 +74,7 @@ export const AVAILABLE_TOOLS = {
     description: 'Get recent meetings with optional status filter',
     parameters: z.object({
       limit: z.number().min(1).max(20).default(5),
-      status: z
-        .enum(['COMPLETED', 'PROCESSING', 'IN_PROGRESS'])
-        .optional(),
+      status: z.enum(['COMPLETED', 'PROCESSING', 'IN_PROGRESS']).optional(),
     }),
   },
   getMeetingSummary: {

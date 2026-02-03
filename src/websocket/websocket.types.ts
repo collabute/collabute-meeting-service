@@ -147,6 +147,8 @@ export interface CalendarEventReminderPayload {
   meetingUrl: string | null;
   minutesUntil: number;
   reminderType: '10min' | '1min';
+  /** Memory-enriched context notes (e.g. attendee tasks, recent decisions) */
+  contextNotes?: string;
 }
 
 export interface MeetingStatusChangedPayload {

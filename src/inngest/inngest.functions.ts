@@ -4,7 +4,10 @@ import type { CalendarSyncService } from '../calendar/calendar-sync.service';
 import type { CalendarNotificationService } from '../calendar/calendar-notification.service';
 import type { MeetingAiService } from '../ai';
 import type { WebSocketService } from '../websocket/websocket.service';
-import type { ContextGraphPublisherService, DecisionExtractorService } from '../context-graph';
+import type {
+  ContextGraphPublisherService,
+  DecisionExtractorService,
+} from '../context-graph';
 import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
 import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
@@ -28,7 +31,12 @@ export interface InngestDependencies {
 }
 
 export function createInngestFunctions(deps: InngestDependencies) {
-  const functions: ReturnType<typeof createMeetingProcessorWorkflow | typeof createCalendarReminderWorkflow | typeof createCalendarSyncWorkflow | typeof createSuggestionNotificationWorkflow>[] = [createMeetingProcessorWorkflow(deps)];
+  const functions: ReturnType<
+    | typeof createMeetingProcessorWorkflow
+    | typeof createCalendarReminderWorkflow
+    | typeof createCalendarSyncWorkflow
+    | typeof createSuggestionNotificationWorkflow
+  >[] = [createMeetingProcessorWorkflow(deps)];
 
   // Add calendar workflows if dependencies are provided
   if (deps.calendarSync && deps.calendarNotification) {

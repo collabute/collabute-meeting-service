@@ -6,6 +6,7 @@ import {
   type CalendarEvent,
 } from '../database';
 import { WebSocketService } from '../websocket/websocket.service';
+import { GatewayMemoryClient } from '../common';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
 
 @Injectable()
@@ -15,6 +16,7 @@ export class CalendarNotificationService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly wsService: WebSocketService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
 
   /**
@@ -109,6 +111,19 @@ export class CalendarNotificationService {
       (event.startTime.getTime() - now.getTime()) / (60 * 1000),
     );
 
+    // Fetch memory context for 10-minute reminders (prep notes)
+    let contextNotes: string | undefined;
+    if (reminderType === '10min' && event.organizationId) {
+      const memory = await this.gatewayMemory.getMemory({
+        userId: event.userId,
+        organizationId: event.organizationId,
+        intentType: 'calendar_reminder',
+      });
+      if (memory.systemPromptAddendum) {
+        contextNotes = memory.systemPromptAddendum;
+      }
+    }
+
     const reminder: CalendarEventReminderPayload = {
       eventId: event.id,
       title: event.title,
@@ -117,6 +132,7 @@ export class CalendarNotificationService {
       meetingUrl: event.meetingUrl,
       minutesUntil,
       reminderType,
+      contextNotes,
     };
 
     // Send via WebSocket to the user

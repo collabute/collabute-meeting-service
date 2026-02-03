@@ -98,7 +98,8 @@ function getAllowedOrigins(): string[] {
   },
 })
 export class AppWebSocketGateway
-  implements OnGatewayConnection, OnGatewayDisconnect {
+  implements OnGatewayConnection, OnGatewayDisconnect
+{
   private readonly logger = new Logger(AppWebSocketGateway.name);
 
   @WebSocketServer()
@@ -116,7 +117,7 @@ export class AppWebSocketGateway
     private readonly wsService: WebSocketService,
     private readonly realtimeTranscription: RealtimeTranscriptionService,
     private readonly configService: ConfigService,
-  ) { }
+  ) {}
 
   async handleConnection(client: AuthenticatedSocket): Promise<void> {
     const token = client.handshake.auth.token as string | undefined;

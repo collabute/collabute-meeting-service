@@ -12,7 +12,10 @@ import { MeetingAiService } from './ai';
 import { CalendarSyncService } from './calendar/calendar-sync.service';
 import { CalendarNotificationService } from './calendar/calendar-notification.service';
 import { WebSocketService } from './websocket/websocket.service';
-import { ContextGraphPublisherService, DecisionExtractorService } from './context-graph';
+import {
+  ContextGraphPublisherService,
+  DecisionExtractorService,
+} from './context-graph';
 import { QualityAnalyzerService } from './meetings/services/quality-analyzer.service';
 import { ShareGeneratorService } from './meetings/services/share-generator.service';
 import { PinoLoggerService } from './common/services/pino-logger.service';

@@ -1,0 +1,134 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+export type MemoryIntentType =
+  | 'chat'
+  | 'qa'
+  | 'summary'
+  | 'title'
+  | 'topic_extraction'
+  | 'decision_extraction'
+  | 'suggestion_ai'
+  | 'suggestion_generation'
+  | 'triage'
+  | 'message_evaluation'
+  | 'calendar_reminder';
+
+export interface MemoryInjectionRequest {
+  userId: string;
+  organizationId: string;
+  intentType: MemoryIntentType;
+  query?: string;
+  embedding?: number[];
+  meetingId?: string;
+  channelId?: string;
+}
+
+export interface MemoryInjectionResponse {
+  systemPromptAddendum: string;
+  structuredContext: Record<string, unknown>;
+  confidence: number;
+  sources: string[];
+}
+
+export interface EmbedResponse {
+  embeddings: number[][];
+}
+
+const TIMEOUT = 5000;
+
+/**
+ * Client for gateway memory + embedding endpoints.
+ * Graceful fallback: returns empty results on failure, never blocks AI calls.
+ */
+@Injectable()
+export class GatewayMemoryClient {
+  private readonly logger = new Logger(GatewayMemoryClient.name);
+  private readonly gatewayUrl: string;
+  private readonly internalKey: string;
+
+  constructor(private readonly config: ConfigService) {
+    this.gatewayUrl =
+      this.config.get<string>('GATEWAY_URL') ?? 'http://localhost:8080';
+    this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY') ?? '';
+  }
+
+  /** Fetch memory context for an AI intent */
+  async getMemory(
+    request: MemoryInjectionRequest,
+  ): Promise<MemoryInjectionResponse> {
+    try {
+      return await this.post<MemoryInjectionResponse>(
+        '/internal/context/memory',
+        request,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Memory injection failed for intent=${request.intentType}`,
+        error,
+      );
+      return {
+        systemPromptAddendum: '',
+        structuredContext: {},
+        confidence: 0,
+        sources: [],
+      };
+    }
+  }
+
+  /** Generate embeddings via gateway (cached) */
+  async embed(texts: string[]): Promise<number[][]> {
+    try {
+      const result = await this.post<EmbedResponse>('/internal/context/embed', {
+        texts,
+      });
+      return result.embeddings;
+    } catch (error) {
+      this.logger.warn('Embedding request failed', error);
+      return [];
+    }
+  }
+
+  /** Generate embedding for a single text */
+  async embedOne(text: string): Promise<number[] | null> {
+    const results = await this.embed([text]);
+    return results[0] ?? null;
+  }
+
+  private async post<T>(path: string, body: unknown): Promise<T> {
+    const url = `${this.gatewayUrl}${path}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT);
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': this.internalKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => 'Unknown error');
+        throw new Error(
+          `Gateway ${path} failed: ${response.status} - ${errorBody}`,
+        );
+      }
+
+      return response.json() as Promise<T>;
+    } catch (error) {
+      clearTimeout(timeoutId);
+
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error(`Gateway ${path} timeout after ${TIMEOUT}ms`);
+      }
+
+      throw error;
+    }
+  }
+}

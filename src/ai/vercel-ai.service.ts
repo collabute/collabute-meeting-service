@@ -134,7 +134,9 @@ export class VercelAiService {
         description: toolDef.description,
         inputSchema: toolDef.inputSchema,
         execute: async (args: unknown) => {
-          this.logger.debug(`Executing tool: ${name}, args: ${JSON.stringify(args)}`);
+          this.logger.debug(
+            `Executing tool: ${name}, args: ${JSON.stringify(args)}`,
+          );
           return toolDef.execute(args);
         },
       };
@@ -153,9 +155,7 @@ export class VercelAiService {
       let eventCount = 0;
       for await (const part of result.fullStream) {
         eventCount++;
-        this.logger.log(
-          `fullStream event #${eventCount}: type=${part.type}`,
-        );
+        this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
 
         switch (part.type) {
           case 'text-delta':
@@ -218,7 +218,9 @@ export class VercelAiService {
             break;
 
           default:
-            this.logger.warn(`Unknown fullStream event: type=${(part as { type: string }).type}`);
+            this.logger.warn(
+              `Unknown fullStream event: type=${(part as { type: string }).type}`,
+            );
             break;
         }
       }

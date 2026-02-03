@@ -11,6 +11,7 @@ import { RedisService } from '../redis';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
 import { DrizzleService } from '../database';
 import { meetingConversations } from '../database/schema/conversations';
+import { GatewayMemoryClient } from '../common';
 import {
   QA_SYSTEM_PROMPT,
   type AskQuestionInput,
@@ -38,6 +39,7 @@ export class QaService {
     private readonly transcriptStore: TranscriptStoreService,
     private readonly redis: RedisService,
     private readonly drizzle: DrizzleService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
 
   /**
@@ -80,6 +82,7 @@ export class QaService {
     meetingId: string,
     userId: string,
     input: AskQuestionInput,
+    organizationId?: string,
   ): AsyncGenerator<QaStreamEvent> {
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
@@ -110,6 +113,19 @@ export class QaService {
       `Q&A request for meeting ${meetingId}: ${transcript.length} chars`,
     );
 
+    // Fetch memory context for cross-meeting intelligence
+    let memoryAddendum = '';
+    if (organizationId) {
+      const memory = await this.gatewayMemory.getMemory({
+        userId,
+        organizationId,
+        intentType: 'qa',
+        query: input.question,
+        meetingId,
+      });
+      memoryAddendum = memory.systemPromptAddendum;
+    }
+
     // Get conversation history
     const history = await this.getConversationHistory(meetingId, userId);
 
@@ -117,13 +133,22 @@ export class QaService {
     const systemPrompt = this.buildSystemPromptWithContext(
       transcript,
       input.context,
+      memoryAddendum,
     );
 
     // Save user message to DB
-    await this.saveConversationMessage(meetingId, userId, 'user', input.question);
+    await this.saveConversationMessage(
+      meetingId,
+      userId,
+      'user',
+      input.question,
+    );
 
     // Build messages array with history
-    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    const messages: Array<{
+      role: 'system' | 'user' | 'assistant';
+      content: string;
+    }> = [
       { role: 'system', content: systemPrompt },
       ...history.map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: input.question },
@@ -152,7 +177,12 @@ export class QaService {
 
       // Save assistant response to DB
       if (fullResponse) {
-        await this.saveConversationMessage(meetingId, userId, 'assistant', fullResponse);
+        await this.saveConversationMessage(
+          meetingId,
+          userId,
+          'assistant',
+          fullResponse,
+        );
       }
 
       generation?.end({ output: fullResponse });
@@ -177,6 +207,7 @@ export class QaService {
     meetingId: string,
     userId: string,
     input: AskQuestionInput,
+    organizationId?: string,
   ): Promise<{ answer: string; meetingId: string }> {
     if (!this.aiService.isAvailable()) {
       throw new ServiceUnavailableException('AI service not configured');
@@ -188,6 +219,19 @@ export class QaService {
       throw new NotFoundException('No transcript available for this meeting');
     }
 
+    // Fetch memory context
+    let memoryAddendum = '';
+    if (organizationId) {
+      const memory = await this.gatewayMemory.getMemory({
+        userId,
+        organizationId,
+        intentType: 'qa',
+        query: input.question,
+        meetingId,
+      });
+      memoryAddendum = memory.systemPromptAddendum;
+    }
+
     // Get conversation history
     const history = await this.getConversationHistory(meetingId, userId);
 
@@ -195,13 +239,22 @@ export class QaService {
     const systemPrompt = this.buildSystemPromptWithContext(
       transcript,
       input.context,
+      memoryAddendum,
     );
 
     // Save user message to DB
-    await this.saveConversationMessage(meetingId, userId, 'user', input.question);
+    await this.saveConversationMessage(
+      meetingId,
+      userId,
+      'user',
+      input.question,
+    );
 
     // Build messages array with history
-    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    const messages: Array<{
+      role: 'system' | 'user' | 'assistant';
+      content: string;
+    }> = [
       { role: 'system', content: systemPrompt },
       ...history.map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: input.question },
@@ -219,7 +272,12 @@ export class QaService {
 
     // Save assistant response to DB
     if (fullAnswer) {
-      await this.saveConversationMessage(meetingId, userId, 'assistant', fullAnswer);
+      await this.saveConversationMessage(
+        meetingId,
+        userId,
+        'assistant',
+        fullAnswer,
+      );
     }
 
     return { answer: fullAnswer, meetingId };
@@ -280,8 +338,13 @@ export class QaService {
   private buildSystemPromptWithContext(
     transcript: string,
     context?: string,
+    memoryAddendum?: string,
   ): string {
     let prompt = QA_SYSTEM_PROMPT;
+
+    if (memoryAddendum) {
+      prompt += `\n\n--- ORGANIZATIONAL CONTEXT ---\n${memoryAddendum}`;
+    }
 
     if (context) {
       prompt += `\n\n--- MEETING SUMMARY (quick reference) ---\n${context}`;

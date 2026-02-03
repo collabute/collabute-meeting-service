@@ -38,8 +38,12 @@ export const meetings = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
 
-    organizationId: text('organization_id').notNull(),
-    createdBy: text('created_by'),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    createdBy: text('created_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
 
     // Meeting quality signals (populated by post-meeting analysis)
     qualityScore: text('quality_score'), // 'productive' | 'moderate' | 'needs-attention'
