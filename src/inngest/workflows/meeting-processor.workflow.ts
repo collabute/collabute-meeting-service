@@ -225,6 +225,8 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               headers: {
                 'Content-Type': 'application/json',
                 'x-internal-service-key': process.env.INTERNAL_SERVICE_KEY || '',
+                'x-user-id': meetingInfo?.createdBy || '',
+                'x-organization-id': organizationId,
               },
               body: JSON.stringify({
                 meetingId,
