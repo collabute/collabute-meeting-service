@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { embed, gateway } from 'ai';
+import { embed, gateway, generateText, Output } from 'ai';
+import { z } from 'zod';
 import { createId } from '@paralleldrive/cuid2';
 import { VercelAiService } from './vercel-ai.service';
 import { LangfuseService } from './langfuse.service';
@@ -9,6 +10,16 @@ import {
   EMBEDDING_DIMENSIONS,
 } from '../common/constants';
 import { GatewayMemoryClient } from '../common';
+
+// Zod schema for topic extraction
+const TopicsResponseSchema = z.object({
+  topics: z.array(
+    z.object({
+      name: z.string(),
+      description: z.string(),
+    }),
+  ),
+});
 
 export interface ExtractedTopic {
   id: string;
@@ -314,6 +325,12 @@ ${rawTranscript.slice(0, 8000)}`;
     rawTranscript: string,
     memoryAddendum?: string,
   ): Promise<ExtractedTopic[]> {
+    const aiGateway = this.vercelAi.getGateway();
+    if (!aiGateway) {
+      this.logger.warn('AI gateway not available for topic extraction');
+      return [];
+    }
+
     let contextSection = '';
     if (memoryAddendum) {
       contextSection = `\nEXISTING ORG TOPICS (reuse exact names when the same topic appears — avoid duplicates):\n${memoryAddendum}\n`;
@@ -332,30 +349,24 @@ QUALITY RULES:
 - Only include topics with meaningful discussion (not brief mentions)
 - Descriptions must capture the OUTCOME or STATE, not just "was discussed"
 
-Return ONLY valid JSON:
-{"topics": [{"name": "...", "description": "..."}]}
-
-If no clear topics: {"topics": []}
+If no clear topics, return an empty topics array.
 
 Transcript:
 ${rawTranscript.slice(0, 15000)}`;
 
     try {
-      const response = await this.vercelAi.generateChatText({
-        model: this.model,
+      const { output } = await generateText({
+        model: aiGateway.languageModel(this.model),
         messages: [{ role: 'user', content: prompt }],
+        output: Output.object({ schema: TopicsResponseSchema }),
       });
 
-      const jsonMatch = response.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) {
-        this.logger.warn('Could not parse topic extraction response');
+      if (!output || !output.topics) {
+        this.logger.warn('AI did not return topics');
         return [];
       }
 
-      const parsed = JSON.parse(jsonMatch[0]) as {
-        topics: { name: string; description: string }[];
-      };
-      const rawTopics = parsed.topics || [];
+      const rawTopics = output.topics;
 
       // Generate embeddings for each topic in parallel
       const validTopics = rawTopics

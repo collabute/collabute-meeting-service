@@ -17,6 +17,8 @@ import {
   type ChatMessageInput,
   type ChatStreamEvent,
   type UserContext,
+  type MessagePart,
+  type FilePart,
 } from './chat.types';
 
 interface ConversationMessage {
@@ -86,23 +88,34 @@ export class ChatService {
       memory.systemPromptAddendum || null,
     );
 
-    // Add user message to history
-    history.push({ role: 'user', content: input.message });
+    // Extract text content from message or parts
+    const textContent = this.extractTextFromInput(input);
+    
+    // Build multimodal content if file parts are present
+    const userMessageContent = this.buildMultimodalContent(input);
+
+    // Add user message to history (text only for history storage)
+    history.push({ role: 'user', content: textContent });
 
     this.logger.debug(
-      `Chat request from user ${userContext.userId}: ${input.message.substring(0, 50)}...`,
+      `Chat request from user ${userContext.userId}: ${textContent.substring(0, 50)}...`,
     );
 
     // Define tools that the AI can use
     const tools = this.buildTools(userContext, trace);
 
     try {
+      // Build messages array - use multimodal content for the last user message if present
+      const historyMessages = history.slice(0, -1).map((m) => ({
+        role: m.role as 'user' | 'assistant',
+        content: m.content,
+      }));
+      
+      // The last message (current user message) may have multimodal content
       const messages = [
         { role: 'system' as const, content: systemPrompt },
-        ...history.map((m) => ({
-          role: m.role as 'user' | 'assistant',
-          content: m.content,
-        })),
+        ...historyMessages,
+        { role: 'user' as const, content: userMessageContent },
       ];
 
       // Create generation span for the LLM call
@@ -214,7 +227,7 @@ export class ChatService {
                 userId: userContext.userId,
                 organizationId: userContext.organizationId,
                 model: DEFAULT_CHAT_MODEL,
-                input: input.message,
+                input: textContent,
                 output: fullResponse,
                 duration: Date.now() - startTime,
                 toolCalls,
@@ -2161,6 +2174,81 @@ export class ChatService {
     if (!value) return null;
     const date = value instanceof Date ? value : new Date(value as string);
     return isNaN(date.getTime()) ? null : date;
+  }
+
+  /**
+   * Extract text content from input (either from message field or text parts)
+   */
+  private extractTextFromInput(input: ChatMessageInput): string {
+    // If message field is provided, use it
+    if (input.message && input.message.trim()) {
+      return input.message;
+    }
+    
+    // Otherwise, extract from text parts
+    if (input.parts) {
+      const textParts = input.parts
+        .filter((p): p is MessagePart & { type: 'text' } => p.type === 'text')
+        .map((p) => p.text);
+      return textParts.join('\n');
+    }
+    
+    return '';
+  }
+
+  /**
+   * Build multimodal content for AI SDK from message parts
+   * Returns string for text-only messages, or array of content parts for multimodal
+   */
+  private buildMultimodalContent(
+    input: ChatMessageInput,
+  ): string | Array<{ type: 'text'; text: string } | { type: 'image'; image: string } | { type: 'file'; data: string; mediaType: string }> {
+    // If no parts, return the message string directly
+    if (!input.parts || input.parts.length === 0) {
+      return input.message || '';
+    }
+
+    // Check if there are any file parts
+    const hasFiles = input.parts.some((p) => p.type === 'file');
+    
+    // If no files, just return text content
+    if (!hasFiles) {
+      return this.extractTextFromInput(input);
+    }
+
+    // Build multimodal content array
+    const contentParts: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; image: string }
+      | { type: 'file'; data: string; mediaType: string }
+    > = [];
+
+    for (const part of input.parts) {
+      if (part.type === 'text') {
+        contentParts.push({ type: 'text', text: part.text });
+      } else if (part.type === 'file') {
+        // Convert file parts to AI SDK format
+        // The AI SDK expects:
+        // - Images: { type: 'image', image: dataUrl }
+        // - Other files: { type: 'file', data: dataUrl, mediaType: string }
+        if (part.mediaType.startsWith('image/')) {
+          contentParts.push({ type: 'image', image: part.url });
+        } else {
+          contentParts.push({
+            type: 'file',
+            data: part.url,
+            mediaType: part.mediaType,
+          });
+        }
+      }
+    }
+
+    // If message field is also provided, prepend it as text
+    if (input.message && input.message.trim()) {
+      contentParts.unshift({ type: 'text', text: input.message });
+    }
+
+    return contentParts;
   }
 
   private async saveConversationHistory(

@@ -1,11 +1,29 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { streamText, generateText, createGateway, tool, stepCountIs } from 'ai';
+import {
+  streamText,
+  generateText,
+  createGateway,
+  stepCountIs,
+  type ModelMessage,
+} from 'ai';
 import { z } from 'zod';
+
+// Content part types for multimodal messages
+export type TextContentPart = { type: 'text'; text: string };
+export type ImageContentPart = { type: 'image'; image: string };
+export type FileContentPart = { type: 'file'; data: string; mediaType: string };
+export type ContentPart = TextContentPart | ImageContentPart | FileContentPart;
+
+// Message content can be string (text-only) or array of parts (multimodal)
+export type MessageContent = string | ContentPart[];
 
 export interface ChatCompletionRequest {
   model: string;
-  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  messages: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content: MessageContent;
+  }>;
   maxOutputTokens?: number;
   system?: string;
 }
@@ -62,6 +80,10 @@ export class VercelAiService {
     return this.gateway !== null;
   }
 
+  getGateway(): ReturnType<typeof createGateway> | null {
+    return this.gateway;
+  }
+
   /**
    * Stream chat completion using AI SDK streamText
    * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
@@ -79,7 +101,8 @@ export class VercelAiService {
 
     const { textStream } = streamText({
       model,
-      messages: request.messages,
+      // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
+      messages: request.messages as ModelMessage[],
     });
 
     for await (const chunk of textStream) {
@@ -102,7 +125,8 @@ export class VercelAiService {
 
     const { text } = await generateText({
       model,
-      messages: request.messages,
+      // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
+      messages: request.messages as ModelMessage[],
     });
 
     return text;
@@ -145,7 +169,8 @@ export class VercelAiService {
     try {
       const result = streamText({
         model,
-        messages: request.messages,
+        // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
+        messages: request.messages as ModelMessage[],
         system: request.system,
         tools: aiTools,
         stopWhen: stepCountIs(request.maxSteps ?? 3),

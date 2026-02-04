@@ -1,13 +1,48 @@
 import { z } from 'zod';
 
+// File part schema - for multimodal messages with images/PDFs
+export const FilePartSchema = z.object({
+  type: z.literal('file'),
+  mediaType: z.string(),
+  url: z.string(), // data URL (base64 encoded)
+  filename: z.string().optional(),
+});
+
+export type FilePart = z.infer<typeof FilePartSchema>;
+
+// Text part schema
+export const TextPartSchema = z.object({
+  type: z.literal('text'),
+  text: z.string(),
+});
+
+export type TextPart = z.infer<typeof TextPartSchema>;
+
+// Message part union
+export const MessagePartSchema = z.discriminatedUnion('type', [
+  TextPartSchema,
+  FilePartSchema,
+]);
+
+export type MessagePart = z.infer<typeof MessagePartSchema>;
+
 // Request validation schema for web client
 export const ChatMessageSchema = z.object({
   message: z
     .string()
-    .min(1, 'Message cannot be empty')
-    .max(2000, 'Message too long (max 2000 characters)'),
+    .max(2000, 'Message too long (max 2000 characters)')
+    .optional(), // Optional when parts are provided
+  parts: z.array(MessagePartSchema).optional(), // Multimodal message parts
   conversationId: z.string().optional(), // For conversation continuity
-});
+}).refine(
+  (data) => {
+    // Either message or parts must be provided
+    const hasMessage = data.message && data.message.trim().length > 0;
+    const hasParts = data.parts && data.parts.length > 0;
+    return hasMessage || hasParts;
+  },
+  { message: 'Either message or parts must be provided' }
+);
 
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
 

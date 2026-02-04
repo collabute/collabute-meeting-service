@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
-import { embed, gateway } from 'ai';
+import { embed, gateway, generateText, Output } from 'ai';
+import { z } from 'zod';
 import { VercelAiService } from '../ai/vercel-ai.service';
 import { ContextGraphPublisherService } from './context-graph-publisher.service';
 import {
@@ -9,6 +10,21 @@ import {
   EMBEDDING_DIMENSIONS,
 } from '../common/constants';
 import { GatewayMemoryClient } from '../common';
+
+// Zod schema for decision extraction
+const DecisionSchema = z.object({
+  title: z.string(),
+  description: z.string(),
+  decisionType: z.enum(['technical', 'process', 'resource', 'strategic']),
+  confidence: z.number().min(0).max(1),
+  madeByLabel: z.string().optional(),
+  agreedByLabels: z.array(z.string()).optional(),
+  reasoning: z.string(),
+});
+
+const DecisionsResponseSchema = z.object({
+  decisions: z.array(DecisionSchema),
+});
 
 interface TranscriptSegment {
   text: string;
@@ -134,6 +150,12 @@ Use this context to:
 `;
       }
 
+      const aiGateway = this.vercelAi.getGateway();
+      if (!aiGateway) {
+        this.logger.warn('AI gateway not available for decision extraction');
+        return { decisions: [], processingTime: Date.now() - startTime };
+      }
+
       const prompt = `Analyze this meeting transcript and extract ONLY clear, explicit decisions.
 
 A DECISION is:
@@ -156,42 +178,22 @@ For each decision provide:
 6. agreedByLabels: Speakers who explicitly agreed
 7. reasoning: One sentence on why this qualifies as a decision
 
-Return ONLY valid JSON:
-{"decisions": [{"title": "...", "description": "...", "decisionType": "technical", "confidence": 0.8, "madeByLabel": "Speaker 1", "agreedByLabels": ["Speaker 2"], "reasoning": "..."}]}
-
-If no clear decisions: {"decisions": []}${dedupSection}${orgContextSection}
+If no clear decisions, return an empty decisions array.${dedupSection}${orgContextSection}
 Meeting transcript:
 ${transcriptText.slice(0, 15000)}`;
 
-      const response = await this.vercelAi.generateChatText({
-        model: this.model,
+      const { output } = await generateText({
+        model: aiGateway.languageModel(this.model),
         messages: [{ role: 'user', content: prompt }],
+        output: Output.object({ schema: DecisionsResponseSchema }),
       });
 
-      // Parse the JSON response
-      const jsonMatch = response.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) {
-        this.logger.warn('Could not parse decision extraction response');
+      if (!output || !output.decisions) {
+        this.logger.warn('AI did not return decisions');
         return { decisions: [], processingTime: Date.now() - startTime };
       }
 
-      const parsed = JSON.parse(jsonMatch[0]) as {
-        decisions: ExtractedDecision[];
-      };
-      const decisions = parsed.decisions || [];
-
-      // Filter and validate decisions
-      const validDecisions = decisions.filter(
-        (d) =>
-          d.title &&
-          d.description &&
-          ['technical', 'process', 'resource', 'strategic'].includes(
-            d.decisionType,
-          ) &&
-          typeof d.confidence === 'number' &&
-          d.confidence >= 0 &&
-          d.confidence <= 1,
-      );
+      const validDecisions = output.decisions as ExtractedDecision[];
 
       // Generate embeddings in parallel for all decisions
       const embeddingResults = await Promise.all(

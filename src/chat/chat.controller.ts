@@ -15,6 +15,7 @@ import {
   AgentStreamRequestSchema,
   type ChatMessageInput,
   type AgentStreamRequest,
+  type MessagePart,
 } from './chat.types';
 
 @Controller('chat')
@@ -27,6 +28,7 @@ export class ChatController {
   /**
    * Stream chat response via Server-Sent Events
    * POST /api/chat/stream
+   * Supports both legacy format (message string) and new format (parts array with files)
    */
   @Post('stream')
   async streamChat(
@@ -41,7 +43,11 @@ export class ChatController {
     // Validate input
     const validated = ChatMessageSchema.parse(input);
 
-    this.logger.log(`Chat stream request from user ${user.id}`);
+    // Log request with file count if multimodal
+    const fileParts = validated.parts?.filter((p): p is MessagePart & { type: 'file' } => p.type === 'file') || [];
+    this.logger.log(
+      `Chat stream request from user ${user.id}${fileParts.length > 0 ? ` with ${fileParts.length} file(s)` : ''}`
+    );
 
     // Set SSE headers
     res.setHeader('Content-Type', 'text/event-stream');
