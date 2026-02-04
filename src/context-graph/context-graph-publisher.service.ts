@@ -48,7 +48,14 @@ export interface ToolCallData {
 }
 
 export interface ContextSourceRef {
-  type: 'meeting' | 'task' | 'conversation' | 'decision';
+  type:
+    | 'meeting'
+    | 'task'
+    | 'conversation'
+    | 'decision'
+    | 'feedback'
+    | 'insight'
+    | 'recommendation';
   id: string;
 }
 

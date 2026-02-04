@@ -703,6 +703,142 @@ export class ChatService {
           );
         }),
       },
+
+      // Product Manager Tools
+      getProductInsights: {
+        description:
+          'Get product insights dashboard: pain points, feature requests, trends, and user sentiment.',
+        inputSchema: z.object({
+          insightType: z
+            .enum(['pain_points', 'feature_requests', 'trends', 'all'])
+            .optional()
+            .describe('Type of insights to fetch'),
+          timeRange: z
+            .enum(['week', 'month', 'quarter', 'all'])
+            .optional()
+            .default('month')
+            .describe('Time range for insights'),
+        }),
+        execute: wrapWithSpan('getProductInsights', async (args: unknown) => {
+          const { insightType, timeRange } = args as {
+            insightType?: string;
+            timeRange?: string;
+          };
+          return this.executeProductInsightsTool(
+            userContext,
+            insightType,
+            timeRange,
+          );
+        }),
+      },
+
+      getBuildRecommendations: {
+        description:
+          'Get AI-generated recommendations for what to build next, ranked by demand, impact, and effort.',
+        inputSchema: z.object({
+          limit: z
+            .number()
+            .min(1)
+            .max(20)
+            .default(10)
+            .describe('Number of recommendations to return'),
+          priority: z
+            .enum(['critical', 'high', 'medium', 'low', 'all'])
+            .optional()
+            .describe('Filter by priority level'),
+        }),
+        execute: wrapWithSpan(
+          'getBuildRecommendations',
+          async (args: unknown) => {
+            const { limit, priority } = args as {
+              limit: number;
+              priority?: string;
+            };
+            return this.executeBuildRecommendationsTool(
+              userContext,
+              limit,
+              priority,
+            );
+          },
+        ),
+      },
+
+      searchFeedback: {
+        description:
+          'Search user feedback, interviews, and support conversations by keyword or theme.',
+        inputSchema: z.object({
+          query: z
+            .string()
+            .min(1)
+            .describe('Search query - keywords, themes, or topics'),
+          sourceType: z
+            .enum(['interview', 'survey', 'support_ticket', 'canny', 'all'])
+            .optional()
+            .describe('Filter by feedback source'),
+          limit: z
+            .number()
+            .min(1)
+            .max(50)
+            .default(20)
+            .describe('Maximum results to return'),
+        }),
+        execute: wrapWithSpan('searchFeedback', async (args: unknown) => {
+          const { query, sourceType, limit } = args as {
+            query: string;
+            sourceType?: string;
+            limit: number;
+          };
+          return this.executeSearchFeedbackTool(
+            userContext,
+            query,
+            sourceType,
+            limit,
+          );
+        }),
+      },
+
+      getFeedbackItem: {
+        description:
+          'Get detailed information about a specific feedback item including extracted insights.',
+        inputSchema: z.object({
+          feedbackId: z.string().describe('Feedback item ID'),
+        }),
+        execute: wrapWithSpan('getFeedbackItem', async (args: unknown) => {
+          const { feedbackId } = args as { feedbackId: string };
+          return this.executeGetFeedbackTool(userContext, feedbackId);
+        }),
+      },
+
+      getPainPointDetails: {
+        description:
+          'Get detailed information about a specific pain point including frequency, trends, and related feedback.',
+        inputSchema: z.object({
+          insightId: z
+            .string()
+            .describe('Product insight ID for the pain point'),
+        }),
+        execute: wrapWithSpan('getPainPointDetails', async (args: unknown) => {
+          const { insightId } = args as { insightId: string };
+          return this.executePainPointTool(userContext, insightId);
+        }),
+      },
+
+      getFeatureRequestDetails: {
+        description:
+          'Get detailed information about a feature request including demand signals, user quotes, and related feedback.',
+        inputSchema: z.object({
+          insightId: z
+            .string()
+            .describe('Product insight ID for the feature request'),
+        }),
+        execute: wrapWithSpan(
+          'getFeatureRequestDetails',
+          async (args: unknown) => {
+            const { insightId } = args as { insightId: string };
+            return this.executeFeatureRequestTool(userContext, insightId);
+          },
+        ),
+      },
     };
   }
 
@@ -1935,6 +2071,75 @@ export class ChatService {
         }
       }
     }
+
+    // Track feedback IDs from product tools
+    if (result.feedbackId && typeof result.feedbackId === 'string') {
+      if (
+        !contextSources.some(
+          (s) => s.type === 'feedback' && s.id === result.feedbackId,
+        )
+      ) {
+        contextSources.push({ type: 'feedback', id: result.feedbackId });
+      }
+    }
+
+    // Track from feedback search results
+    if (Array.isArray(result.results)) {
+      for (const item of result.results) {
+        if (item && typeof item === 'object' && 'id' in item) {
+          const id = (item as { id: string }).id;
+          // Check if it's a feedback item (has sourceType)
+          if ('sourceType' in item) {
+            if (!contextSources.some((s) => s.type === 'feedback' && s.id === id)) {
+              contextSources.push({ type: 'feedback', id });
+            }
+          }
+        }
+      }
+    }
+
+    // Track from feedback array (feedback list)
+    if (Array.isArray(result.feedback)) {
+      for (const fb of result.feedback) {
+        if (fb && typeof fb === 'object' && 'id' in fb) {
+          const id = (fb as { id: string }).id;
+          if (!contextSources.some((s) => s.type === 'feedback' && s.id === id)) {
+            contextSources.push({ type: 'feedback', id });
+          }
+        }
+      }
+    }
+
+    // Track product insights
+    if (result.insightId && typeof result.insightId === 'string') {
+      if (
+        !contextSources.some(
+          (s) => s.type === 'insight' && s.id === result.insightId,
+        )
+      ) {
+        contextSources.push({ type: 'insight', id: result.insightId });
+      }
+    }
+
+    // Track insight from detail responses
+    if (result.insight && typeof result.insight === 'object') {
+      const insight = result.insight as { id?: string };
+      if (insight.id && !contextSources.some((s) => s.type === 'insight' && s.id === insight.id)) {
+        contextSources.push({ type: 'insight', id: insight.id });
+      }
+    }
+
+    // Track build recommendations
+    if (Array.isArray(result.recommendations)) {
+      for (const rec of result.recommendations) {
+        if (rec && typeof rec === 'object' && 'id' in rec) {
+          const id = (rec as { id: string }).id;
+          if (!contextSources.some((s) => s.type === 'recommendation' && s.id === id)) {
+            contextSources.push({ type: 'recommendation', id });
+          }
+        }
+      }
+    }
   }
 
   private async getConversationHistory(
@@ -2386,6 +2591,355 @@ export class ChatService {
         type: 'slack_send_message',
         success: false,
         error: 'Failed to send Slack message. Slack may not be connected.',
+      };
+    }
+  }
+
+  // ============================================================================
+  // Product Manager Tool Execution Methods
+  // ============================================================================
+
+  /**
+   * Execute product insights tool
+   */
+  private async executeProductInsightsTool(
+    userContext: UserContext,
+    insightType?: string,
+    timeRange?: string,
+  ) {
+    const gatewayUrl = process.env.API_GATEWAY_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!gatewayUrl) {
+      return {
+        type: 'product_insights',
+        error: 'Gateway not configured',
+      };
+    }
+
+    try {
+      const params = new URLSearchParams();
+      if (insightType && insightType !== 'all') {
+        params.append('type', insightType);
+      }
+      if (timeRange) params.append('timeRange', timeRange);
+
+      const response = await fetch(
+        `${gatewayUrl}/api/product-insights/dashboard?${params}`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        return {
+          type: 'product_insights',
+          error: 'Failed to fetch product insights',
+        };
+      }
+
+      const data = await response.json();
+      return {
+        type: 'product_insights',
+        dashboard: data,
+      };
+    } catch (error) {
+      this.logger.error(`Product insights tool error: ${error}`);
+      return {
+        type: 'product_insights',
+        error: 'Failed to fetch product insights',
+      };
+    }
+  }
+
+  /**
+   * Execute build recommendations tool
+   */
+  private async executeBuildRecommendationsTool(
+    userContext: UserContext,
+    limit: number,
+    priority?: string,
+  ) {
+    const gatewayUrl = process.env.API_GATEWAY_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!gatewayUrl) {
+      return {
+        type: 'build_recommendations',
+        recommendations: [],
+        error: 'Gateway not configured',
+      };
+    }
+
+    try {
+      const params = new URLSearchParams({
+        limit: String(limit),
+      });
+      if (priority && priority !== 'all') {
+        params.append('priority', priority);
+      }
+
+      const response = await fetch(
+        `${gatewayUrl}/api/build-recommendations?${params}`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        return {
+          type: 'build_recommendations',
+          recommendations: [],
+          error: 'Failed to fetch recommendations',
+        };
+      }
+
+      const data = await response.json();
+      return {
+        type: 'build_recommendations',
+        recommendations: data.recommendations || [],
+      };
+    } catch (error) {
+      this.logger.error(`Build recommendations tool error: ${error}`);
+      return {
+        type: 'build_recommendations',
+        recommendations: [],
+        error: 'Failed to fetch recommendations',
+      };
+    }
+  }
+
+  /**
+   * Execute search feedback tool
+   */
+  private async executeSearchFeedbackTool(
+    userContext: UserContext,
+    query: string,
+    sourceType?: string,
+    limit: number = 20,
+  ) {
+    const gatewayUrl = process.env.API_GATEWAY_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!gatewayUrl) {
+      return {
+        type: 'feedback_search',
+        results: [],
+        error: 'Gateway not configured',
+      };
+    }
+
+    try {
+      const params = new URLSearchParams({
+        query,
+        limit: String(limit),
+      });
+      if (sourceType && sourceType !== 'all') {
+        params.append('sourceType', sourceType);
+      }
+
+      const response = await fetch(
+        `${gatewayUrl}/api/feedback/search?${params}`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        return {
+          type: 'feedback_search',
+          results: [],
+          error: 'Failed to search feedback',
+        };
+      }
+
+      const data = await response.json();
+      return {
+        type: 'feedback_search',
+        query,
+        results: data.feedback || [],
+        total: data.total || 0,
+      };
+    } catch (error) {
+      this.logger.error(`Search feedback tool error: ${error}`);
+      return {
+        type: 'feedback_search',
+        results: [],
+        error: 'Failed to search feedback',
+      };
+    }
+  }
+
+  /**
+   * Execute get feedback tool
+   */
+  private async executeGetFeedbackTool(
+    userContext: UserContext,
+    feedbackId: string,
+  ) {
+    const gatewayUrl = process.env.API_GATEWAY_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!gatewayUrl) {
+      return {
+        type: 'feedback_detail',
+        feedback: null,
+        error: 'Gateway not configured',
+      };
+    }
+
+    try {
+      const response = await fetch(`${gatewayUrl}/api/feedback/${feedbackId}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+        },
+      });
+
+      if (!response.ok) {
+        return {
+          type: 'feedback_detail',
+          feedback: null,
+          error: 'Failed to fetch feedback',
+        };
+      }
+
+      const feedback = await response.json();
+      return {
+        type: 'feedback_detail',
+        feedback,
+      };
+    } catch (error) {
+      this.logger.error(`Get feedback tool error: ${error}`);
+      return {
+        type: 'feedback_detail',
+        feedback: null,
+        error: 'Failed to fetch feedback',
+      };
+    }
+  }
+
+  /**
+   * Execute pain point details tool
+   */
+  private async executePainPointTool(
+    userContext: UserContext,
+    insightId: string,
+  ) {
+    const gatewayUrl = process.env.API_GATEWAY_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!gatewayUrl) {
+      return {
+        type: 'pain_point_detail',
+        insight: null,
+        error: 'Gateway not configured',
+      };
+    }
+
+    try {
+      const response = await fetch(
+        `${gatewayUrl}/api/product-insights/${insightId}`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        return {
+          type: 'pain_point_detail',
+          insight: null,
+          error: 'Failed to fetch pain point',
+        };
+      }
+
+      const insight = await response.json();
+      return {
+        type: 'pain_point_detail',
+        insight,
+      };
+    } catch (error) {
+      this.logger.error(`Pain point tool error: ${error}`);
+      return {
+        type: 'pain_point_detail',
+        insight: null,
+        error: 'Failed to fetch pain point',
+      };
+    }
+  }
+
+  /**
+   * Execute feature request details tool
+   */
+  private async executeFeatureRequestTool(
+    userContext: UserContext,
+    insightId: string,
+  ) {
+    const gatewayUrl = process.env.API_GATEWAY_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!gatewayUrl) {
+      return {
+        type: 'feature_request_detail',
+        insight: null,
+        error: 'Gateway not configured',
+      };
+    }
+
+    try {
+      const response = await fetch(
+        `${gatewayUrl}/api/product-insights/${insightId}`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+
+      if (!response.ok) {
+        return {
+          type: 'feature_request_detail',
+          insight: null,
+          error: 'Failed to fetch feature request',
+        };
+      }
+
+      const insight = await response.json();
+      return {
+        type: 'feature_request_detail',
+        insight,
+      };
+    } catch (error) {
+      this.logger.error(`Feature request tool error: ${error}`);
+      return {
+        type: 'feature_request_detail',
+        insight: null,
+        error: 'Failed to fetch feature request',
       };
     }
   }
