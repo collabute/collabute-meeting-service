@@ -9,6 +9,7 @@ import { eq } from 'drizzle-orm';
 import type { MeetingProcessingResult } from '../inngest.types';
 import type { InngestDependencies } from '../inngest.functions';
 import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
+import type { BriefResult, EnrichmentResult } from '../../ai';
 
 export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
   return inngest.createFunction(
@@ -25,6 +26,10 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
       const { meetingId, organizationId } = event.data;
 
       try {
+        // ============================================================
+        // PHASE 1: Fast path - Get title + summary to user quickly
+        // ============================================================
+
         // Step 1: Save transcript from Redis to database
         const transcription = await step.run('transcribe', async () => {
           const result = await deps.transcription.processMeeting(
@@ -43,46 +48,136 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           return meeting;
         });
 
-        // Step 3: AI Processing (cleanup, summary, title, embeddings)
-        const aiResult = await step.run('ai-processing', async () => {
-          if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
-            console.log('AI service not available, skipping AI processing');
-            return null;
-          }
+        // Step 3: Generate brief (title + summary only) - FAST
+        const briefResult = await step.run(
+          'generate-brief',
+          async (): Promise<BriefResult | null> => {
+            if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
+              console.log('AI service not available, skipping brief generation');
+              return null;
+            }
 
-          if (!transcription.fullText?.trim()) {
-            console.log('Empty transcript, skipping AI processing');
-            return null;
-          }
+            if (!transcription.fullText?.trim()) {
+              console.log('Empty transcript, skipping brief generation');
+              return null;
+            }
 
-          try {
-            // Pass current title (from calendar event) as fallback for title generation
-            const result = await deps.meetingAi.processTranscript(
-              transcription.fullText,
-              currentMeeting?.title || undefined,
-            );
+            try {
+              const result = await deps.meetingAi.generateBrief(
+                transcription.fullText,
+                currentMeeting?.title || undefined,
+                meetingId,
+                currentMeeting?.createdBy || undefined,
+                organizationId,
+              );
 
-            await deps.drizzle.db.insert(meetingSummaries).values({
-              transcriptionId: transcription.id,
-              summary: result.summary,
-              cleanedText: result.cleanedText,
-              embedding: result.embedding.length > 0 ? result.embedding : null,
-              aiModel: result.aiModel,
-              embeddingModel:
-                result.embedding.length > 0 ? result.embeddingModel : null,
-              processedAt: new Date(),
+              // Insert initial summary record (without enrichment data)
+              await deps.drizzle.db.insert(meetingSummaries).values({
+                transcriptionId: transcription.id,
+                summary: result.summary,
+                cleanedText: '', // Will be populated by background enrichment
+                embedding: null, // Will be populated by background enrichment
+                aiModel: result.aiModel,
+                embeddingModel: null,
+                processedAt: new Date(),
+              });
+
+              console.log(`Brief generated for meeting ${meetingId}`);
+              return result;
+            } catch (error) {
+              console.error('Brief generation failed:', error);
+              return null;
+            }
+          },
+        );
+
+        // Step 4: Update meeting status to COMPLETED and set AI-generated title
+        const meetingInfo = await step.run('update-status', async () => {
+          const [updated] = await deps.drizzle.db
+            .update(meetings)
+            .set({
+              status: 'COMPLETED',
+              title:
+                briefResult?.title || currentMeeting?.title || 'Untitled Meeting',
+            })
+            .where(eq(meetings.id, meetingId))
+            .returning({
+              title: meetings.title,
+              createdBy: meetings.createdBy,
             });
-
-            console.log(`AI processing completed for meeting ${meetingId}`);
-            return result;
-          } catch (error) {
-            // Log but don't fail - AI processing is non-critical
-            console.error('AI processing failed:', error);
-            return null;
-          }
+          return updated;
         });
 
-        // Step 3.5: Extract decisions from transcript (runs in parallel conceptually)
+        // Step 5: Notify user via WebSocket - user can now see summary
+        await step.run('notify-user', async () => {
+          if (!deps.websocket || !meetingInfo?.createdBy) {
+            console.log(
+              'WebSocket not available or no createdBy, skipping notification',
+            );
+            return;
+          }
+
+          deps.websocket.emitMeetingStatusChanged(meetingInfo.createdBy, {
+            meetingId,
+            title: meetingInfo.title || 'Untitled Meeting',
+            previousStatus: 'PROCESSING',
+            newStatus: 'COMPLETED',
+          });
+          console.log(
+            `Notified user ${meetingInfo.createdBy} of meeting completion`,
+          );
+        });
+
+        // ============================================================
+        // PHASE 2: Background enrichment - non-blocking
+        // ============================================================
+
+        // Step 6: Background AI enrichment (clean transcript, topics, embedding)
+        const enrichmentResult = await step.run(
+          'background-enrichment',
+          async (): Promise<EnrichmentResult | null> => {
+            if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
+              console.log(
+                'AI service not available, skipping background enrichment',
+              );
+              return null;
+            }
+
+            if (!transcription.fullText?.trim()) {
+              console.log('Empty transcript, skipping background enrichment');
+              return null;
+            }
+
+            try {
+              const result = await deps.meetingAi.processEnrichment(
+                transcription.fullText,
+                meetingId,
+                currentMeeting?.createdBy || undefined,
+                organizationId,
+              );
+
+              // Update the summary record with enrichment data
+              await deps.drizzle.db
+                .update(meetingSummaries)
+                .set({
+                  cleanedText: result.cleanedText,
+                  embedding:
+                    result.embedding.length > 0 ? result.embedding : null,
+                  embeddingModel:
+                    result.embedding.length > 0 ? result.embeddingModel : null,
+                })
+                .where(eq(meetingSummaries.transcriptionId, transcription.id));
+
+              console.log(`Background enrichment completed for meeting ${meetingId}`);
+              return result;
+            } catch (error) {
+              console.error('Background enrichment failed:', error);
+              return null;
+            }
+          },
+        );
+
+        // Step 7: Extract decisions from transcript
         await step.run('extract-decisions', async () => {
           if (!deps.decisionExtractor?.isAvailable()) {
             console.log('Decision extractor not available, skipping');
@@ -95,7 +190,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
 
           try {
-            // Fetch transcript segments
             const segments = await deps.drizzle.db
               .select({
                 text: transcriptionSegments.text,
@@ -108,7 +202,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 eq(transcriptionSegments.transcriptionId, transcription.id),
               );
 
-            // Fetch participant mapping for speaker-to-user correlation
             const participants = await deps.drizzle.db
               .select({
                 displayName: meetingParticipants.displayName,
@@ -117,7 +210,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               .from(meetingParticipants)
               .where(eq(meetingParticipants.meetingId, meetingId));
 
-            // Build speaker label mapping (Speaker 1 -> userId)
             const participantMapping = participants
               .filter((p) => p.matchedUserId)
               .map((p, index) => ({
@@ -146,45 +238,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
         });
 
-        // Step 4: Update meeting status to COMPLETED and set AI-generated title
-        const meetingInfo = await step.run('update-status', async () => {
-          const [updated] = await deps.drizzle.db
-            .update(meetings)
-            .set({
-              status: 'COMPLETED',
-              // Use AI-generated title, fallback to current title
-              title:
-                aiResult?.title || currentMeeting?.title || 'Untitled Meeting',
-            })
-            .where(eq(meetings.id, meetingId))
-            .returning({
-              title: meetings.title,
-              createdBy: meetings.createdBy,
-            });
-          return updated;
-        });
-
-        // Step 5: Notify user via WebSocket when transcript is ready
-        await step.run('notify-user', async () => {
-          if (!deps.websocket || !meetingInfo?.createdBy) {
-            console.log(
-              'WebSocket not available or no createdBy, skipping notification',
-            );
-            return;
-          }
-
-          deps.websocket.emitMeetingStatusChanged(meetingInfo.createdBy, {
-            meetingId,
-            title: meetingInfo.title || 'Untitled Meeting',
-            previousStatus: 'PROCESSING',
-            newStatus: 'COMPLETED',
-          });
-          console.log(
-            `Notified user ${meetingInfo.createdBy} of transcript completion`,
-          );
-        });
-
-        // Step 6: Generate task suggestions via Task Service
+        // Step 8: Generate task suggestions via Task Service
         await step.run('generate-suggestions', async () => {
           const taskServiceUrl = process.env.TASK_SERVICE_URL;
           if (!taskServiceUrl || !transcription.fullText) {
@@ -195,7 +249,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
 
           try {
-            // Fetch meeting participants
             const participants = await deps.drizzle.db
               .select({
                 displayName: meetingParticipants.displayName,
@@ -205,7 +258,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               .from(meetingParticipants)
               .where(eq(meetingParticipants.meetingId, meetingId));
 
-            // Fetch transcript segments with timing (limit to 100 most relevant)
             const segments = await deps.drizzle.db
               .select({
                 text: transcriptionSegments.text,
@@ -219,7 +271,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               )
               .limit(100);
 
-            // Get meeting start time
             const [meetingDetails] = await deps.drizzle.db
               .select({
                 actualStart: meetings.actualStart,
@@ -232,8 +283,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               meetingDetails?.actualStart ||
               meetingDetails?.scheduledStart ||
               new Date();
-
-            // Call suggestions/generate endpoint with enhanced context
 
             const response = await fetch(
               `${taskServiceUrl}/suggestions/generate`,
@@ -251,8 +300,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                   organizationId,
                   userId: meetingInfo?.createdBy,
                   transcriptSummary:
-                    aiResult?.summary || transcription.fullText,
-                  // Enhanced context for intelligent suggestions
+                    briefResult?.summary || transcription.fullText,
                   participants: participants.map((p) => ({
                     displayName: p.displayName,
                     email: p.email,
@@ -281,12 +329,11 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               );
             }
           } catch (error) {
-            // Log but don't fail the workflow if suggestion generation fails
             console.error('Failed to generate suggestions:', error);
           }
         });
 
-        // Step 7: Publish meeting.completed event to context graph
+        // Step 9: Publish meeting.completed event to context graph
         await step.run('publish-context-graph', async () => {
           if (!deps.contextGraphPublisher) {
             console.log('Context graph publisher not available, skipping');
@@ -294,7 +341,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
 
           try {
-            // Fetch meeting details for context graph
             const [meeting] = await deps.drizzle.db
               .select({
                 id: meetings.id,
@@ -307,13 +353,11 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               .from(meetings)
               .where(eq(meetings.id, meetingId));
 
-            // Fetch participant user IDs
             const participants = await deps.drizzle.db
               .select({ matchedUserId: meetingParticipants.matchedUserId })
               .from(meetingParticipants)
               .where(eq(meetingParticipants.meetingId, meetingId));
 
-            // Fetch some transcript segments for context (limited)
             const segments = await deps.drizzle.db
               .select({
                 id: transcriptionSegments.id,
@@ -332,8 +376,8 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               meetingId,
               organizationId,
               title: meeting?.title || 'Untitled Meeting',
-              summary: aiResult?.summary,
-              embedding: aiResult?.embedding,
+              summary: briefResult?.summary,
+              embedding: enrichmentResult?.embedding,
               startTime: (
                 meeting?.actualStart ||
                 meeting?.scheduledStart ||
@@ -360,21 +404,23 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               `Published context graph event for meeting ${meetingId}`,
             );
           } catch (error) {
-            // Log but don't fail the workflow
             console.error('Failed to publish context graph event:', error);
           }
         });
 
-        // Step 8: Publish extracted topics to context graph
+        // Step 10: Publish extracted topics to context graph
         await step.run('publish-topics', async () => {
-          if (!deps.contextGraphPublisher || !aiResult?.topics?.length) {
+          if (
+            !deps.contextGraphPublisher ||
+            !enrichmentResult?.topics?.length
+          ) {
             console.log('No topics to publish or publisher not available');
             return;
           }
 
           try {
             await deps.contextGraphPublisher.publishTopicExtracted({
-              topics: aiResult.topics.map((t) => ({
+              topics: enrichmentResult.topics.map((t) => ({
                 id: t.id,
                 name: t.name,
                 description: t.description,
@@ -385,18 +431,18 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             });
 
             console.log(
-              `Published ${aiResult.topics.length} topics for meeting ${meetingId}`,
+              `Published ${enrichmentResult.topics.length} topics for meeting ${meetingId}`,
             );
           } catch (error) {
             console.error('Failed to publish topics:', error);
           }
         });
 
-        // Step 9: Analyze meeting quality signals
+        // Step 11: Analyze meeting quality signals
         const qualityResult = await step.run('analyze-quality', async () => {
-          if (!deps.qualityAnalyzer || !aiResult) {
+          if (!deps.qualityAnalyzer || !briefResult) {
             console.log(
-              'Quality analyzer not available or no AI result, skipping',
+              'Quality analyzer not available or no brief result, skipping',
             );
             return null;
           }
@@ -421,14 +467,13 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
 
             const result: MeetingQualityResult = deps.qualityAnalyzer.analyze({
               durationMinutes,
-              decisionCount: aiResult.topics?.length ?? 0, // Topics as proxy for now
-              topicCount: aiResult.topics?.length ?? 0,
-              actionItemCount: 0, // Will be enriched when suggestion count is known
+              decisionCount: enrichmentResult?.topics?.length ?? 0,
+              topicCount: enrichmentResult?.topics?.length ?? 0,
+              actionItemCount: 0,
               participantCount: 0,
               hasRecurringUnresolved: false,
             });
 
-            // Store quality result on meeting record
             await deps.drizzle.db
               .update(meetings)
               .set({
@@ -447,9 +492,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
         });
 
-        // Step 10: Generate post-meeting share content
+        // Step 12: Generate post-meeting share content
         await step.run('generate-share-content', async () => {
-          if (!deps.shareGenerator || !aiResult?.summary) {
+          if (!deps.shareGenerator || !briefResult?.summary) {
             console.log(
               'Share generator not available or no summary, skipping',
             );
@@ -468,7 +513,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 organizationId,
                 createdBy: meetingInfo?.createdBy || '',
                 title: meetingInfo?.title || 'Untitled Meeting',
-                summary: aiResult.summary,
+                summary: briefResult.summary,
                 transcript: transcription.fullText || '',
                 participants: participants.map(
                   (p) => p.displayName || 'Unknown',
