@@ -18,7 +18,6 @@ import {
   type ChatStreamEvent,
   type UserContext,
   type MessagePart,
-  type FilePart,
 } from './chat.types';
 
 interface ConversationMessage {
@@ -90,7 +89,7 @@ export class ChatService {
 
     // Extract text content from message or parts
     const textContent = this.extractTextFromInput(input);
-    
+
     // Build multimodal content if file parts are present
     const userMessageContent = this.buildMultimodalContent(input);
 
@@ -110,7 +109,7 @@ export class ChatService {
         role: m.role as 'user' | 'assistant',
         content: m.content,
       }));
-      
+
       // The last message (current user message) may have multimodal content
       const messages = [
         { role: 'system' as const, content: systemPrompt },
@@ -2103,7 +2102,9 @@ export class ChatService {
           const id = (item as { id: string }).id;
           // Check if it's a feedback item (has sourceType)
           if ('sourceType' in item) {
-            if (!contextSources.some((s) => s.type === 'feedback' && s.id === id)) {
+            if (
+              !contextSources.some((s) => s.type === 'feedback' && s.id === id)
+            ) {
               contextSources.push({ type: 'feedback', id });
             }
           }
@@ -2116,7 +2117,9 @@ export class ChatService {
       for (const fb of result.feedback) {
         if (fb && typeof fb === 'object' && 'id' in fb) {
           const id = (fb as { id: string }).id;
-          if (!contextSources.some((s) => s.type === 'feedback' && s.id === id)) {
+          if (
+            !contextSources.some((s) => s.type === 'feedback' && s.id === id)
+          ) {
             contextSources.push({ type: 'feedback', id });
           }
         }
@@ -2137,7 +2140,10 @@ export class ChatService {
     // Track insight from detail responses
     if (result.insight && typeof result.insight === 'object') {
       const insight = result.insight as { id?: string };
-      if (insight.id && !contextSources.some((s) => s.type === 'insight' && s.id === insight.id)) {
+      if (
+        insight.id &&
+        !contextSources.some((s) => s.type === 'insight' && s.id === insight.id)
+      ) {
         contextSources.push({ type: 'insight', id: insight.id });
       }
     }
@@ -2147,7 +2153,11 @@ export class ChatService {
       for (const rec of result.recommendations) {
         if (rec && typeof rec === 'object' && 'id' in rec) {
           const id = (rec as { id: string }).id;
-          if (!contextSources.some((s) => s.type === 'recommendation' && s.id === id)) {
+          if (
+            !contextSources.some(
+              (s) => s.type === 'recommendation' && s.id === id,
+            )
+          ) {
             contextSources.push({ type: 'recommendation', id });
           }
         }
@@ -2184,7 +2194,7 @@ export class ChatService {
     if (input.message && input.message.trim()) {
       return input.message;
     }
-    
+
     // Otherwise, extract from text parts
     if (input.parts) {
       const textParts = input.parts
@@ -2192,7 +2202,7 @@ export class ChatService {
         .map((p) => p.text);
       return textParts.join('\n');
     }
-    
+
     return '';
   }
 
@@ -2202,7 +2212,13 @@ export class ChatService {
    */
   private buildMultimodalContent(
     input: ChatMessageInput,
-  ): string | Array<{ type: 'text'; text: string } | { type: 'image'; image: string } | { type: 'file'; data: string; mediaType: string }> {
+  ):
+    | string
+    | Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; image: string }
+        | { type: 'file'; data: string; mediaType: string }
+      > {
     // If no parts, return the message string directly
     if (!input.parts || input.parts.length === 0) {
       return input.message || '';
@@ -2210,7 +2226,7 @@ export class ChatService {
 
     // Check if there are any file parts
     const hasFiles = input.parts.some((p) => p.type === 'file');
-    
+
     // If no files, just return text content
     if (!hasFiles) {
       return this.extractTextFromInput(input);

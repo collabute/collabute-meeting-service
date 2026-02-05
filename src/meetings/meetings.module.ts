@@ -6,9 +6,15 @@ import { ShareGeneratorService } from './services/share-generator.service';
 import { InngestModule } from '../inngest';
 import { TranscriptionModule } from '../transcription';
 import { AiModule } from '../ai';
+import { WebSocketModule } from '../websocket/websocket.module';
 
 @Module({
-  imports: [forwardRef(() => InngestModule), TranscriptionModule, AiModule],
+  imports: [
+    forwardRef(() => InngestModule),
+    TranscriptionModule,
+    AiModule,
+    WebSocketModule,
+  ],
   controllers: [MeetingsController],
   providers: [MeetingsService, QualityAnalyzerService, ShareGeneratorService],
   exports: [MeetingsService, QualityAnalyzerService, ShareGeneratorService],

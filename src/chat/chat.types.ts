@@ -27,22 +27,24 @@ export const MessagePartSchema = z.discriminatedUnion('type', [
 export type MessagePart = z.infer<typeof MessagePartSchema>;
 
 // Request validation schema for web client
-export const ChatMessageSchema = z.object({
-  message: z
-    .string()
-    .max(2000, 'Message too long (max 2000 characters)')
-    .optional(), // Optional when parts are provided
-  parts: z.array(MessagePartSchema).optional(), // Multimodal message parts
-  conversationId: z.string().optional(), // For conversation continuity
-}).refine(
-  (data) => {
-    // Either message or parts must be provided
-    const hasMessage = data.message && data.message.trim().length > 0;
-    const hasParts = data.parts && data.parts.length > 0;
-    return hasMessage || hasParts;
-  },
-  { message: 'Either message or parts must be provided' }
-);
+export const ChatMessageSchema = z
+  .object({
+    message: z
+      .string()
+      .max(2000, 'Message too long (max 2000 characters)')
+      .optional(), // Optional when parts are provided
+    parts: z.array(MessagePartSchema).optional(), // Multimodal message parts
+    conversationId: z.string().optional(), // For conversation continuity
+  })
+  .refine(
+    (data) => {
+      // Either message or parts must be provided
+      const hasMessage = data.message && data.message.trim().length > 0;
+      const hasParts = data.parts && data.parts.length > 0;
+      return hasMessage || hasParts;
+    },
+    { message: 'Either message or parts must be provided' },
+  );
 
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
 

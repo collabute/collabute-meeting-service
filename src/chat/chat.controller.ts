@@ -44,9 +44,12 @@ export class ChatController {
     const validated = ChatMessageSchema.parse(input);
 
     // Log request with file count if multimodal
-    const fileParts = validated.parts?.filter((p): p is MessagePart & { type: 'file' } => p.type === 'file') || [];
+    const fileParts =
+      validated.parts?.filter(
+        (p): p is MessagePart & { type: 'file' } => p.type === 'file',
+      ) || [];
     this.logger.log(
-      `Chat stream request from user ${user.id}${fileParts.length > 0 ? ` with ${fileParts.length} file(s)` : ''}`
+      `Chat stream request from user ${user.id}${fileParts.length > 0 ? ` with ${fileParts.length} file(s)` : ''}`,
     );
 
     // Set SSE headers

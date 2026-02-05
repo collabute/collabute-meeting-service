@@ -46,7 +46,7 @@ export class FileProcessingService {
 
     // Audio files - use Whisper transcription
     if (mimeType.startsWith('audio/')) {
-      return this.extractFromAudio(fileBuffer, mimeType);
+      return this.extractFromAudio(fileBuffer);
     }
 
     // PDF files
@@ -99,7 +99,6 @@ export class FileProcessingService {
    */
   private async extractFromAudio(
     fileBuffer: Buffer,
-    mimeType: string,
   ): Promise<ExtractTextResult> {
     try {
       // Use existing Whisper service for transcription
