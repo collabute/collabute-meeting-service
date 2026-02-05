@@ -66,9 +66,16 @@ export interface MeetingResponse {
   hasTranscription: boolean;
 }
 
+export interface MeetingTopic {
+  id: string;
+  name: string;
+  description: string;
+}
+
 export interface MeetingDetailResponse extends MeetingResponse {
   participants: ParticipantResponse[];
   brief: string | null;
+  topics: MeetingTopic[];
 }
 
 export interface PaginatedMeetingsResponse {

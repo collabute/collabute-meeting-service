@@ -102,7 +102,7 @@ Generate a share-ready message for Slack.`,
 
     return match[1]
       .split('\n')
-      .map((line) => line.replace(/^[-*\[\] ]+/, '').trim())
+      .map((line) => line.replace(/^[-*[\] ]+/, '').trim())
       .filter(Boolean);
   }
 }

@@ -7,7 +7,7 @@ import {
   ConnectedSocket,
   MessageBody,
 } from '@nestjs/websockets';
-import { Logger } from '@nestjs/common';
+import { Logger, Inject, forwardRef } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { eq } from 'drizzle-orm';
 import { DrizzleService, meetings } from '../database';
@@ -114,6 +114,7 @@ export class AppWebSocketGateway
 
   constructor(
     private readonly drizzle: DrizzleService,
+    @Inject(forwardRef(() => WebSocketService))
     private readonly wsService: WebSocketService,
     private readonly realtimeTranscription: RealtimeTranscriptionService,
     private readonly configService: ConfigService,
@@ -235,11 +236,18 @@ export class AppWebSocketGateway
       this.ensureCallbackRegistered(chunk.meetingId);
       this.realtimeTranscription.processAudioChunk(chunk);
 
+      // Calculate elapsed seconds from meeting actualStart
+      const totalDuration = meeting.actualStart
+        ? Math.floor(
+            (Date.now() - new Date(meeting.actualStart).getTime()) / 1000,
+          )
+        : 0;
+
       this.wsService.emitAudioChunkReceived(chunk.meetingId, {
         meetingId: chunk.meetingId,
         sequenceNumber: chunk.sequenceNumber,
         duration: chunk.duration,
-        totalDuration: 0,
+        totalDuration,
       });
 
       return { success: true };

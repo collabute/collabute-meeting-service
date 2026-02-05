@@ -25,10 +25,7 @@ export class CalendarSyncService {
   /**
    * Gets an access token from the gateway for a user via direct Google OAuth
    */
-  private async getAccessToken(
-    userId: string,
-    _organizationId?: string,
-  ): Promise<string | null> {
+  private async getAccessToken(userId: string): Promise<string | null> {
     const gatewayUrl = this.configService.get('API_GATEWAY_URL');
     const internalKey = this.configService.get('INTERNAL_SERVICE_KEY');
 
@@ -102,7 +99,7 @@ export class CalendarSyncService {
       errors: [],
     };
 
-    const accessToken = await this.getAccessToken(userId, organizationId);
+    const accessToken = await this.getAccessToken(userId);
     if (!accessToken) {
       result.errors.push('No valid access token');
       return result;

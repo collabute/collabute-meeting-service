@@ -19,6 +19,7 @@ import {
 } from '../database';
 import { InngestService } from '../inngest';
 import { MeetingAiService } from '../ai';
+import { WebSocketService } from '../websocket/websocket.service';
 import type {
   AddParticipantInput,
   CreateMeetingInput,
@@ -39,6 +40,7 @@ export class MeetingsService {
     @Inject(forwardRef(() => InngestService))
     private readonly inngest: InngestService,
     private readonly meetingAi: MeetingAiService,
+    private readonly wsService: WebSocketService,
   ) {}
 
   async create(
@@ -293,31 +295,38 @@ export class MeetingsService {
       throw new ForbiddenException('Cannot access this meeting');
     }
 
-    const [participants, [{ participantCount }], [transcription], [summary]] =
-      await Promise.all([
-        this.drizzle.db
-          .select()
-          .from(meetingParticipants)
-          .where(eq(meetingParticipants.meetingId, meetingId)),
-        this.drizzle.db
-          .select({ participantCount: count() })
-          .from(meetingParticipants)
-          .where(eq(meetingParticipants.meetingId, meetingId)),
-        this.drizzle.db
-          .select({ id: transcriptions.id })
-          .from(transcriptions)
-          .where(eq(transcriptions.meetingId, meetingId))
-          .limit(1),
-        this.drizzle.db
-          .select({ summary: meetingSummaries.summary })
-          .from(meetingSummaries)
-          .innerJoin(
-            transcriptions,
-            eq(meetingSummaries.transcriptionId, transcriptions.id),
-          )
-          .where(eq(transcriptions.meetingId, meetingId))
-          .limit(1),
-      ]);
+    const [
+      participants,
+      [{ participantCount }],
+      [transcription],
+      [summaryRecord],
+    ] = await Promise.all([
+      this.drizzle.db
+        .select()
+        .from(meetingParticipants)
+        .where(eq(meetingParticipants.meetingId, meetingId)),
+      this.drizzle.db
+        .select({ participantCount: count() })
+        .from(meetingParticipants)
+        .where(eq(meetingParticipants.meetingId, meetingId)),
+      this.drizzle.db
+        .select({ id: transcriptions.id })
+        .from(transcriptions)
+        .where(eq(transcriptions.meetingId, meetingId))
+        .limit(1),
+      this.drizzle.db
+        .select({
+          summary: meetingSummaries.summary,
+          topics: meetingSummaries.topics,
+        })
+        .from(meetingSummaries)
+        .innerJoin(
+          transcriptions,
+          eq(meetingSummaries.transcriptionId, transcriptions.id),
+        )
+        .where(eq(transcriptions.meetingId, meetingId))
+        .limit(1),
+    ]);
 
     return {
       ...this.mapToMeetingResponse({
@@ -327,7 +336,8 @@ export class MeetingsService {
         hasTranscription: Boolean(transcription),
       }),
       participants: participants.map((p) => this.mapToParticipantResponse(p)),
-      brief: summary?.summary ?? null,
+      brief: summaryRecord?.summary ?? null,
+      topics: summaryRecord?.topics ?? [],
     };
   }
 
@@ -439,6 +449,13 @@ export class MeetingsService {
         .where(eq(transcriptions.meetingId, meetingId))
         .limit(1),
     ]);
+
+    // Emit meeting:started WebSocket event for real-time clients
+    this.wsService.emitMeetingStarted(meetingId, {
+      meetingId: updated.id,
+      title: updated.title,
+      startedAt: updated.actualStart!.toISOString(),
+    });
 
     return this.mapToMeetingResponse({
       ...updated,
@@ -578,6 +595,12 @@ export class MeetingsService {
       meeting.title || undefined,
     );
 
+    const topicsForSummary = result.topics.map((topic) => ({
+      id: topic.id,
+      name: topic.name,
+      description: topic.description,
+    }));
+
     // Check if summary already exists
     const [existingSummary] = await this.drizzle.db
       .select()
@@ -596,6 +619,7 @@ export class MeetingsService {
           aiModel: result.aiModel,
           embeddingModel:
             result.embedding.length > 0 ? result.embeddingModel : null,
+          topics: topicsForSummary,
           processedAt: new Date(),
         })
         .where(eq(meetingSummaries.id, existingSummary.id));
@@ -609,6 +633,7 @@ export class MeetingsService {
         aiModel: result.aiModel,
         embeddingModel:
           result.embedding.length > 0 ? result.embeddingModel : null,
+        topics: topicsForSummary,
         processedAt: new Date(),
       });
     }
