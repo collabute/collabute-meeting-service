@@ -73,18 +73,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 organizationId,
               );
 
-              // Insert initial summary record (without enrichment data)
-              await deps.drizzle.db.insert(meetingSummaries).values({
-                transcriptionId: transcription.id,
-                summary: result.summary,
-                cleanedText: '', // Will be populated by background enrichment
-                embedding: null, // Will be populated by background enrichment
-                aiModel: result.aiModel,
-                embeddingModel: null,
-                topics: [],
-                processedAt: new Date(),
-              });
-
               console.log(`Brief generated for meeting ${meetingId}`);
               return result;
             } catch (error) {
@@ -94,8 +82,57 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           },
         );
 
+        // Step 3b: Save summary record (separate from title generation to avoid losing title on DB errors)
+        await step.run('save-summary', async () => {
+          if (!briefResult) {
+            console.log('No brief result, skipping summary save');
+            return;
+          }
+
+          try {
+            // Try to insert summary record
+            await deps.drizzle.db.insert(meetingSummaries).values({
+              transcriptionId: transcription.id,
+              summary: briefResult.summary,
+              cleanedText: '', // Will be populated by background enrichment
+              embedding: null, // Will be populated by background enrichment
+              aiModel: briefResult.aiModel,
+              embeddingModel: null,
+              topics: [],
+              processedAt: new Date(),
+            });
+
+            console.log(`Summary saved for meeting ${meetingId}`);
+          } catch (error: unknown) {
+            // If duplicate key error (workflow retry), update existing record instead
+            const err = error as { code?: string; message?: string };
+            if (
+              err?.code === '23505' ||
+              err?.message?.includes('duplicate key') ||
+              err?.message?.includes('unique constraint')
+            ) {
+              console.log(
+                `Summary already exists for transcription ${transcription.id}, updating instead`,
+              );
+              await deps.drizzle.db
+                .update(meetingSummaries)
+                .set({
+                  summary: briefResult.summary,
+                  aiModel: briefResult.aiModel,
+                  processedAt: new Date(),
+                  updatedAt: new Date(),
+                })
+                .where(eq(meetingSummaries.transcriptionId, transcription.id));
+            } else {
+              // Log other errors but don't fail the workflow - title update should still happen
+              console.error('Failed to save summary (non-fatal):', error);
+            }
+          }
+        });
+
         // Step 4: Update title when brief is ready (but keep status as PROCESSING)
         // Status will be updated to COMPLETED after enrichment completes
+        // IMPORTANT: This runs even if summary save failed, so title is always updated
         const meetingInfo = await step.run('update-title', async () => {
           const [updated] = await deps.drizzle.db
             .update(meetings)
