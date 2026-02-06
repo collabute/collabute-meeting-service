@@ -12,9 +12,11 @@ import type { RequestUser } from '../decorators/current-user.decorator';
 /**
  * Guard for internal service-to-service authentication.
  * Expects API Gateway to pass user context in headers:
- * - x-user-id: User ID
- * - x-organization-id: Organization ID
- * - x-internal-service-key: Shared secret for service auth (optional)
+ * - x-user-id: User ID (required)
+ * - x-organization-id: Organization ID (required)
+ * - x-user-email: User email (optional)
+ * - x-user-name: User name (optional)
+ * - x-organization-name: Organization name (optional)
  */
 @Injectable()
 export class InternalAuthGuard implements CanActivate {
@@ -48,10 +50,17 @@ export class InternalAuthGuard implements CanActivate {
       );
     }
 
+    // Validate organizationId - it's required for most operations
+    if (!organizationId) {
+      throw new UnauthorizedException(
+        'Missing organization ID. User must be part of an organization.',
+      );
+    }
+
     // Attach user to request
     (request as Request & { user: RequestUser }).user = {
       id: userId,
-      organizationId: organizationId ?? 'default',
+      organizationId,
       email: userEmail,
       name: userName,
       organizationName,

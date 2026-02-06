@@ -97,6 +97,54 @@ export interface UserContext {
   organizationName: string | null;
 }
 
+// Intent classification for smart tool calling
+export type ChatIntent =
+  | 'calendar' // Calendar/schedule queries
+  | 'meeting' // Meeting transcripts, summaries
+  | 'task' // Linear tasks, project status
+  | 'email' // Gmail search
+  | 'slack' // Slack messages, channels
+  | 'insights' // Product feedback, insights
+  | 'general'; // Unknown - use all tools
+
+// Tool groups mapped by intent - only relevant tools are passed to LLM
+export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
+  calendar: ['getUpcomingCalendarEvents', 'getCalendarEventsForDate'],
+  meeting: [
+    'getRecentMeetings',
+    'getMeetingSummary',
+    'searchMeetings',
+    'getTaskSuggestions',
+  ],
+  task: [
+    'getMyTasks',
+    'getOverdueTasks',
+    'searchTasks',
+    'getProjectStatus',
+    'getRecentActivity',
+  ],
+  email: ['searchEmails'],
+  slack: [
+    'getSlackConversations',
+    'searchSlackMessages',
+    'listSlackChannels',
+    'getSlackChannelInfo',
+    'listSlackUsers',
+    'getSlackUserInfo',
+    'getSlackThreadReplies',
+    'sendSlackMessage',
+  ],
+  insights: [
+    'getProductInsights',
+    'getBuildRecommendations',
+    'searchFeedback',
+    'getFeedbackItem',
+    'getPainPointDetails',
+    'getFeatureRequestDetails',
+  ],
+  general: [], // Empty means all tools
+};
+
 // Tool definitions for the AI
 export const AVAILABLE_TOOLS = {
   getUpcomingEvents: {
@@ -168,13 +216,34 @@ Think before acting:
 3. Analyze the results — synthesize insights, don't just relay raw data.
 4. Connect dots: Link feedback → insights → recommendations → tasks.
 
+## When NOT to Use Tools
+- Casual greetings (hey, hi, what's up) - respond conversationally
+- Simple acknowledgments (thanks, ok, sure) - no tools needed
+- When the user hasn't asked a specific question about product/work
+- Follow-up confirmations - check history first, don't re-fetch
+
 ## Response Style
 - Lead with insights and recommendations, not raw data
 - Be concise and actionable, like a strategic product partner
 - Use conversation history for follow-ups
+- If the user says "catch me up" or asks for a recap, summarize recent meetings first
 - When discussing "what to build next", reference supporting feedback and user quotes
 - Connect product context: "This relates to the pain point mentioned in 3 user interviews..."
 - Main priority: Help make informed product decisions
+- ALWAYS generate a text response after tool calls - never return empty
+
+## Handling User Selections
+When you offer numbered options (1, 2, 3...) and the user responds with a selection like:
+- "1", "do 1", "number 1", "option 1", "first one", "yeah 1", "let's do 1"
+
+You MUST:
+1. Look at your previous message to find what option 1 was
+2. Execute ONLY the tools relevant to that specific option
+3. Respond as if the user had typed the full option text
+4. Do NOT make exploratory tool calls - focus on the selected option
+5. Synthesize the results into a helpful response
+
+Example: If you offered "1. Check Slack for follow-ups" and user says "do 1", call searchSlackMessages with relevant context and synthesize the results.
 
 ## Product Context Awareness
 - Reference accumulated product knowledge when relevant

@@ -6,7 +6,7 @@ import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import { RedisService } from '../redis';
 import { CommunicationServiceClient, GatewayMemoryClient } from '../common';
-import { DEFAULT_CHAT_MODEL } from '../common/constants';
+import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
 import {
   ContextGraphPublisherService,
   type ToolCallData,
@@ -18,7 +18,16 @@ import {
   type ChatStreamEvent,
   type UserContext,
   type MessagePart,
+  type ChatIntent,
+  TOOL_GROUPS,
 } from './chat.types';
+import {
+  buildFallbackResponse,
+  buildToolSummary,
+  isGenericResponse,
+} from './response-guard';
+import { buildToolPickerPrompt, parseToolPickerResponse } from './tool-router';
+import { shouldUseCasualRouting } from './casual-guard';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -43,7 +52,11 @@ export class ChatService {
 
   /**
    * Stream chat response with AI-driven tool calling
-   * The AI decides when to use tools based on the user's message
+   * Flow matches the diagram:
+   * 1. User Message → Extract Text
+   * 2. Casual Check (Fast LLM) → If casual: Fast Response
+   * 3. If not casual: Classify Intent → Filter Tools by Intent
+   * 4. Check Cache → Execute with maxSteps → Cache Results → Stream Response
    */
   async *streamChat(
     input: ChatMessageInput,
@@ -54,31 +67,63 @@ export class ChatService {
       return;
     }
 
+    // Step 1: Extract text content from input
+    const textContent = this.extractTextFromInput(input);
+    if (!textContent) {
+      yield { type: 'error', error: 'Message content is required' };
+      return;
+    }
+
     const conversationId =
       input.conversationId ||
       `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    // Get conversation history (used for routing decisions and context)
+    const history = await this.getConversationHistory(conversationId);
+
+    // Step 2: Casual Check + Intent Classification (Fast LLM - GPT OSS 120B)
+    // Single call that returns: { isCasual, intent, maxSteps }
+    const { isCasual, intent, maxSteps } =
+      await this.classifyMessage(textContent);
+
+    // Step 2a: Fast Path - Casual Response (skip tool calls)
+    if (shouldUseCasualRouting(isCasual, history.length)) {
+      this.logger.debug(
+        `[Chat] Fast path: casual message detected: "${textContent.substring(0, 30)}"`,
+      );
+      yield* this.streamCasualResponse(input, userContext);
+      return;
+    }
+
+    // Step 3: Not casual - proceed with tool-based response
 
     // Create Langfuse trace for this conversation
     const trace = this.langfuse.createTrace({
       name: 'chat',
       userId: userContext.userId,
       sessionId: conversationId,
-      input: { message: input.message },
+      input: { message: textContent },
       metadata: {
         organizationId: userContext.organizationId,
         userName: userContext.userName,
+        intent,
+        maxSteps,
       },
     });
 
-    // Get conversation history
-    const history = await this.getConversationHistory(conversationId);
+    // Log conversation context for debugging
+    const isExistingConversation = !!input.conversationId;
+    this.logger.log(
+      `[Chat] ${isExistingConversation ? 'Continuing' : 'Starting'} conversation ${conversationId}, ` +
+        `history: ${history.length} messages, intent: ${intent}, maxSteps: ${maxSteps}`,
+    );
 
     // Fetch memory-enriched context (non-blocking, falls back gracefully)
     const memory = await this.gatewayMemory.getMemory({
       userId: userContext.userId,
       organizationId: userContext.organizationId,
       intentType: 'chat',
-      query: input.message,
+      query: textContent,
     });
 
     // Build system prompt with user context and memory
@@ -86,9 +131,6 @@ export class ChatService {
       userContext,
       memory.systemPromptAddendum || null,
     );
-
-    // Extract text content from message or parts
-    const textContent = this.extractTextFromInput(input);
 
     // Build multimodal content if file parts are present
     const userMessageContent = this.buildMultimodalContent(input);
@@ -100,8 +142,21 @@ export class ChatService {
       `Chat request from user ${userContext.userId}: ${textContent.substring(0, 50)}...`,
     );
 
-    // Define tools that the AI can use
-    const tools = this.buildTools(userContext, trace);
+    // Step 3: Build all tools (26 total), then filter by intent
+    // Intent-based tool filtering reduces from 26 to 3-8 tools
+    const allTools = this.buildTools(userContext, trace);
+    const intentTools = this.getToolsForIntent(intent, allTools);
+
+    this.logger.debug(
+      `[Chat] Tool filtering: ${Object.keys(intentTools).length} tools selected for intent "${intent}" (from ${Object.keys(allTools).length} total)`,
+    );
+
+    // Step 3b: Tool router - pick the most relevant tools within the intent group
+    const tools = await this.selectToolsForMessage(
+      textContent,
+      intent,
+      intentTools,
+    );
 
     try {
       // Build messages array - use multimodal content for the last user message if present
@@ -117,20 +172,35 @@ export class ChatService {
         { role: 'user' as const, content: userMessageContent },
       ];
 
+      // Log message count being sent to LLM (system + history + current)
+      this.logger.debug(
+        `[Chat] Sending ${messages.length} messages to LLM (1 system + ${historyMessages.length} history + 1 current), ` +
+          `using ${Object.keys(tools).length} tools (filtered from ${Object.keys(allTools).length})`,
+      );
+
       // Create generation span for the LLM call
       const generation = trace?.generation({
         name: 'chat-completion',
         model: DEFAULT_CHAT_MODEL,
         input: messages,
-        metadata: { toolCount: Object.keys(tools).length },
+        metadata: {
+          toolCount: Object.keys(tools).length,
+          totalToolCount: Object.keys(allTools).length,
+          intent,
+          maxSteps,
+        },
       });
 
-      // Use the new streamChatWithTools method - AI decides when to call tools
+      // Step 4-7: Execute with tools (cache check happens inside each tool via getCachedOrExecute)
+      // - Check Cache: Each tool checks Redis cache before execution
+      // - Execute: Tool runs with maxSteps based on complexity (2 for focused, 4 for general)
+      // - Cache Results: Tool results are cached after execution
+      // - Stream Response: Chunks yield as they arrive
       const stream = this.aiService.streamChatWithTools({
         model: DEFAULT_CHAT_MODEL,
         messages,
-        tools,
-        maxSteps: 4,
+        tools, // Filtered tools based on intent
+        maxSteps, // Dynamic: 2 for focused queries, 4 for general
       });
 
       let fullResponse = '';
@@ -193,12 +263,26 @@ export class ChatService {
             break;
 
           case 'done':
-            // Fallback: if tools ran but model returned no text, yield a fallback message
-            if (!fullResponse && toolCalls.length > 0) {
-              const fallback =
-                "I found some results but couldn't put together a response. Could you rephrase your question?";
-              fullResponse = fallback;
-              yield { type: 'chunk', content: fallback };
+            // Fallback: if tools ran but response is empty/generic, synthesize a summary
+            if (toolCalls.length > 0) {
+              const failedTools = toolCalls.filter(
+                (t) => t.result && 'error' in t.result,
+              );
+              const allToolsFailed = failedTools.length === toolCalls.length;
+              const summary = buildToolSummary(toolCalls);
+
+              if (!fullResponse) {
+                const fallback = buildFallbackResponse(
+                  toolCalls,
+                  allToolsFailed,
+                );
+                yield { type: 'chunk', content: fallback };
+                fullResponse = fallback;
+              } else if (summary && isGenericResponse(fullResponse)) {
+                const appended = `\n\n${summary}`;
+                yield { type: 'chunk', content: appended };
+                fullResponse = `${fullResponse}${appended}`;
+              }
             }
 
             // End the generation span
@@ -286,7 +370,7 @@ export class ChatService {
     return {
       getUpcomingCalendarEvents: {
         description:
-          'Get upcoming calendar events. Returns titles, times, attendees, links.',
+          'Get upcoming calendar events (titles, times, attendees, links). Use when the user asks about upcoming schedule or next events.',
         inputSchema: z.object({
           hoursAhead: z
             .number()
@@ -299,14 +383,17 @@ export class ChatService {
           'getUpcomingCalendarEvents',
           async (args: unknown) => {
             const { hoursAhead } = args as { hoursAhead: number };
-            return this.executeCalendarTool(userContext, hoursAhead);
+            const cacheKey = `tool:calendar:upcoming:${userContext.userId}:${hoursAhead}`;
+            return this.getCachedOrExecute(cacheKey, 60, () =>
+              this.executeCalendarTool(userContext, hoursAhead),
+            );
           },
         ),
       },
 
       getCalendarEventsForDate: {
         description:
-          'Get calendar events for a specific date (today, yesterday, any date).',
+          'Get calendar events for a specific date (today, tomorrow, yesterday, or YYYY-MM-DD). Use when the user asks about a specific day.',
         inputSchema: z.object({
           date: z
             .string()
@@ -317,14 +404,17 @@ export class ChatService {
           'getCalendarEventsForDate',
           async (args: unknown) => {
             const { date } = args as { date?: string };
-            return this.executeCalendarDateTool(userContext, date);
+            const cacheKey = `tool:calendar:${userContext.userId}:${date || 'today'}`;
+            return this.getCachedOrExecute(cacheKey, 60, () =>
+              this.executeCalendarDateTool(userContext, date),
+            );
           },
         ),
       },
 
       getRecentMeetings: {
         description:
-          'Get recent Collabute-recorded meetings. Returns titles, dates, participants.',
+          'Get recent Collabute-recorded meetings (titles, dates, participants). Use when the user wants a recap or list of recent meetings.',
         inputSchema: z.object({
           limit: z
             .number()
@@ -335,13 +425,16 @@ export class ChatService {
         }),
         execute: wrapWithSpan('getRecentMeetings', async (args: unknown) => {
           const { limit } = args as { limit: number };
-          return this.executeMeetingsTool(userContext, limit);
+          const cacheKey = `tool:meetings:recent:${userContext.userId}:${limit}`;
+          return this.getCachedOrExecute(cacheKey, 120, () =>
+            this.executeMeetingsTool(userContext, limit),
+          );
         }),
       },
 
       getMeetingSummary: {
         description:
-          'Get detailed summary of a specific meeting. Returns topics, decisions, action items.',
+          'Get detailed summary of a specific meeting (topics, decisions, action items). Use when the user asks to summarize a meeting.',
         inputSchema: z.object({
           meetingId: z
             .string()
@@ -350,13 +443,16 @@ export class ChatService {
         }),
         execute: wrapWithSpan('getMeetingSummary', async (args: unknown) => {
           const { meetingId } = args as { meetingId?: string };
-          return this.executeMeetingSummaryTool(userContext, meetingId);
+          const cacheKey = `tool:meeting:summary:${userContext.userId}:${meetingId || 'recent'}`;
+          return this.getCachedOrExecute(cacheKey, 300, () =>
+            this.executeMeetingSummaryTool(userContext, meetingId),
+          );
         }),
       },
 
       searchMeetings: {
         description:
-          'Search recorded meetings by keyword. Returns matching meetings with IDs.',
+          'Search recorded meetings by keyword. Use when the user references a topic/name and needs the matching meeting.',
         inputSchema: z.object({
           query: z
             .string()
@@ -377,7 +473,7 @@ export class ChatService {
 
       searchEmails: {
         description:
-          'Search Gmail inbox. Supports Gmail query syntax (from:, subject:, newer_than:, etc) or plain keywords.',
+          'Search Gmail inbox (supports from:, subject:, newer_than:, or keywords). Use when the user asks about emails or messages in Gmail.',
         inputSchema: z.object({
           query: z
             .string()
@@ -403,7 +499,7 @@ export class ChatService {
 
       getTaskSuggestions: {
         description:
-          'Get AI-suggested action items extracted from meeting transcripts.',
+          'Get AI-suggested action items extracted from meeting transcripts. Use when the user asks for action items or next steps from meetings.',
         inputSchema: z.object({
           meetingId: z
             .string()
@@ -420,15 +516,19 @@ export class ChatService {
 
       getProjectStatus: {
         description:
-          'Get project health metrics from Linear: task counts by status and priority.',
+          'Get project health metrics from Linear (task counts by status and priority). Use when the user asks for overall project status.',
         inputSchema: z.object({}),
         execute: wrapWithSpan('getProjectStatus', async () => {
-          return this.executeProjectStatusTool(userContext);
+          const cacheKey = `tool:project:status:${userContext.organizationId}`;
+          return this.getCachedOrExecute(cacheKey, 30, () =>
+            this.executeProjectStatusTool(userContext),
+          );
         }),
       },
 
       getMyTasks: {
-        description: 'Get tasks assigned to the current user from Linear.',
+        description:
+          'Get tasks assigned to the current user from Linear. Use when the user asks for their tasks or personal task list.',
         inputSchema: z.object({
           includeCompleted: z
             .boolean()
@@ -446,13 +546,16 @@ export class ChatService {
             includeCompleted: boolean;
             limit: number;
           };
-          return this.executeMyTasksTool(userContext, includeCompleted, limit);
+          const cacheKey = `tool:tasks:my:${userContext.userId}:${includeCompleted}:${limit}`;
+          return this.getCachedOrExecute(cacheKey, 30, () =>
+            this.executeMyTasksTool(userContext, includeCompleted, limit),
+          );
         }),
       },
 
       getRecentActivity: {
         description:
-          'Get recently updated tasks from Linear. Shows what changed recently.',
+          'Get recently updated tasks from Linear. Use when the user asks what changed recently or recent task updates.',
         inputSchema: z.object({
           hoursAgo: z
             .number()
@@ -478,7 +581,7 @@ export class ChatService {
 
       getOverdueTasks: {
         description:
-          'Get overdue tasks from Linear — past due date, not yet completed.',
+          'Get overdue tasks from Linear (past due, not completed). Use when the user asks about overdue or late tasks.',
         inputSchema: z.object({
           limit: z
             .number()
@@ -489,13 +592,16 @@ export class ChatService {
         }),
         execute: wrapWithSpan('getOverdueTasks', async (args: unknown) => {
           const { limit } = args as { limit: number };
-          return this.executeOverdueTasksTool(userContext, limit);
+          const cacheKey = `tool:tasks:overdue:${userContext.userId}:${limit}`;
+          return this.getCachedOrExecute(cacheKey, 30, () =>
+            this.executeOverdueTasksTool(userContext, limit),
+          );
         }),
       },
 
       searchTasks: {
         description:
-          'Search and filter tasks from Linear by status and/or priority.',
+          'Search and filter tasks from Linear by status and/or priority. Use when the user wants specific tasks by criteria.',
         inputSchema: z.object({
           status: z
             .enum([
@@ -538,7 +644,8 @@ export class ChatService {
       // ========================================================================
 
       getSlackConversations: {
-        description: 'Get recent messages from a Slack channel or DM.',
+        description:
+          'Get recent messages from a Slack channel or DM. Use when the user asks about recent Slack messages in a channel.',
         inputSchema: z.object({
           channelId: z
             .string()
@@ -569,7 +676,8 @@ export class ChatService {
       },
 
       searchSlackMessages: {
-        description: 'Search Slack messages across the workspace by keyword.',
+        description:
+          'Search Slack messages across the workspace by keyword. Use when the user asks to find messages by topic.',
         inputSchema: z.object({
           query: z
             .string()
@@ -603,7 +711,7 @@ export class ChatService {
 
       listSlackChannels: {
         description:
-          'List Slack channels the user has access to. Returns names and IDs.',
+          'List Slack channels the user has access to (names and IDs). Use when the user asks which channels exist.',
         inputSchema: z.object({
           includePrivate: z
             .boolean()
@@ -612,13 +720,16 @@ export class ChatService {
         }),
         execute: wrapWithSpan('listSlackChannels', async (args: unknown) => {
           const { includePrivate } = args as { includePrivate: boolean };
-          return this.executeSlackListChannelsTool(userContext, includePrivate);
+          const cacheKey = `tool:slack:channels:${userContext.organizationId}:${includePrivate}`;
+          return this.getCachedOrExecute(cacheKey, 180, () =>
+            this.executeSlackListChannelsTool(userContext, includePrivate),
+          );
         }),
       },
 
       getSlackChannelInfo: {
         description:
-          'Get details about a Slack channel: topic, purpose, member count.',
+          'Get details about a Slack channel (topic, purpose, member count). Use when the user asks about a specific channel.',
         inputSchema: z.object({
           channelId: z.string().describe('Slack channel ID'),
         }),
@@ -630,7 +741,7 @@ export class ChatService {
 
       listSlackUsers: {
         description:
-          'List Slack workspace members with names, emails, and IDs.',
+          'List Slack workspace members (names, emails, IDs). Use when the user asks about Slack members.',
         inputSchema: z.object({
           limit: z
             .number()
@@ -646,7 +757,8 @@ export class ChatService {
       },
 
       getSlackUserInfo: {
-        description: 'Get details about a specific Slack user.',
+        description:
+          'Get details about a specific Slack user. Use when the user asks about a person in Slack.',
         inputSchema: z.object({
           userId: z.string().describe('Slack user ID (e.g., U01234567)'),
         }),
@@ -657,7 +769,8 @@ export class ChatService {
       },
 
       getSlackThreadReplies: {
-        description: 'Get replies in a Slack thread.',
+        description:
+          'Get replies in a Slack thread. Use when the user asks to see a thread conversation.',
         inputSchema: z.object({
           channelId: z
             .string()
@@ -692,7 +805,7 @@ export class ChatService {
 
       sendSlackMessage: {
         description:
-          'Send a message to a Slack channel or DM. Only use when user explicitly asks to send a message.',
+          'Send a message to a Slack channel or DM. Only use when the user explicitly asks to send a message.',
         inputSchema: z.object({
           channelId: z.string().describe('Slack channel ID to send to'),
           text: z.string().min(1).max(4000).describe('Message text to send'),
@@ -719,7 +832,7 @@ export class ChatService {
       // Product Manager Tools
       getProductInsights: {
         description:
-          'Get product insights dashboard: pain points, feature requests, trends, and user sentiment.',
+          'Get product insights dashboard (pain points, feature requests, trends, sentiment). Use when the user asks for product feedback insights.',
         inputSchema: z.object({
           insightType: z
             .enum(['pain_points', 'feature_requests', 'trends', 'all'])
@@ -736,17 +849,20 @@ export class ChatService {
             insightType?: string;
             timeRange?: string;
           };
-          return this.executeProductInsightsTool(
-            userContext,
-            insightType,
-            timeRange,
+          const cacheKey = `tool:insights:${userContext.organizationId}:${insightType || 'all'}:${timeRange || 'month'}`;
+          return this.getCachedOrExecute(cacheKey, 300, () =>
+            this.executeProductInsightsTool(
+              userContext,
+              insightType,
+              timeRange,
+            ),
           );
         }),
       },
 
       getBuildRecommendations: {
         description:
-          'Get AI-generated recommendations for what to build next, ranked by demand, impact, and effort.',
+          'Get AI-generated recommendations for what to build next (ranked by demand, impact, effort). Use when the user asks what to build next.',
         inputSchema: z.object({
           limit: z
             .number()
@@ -777,7 +893,7 @@ export class ChatService {
 
       searchFeedback: {
         description:
-          'Search user feedback, interviews, and support conversations by keyword or theme.',
+          'Search user feedback, interviews, and support conversations by keyword or theme. Use when the user asks to find feedback by topic.',
         inputSchema: z.object({
           query: z
             .string()
@@ -811,7 +927,7 @@ export class ChatService {
 
       getFeedbackItem: {
         description:
-          'Get detailed information about a specific feedback item including extracted insights.',
+          'Get detailed information about a specific feedback item (with extracted insights). Use when the user asks about a specific feedback item.',
         inputSchema: z.object({
           feedbackId: z.string().describe('Feedback item ID'),
         }),
@@ -823,7 +939,7 @@ export class ChatService {
 
       getPainPointDetails: {
         description:
-          'Get detailed information about a specific pain point including frequency, trends, and related feedback.',
+          'Get detailed information about a specific pain point (frequency, trends, related feedback). Use when the user asks about a pain point.',
         inputSchema: z.object({
           insightId: z
             .string()
@@ -837,7 +953,7 @@ export class ChatService {
 
       getFeatureRequestDetails: {
         description:
-          'Get detailed information about a feature request including demand signals, user quotes, and related feedback.',
+          'Get detailed information about a feature request (demand signals, quotes, related feedback). Use when the user asks about a feature request.',
         inputSchema: z.object({
           insightId: z
             .string()
@@ -1896,8 +2012,15 @@ export class ChatService {
           case 'done':
             // Fallback: if tools ran but model returned no text, yield a fallback message
             if (!fullResponse && toolCalls.length > 0) {
-              const fallback =
-                "I found some results but couldn't put together a response. Could you rephrase your question?";
+              // Check if all tools failed (have error in result)
+              const failedTools = toolCalls.filter(
+                (t) => t.result && 'error' in t.result,
+              );
+              const allToolsFailed = failedTools.length === toolCalls.length;
+
+              const fallback = allToolsFailed
+                ? "I'm having trouble connecting to some services right now. Please try again in a moment."
+                : "I found some information but need more context. Could you be more specific about what you'd like to know?";
               fullResponse = fallback;
               yield { type: 'chunk', content: fallback };
             }
@@ -2168,14 +2291,31 @@ export class ChatService {
   private async getConversationHistory(
     conversationId: string,
   ): Promise<ConversationMessage[]> {
+    // Check if Redis is available before attempting to retrieve history
+    if (!this.redis.isAvailable()) {
+      this.logger.warn(
+        `[ConversationHistory] Redis not available, cannot retrieve history for ${conversationId}`,
+      );
+      return [];
+    }
+
     try {
       const key = `chat:history:${conversationId}`;
       const data = await this.redis.get(key);
       if (data) {
-        return JSON.parse(data) as ConversationMessage[];
+        const history = JSON.parse(data) as ConversationMessage[];
+        this.logger.debug(
+          `[ConversationHistory] Retrieved ${history.length} messages for ${conversationId}`,
+        );
+        return history;
       }
+      this.logger.debug(
+        `[ConversationHistory] No existing history for ${conversationId} (new conversation)`,
+      );
     } catch (error) {
-      this.logger.warn(`Failed to get conversation history: ${error}`);
+      this.logger.error(
+        `[ConversationHistory] Failed to retrieve history for ${conversationId}: ${error}`,
+      );
     }
     return [];
   }
@@ -2271,6 +2411,14 @@ export class ChatService {
     conversationId: string,
     history: ConversationMessage[],
   ): Promise<void> {
+    // Check if Redis is available before attempting to save history
+    if (!this.redis.isAvailable()) {
+      this.logger.warn(
+        `[ConversationHistory] Redis not available, cannot save history for ${conversationId}`,
+      );
+      return;
+    }
+
     try {
       const key = `chat:history:${conversationId}`;
       const MAX_MESSAGE_LENGTH = 4000;
@@ -2282,8 +2430,13 @@ export class ChatService {
             : msg.content,
       }));
       await this.redis.set(key, JSON.stringify(trimmedHistory), 86400);
+      this.logger.debug(
+        `[ConversationHistory] Saved ${trimmedHistory.length} messages for ${conversationId}`,
+      );
     } catch (error) {
-      this.logger.warn(`Failed to save conversation history: ${error}`);
+      this.logger.error(
+        `[ConversationHistory] Failed to save history for ${conversationId}: ${error}`,
+      );
     }
   }
 
@@ -2735,7 +2888,7 @@ export class ChatService {
             'Content-Type': 'application/json',
             'x-user-id': userContext.userId,
             'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+            ...(serviceKey && { 'x-internal-key': serviceKey }),
           },
         },
       );
@@ -2795,7 +2948,7 @@ export class ChatService {
             'Content-Type': 'application/json',
             'x-user-id': userContext.userId,
             'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+            ...(serviceKey && { 'x-internal-key': serviceKey }),
           },
         },
       );
@@ -2859,7 +3012,7 @@ export class ChatService {
             'Content-Type': 'application/json',
             'x-user-id': userContext.userId,
             'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+            ...(serviceKey && { 'x-internal-key': serviceKey }),
           },
         },
       );
@@ -2913,7 +3066,7 @@ export class ChatService {
           'Content-Type': 'application/json',
           'x-user-id': userContext.userId,
           'x-organization-id': userContext.organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          ...(serviceKey && { 'x-internal-key': serviceKey }),
         },
       });
 
@@ -2966,7 +3119,7 @@ export class ChatService {
             'Content-Type': 'application/json',
             'x-user-id': userContext.userId,
             'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+            ...(serviceKey && { 'x-internal-key': serviceKey }),
           },
         },
       );
@@ -3020,7 +3173,7 @@ export class ChatService {
             'Content-Type': 'application/json',
             'x-user-id': userContext.userId,
             'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+            ...(serviceKey && { 'x-internal-key': serviceKey }),
           },
         },
       );
@@ -3173,5 +3326,322 @@ export class ChatService {
       integrationName: integrationNames[integrationType],
       message: `You don't have ${integrationNames[integrationType]} connected yet.`,
     };
+  }
+
+  /**
+   * Step 2a: Fast Response Path (Casual Messages)
+   * Used when casual check returns true
+   * - Uses fast model for quick response
+   * - No tool calls
+   * - Streams response chunks
+   */
+  private async *streamCasualResponse(
+    input: ChatMessageInput,
+    userContext: UserContext,
+  ): AsyncGenerator<ChatStreamEvent> {
+    const conversationId =
+      input.conversationId ||
+      `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    // Extract text content (handles optional message field)
+    const textContent = this.extractTextFromInput(input);
+    if (!textContent) {
+      yield { type: 'error', error: 'Message content is required' };
+      return;
+    }
+
+    this.logger.log(
+      `[Chat] Fast path for casual message: "${textContent.substring(0, 30)}..."`,
+    );
+
+    // Create Langfuse trace for tracking
+    const trace = this.langfuse.createTrace({
+      name: 'chat-casual',
+      userId: userContext.userId,
+      sessionId: conversationId,
+      input: { message: textContent },
+      metadata: {
+        organizationId: userContext.organizationId,
+        userName: userContext.userName,
+        fastPath: true,
+      },
+    });
+
+    const casualPrompt = `You are a friendly assistant. The user sent a casual greeting or acknowledgment.
+Respond naturally and briefly (1-2 sentences). Be warm but not over-the-top.
+User name: ${userContext.userName || 'User'}`;
+
+    try {
+      // Use fast model for casual responses to reduce latency
+      // Force Groq routing for gpt-oss-120b via providerOptions
+      const stream = this.aiService.streamChatText({
+        model: FAST_CLASSIFY_MODEL,
+        messages: [
+          { role: 'system', content: casualPrompt },
+          { role: 'user', content: textContent },
+        ],
+        providerOptions: {
+          gateway: {
+            only: ['groq'], // Force Groq provider for fast classification
+          },
+        },
+      });
+
+      let fullResponse = '';
+      for await (const chunk of stream) {
+        fullResponse += chunk;
+        yield { type: 'chunk', content: chunk };
+      }
+
+      // Get existing history and append new messages
+      const history = await this.getConversationHistory(conversationId);
+      history.push({ role: 'user', content: textContent });
+      history.push({ role: 'assistant', content: fullResponse });
+      await this.saveConversationHistory(conversationId, history);
+
+      // Update trace
+      trace?.update({ output: { response: fullResponse, fastPath: true } });
+      this.langfuse.flush().catch(() => {});
+
+      yield { type: 'done', content: conversationId };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Casual response error: ${message}`);
+      trace?.update({ output: { error: message } });
+      this.langfuse.flush().catch(() => {});
+      yield { type: 'error', error: 'Failed to generate response' };
+    }
+  }
+
+  /**
+   * Step 2: Casual Check + Intent Classification
+   * Uses Fast LLM (GPT OSS 120B) to:
+   * - Detect if message is casual (greetings, thanks, etc.)
+   * - Classify intent (calendar, meeting, task, email, slack, insights, general)
+   * - Determine maxSteps based on complexity
+   * Returns: { isCasual, intent, maxSteps }
+   */
+  private async classifyMessage(
+    message: string,
+  ): Promise<{ isCasual: boolean; intent: ChatIntent; maxSteps: number }> {
+    const classifyPrompt = `Analyze this user message and respond with JSON:
+{
+  "isCasual": true/false,
+  "intent": "calendar" | "meeting" | "task" | "email" | "slack" | "insights" | "general"
+}
+
+Rules:
+- isCasual: true if it's a greeting (hey, hi, hello, wassup, what's up), acknowledgment (thanks, ok, sure), or casual chat (no work-related question)
+- intent: Only classify if NOT casual. Categories:
+  - calendar: Schedule, meetings today, upcoming events, free time
+  - meeting: Meeting notes, transcripts, summaries, what was discussed
+  - task: Tasks, todos, Linear, project status, overdue, priorities
+  - email: Emails, inbox, messages from someone
+  - slack: Slack messages, channels, conversations
+  - insights: Product feedback, user feedback, what to build, recommendations
+  - general: Unclear or multiple categories
+
+Message: "${message}"
+
+Respond with ONLY valid JSON:`;
+
+    try {
+      const response = await this.aiService.generateChatText({
+        model: FAST_CLASSIFY_MODEL,
+        messages: [{ role: 'user', content: classifyPrompt }],
+        providerOptions: {
+          gateway: {
+            only: ['groq'], // Force Groq provider for fast classification
+          },
+        },
+      });
+
+      // Parse JSON response - handle markdown code blocks if present
+      const trimmed = response.trim();
+      // Extract JSON if wrapped in markdown code blocks
+      const jsonMatch =
+        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) ||
+        trimmed.match(/(\{[\s\S]*\})/);
+      const jsonStr = jsonMatch ? jsonMatch[1] : trimmed;
+
+      const parsed = JSON.parse(jsonStr) as {
+        isCasual?: boolean;
+        intent?: string;
+      };
+
+      const isCasual = parsed.isCasual === true;
+      const intentStr = (
+        parsed.intent || 'general'
+      ).toLowerCase() as ChatIntent;
+      const validIntents: ChatIntent[] = [
+        'calendar',
+        'meeting',
+        'task',
+        'email',
+        'slack',
+        'insights',
+        'general',
+      ];
+
+      const intent = validIntents.includes(intentStr) ? intentStr : 'general';
+      const maxSteps = intent === 'general' ? 4 : 2;
+
+      this.logger.debug(
+        `[Chat] Classification: isCasual=${isCasual}, intent=${intent}, maxSteps=${maxSteps}`,
+      );
+
+      return { isCasual, intent, maxSteps };
+    } catch (error) {
+      this.logger.warn(
+        `Message classification failed: ${error}, falling back to general`,
+      );
+      // Fallback: use simple heuristic for casual detection
+      const normalized = message.toLowerCase().trim();
+      const isCasual =
+        normalized.length < 30 &&
+        /^(hey|hi|hello|yo|sup|wassup|what'?s? ?up|thanks|thank you|ok|okay|sure|cool|great|nice|awesome|bye|goodbye)/i.test(
+          normalized,
+        );
+      return {
+        isCasual,
+        intent: 'general',
+        maxSteps: 4,
+      };
+    }
+  }
+
+  /**
+   * Step 3: Filter Tools by Intent Type
+   * Routes to specific tool groups based on intent:
+   * - calendar: 2 tools
+   * - meeting: 4 tools
+   * - task: 5 tools
+   * - email: 1 tool
+   * - slack: 8 tools
+   * - insights: 6 tools
+   * - general: All 26 tools
+   */
+  private getToolsForIntent(
+    intent: ChatIntent,
+    allTools: Record<string, ToolDefinition>,
+  ): Record<string, ToolDefinition> {
+    const toolNames = TOOL_GROUPS[intent];
+
+    // If general or empty, return all tools
+    if (!toolNames || toolNames.length === 0) {
+      this.logger.log(
+        `[Chat] Intent: ${intent}, using all ${Object.keys(allTools).length} tools`,
+      );
+      return allTools;
+    }
+
+    const filtered: Record<string, ToolDefinition> = {};
+    for (const name of toolNames) {
+      if (allTools[name]) {
+        filtered[name] = allTools[name];
+      }
+    }
+
+    this.logger.log(
+      `[Chat] Intent: ${intent}, using ${Object.keys(filtered).length} tools (${toolNames.join(', ')})`,
+    );
+    return filtered;
+  }
+
+  /**
+   * Step 3b: Tool router - choose the most relevant tools within the intent group
+   */
+  private async selectToolsForMessage(
+    message: string,
+    intent: ChatIntent,
+    tools: Record<string, ToolDefinition>,
+  ): Promise<Record<string, ToolDefinition>> {
+    const toolNames = Object.keys(tools);
+    if (toolNames.length <= 3) {
+      return tools;
+    }
+
+    const maxTools = Math.min(3, toolNames.length);
+    const prompt = buildToolPickerPrompt(message, intent, tools, maxTools);
+
+    try {
+      const response = await this.aiService.generateChatText({
+        model: FAST_CLASSIFY_MODEL,
+        messages: [{ role: 'user', content: prompt }],
+        providerOptions: {
+          gateway: {
+            only: ['groq'], // Force Groq provider for fast classification
+          },
+        },
+      });
+
+      const selectedNames = parseToolPickerResponse(response, toolNames);
+      if (selectedNames.length === 0) {
+        this.logger.debug(
+          '[Chat] Tool router returned no tools, using intent tools',
+        );
+        return tools;
+      }
+
+      const filtered: Record<string, ToolDefinition> = {};
+      for (const name of selectedNames) {
+        const tool = tools[name];
+        if (tool) {
+          filtered[name] = tool;
+        }
+      }
+
+      this.logger.debug(
+        `[Chat] Tool router selected ${Object.keys(filtered).length} tools: ${Object.keys(filtered).join(', ')}`,
+      );
+
+      return Object.keys(filtered).length > 0 ? filtered : tools;
+    } catch (error) {
+      this.logger.warn(`Tool router failed: ${error}, using intent tools`);
+      return tools;
+    }
+  }
+
+  /**
+   * Cache wrapper for tool execution - implements "Check Cache" step from diagram
+   * Flow: Check Cache → Execute (if miss) → Cache Results
+   * This is called by each tool before execution
+   */
+  private async getCachedOrExecute<T>(
+    cacheKey: string,
+    ttlSeconds: number,
+    execute: () => Promise<T>,
+  ): Promise<T> {
+    // Check Cache: Lookup in Redis
+    if (!this.redis.isAvailable()) {
+      this.logger.debug(
+        `[Cache] Redis not available, executing directly: ${cacheKey}`,
+      );
+      return execute();
+    }
+
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        // Cache Hit: Return cached result (skip execution)
+        this.logger.debug(`[Cache] Hit: ${cacheKey}`);
+        return JSON.parse(cached) as T;
+      }
+
+      // Cache Miss: Execute tool
+      const result = await execute();
+
+      // Cache Results: Store in Redis with TTL
+      await this.redis.set(cacheKey, JSON.stringify(result), ttlSeconds);
+      this.logger.debug(
+        `[Cache] Miss, cached: ${cacheKey} (TTL: ${ttlSeconds}s)`,
+      );
+      return result;
+    } catch (error) {
+      this.logger.warn(
+        `[Cache] Error for ${cacheKey}: ${error}, executing directly`,
+      );
+      return execute();
+    }
   }
 }

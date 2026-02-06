@@ -26,6 +26,12 @@ export interface ChatCompletionRequest {
   }>;
   maxOutputTokens?: number;
   system?: string;
+  providerOptions?: {
+    gateway?: {
+      only?: string[];
+      order?: string[];
+    };
+  };
 }
 
 export interface ToolDefinition {
@@ -103,6 +109,7 @@ export class VercelAiService {
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: request.messages as ModelMessage[],
+      providerOptions: request.providerOptions,
     });
 
     for await (const chunk of textStream) {
@@ -127,6 +134,7 @@ export class VercelAiService {
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: request.messages as ModelMessage[],
+      providerOptions: request.providerOptions,
     });
 
     return text;
@@ -214,6 +222,20 @@ export class VercelAiService {
             };
             break;
 
+          case 'tool-error':
+            this.logger.error(
+              `Tool error: ${part.toolName} - ${String(part.error)}`,
+            );
+            yield {
+              type: 'tool_result',
+              toolResult: {
+                id: part.toolCallId,
+                name: part.toolName,
+                result: { error: String(part.error) },
+              },
+            };
+            break;
+
           case 'reasoning-start':
           case 'reasoning-delta':
           case 'reasoning-end':
@@ -236,7 +258,6 @@ export class VercelAiService {
           case 'tool-input-start':
           case 'tool-input-delta':
           case 'tool-input-end':
-          case 'tool-error':
           case 'tool-approval-request':
           case 'tool-output-denied':
           case 'raw':
