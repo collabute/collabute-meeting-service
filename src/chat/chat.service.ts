@@ -28,6 +28,7 @@ import {
 } from './response-guard';
 import { buildToolPickerPrompt, parseToolPickerResponse } from './tool-router';
 import { shouldUseCasualRouting } from './casual-guard';
+import { normalizeGmailSearchQuery } from './gmail-query-builder';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -480,7 +481,7 @@ export class ChatService {
 
       searchEmails: {
         description:
-          'Search Gmail inbox (supports from:, subject:, newer_than:, or keywords). Use when the user asks about emails or messages in Gmail.',
+          'Search Gmail inbox (supports from:, subject:, newer_than:Nd|Nm|Ny, or keywords). Use newer_than with days (d), months (m), or years (y).',
         inputSchema: z.object({
           query: z
             .string()
@@ -500,7 +501,13 @@ export class ChatService {
             query: string;
             maxResults: number;
           };
-          return this.executeGmailTool(userContext, query, maxResults);
+          const normalizedQuery = normalizeGmailSearchQuery(
+            query.replace(
+              /newer_than:(\d+)w/gi,
+              (_match, weeks) => `newer_than:${Number(weeks) * 7}d`,
+            ),
+          );
+          return this.executeGmailTool(userContext, normalizedQuery, maxResults);
         }),
       },
 
