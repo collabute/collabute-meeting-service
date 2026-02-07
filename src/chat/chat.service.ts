@@ -225,29 +225,36 @@ export class ChatService {
             };
             break;
 
-          case 'tool_result':
+          case 'tool_result': {
             if (!event.toolResult) break;
+            const result = event.toolResult.result as Record<string, unknown>;
+            const resultSummary =
+              this.summarizeToolResultForOpenDecision(result);
+            const openByDefault = await this.decideOpenByDefault({
+              message: textContent,
+              toolName: event.toolResult.name || 'unknown',
+              resultSummary,
+            });
+            const uiResult = { ...result, openByDefault };
             toolCalls.push({
               id: event.toolResult.id,
               toolName: event.toolResult.name || 'unknown',
               arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
-              result: event.toolResult.result as Record<string, unknown>,
+              result,
               success: true,
             });
             pendingToolArgs.delete(event.toolResult.id);
             // Extract context sources from tool results
-            this.extractContextSources(
-              event.toolResult.result as Record<string, unknown>,
-              contextSources,
-            );
+            this.extractContextSources(result, contextSources);
             yield {
               type: 'tool_result',
               toolResult: {
                 id: event.toolResult.id,
-                result: event.toolResult.result,
+                result: uiResult,
               },
             };
             break;
+          }
 
           case 'chunk':
             if (event.content) {
@@ -1972,29 +1979,36 @@ export class ChatService {
             };
             break;
 
-          case 'tool_result':
+          case 'tool_result': {
             if (!event.toolResult) break;
+            const result = event.toolResult.result as Record<string, unknown>;
+            const resultSummary =
+              this.summarizeToolResultForOpenDecision(result);
+            const openByDefault = await this.decideOpenByDefault({
+              message,
+              toolName: event.toolResult.name || 'unknown',
+              resultSummary,
+            });
+            const uiResult = { ...result, openByDefault };
             toolCalls.push({
               id: event.toolResult.id,
               toolName: event.toolResult.name || 'unknown',
               arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
-              result: event.toolResult.result as Record<string, unknown>,
+              result,
               success: true,
             });
             pendingToolArgs.delete(event.toolResult.id);
             // Extract context sources from tool results
-            this.extractContextSources(
-              event.toolResult.result as Record<string, unknown>,
-              contextSources,
-            );
+            this.extractContextSources(result, contextSources);
             yield {
               type: 'tool_result',
               toolResult: {
                 id: event.toolResult.id,
-                result: event.toolResult.result,
+                result: uiResult,
               },
             };
             break;
+          }
 
           case 'chunk':
             if (event.content) {
@@ -3507,6 +3521,135 @@ Respond with ONLY valid JSON:`;
         intent: 'general',
         maxSteps: 4,
       };
+    }
+  }
+
+  private summarizeToolResultForOpenDecision(result: unknown): string {
+    if (Array.isArray(result)) {
+      const titles = this.extractTitles(result, 'title');
+      return JSON.stringify({ type: 'array', count: result.length, titles });
+    }
+
+    if (!result || typeof result !== 'object') {
+      return JSON.stringify({ type: 'none' });
+    }
+
+    const record = result as Record<string, unknown>;
+    const type = typeof record.type === 'string' ? record.type : 'unknown';
+    const summary: Record<string, unknown> = { type };
+
+    const meetings = this.extractArray(record.meetings);
+    if (meetings) {
+      summary.count = meetings.length;
+      summary.titles = this.extractTitles(meetings, 'title');
+      return JSON.stringify(summary);
+    }
+
+    const events = this.extractArray(record.events);
+    if (events) {
+      summary.count = events.length;
+      summary.titles = this.extractTitles(events, 'title');
+      return JSON.stringify(summary);
+    }
+
+    const suggestions = this.extractArray(record.suggestions);
+    if (suggestions) {
+      summary.count = suggestions.length;
+      summary.titles = this.extractTitles(suggestions, 'title');
+      return JSON.stringify(summary);
+    }
+
+    const results = this.extractArray(record.results);
+    if (results) {
+      summary.count = results.length;
+      summary.titles = this.extractTitles(results, 'title');
+      return JSON.stringify(summary);
+    }
+
+    if (type === 'meeting_summary') {
+      const meeting = record.meeting as Record<string, unknown> | undefined;
+      const title =
+        typeof meeting?.title === 'string' ? meeting.title : undefined;
+      const brief =
+        typeof meeting?.brief === 'string' ? meeting.brief : undefined;
+      summary.title = title;
+      summary.brief = brief ? this.firstMeaningfulLine(brief) : undefined;
+      return JSON.stringify(summary);
+    }
+
+    if (type === 'calendar_events') {
+      summary.notConnected = record.notConnected === true;
+      return JSON.stringify(summary);
+    }
+
+    return JSON.stringify(summary);
+  }
+
+  private extractArray(value: unknown): unknown[] | null {
+    return Array.isArray(value) ? value : null;
+  }
+
+  private extractTitles(items: unknown[], key: string): string[] {
+    const titles: string[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      const title = record[key];
+      if (typeof title === 'string' && title.trim()) {
+        titles.push(title.trim());
+      }
+      if (titles.length >= 3) break;
+    }
+    return titles;
+  }
+
+  private firstMeaningfulLine(text: string): string {
+    const lines = text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return lines[0] ?? '';
+  }
+
+  private async decideOpenByDefault(params: {
+    message: string;
+    toolName: string;
+    resultSummary: string;
+  }): Promise<boolean> {
+    const prompt = `You decide whether a tool result should be expanded by default in the UI.
+Return JSON only: {"openByDefault": true|false}.
+Rules:
+- true only if the tool result is the primary/expected answer to the user's request.
+- false if the assistant's text response is sufficient or the tool result is supplemental.
+- If unsure, return false.
+
+User message: "${params.message}"
+Tool name: "${params.toolName}"
+Result summary: ${params.resultSummary}`;
+
+    try {
+      const response = await this.aiService.generateChatText({
+        model: FAST_CLASSIFY_MODEL,
+        messages: [{ role: 'user', content: prompt }],
+        providerOptions: {
+          gateway: {
+            only: ['groq'],
+          },
+        },
+      });
+
+      const trimmed = response.trim();
+      const jsonMatch =
+        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) ||
+        trimmed.match(/(\{[\s\S]*\})/);
+      const jsonStr = jsonMatch ? jsonMatch[1] : trimmed;
+      const parsed = JSON.parse(jsonStr) as { openByDefault?: boolean };
+      return parsed.openByDefault === true;
+    } catch (error) {
+      this.logger.warn(
+        `openByDefault classifier failed: ${error}, defaulting to false`,
+      );
+      return false;
     }
   }
 

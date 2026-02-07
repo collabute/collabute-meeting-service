@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { eq, and, asc } from 'drizzle-orm';
 import { VercelAiService, LangfuseService } from '../ai';
+import { FileProcessingService } from '../file-processing/file-processing.service';
 import { TranscriptStoreService } from '../transcript-store';
 import { RedisService } from '../redis';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
@@ -40,6 +41,7 @@ export class QaService {
     private readonly redis: RedisService,
     private readonly drizzle: DrizzleService,
     private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly fileProcessing: FileProcessingService,
   ) {}
 
   /**
@@ -129,11 +131,14 @@ export class QaService {
     // Get conversation history
     const history = await this.getConversationHistory(meetingId, userId);
 
+    const fileContext = await this.buildFileContext(input.parts);
+
     // Build system prompt with transcript context
     const systemPrompt = this.buildSystemPromptWithContext(
       transcript,
       input.context,
       memoryAddendum,
+      fileContext,
     );
 
     // Save user message to DB
@@ -235,11 +240,14 @@ export class QaService {
     // Get conversation history
     const history = await this.getConversationHistory(meetingId, userId);
 
+    const fileContext = await this.buildFileContext(input.parts);
+
     // Build system prompt with transcript context
     const systemPrompt = this.buildSystemPromptWithContext(
       transcript,
       input.context,
       memoryAddendum,
+      fileContext,
     );
 
     // Save user message to DB
@@ -339,6 +347,7 @@ export class QaService {
     transcript: string,
     context?: string,
     memoryAddendum?: string,
+    fileContext?: string,
   ): string {
     let prompt = QA_SYSTEM_PROMPT;
 
@@ -350,8 +359,75 @@ export class QaService {
       prompt += `\n\n--- MEETING SUMMARY (quick reference) ---\n${context}`;
     }
 
+    if (fileContext) {
+      prompt += `\n\n--- ATTACHED FILES (supplemental) ---\n${fileContext}`;
+    }
+
     prompt += `\n\n--- FULL TRANSCRIPT (primary source of truth) ---\n${transcript}`;
 
     return prompt;
+  }
+
+  private async buildFileContext(
+    parts?: Array<
+      | { type: 'text'; text: string }
+      | { type: 'file'; mediaType: string; url: string; filename?: string }
+    >,
+  ): Promise<string> {
+    if (!parts || parts.length === 0) {
+      return '';
+    }
+
+    const fileParts = parts.filter(
+      (
+        part,
+      ): part is {
+        type: 'file';
+        mediaType: string;
+        url: string;
+        filename?: string;
+      } => part.type === 'file',
+    );
+
+    if (fileParts.length === 0) {
+      return '';
+    }
+
+    const extractedSegments: string[] = [];
+
+    for (const part of fileParts) {
+      if (!this.fileProcessing.isSupportedFileType(part.mediaType)) {
+        this.logger.warn(`Unsupported file type for Q&A: ${part.mediaType}`);
+        continue;
+      }
+
+      const buffer = this.decodeDataUrl(part.url);
+      if (!buffer) {
+        this.logger.warn('Failed to decode file data URL for Q&A');
+        continue;
+      }
+
+      const extracted = await this.fileProcessing.extractText(
+        buffer,
+        part.mediaType,
+        part.filename,
+      );
+
+      if (extracted.text && extracted.text.trim()) {
+        const label = part.filename ? part.filename : part.mediaType;
+        extractedSegments.push(`File: ${label}\n${extracted.text.trim()}`);
+      }
+    }
+
+    return extractedSegments.join('\n\n');
+  }
+
+  private decodeDataUrl(dataUrl: string): Buffer | null {
+    const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+    if (!match) {
+      return null;
+    }
+
+    return Buffer.from(match[2], 'base64');
   }
 }
