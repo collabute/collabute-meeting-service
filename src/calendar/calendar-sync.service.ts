@@ -476,4 +476,19 @@ export class CalendarSyncService {
 
     return events;
   }
+
+  /**
+   * Remove all calendar data for a user (called when Google OAuth is disconnected)
+   */
+  async cleanupUserCalendarData(userId: string): Promise<void> {
+    await this.drizzle.db
+      .delete(calendarEvents)
+      .where(eq(calendarEvents.userId, userId));
+
+    await this.drizzle.db
+      .delete(calendarSyncState)
+      .where(eq(calendarSyncState.userId, userId));
+
+    this.logger.log(`Cleaned up calendar data for user ${userId}`);
+  }
 }

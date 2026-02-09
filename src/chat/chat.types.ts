@@ -48,7 +48,18 @@ export const ChatMessageSchema = z
 
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
 
-// Request validation schema for agent clients (Slack, API)
+// Linear context for agent requests (when triggered from Linear)
+export const LinearContextSchema = z.object({
+  issueId: z.string(),
+  issueIdentifier: z.string(), // e.g., "ENG-123"
+  issueTitle: z.string(),
+  issueDescription: z.string().optional(),
+  teamId: z.string().optional(),
+});
+
+export type LinearContext = z.infer<typeof LinearContextSchema>;
+
+// Request validation schema for agent clients (Slack, API, Linear)
 export const AgentStreamRequestSchema = z.object({
   message: z
     .string()
@@ -63,6 +74,8 @@ export const AgentStreamRequestSchema = z.object({
       }),
     )
     .default([]),
+  // Linear-specific context (when request comes from Linear Agent)
+  linearContext: LinearContextSchema.optional(),
 });
 
 export type AgentStreamRequest = z.infer<typeof AgentStreamRequestSchema>;
@@ -105,6 +118,7 @@ export type ChatIntent =
   | 'email' // Gmail search
   | 'slack' // Slack messages, channels
   | 'insights' // Product feedback, insights
+  | 'linearAgent' // Linear Agent context (issue management + meeting context)
   | 'general'; // Unknown - use all tools
 
 // Tool groups mapped by intent - only relevant tools are passed to LLM
@@ -141,6 +155,15 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getFeedbackItem',
     'getPainPointDetails',
     'getFeatureRequestDetails',
+  ],
+  // Linear Agent tools - for use when agent is triggered from Linear
+  linearAgent: [
+    'createLinearSubIssue',
+    'updateLinearIssue',
+    'findRelatedMeetings',
+    'getIssueContext',
+    'getMeetingSummary',
+    'searchMeetings',
   ],
   general: [], // Empty means all tools
 };

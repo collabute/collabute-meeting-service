@@ -7,6 +7,10 @@ export interface RequestUser {
   email?: string;
   name?: string;
   organizationName?: string;
+  /** User role in the organization */
+  role: string;
+  /** Effective permissions for the user */
+  permissions: string[];
 }
 
 export const CurrentUser = createParamDecorator(

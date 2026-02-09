@@ -168,6 +168,7 @@ export class ChatController {
         validated.history,
         userContext,
         validated.conversationId,
+        validated.linearContext,
       );
 
       for await (const event of generator) {

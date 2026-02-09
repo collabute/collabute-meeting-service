@@ -7,7 +7,7 @@ import {
   NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray } from 'drizzle-orm';
 import {
   DrizzleService,
   meetingParticipants,
@@ -28,6 +28,7 @@ import type {
   MeetingResponse,
   PaginatedMeetingsResponse,
   ParticipantResponse,
+  QuickStartMeetingInput,
   UpdateMeetingInput,
 } from './meetings.types';
 
@@ -206,6 +207,65 @@ export class MeetingsService {
     }
   }
 
+  /** Create + start a meeting in a single DB operation (for manual recordings) */
+  async quickStart(
+    organizationId: string,
+    userId: string,
+    input: QuickStartMeetingInput,
+  ): Promise<MeetingResponse> {
+    const now = new Date();
+
+    try {
+      const [meeting] = await this.drizzle.db
+        .insert(meetings)
+        .values({
+          title: input.title,
+          source: input.source,
+          organizationId,
+          createdBy: userId,
+          status: 'IN_PROGRESS',
+          actualStart: now,
+        })
+        .returning();
+
+      this.wsService.emitMeetingStarted(meeting.id, {
+        meetingId: meeting.id,
+        title: meeting.title,
+        startedAt: (meeting.actualStart ?? now).toISOString(),
+      });
+
+      return this.mapToMeetingResponse({
+        ...meeting,
+        participantCount: 0,
+        taskCount: 0,
+        hasTranscription: false,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : String(error);
+
+      // Check for foreign key constraint violations
+      const errorStr = message.toLowerCase();
+      if (
+        errorStr.includes('foreign key') ||
+        errorStr.includes('violates') ||
+        (error && typeof error === 'object' && 'code' in error && error.code === '23503')
+      ) {
+        if (errorStr.includes('organization')) {
+          throw new BadRequestException(
+            `Organization ${organizationId} does not exist`,
+          );
+        }
+        if (errorStr.includes('created_by') || errorStr.includes('user')) {
+          throw new BadRequestException(`User ${userId} does not exist`);
+        }
+        throw new BadRequestException('Referenced record does not exist');
+      }
+
+      throw error;
+    }
+  }
+
   async findAll(
     organizationId: string,
     query: MeetingQueryInput,
@@ -339,6 +399,72 @@ export class MeetingsService {
       brief: summaryRecord?.summary ?? null,
       topics: summaryRecord?.topics ?? [],
     };
+  }
+
+  /**
+   * Search meetings by title
+   */
+  async search(
+    organizationId: string,
+    query: string,
+    limit = 10,
+  ): Promise<
+    Array<{
+      id: string;
+      title: string | null;
+      startTime: Date | null;
+      createdAt: Date;
+      participants: { id: string; name: string | null; email: string | null }[];
+    }>
+  > {
+    const searchPattern = `%${query}%`;
+
+    const results = await this.drizzle.db
+      .select({
+        id: meetings.id,
+        title: meetings.title,
+        startTime: meetings.scheduledStart,
+        createdAt: meetings.createdAt,
+      })
+      .from(meetings)
+      .where(
+        and(
+          eq(meetings.organizationId, organizationId),
+          ilike(meetings.title, searchPattern),
+        ),
+      )
+      .orderBy(desc(meetings.createdAt))
+      .limit(limit);
+
+    if (results.length === 0) {
+      return [];
+    }
+
+    const meetingIds = results.map((m) => m.id);
+    const participantsList = await this.drizzle.db
+      .select({
+        meetingId: meetingParticipants.meetingId,
+        id: meetingParticipants.id,
+        name: meetingParticipants.displayName,
+        email: meetingParticipants.email,
+      })
+      .from(meetingParticipants)
+      .where(inArray(meetingParticipants.meetingId, meetingIds));
+
+    const participantsByMeeting = new Map<
+      string,
+      { id: string; name: string | null; email: string | null }[]
+    >();
+    for (const p of participantsList) {
+      const list = participantsByMeeting.get(p.meetingId) ?? [];
+      list.push({ id: p.id, name: p.name, email: p.email });
+      participantsByMeeting.set(p.meetingId, list);
+    }
+
+    return results.map((m) => ({
+      ...m,
+      participants: participantsByMeeting.get(m.id) ?? [],
+    }));
   }
 
   async update(

@@ -5,7 +5,11 @@ import { CalendarSyncService } from '../calendar';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import { RedisService } from '../redis';
-import { CommunicationServiceClient, GatewayMemoryClient } from '../common';
+import {
+  CommunicationServiceClient,
+  GatewayMemoryClient,
+  TaskServiceClient,
+} from '../common';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
 import {
   ContextGraphPublisherService,
@@ -49,6 +53,7 @@ export class ChatService {
     private readonly communicationService: CommunicationServiceClient,
     private readonly contextGraph: ContextGraphPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly taskService: TaskServiceClient,
   ) {}
 
   /**
@@ -981,6 +986,87 @@ export class ChatService {
           },
         ),
       },
+
+      // Linear Agent Tools - for issue management from Linear
+      createLinearSubIssue: {
+        description:
+          'Create a sub-issue under a Linear issue. Use when the user asks to break down an issue or create child tasks.',
+        inputSchema: z.object({
+          parentIssueId: z.string().describe('Parent issue ID to create sub-issue under'),
+          title: z.string().describe('Title for the new sub-issue'),
+          description: z.string().optional().describe('Description for the sub-issue'),
+          priority: z.number().min(0).max(4).optional().describe('Priority (0=no priority, 1=urgent, 2=high, 3=medium, 4=low)'),
+        }),
+        execute: wrapWithSpan('createLinearSubIssue', async (args: unknown) => {
+          const { parentIssueId, title, description, priority } = args as {
+            parentIssueId: string;
+            title: string;
+            description?: string;
+            priority?: number;
+          };
+          return this.executeCreateSubIssueTool(
+            userContext,
+            parentIssueId,
+            title,
+            description,
+            priority,
+          );
+        }),
+      },
+
+      updateLinearIssue: {
+        description:
+          'Update a Linear issue (title, description, status, priority, or add comment). Use when the user asks to modify an issue.',
+        inputSchema: z.object({
+          issueId: z.string().describe('Issue ID to update'),
+          title: z.string().optional().describe('New title for the issue'),
+          description: z.string().optional().describe('New description'),
+          priority: z.number().min(0).max(4).optional().describe('New priority'),
+          addComment: z.string().optional().describe('Comment to add to the issue'),
+        }),
+        execute: wrapWithSpan('updateLinearIssue', async (args: unknown) => {
+          const { issueId, title, description, priority, addComment } = args as {
+            issueId: string;
+            title?: string;
+            description?: string;
+            priority?: number;
+            addComment?: string;
+          };
+          return this.executeUpdateIssueTool(
+            userContext,
+            issueId,
+            title,
+            description,
+            priority,
+            addComment,
+          );
+        }),
+      },
+
+      findRelatedMeetings: {
+        description:
+          'Find meetings related to a topic, issue, or keyword. Use when looking for meeting context for an issue.',
+        inputSchema: z.object({
+          query: z.string().describe('Search query (issue title, topic, or keywords)'),
+          limit: z.number().min(1).max(10).default(5).describe('Maximum meetings to return'),
+        }),
+        execute: wrapWithSpan('findRelatedMeetings', async (args: unknown) => {
+          const { query, limit } = args as { query: string; limit: number };
+          return this.executeFindRelatedMeetingsTool(userContext, query, limit);
+        }),
+      },
+
+      getIssueContext: {
+        description:
+          'Get full context for a Linear issue (sub-issues, parent issue, related meetings). Use to understand issue context.',
+        inputSchema: z.object({
+          issueId: z.string().describe('Linear issue ID to get context for'),
+        }),
+        execute: wrapWithSpan('getIssueContext', async (args: unknown) => {
+          const { issueId } = args as { issueId: string };
+          return this.executeGetIssueContextTool(userContext, issueId);
+        }),
+      },
     };
   }
 
@@ -1884,15 +1970,24 @@ export class ChatService {
   }
 
   /**
-   * Stream chat for agent clients (Slack, API)
+   * Stream chat for agent clients (Slack, API, Linear Agent)
    * Uses externally-provided history instead of Redis lookup
    * Generates conversation ID for future context graph integration
+   *
+   * When linearContext is provided, uses Linear-specific tools and system prompt
    */
   async *streamAgentChat(
     message: string,
     history: Array<{ role: 'user' | 'assistant'; content: string }>,
     userContext: UserContext,
     existingConversationId?: string,
+    linearContext?: {
+      issueId: string;
+      issueIdentifier: string;
+      issueTitle: string;
+      issueDescription?: string;
+      teamId?: string;
+    },
   ): AsyncGenerator<ChatStreamEvent> {
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
@@ -1903,16 +1998,20 @@ export class ChatService {
     const conversationId =
       existingConversationId || `conv_${crypto.randomUUID()}`;
 
+    // Determine source and intent based on context
+    const isLinearAgent = Boolean(linearContext);
+    const source = isLinearAgent ? 'linear-agent' : 'agent';
+
     // Create Langfuse trace
     const trace = this.langfuse.createTrace({
       name: 'agent-chat',
       userId: userContext.userId,
       sessionId: conversationId,
-      input: { message, historyLength: history.length },
+      input: { message, historyLength: history.length, linearContext },
       metadata: {
         organizationId: userContext.organizationId,
         userName: userContext.userName,
-        source: 'agent',
+        source,
       },
     });
 
@@ -1924,11 +2023,20 @@ export class ChatService {
       query: message,
     });
 
-    // Build system prompt with user context and memory
-    const systemPrompt = this.buildSystemPrompt(
+    // Build system prompt with user context, memory, and optional Linear context
+    let systemPrompt = this.buildSystemPrompt(
       userContext,
       memory.systemPromptAddendum || null,
     );
+
+    // Add Linear context to system prompt if available
+    if (linearContext) {
+      systemPrompt = this.buildLinearAgentSystemPrompt(
+        userContext,
+        linearContext,
+        memory.systemPromptAddendum || null,
+      );
+    }
 
     // Use provided history + new message
     const fullHistory = [
@@ -1937,11 +2045,14 @@ export class ChatService {
     ];
 
     this.logger.debug(
-      `Agent chat from user ${userContext.userId}: ${message.substring(0, 50)}...`,
+      `Agent chat from user ${userContext.userId} (${source}): ${message.substring(0, 50)}...`,
     );
 
-    // Build tools
-    const tools = this.buildTools(userContext, trace);
+    // Build tools - filter to Linear-specific tools if Linear context present
+    const allTools = this.buildTools(userContext, trace);
+    const tools = isLinearAgent
+      ? this.getToolsForIntent('linearAgent', allTools)
+      : allTools;
 
     try {
       const messages = [
@@ -2160,6 +2271,75 @@ export class ChatService {
     }
 
     return basePrompt;
+  }
+
+  /**
+   * Build system prompt for Linear Agent interactions.
+   * Includes issue context and focuses on Linear-specific actions.
+   */
+  private buildLinearAgentSystemPrompt(
+    userContext: UserContext,
+    linearContext: {
+      issueId: string;
+      issueIdentifier: string;
+      issueTitle: string;
+      issueDescription?: string;
+      teamId?: string;
+    },
+    memoryAddendum?: string | null,
+  ): string {
+    const now = new Date();
+    const dateTimeStr = now.toLocaleString('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    });
+
+    let prompt = `You are Collabute, an AI product management assistant integrated into Linear.
+
+A user has @mentioned you or delegated issue ${linearContext.issueIdentifier} to you.
+
+## Current Issue Context
+- **Issue**: ${linearContext.issueIdentifier} - ${linearContext.issueTitle}
+- **Issue ID**: ${linearContext.issueId}
+${linearContext.issueDescription ? `- **Description**: ${linearContext.issueDescription}` : ''}
+${linearContext.teamId ? `- **Team ID**: ${linearContext.teamId}` : ''}
+
+## User Context
+- **User**: ${userContext.userName || 'User'} (${userContext.userEmail})
+- **Organization**: ${userContext.organizationName || 'Unknown'}
+- **Current time**: ${dateTimeStr}
+
+## Your Capabilities
+You can:
+1. **Search related meetings** - Find discussions where this topic was mentioned
+2. **Get meeting summaries** - Understand decisions and context from past meetings
+3. **Create sub-issues** - Break down the issue into actionable tasks
+4. **Update the issue** - Add context, change priority, or add comments
+5. **Get issue context** - Understand parent/child issues and relationships
+
+## Guidelines
+1. **Analyze first**: Understand what the user is asking for
+2. **Search for context**: Look for related meetings to provide background
+3. **Take action when requested**: Create sub-issues or update issues as needed
+4. **Be concise but helpful**: Provide insights, not just data
+5. **Connect the dots**: Link meeting discussions to the issue at hand
+
+## Response Format
+- Use markdown for readability
+- When referencing meetings, include meeting titles and dates
+- When creating sub-issues, confirm what was created
+- Provide actionable insights based on meeting context`;
+
+    if (memoryAddendum) {
+      prompt += `\n\n## Known Context\n${memoryAddendum}`;
+    }
+
+    return prompt;
   }
 
   /**
@@ -3218,6 +3398,165 @@ export class ChatService {
         type: 'feature_request_detail',
         insight: null,
         error: 'Failed to fetch feature request',
+      };
+    }
+  }
+
+  // ============================================================================
+  // Linear Agent Tools
+  // ============================================================================
+
+  /**
+   * Execute create sub-issue tool
+   */
+  private async executeCreateSubIssueTool(
+    userContext: UserContext,
+    parentIssueId: string,
+    title: string,
+    description?: string,
+    priority?: number,
+  ) {
+    try {
+      const result = await this.taskService.createSubIssue(
+        { organizationId: userContext.organizationId, userId: userContext.userId },
+        { parentIssueId, title, description, priority },
+      );
+
+      if (!result.success) {
+        return {
+          type: 'linear_sub_issue_created',
+          success: false,
+          error: result.error ?? 'Failed to create sub-issue',
+        };
+      }
+
+      return {
+        type: 'linear_sub_issue_created',
+        success: true,
+        issue: result.issue,
+      };
+    } catch (error) {
+      this.logger.error(`Create sub-issue tool error: ${error}`);
+      return {
+        type: 'linear_sub_issue_created',
+        success: false,
+        error: 'Failed to create sub-issue',
+      };
+    }
+  }
+
+  /**
+   * Execute update issue tool
+   */
+  private async executeUpdateIssueTool(
+    userContext: UserContext,
+    issueId: string,
+    title?: string,
+    description?: string,
+    priority?: number,
+    addComment?: string,
+  ) {
+    try {
+      const result = await this.taskService.updateIssue(
+        { organizationId: userContext.organizationId, userId: userContext.userId },
+        { issueId, title, description, priority, addComment },
+      );
+
+      if (!result.success) {
+        return {
+          type: 'linear_issue_updated',
+          success: false,
+          error: result.error ?? 'Failed to update issue',
+        };
+      }
+
+      return {
+        type: 'linear_issue_updated',
+        success: true,
+        issue: result.issue,
+      };
+    } catch (error) {
+      this.logger.error(`Update issue tool error: ${error}`);
+      return {
+        type: 'linear_issue_updated',
+        success: false,
+        error: 'Failed to update issue',
+      };
+    }
+  }
+
+  /**
+   * Execute find related meetings tool
+   */
+  private async executeFindRelatedMeetingsTool(
+    userContext: UserContext,
+    query: string,
+    limit: number,
+  ) {
+    try {
+      // Search meetings using the existing search functionality
+      const meetings = await this.meetingsService.search(
+        userContext.organizationId,
+        query,
+        limit,
+      );
+
+      return {
+        type: 'related_meetings',
+        query,
+        meetings: meetings.map((m) => ({
+          id: m.id,
+          title: m.title,
+          date: m.startTime?.toISOString() ?? m.createdAt.toISOString(),
+          participants: m.participants?.length ?? 0,
+        })),
+      };
+    } catch (error) {
+      this.logger.error(`Find related meetings tool error: ${error}`);
+      return {
+        type: 'related_meetings',
+        query,
+        meetings: [],
+        error: 'Failed to search meetings',
+      };
+    }
+  }
+
+  /**
+   * Execute get issue context tool
+   */
+  private async executeGetIssueContextTool(
+    userContext: UserContext,
+    issueId: string,
+  ) {
+    try {
+      const result = await this.taskService.getIssueContext(
+        { organizationId: userContext.organizationId, userId: userContext.userId },
+        issueId,
+      );
+
+      if (!result.success) {
+        return {
+          type: 'issue_context',
+          success: false,
+          error: result.error ?? 'Failed to get issue context',
+        };
+      }
+
+      return {
+        type: 'issue_context',
+        success: true,
+        issue: result.issue,
+        subIssues: result.subIssues,
+        parentIssue: result.parentIssue,
+        relatedMeetings: result.relatedMeetings,
+      };
+    } catch (error) {
+      this.logger.error(`Get issue context tool error: ${error}`);
+      return {
+        type: 'issue_context',
+        success: false,
+        error: 'Failed to get issue context',
       };
     }
   }
