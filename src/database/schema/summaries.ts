@@ -19,7 +19,7 @@ type MeetingTopic = {
 // Custom type for pgvector
 const vector = customType<{ data: number[]; driverData: string }>({
   dataType() {
-    return 'vector(768)';
+    return 'vector(1536)';
   },
   toDriver(value: number[]): string {
     return `[${value.join(',')}]`;
