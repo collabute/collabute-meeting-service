@@ -241,15 +241,17 @@ export class MeetingsService {
         hasTranscription: false,
       });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : String(error);
+      const message = error instanceof Error ? error.message : String(error);
 
       // Check for foreign key constraint violations
       const errorStr = message.toLowerCase();
       if (
         errorStr.includes('foreign key') ||
         errorStr.includes('violates') ||
-        (error && typeof error === 'object' && 'code' in error && error.code === '23503')
+        (error &&
+          typeof error === 'object' &&
+          'code' in error &&
+          error.code === '23503')
       ) {
         if (errorStr.includes('organization')) {
           throw new BadRequestException(

@@ -118,7 +118,10 @@ export class CalendarController {
     }
 
     if (!userId) {
-      throw new HttpException('x-user-id header required', HttpStatus.BAD_REQUEST);
+      throw new HttpException(
+        'x-user-id header required',
+        HttpStatus.BAD_REQUEST,
+      );
     }
 
     await this.calendarSyncService.cleanupUserCalendarData(userId);

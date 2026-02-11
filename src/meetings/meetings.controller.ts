@@ -24,7 +24,10 @@ import {
   type MeetingQueryInput,
 } from './meetings.types';
 import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
-import { RequirePermissions, Permission } from '../common/guards/permissions.guard';
+import {
+  RequirePermissions,
+  Permission,
+} from '../common/guards/permissions.guard';
 
 @Controller('meetings')
 export class MeetingsController {
@@ -46,7 +49,8 @@ export class MeetingsController {
   @RequirePermissions(Permission.MEETING_CREATE)
   async quickStart(
     @CurrentUser() user: RequestUser,
-    @Body(new ZodValidationPipe(QuickStartMeetingSchema)) input: QuickStartMeetingInput,
+    @Body(new ZodValidationPipe(QuickStartMeetingSchema))
+    input: QuickStartMeetingInput,
   ) {
     return this.meetingsService.quickStart(user.organizationId, user.id, input);
   }

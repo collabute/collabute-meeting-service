@@ -512,7 +512,11 @@ export class ChatService {
               (_match, weeks) => `newer_than:${Number(weeks) * 7}d`,
             ),
           );
-          return this.executeGmailTool(userContext, normalizedQuery, maxResults);
+          return this.executeGmailTool(
+            userContext,
+            normalizedQuery,
+            maxResults,
+          );
         }),
       },
 
@@ -992,10 +996,22 @@ export class ChatService {
         description:
           'Create a sub-issue under a Linear issue. Use when the user asks to break down an issue or create child tasks.',
         inputSchema: z.object({
-          parentIssueId: z.string().describe('Parent issue ID to create sub-issue under'),
+          parentIssueId: z
+            .string()
+            .describe('Parent issue ID to create sub-issue under'),
           title: z.string().describe('Title for the new sub-issue'),
-          description: z.string().optional().describe('Description for the sub-issue'),
-          priority: z.number().min(0).max(4).optional().describe('Priority (0=no priority, 1=urgent, 2=high, 3=medium, 4=low)'),
+          description: z
+            .string()
+            .optional()
+            .describe('Description for the sub-issue'),
+          priority: z
+            .number()
+            .min(0)
+            .max(4)
+            .optional()
+            .describe(
+              'Priority (0=no priority, 1=urgent, 2=high, 3=medium, 4=low)',
+            ),
         }),
         execute: wrapWithSpan('createLinearSubIssue', async (args: unknown) => {
           const { parentIssueId, title, description, priority } = args as {
@@ -1021,17 +1037,26 @@ export class ChatService {
           issueId: z.string().describe('Issue ID to update'),
           title: z.string().optional().describe('New title for the issue'),
           description: z.string().optional().describe('New description'),
-          priority: z.number().min(0).max(4).optional().describe('New priority'),
-          addComment: z.string().optional().describe('Comment to add to the issue'),
+          priority: z
+            .number()
+            .min(0)
+            .max(4)
+            .optional()
+            .describe('New priority'),
+          addComment: z
+            .string()
+            .optional()
+            .describe('Comment to add to the issue'),
         }),
         execute: wrapWithSpan('updateLinearIssue', async (args: unknown) => {
-          const { issueId, title, description, priority, addComment } = args as {
-            issueId: string;
-            title?: string;
-            description?: string;
-            priority?: number;
-            addComment?: string;
-          };
+          const { issueId, title, description, priority, addComment } =
+            args as {
+              issueId: string;
+              title?: string;
+              description?: string;
+              priority?: number;
+              addComment?: string;
+            };
           return this.executeUpdateIssueTool(
             userContext,
             issueId,
@@ -1047,8 +1072,15 @@ export class ChatService {
         description:
           'Find meetings related to a topic, issue, or keyword. Use when looking for meeting context for an issue.',
         inputSchema: z.object({
-          query: z.string().describe('Search query (issue title, topic, or keywords)'),
-          limit: z.number().min(1).max(10).default(5).describe('Maximum meetings to return'),
+          query: z
+            .string()
+            .describe('Search query (issue title, topic, or keywords)'),
+          limit: z
+            .number()
+            .min(1)
+            .max(10)
+            .default(5)
+            .describe('Maximum meetings to return'),
         }),
         execute: wrapWithSpan('findRelatedMeetings', async (args: unknown) => {
           const { query, limit } = args as { query: string; limit: number };
@@ -3418,7 +3450,10 @@ You can:
   ) {
     try {
       const result = await this.taskService.createSubIssue(
-        { organizationId: userContext.organizationId, userId: userContext.userId },
+        {
+          organizationId: userContext.organizationId,
+          userId: userContext.userId,
+        },
         { parentIssueId, title, description, priority },
       );
 
@@ -3458,7 +3493,10 @@ You can:
   ) {
     try {
       const result = await this.taskService.updateIssue(
-        { organizationId: userContext.organizationId, userId: userContext.userId },
+        {
+          organizationId: userContext.organizationId,
+          userId: userContext.userId,
+        },
         { issueId, title, description, priority, addComment },
       );
 
@@ -3531,7 +3569,10 @@ You can:
   ) {
     try {
       const result = await this.taskService.getIssueContext(
-        { organizationId: userContext.organizationId, userId: userContext.userId },
+        {
+          organizationId: userContext.organizationId,
+          userId: userContext.userId,
+        },
         issueId,
       );
 

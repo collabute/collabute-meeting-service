@@ -45,8 +45,11 @@ export class InternalAuthGuard implements CanActivate {
     const organizationName = request.headers['x-organization-name'] as
       | string
       | undefined;
-    const userRole = (request.headers['x-user-role'] as string | undefined) ?? 'member';
-    const permissionsHeader = request.headers['x-user-permissions'] as string | undefined;
+    const userRole =
+      (request.headers['x-user-role'] as string | undefined) ?? 'member';
+    const permissionsHeader = request.headers['x-user-permissions'] as
+      | string
+      | undefined;
     const permissions = permissionsHeader ? permissionsHeader.split(',') : [];
 
     if (!userId) {
