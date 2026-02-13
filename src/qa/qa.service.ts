@@ -44,37 +44,68 @@ export class QaService {
     private readonly fileProcessing: FileProcessingService,
   ) {}
 
+  private static readonly RATE_LIMIT_WINDOW_SEC = 60;
+  private static readonly RATE_LIMIT_MAX_REQUESTS = 10;
+
   /**
-   * Check rate limit for a user (10 requests per minute)
+   * Check rate limit for a user (10 requests per minute).
+   * Increments the counter when increment=true (for actual QA requests).
+   * Use increment=false for read-only status checks (e.g. GET /qa/status).
    */
-  async checkRateLimit(userId: string): Promise<RateLimitResult> {
+  async checkRateLimit(
+    userId: string,
+    options?: { increment?: boolean },
+  ): Promise<RateLimitResult> {
     const key = `qa:ratelimit:${userId}`;
     const now = Date.now();
-    const windowMs = 60000;
-    const maxRequests = 10;
+    const windowSec = QaService.RATE_LIMIT_WINDOW_SEC;
+    const maxRequests = QaService.RATE_LIMIT_MAX_REQUESTS;
+    const increment = options?.increment !== false;
 
     const countStr = await this.redis.get(key);
     const currentCount = countStr ? parseInt(countStr, 10) : 0;
 
+    // Get remaining TTL for accurate resetAt (handles keys with no expiry from legacy bug)
+    let ttlSec = await this.redis.ttl(key);
+    if (ttlSec <= 0) {
+      ttlSec = windowSec;
+    }
+    const resetAt = now + ttlSec * 1000;
+
     if (currentCount >= maxRequests) {
+      // Fix stuck keys with no expiry (legacy bug) so user can retry after window
+      if (ttlSec <= 0) {
+        await this.redis.expire(key, windowSec);
+      }
       return {
         allowed: false,
         remaining: 0,
-        resetAt: now + windowMs,
+        resetAt,
       };
     }
 
-    if (currentCount === 0) {
-      await this.redis.set(key, '1', Math.ceil(windowMs / 1000));
-    } else {
-      await this.redis.set(key, String(currentCount + 1));
+    if (increment) {
+      if (currentCount === 0) {
+        await this.redis.set(key, '1', windowSec);
+      } else {
+        // Always pass TTL to preserve expiry (fixes bug where SET without TTL removed expiry)
+        await this.redis.set(key, String(currentCount + 1), ttlSec);
+      }
     }
 
     return {
       allowed: true,
-      remaining: maxRequests - currentCount - 1,
-      resetAt: now + windowMs,
+      remaining: maxRequests - currentCount - (increment ? 1 : 0),
+      resetAt: increment ? now + windowSec * 1000 : resetAt,
     };
+  }
+
+  /**
+   * Read-only rate limit status (does not consume the limit).
+   * Use for GET /qa/status and similar checks.
+   */
+  async getRateLimitStatus(userId: string): Promise<RateLimitResult> {
+    return this.checkRateLimit(userId, { increment: false });
   }
 
   /**

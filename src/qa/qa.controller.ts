@@ -175,7 +175,7 @@ export class QaController {
 
     await this.verifyMeetingAccess(meetingId, user.organizationId);
 
-    const rateLimit = await this.qaService.checkRateLimit(user.id);
+    const rateLimit = await this.qaService.getRateLimitStatus(user.id);
     const transcriptAvailable = await this.qaService.hasTranscript(meetingId);
 
     return {
