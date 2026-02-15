@@ -39,7 +39,8 @@ export class AppController {
         timestamp,
       };
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      const errorMessage =
+        error instanceof Error ? error.message : 'Unknown error';
 
       this.logger.error('Database health check failed:', errorMessage);
 

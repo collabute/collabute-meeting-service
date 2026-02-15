@@ -16,6 +16,7 @@ import { TranscriptStoreModule } from '../transcript-store';
   ],
   exports: [
     TranscriptionService,
+    WhisperService,
     DeepgramService,
     RealtimeTranscriptionService,
   ],

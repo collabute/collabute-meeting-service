@@ -1,39 +1,246 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { embed } from 'ai';
-import { openai } from '@ai-sdk/openai';
+import { embed, gateway, generateText, Output } from 'ai';
+import { z } from 'zod';
+import { createId } from '@paralleldrive/cuid2';
 import { VercelAiService } from './vercel-ai.service';
 import { LangfuseService } from './langfuse.service';
+import {
+  DEFAULT_CHAT_MODEL,
+  DEFAULT_EMBEDDING_MODEL,
+  EMBEDDING_DIMENSIONS,
+} from '../common/constants';
+import { GatewayMemoryClient } from '../common';
+
+// Zod schema for topic extraction
+const TopicsResponseSchema = z.object({
+  topics: z.array(
+    z.object({
+      name: z.string(),
+      description: z.string(),
+    }),
+  ),
+});
+
+export interface ExtractedTopic {
+  id: string;
+  name: string;
+  description: string;
+  embedding: number[];
+}
 
 export interface AiProcessingResult {
   cleanedText: string;
   summary: string;
   title: string;
   embedding: number[];
+  topics: ExtractedTopic[];
   aiModel: string;
+  embeddingModel: string;
+}
+
+/** Result from fast title+summary generation (Phase 1 - user-facing) */
+export interface BriefResult {
+  title: string;
+  summary: string;
+  aiModel: string;
+}
+
+/** Result from background enrichment processing (Phase 2) */
+export interface EnrichmentResult {
+  cleanedText: string;
+  embedding: number[];
+  topics: ExtractedTopic[];
   embeddingModel: string;
 }
 
 @Injectable()
 export class MeetingAiService {
   private readonly logger = new Logger(MeetingAiService.name);
-  private readonly model = 'groq/gpt-oss-120b';
-  private readonly embeddingModel = 'text-embedding-3-small';
+  private readonly model = DEFAULT_CHAT_MODEL;
+  private readonly embeddingModel = DEFAULT_EMBEDDING_MODEL;
 
   constructor(
     private readonly vercelAi: VercelAiService,
     private readonly langfuse: LangfuseService,
-    private readonly configService: ConfigService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
 
   isAvailable(): boolean {
     return this.vercelAi.isAvailable();
   }
 
+  /**
+   * Fast path: Generate only title and summary in parallel.
+   * Used for Phase 1 processing to show results to user quickly.
+   */
+  async generateBrief(
+    rawTranscript: string,
+    calendarEventTitle?: string,
+    meetingId?: string,
+    userId?: string,
+    organizationId?: string,
+  ): Promise<BriefResult> {
+    if (!this.vercelAi.isAvailable()) {
+      throw new Error('AI service not configured');
+    }
+
+    this.logger.log('Starting brief generation (title + summary)');
+
+    const trace = this.langfuse.createTrace({
+      name: 'meeting-brief',
+      input: { transcriptLength: rawTranscript.length, calendarEventTitle },
+      metadata: { meetingId },
+    });
+
+    try {
+      // Fetch memory context for summary and title in parallel
+      const memoryContext = { summary: '', title: '' };
+      if (userId && organizationId) {
+        const [summaryMem, titleMem] = await Promise.all([
+          this.gatewayMemory.getMemory({
+            userId,
+            organizationId,
+            intentType: 'summary',
+            meetingId,
+          }),
+          this.gatewayMemory.getMemory({
+            userId,
+            organizationId,
+            intentType: 'title',
+            meetingId,
+          }),
+        ]);
+        memoryContext.summary = summaryMem.systemPromptAddendum;
+        memoryContext.title = titleMem.systemPromptAddendum;
+      }
+
+      const summarySpan = trace?.span({ name: 'generate-summary' });
+      const titleSpan = trace?.span({ name: 'generate-title' });
+
+      const [summary, title] = await Promise.all([
+        this.generateSummary(rawTranscript, memoryContext.summary).then((r) => {
+          summarySpan?.end({ output: { length: r.length } });
+          return r;
+        }),
+        this.generateTitle(
+          rawTranscript,
+          calendarEventTitle,
+          memoryContext.title,
+        ).then((r) => {
+          titleSpan?.end({ output: { title: r } });
+          return r;
+        }),
+      ]);
+
+      this.logger.log(
+        `Brief generation complete: title="${title}", summary=${summary.length} chars`,
+      );
+
+      trace?.update({
+        output: { title, summaryLength: summary.length },
+      });
+      this.langfuse.flush().catch(() => {});
+
+      return {
+        title,
+        summary,
+        aiModel: this.model,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      trace?.update({ output: { error: message } });
+      this.langfuse.flush().catch(() => {});
+      throw error;
+    }
+  }
+
+  /**
+   * Background enrichment: Clean transcript, extract topics, generate embeddings.
+   * Used for Phase 2 processing after user has been notified.
+   */
+  async processEnrichment(
+    rawTranscript: string,
+    meetingId?: string,
+    userId?: string,
+    organizationId?: string,
+  ): Promise<EnrichmentResult> {
+    if (!this.vercelAi.isAvailable()) {
+      throw new Error('AI service not configured');
+    }
+
+    this.logger.log('Starting background enrichment processing');
+
+    const trace = this.langfuse.createTrace({
+      name: 'meeting-enrichment',
+      input: { transcriptLength: rawTranscript.length },
+      metadata: { meetingId },
+    });
+
+    try {
+      // Fetch memory context for topic extraction
+      let topicsMemory = '';
+      if (userId && organizationId) {
+        const topicsMem = await this.gatewayMemory.getMemory({
+          userId,
+          organizationId,
+          intentType: 'topic_extraction',
+          meetingId,
+        });
+        topicsMemory = topicsMem.systemPromptAddendum;
+      }
+
+      const cleanSpan = trace?.span({ name: 'clean-transcript' });
+      const topicsSpan = trace?.span({ name: 'extract-topics' });
+
+      const [cleanedText, topics] = await Promise.all([
+        this.cleanTranscript(rawTranscript).then((r) => {
+          cleanSpan?.end({ output: { length: r.length } });
+          return r;
+        }),
+        this.extractTopics(rawTranscript, topicsMemory).then((r) => {
+          topicsSpan?.end({ output: { topicsCount: r.length } });
+          return r;
+        }),
+      ]);
+
+      // Generate embedding from cleaned text
+      const embeddingSpan = trace?.span({ name: 'generate-embedding' });
+      const embedding = await this.generateEmbedding(cleanedText);
+      embeddingSpan?.end({ output: { dimensions: embedding.length } });
+
+      this.logger.log(
+        `Enrichment complete: cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims, topics=${topics.length}`,
+      );
+
+      trace?.update({
+        output: {
+          cleanedLength: cleanedText.length,
+          embeddingDims: embedding.length,
+          topicsCount: topics.length,
+        },
+      });
+      this.langfuse.flush().catch(() => {});
+
+      return {
+        cleanedText,
+        embedding,
+        topics,
+        embeddingModel: this.embeddingModel,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      trace?.update({ output: { error: message } });
+      this.langfuse.flush().catch(() => {});
+      throw error;
+    }
+  }
+
   async processTranscript(
     rawTranscript: string,
     calendarEventTitle?: string,
     meetingId?: string,
+    userId?: string,
+    organizationId?: string,
   ): Promise<AiProcessingResult> {
     if (!this.vercelAi.isAvailable()) {
       throw new Error('AI service not configured');
@@ -49,22 +256,59 @@ export class MeetingAiService {
     });
 
     try {
-      // Run cleaning, summary, and title generation in parallel with spans
+      // Fetch memory context for summary, title, and topic extraction in parallel
+      const memoryContext = { summary: '', title: '', topics: '' };
+      if (userId && organizationId) {
+        const [summaryMem, titleMem, topicsMem] = await Promise.all([
+          this.gatewayMemory.getMemory({
+            userId,
+            organizationId,
+            intentType: 'summary',
+            meetingId,
+          }),
+          this.gatewayMemory.getMemory({
+            userId,
+            organizationId,
+            intentType: 'title',
+            meetingId,
+          }),
+          this.gatewayMemory.getMemory({
+            userId,
+            organizationId,
+            intentType: 'topic_extraction',
+            meetingId,
+          }),
+        ]);
+        memoryContext.summary = summaryMem.systemPromptAddendum;
+        memoryContext.title = titleMem.systemPromptAddendum;
+        memoryContext.topics = topicsMem.systemPromptAddendum;
+      }
+
+      // Run cleaning, summary, title, and topic extraction in parallel with spans
       const cleanSpan = trace?.span({ name: 'clean-transcript' });
       const summarySpan = trace?.span({ name: 'generate-summary' });
       const titleSpan = trace?.span({ name: 'generate-title' });
+      const topicsSpan = trace?.span({ name: 'extract-topics' });
 
-      const [cleanedText, summary, title] = await Promise.all([
+      const [cleanedText, summary, title, topics] = await Promise.all([
         this.cleanTranscript(rawTranscript).then((r) => {
           cleanSpan?.end({ output: { length: r.length } });
           return r;
         }),
-        this.generateSummary(rawTranscript).then((r) => {
+        this.generateSummary(rawTranscript, memoryContext.summary).then((r) => {
           summarySpan?.end({ output: { length: r.length } });
           return r;
         }),
-        this.generateTitle(rawTranscript, calendarEventTitle).then((r) => {
+        this.generateTitle(
+          rawTranscript,
+          calendarEventTitle,
+          memoryContext.title,
+        ).then((r) => {
           titleSpan?.end({ output: { title: r } });
+          return r;
+        }),
+        this.extractTopics(rawTranscript, memoryContext.topics).then((r) => {
+          topicsSpan?.end({ output: { topicsCount: r.length } });
           return r;
         }),
       ]);
@@ -75,11 +319,16 @@ export class MeetingAiService {
       embeddingSpan?.end({ output: { dimensions: embedding.length } });
 
       this.logger.log(
-        `AI processing complete: title="${title}", summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims`,
+        `AI processing complete: title="${title}", summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims, topics=${topics.length}`,
       );
 
       trace?.update({
-        output: { title, summaryLength: summary.length, embeddingDims: embedding.length },
+        output: {
+          title,
+          summaryLength: summary.length,
+          embeddingDims: embedding.length,
+          topicsCount: topics.length,
+        },
       });
       this.langfuse.flush().catch(() => {});
 
@@ -88,6 +337,7 @@ export class MeetingAiService {
         summary,
         title,
         embedding,
+        topics,
         aiModel: this.model,
         embeddingModel: this.embeddingModel,
       };
@@ -103,14 +353,17 @@ export class MeetingAiService {
     const prompt = `Clean this meeting transcript. Output only the cleaned transcript.
 
 RULES:
-1. Remove filler words: um, uh, like, you know, basically, actually, literally, so, right, I mean
-2. Remove false starts and immediate self-corrections
+1. Remove filler words: um, uh, like (when filler), you know, basically, actually, literally, so (when filler), right (when filler), I mean
+2. Remove false starts and immediate self-corrections (e.g., "I think we should-- we need to" -> "We need to")
 3. Fix obvious grammar errors without changing meaning
-4. Preserve speaker labels but remove timestamps
-5. Maintain original meaning—do not paraphrase or summarize
-6. Keep technical terms, proper nouns, and numbers unchanged
+4. Preserve speaker labels exactly as-is
+5. Remove timestamps but preserve turn structure (one speaker per paragraph)
+6. Maintain original meaning — do NOT paraphrase, summarize, or rephrase
+7. Keep technical terms, proper nouns, acronyms, and numbers unchanged
+8. Preserve emphasis and tone markers ("really important", "absolutely not")
+9. If a sentence is unintelligible, keep it as-is rather than guessing
 
-OUTPUT: The cleaned transcript only. No commentary, no explanations.
+OUTPUT: The cleaned transcript only. No commentary, headers, or explanations.
 
 Transcript:
 ${rawTranscript}`;
@@ -119,7 +372,6 @@ ${rawTranscript}`;
       const cleanedText = await this.vercelAi.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
-        temperature: 0.3,
       });
       return cleanedText;
     } catch (error) {
@@ -129,28 +381,44 @@ ${rawTranscript}`;
     }
   }
 
-  private async generateSummary(rawTranscript: string): Promise<string> {
-    const prompt = `Summarize this meeting transcript.
+  private async generateSummary(
+    rawTranscript: string,
+    memoryAddendum?: string,
+  ): Promise<string> {
+    let contextSection = '';
+    if (memoryAddendum) {
+      contextSection = `\n\nORGANIZATIONAL CONTEXT (use to align terminology and reference past meetings):\n${memoryAddendum}\n`;
+    }
 
-STRUCTURE (use markdown):
+    const prompt = `Summarize this meeting transcript into a structured brief.${contextSection}
+
+FORMAT (use markdown):
+
+## Overview
+One paragraph (2-3 sentences) capturing what this meeting was about and the key outcome.
+
 ## Topics Discussed
-- 2-4 bullet points of main topics
+- Bullet points of main topics with brief context (not just topic names)
 
 ## Decisions Made
-- List decisions explicitly stated (omit section if none)
+- Each decision stated clearly with rationale if mentioned
+- Include who made/proposed each decision if identifiable
+(Omit this section entirely if no decisions were made)
 
 ## Action Items
-- List commitments with owner if mentioned (omit section if none)
+- [Owner if known] Action description (deadline if mentioned)
+(Omit this section entirely if no action items)
 
-## Key Takeaways
-- 1-2 sentences on outcomes or conclusions
+## Open Questions
+- Unresolved questions or topics deferred to later
+(Omit this section entirely if none)
 
 RULES:
-1. Only include information explicitly in the transcript
-2. Do not infer or speculate
-3. Omit sections with no content rather than writing "None"
-4. 150-250 words maximum
-5. No preamble or meta-commentary
+1. Only include information explicitly stated in the transcript
+2. Omit sections with no content — do not write "None" or "N/A"
+3. Scale length to meeting: short (<15 min) ~100 words, medium ~200 words, long (>45 min) ~300 words
+4. Use specific language: "Agreed to use PostgreSQL" not "Discussed database options"
+5. No preamble ("Here's a summary of...") — start directly with the Overview
 
 Transcript:
 ${rawTranscript}`;
@@ -159,11 +427,11 @@ ${rawTranscript}`;
       const summary = await this.vercelAi.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
-        temperature: 0.5,
       });
       return summary;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
       const errorStack = error instanceof Error ? error.stack : '';
       this.logger.error(`Failed to generate summary: ${errorMessage}`);
       this.logger.error(`Summary error stack: ${errorStack}`);
@@ -174,19 +442,25 @@ ${rawTranscript}`;
   private async generateTitle(
     rawTranscript: string,
     calendarEventTitle?: string,
+    memoryAddendum?: string,
   ): Promise<string> {
+    let contextSection = '';
+    if (memoryAddendum) {
+      contextSection = `\nRECENT MEETING TITLES (maintain naming consistency):\n${memoryAddendum}\n`;
+    }
+
     const prompt = `Generate a concise, descriptive title for this meeting.
 
 RULES:
 1. 3-6 words maximum
-2. Capture the main topic or purpose of the meeting
-3. Use active, specific language (e.g., "Q4 Budget Review" not "Meeting About Budget")
-4. No generic words like "Meeting", "Discussion", "Call" unless essential
-5. Capitalize like a title (Title Case)
-6. If the transcript is too short or unclear, use the calendar event title if provided
-${calendarEventTitle ? `\nCALENDAR EVENT TITLE (use as fallback or reference): ${calendarEventTitle}` : ''}
+2. Capture the PRIMARY topic or decision, not the meeting type
+3. Good examples: "Q4 Revenue Forecast Review", "API Auth Architecture Decision", "Sprint 12 Kickoff Planning"
+4. Bad examples: "Team Meeting", "Weekly Sync", "Discussion About Things", "Meeting Notes"
+5. Title Case capitalization
+6. If transcript is too short/unclear AND a calendar title exists, refine the calendar title to be more specific
+${calendarEventTitle ? `\nCALENDAR EVENT TITLE (use as fallback or refinement source): ${calendarEventTitle}` : ''}${contextSection}
 
-OUTPUT: Only the title, nothing else. No quotes, no explanation.
+OUTPUT: Only the title. No quotes, no explanation, no punctuation at the end.
 
 Transcript:
 ${rawTranscript.slice(0, 8000)}`;
@@ -195,10 +469,12 @@ ${rawTranscript.slice(0, 8000)}`;
       const title = await this.vercelAi.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
-        temperature: 0.3,
       });
       // Clean up: remove quotes, trim, ensure reasonable length
-      const cleanedTitle = title.replace(/^["']|["']$/g, '').trim().slice(0, 100);
+      const cleanedTitle = title
+        .replace(/^["']|["']$/g, '')
+        .trim()
+        .slice(0, 100);
       return cleanedTitle || calendarEventTitle || 'Untitled Meeting';
     } catch (error) {
       this.logger.error('Failed to generate title:', error);
@@ -207,25 +483,93 @@ ${rawTranscript.slice(0, 8000)}`;
   }
 
   private async generateEmbedding(text: string): Promise<number[]> {
-    const openaiApiKey = this.configService.get<string>('OPENAI_API_KEY');
-
-    if (!openaiApiKey) {
-      this.logger.warn('OPENAI_API_KEY not configured, skipping embedding');
-      return [];
-    }
-
     try {
       // Limit input for embedding model (max ~8000 tokens)
       const truncatedText = text.slice(0, 30000);
 
       const { embedding } = await embed({
-        model: openai.embedding(this.embeddingModel),
+        model: gateway.embeddingModel(`openai/${this.embeddingModel}`),
         value: truncatedText,
+        providerOptions: {
+          openai: { dimensions: EMBEDDING_DIMENSIONS },
+        },
       });
 
       return embedding;
     } catch (error) {
       this.logger.error('Failed to generate embedding:', error);
+      return [];
+    }
+  }
+
+  private async extractTopics(
+    rawTranscript: string,
+    memoryAddendum?: string,
+  ): Promise<ExtractedTopic[]> {
+    const aiGateway = this.vercelAi.getGateway();
+    if (!aiGateway) {
+      this.logger.warn('AI gateway not available for topic extraction');
+      return [];
+    }
+
+    let contextSection = '';
+    if (memoryAddendum) {
+      contextSection = `\nEXISTING ORG TOPICS (reuse exact names when the same topic appears — avoid duplicates):\n${memoryAddendum}\n`;
+    }
+
+    const prompt = `Extract the 2-5 main topics discussed in this meeting transcript.${contextSection}
+
+For each topic provide:
+1. name: A concise label (2-4 words, specific not generic)
+2. description: What was discussed about this topic and any conclusions (1-2 sentences)
+
+QUALITY RULES:
+- "API Rate Limiting Strategy" is a good topic name
+- "Technical Discussion" is a bad topic name — too vague
+- Prioritize by discussion time and importance
+- Only include topics with meaningful discussion (not brief mentions)
+- Descriptions must capture the OUTCOME or STATE, not just "was discussed"
+
+If no clear topics, return an empty topics array.
+
+Transcript:
+${rawTranscript.slice(0, 15000)}`;
+
+    try {
+      const { output } = await generateText({
+        model: aiGateway.languageModel(this.model),
+        messages: [{ role: 'user', content: prompt }],
+        output: Output.object({ schema: TopicsResponseSchema }),
+      });
+
+      if (!output || !output.topics) {
+        this.logger.warn('AI did not return topics');
+        return [];
+      }
+
+      const rawTopics = output.topics;
+
+      // Generate embeddings for each topic in parallel
+      const validTopics = rawTopics
+        .slice(0, 5)
+        .filter((t) => t.name && t.description);
+      const topics = await Promise.all(
+        validTopics.map(async (topic) => {
+          const embeddingText = `${topic.name}: ${topic.description}`;
+          const embedding = await this.generateEmbedding(embeddingText);
+          return {
+            id: createId(),
+            name: topic.name.trim(),
+            description: topic.description.trim(),
+            embedding,
+          };
+        }),
+      );
+
+      this.logger.log(`Extracted ${topics.length} topics from transcript`);
+      return topics;
+    } catch (error) {
+      this.logger.error('Failed to extract topics:', error);
       return [];
     }
   }

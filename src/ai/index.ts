@@ -8,4 +8,8 @@ export type {
   ChatWithToolsRequest,
   StreamEvent,
 } from './vercel-ai.service';
-export type { AiProcessingResult } from './meeting-ai.service';
+export type {
+  AiProcessingResult,
+  BriefResult,
+  EnrichmentResult,
+} from './meeting-ai.service';

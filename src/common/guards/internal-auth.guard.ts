@@ -12,9 +12,13 @@ import type { RequestUser } from '../decorators/current-user.decorator';
 /**
  * Guard for internal service-to-service authentication.
  * Expects API Gateway to pass user context in headers:
- * - x-user-id: User ID
- * - x-organization-id: Organization ID
- * - x-internal-service-key: Shared secret for service auth (optional)
+ * - x-user-id: User ID (required)
+ * - x-organization-id: Organization ID (required)
+ * - x-user-email: User email (optional)
+ * - x-user-name: User name (optional)
+ * - x-organization-name: Organization name (optional)
+ * - x-user-role: User role in organization (optional, defaults to 'member')
+ * - x-user-permissions: Comma-separated list of permissions (optional)
  */
 @Injectable()
 export class InternalAuthGuard implements CanActivate {
@@ -41,6 +45,12 @@ export class InternalAuthGuard implements CanActivate {
     const organizationName = request.headers['x-organization-name'] as
       | string
       | undefined;
+    const userRole =
+      (request.headers['x-user-role'] as string | undefined) ?? 'member';
+    const permissionsHeader = request.headers['x-user-permissions'] as
+      | string
+      | undefined;
+    const permissions = permissionsHeader ? permissionsHeader.split(',') : [];
 
     if (!userId) {
       throw new UnauthorizedException(
@@ -48,13 +58,22 @@ export class InternalAuthGuard implements CanActivate {
       );
     }
 
+    // Validate organizationId - it's required for most operations
+    if (!organizationId) {
+      throw new UnauthorizedException(
+        'Missing organization ID. User must be part of an organization.',
+      );
+    }
+
     // Attach user to request
     (request as Request & { user: RequestUser }).user = {
       id: userId,
-      organizationId: organizationId ?? 'default',
+      organizationId,
       email: userEmail,
       name: userName,
       organizationName,
+      role: userRole,
+      permissions,
     };
 
     return true;

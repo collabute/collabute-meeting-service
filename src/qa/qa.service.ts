@@ -6,21 +6,17 @@ import {
 } from '@nestjs/common';
 import { eq, and, asc } from 'drizzle-orm';
 import { VercelAiService, LangfuseService } from '../ai';
+import { FileProcessingService } from '../file-processing/file-processing.service';
 import { TranscriptStoreService } from '../transcript-store';
-import { RedisService } from '../redis';
+import { DEFAULT_CHAT_MODEL } from '../common/constants';
 import { DrizzleService } from '../database';
 import { meetingConversations } from '../database/schema/conversations';
+import { GatewayMemoryClient } from '../common';
 import {
   QA_SYSTEM_PROMPT,
   type AskQuestionInput,
   type QaStreamEvent,
 } from './qa.types';
-
-interface RateLimitResult {
-  allowed: boolean;
-  remaining: number;
-  resetAt: number;
-}
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -35,42 +31,10 @@ export class QaService {
     private readonly aiService: VercelAiService,
     private readonly langfuse: LangfuseService,
     private readonly transcriptStore: TranscriptStoreService,
-    private readonly redis: RedisService,
     private readonly drizzle: DrizzleService,
+    private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly fileProcessing: FileProcessingService,
   ) {}
-
-  /**
-   * Check rate limit for a user (10 requests per minute)
-   */
-  async checkRateLimit(userId: string): Promise<RateLimitResult> {
-    const key = `qa:ratelimit:${userId}`;
-    const now = Date.now();
-    const windowMs = 60000;
-    const maxRequests = 10;
-
-    const countStr = await this.redis.get(key);
-    const currentCount = countStr ? parseInt(countStr, 10) : 0;
-
-    if (currentCount >= maxRequests) {
-      return {
-        allowed: false,
-        remaining: 0,
-        resetAt: now + windowMs,
-      };
-    }
-
-    if (currentCount === 0) {
-      await this.redis.set(key, '1', Math.ceil(windowMs / 1000));
-    } else {
-      await this.redis.set(key, String(currentCount + 1));
-    }
-
-    return {
-      allowed: true,
-      remaining: maxRequests - currentCount - 1,
-      resetAt: now + windowMs,
-    };
-  }
 
   /**
    * Stream answer to a question with meeting transcript context
@@ -79,6 +43,7 @@ export class QaService {
     meetingId: string,
     userId: string,
     input: AskQuestionInput,
+    organizationId?: string,
   ): AsyncGenerator<QaStreamEvent> {
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
@@ -109,20 +74,45 @@ export class QaService {
       `Q&A request for meeting ${meetingId}: ${transcript.length} chars`,
     );
 
+    // Fetch memory context for cross-meeting intelligence
+    let memoryAddendum = '';
+    if (organizationId) {
+      const memory = await this.gatewayMemory.getMemory({
+        userId,
+        organizationId,
+        intentType: 'qa',
+        query: input.question,
+        meetingId,
+      });
+      memoryAddendum = memory.systemPromptAddendum;
+    }
+
     // Get conversation history
     const history = await this.getConversationHistory(meetingId, userId);
+
+    const fileContext = await this.buildFileContext(input.parts);
 
     // Build system prompt with transcript context
     const systemPrompt = this.buildSystemPromptWithContext(
       transcript,
       input.context,
+      memoryAddendum,
+      fileContext,
     );
 
     // Save user message to DB
-    await this.saveConversationMessage(meetingId, userId, 'user', input.question);
+    await this.saveConversationMessage(
+      meetingId,
+      userId,
+      'user',
+      input.question,
+    );
 
     // Build messages array with history
-    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    const messages: Array<{
+      role: 'system' | 'user' | 'assistant';
+      content: string;
+    }> = [
       { role: 'system', content: systemPrompt },
       ...history.map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: input.question },
@@ -131,7 +121,7 @@ export class QaService {
     // Create generation span
     const generation = trace?.generation({
       name: 'qa-completion',
-      model: 'groq/gpt-oss-120b',
+      model: DEFAULT_CHAT_MODEL,
       input: { question: input.question, historyLength: history.length },
     });
 
@@ -139,9 +129,8 @@ export class QaService {
 
     try {
       const generator = this.aiService.streamChatText({
-        model: 'groq/gpt-oss-120b',
+        model: DEFAULT_CHAT_MODEL,
         messages,
-        temperature: 0.3,
         maxOutputTokens: 2048,
       });
 
@@ -152,7 +141,12 @@ export class QaService {
 
       // Save assistant response to DB
       if (fullResponse) {
-        await this.saveConversationMessage(meetingId, userId, 'assistant', fullResponse);
+        await this.saveConversationMessage(
+          meetingId,
+          userId,
+          'assistant',
+          fullResponse,
+        );
       }
 
       generation?.end({ output: fullResponse });
@@ -177,6 +171,7 @@ export class QaService {
     meetingId: string,
     userId: string,
     input: AskQuestionInput,
+    organizationId?: string,
   ): Promise<{ answer: string; meetingId: string }> {
     if (!this.aiService.isAvailable()) {
       throw new ServiceUnavailableException('AI service not configured');
@@ -188,20 +183,45 @@ export class QaService {
       throw new NotFoundException('No transcript available for this meeting');
     }
 
+    // Fetch memory context
+    let memoryAddendum = '';
+    if (organizationId) {
+      const memory = await this.gatewayMemory.getMemory({
+        userId,
+        organizationId,
+        intentType: 'qa',
+        query: input.question,
+        meetingId,
+      });
+      memoryAddendum = memory.systemPromptAddendum;
+    }
+
     // Get conversation history
     const history = await this.getConversationHistory(meetingId, userId);
+
+    const fileContext = await this.buildFileContext(input.parts);
 
     // Build system prompt with transcript context
     const systemPrompt = this.buildSystemPromptWithContext(
       transcript,
       input.context,
+      memoryAddendum,
+      fileContext,
     );
 
     // Save user message to DB
-    await this.saveConversationMessage(meetingId, userId, 'user', input.question);
+    await this.saveConversationMessage(
+      meetingId,
+      userId,
+      'user',
+      input.question,
+    );
 
     // Build messages array with history
-    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    const messages: Array<{
+      role: 'system' | 'user' | 'assistant';
+      content: string;
+    }> = [
       { role: 'system', content: systemPrompt },
       ...history.map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: input.question },
@@ -209,9 +229,8 @@ export class QaService {
 
     let fullAnswer = '';
     const generator = this.aiService.streamChatText({
-      model: 'groq/gpt-oss-120b',
+      model: DEFAULT_CHAT_MODEL,
       messages,
-      temperature: 0.5,
     });
 
     for await (const chunk of generator) {
@@ -220,7 +239,12 @@ export class QaService {
 
     // Save assistant response to DB
     if (fullAnswer) {
-      await this.saveConversationMessage(meetingId, userId, 'assistant', fullAnswer);
+      await this.saveConversationMessage(
+        meetingId,
+        userId,
+        'assistant',
+        fullAnswer,
+      );
     }
 
     return { answer: fullAnswer, meetingId };
@@ -234,7 +258,7 @@ export class QaService {
   }
 
   /**
-   * Get conversation history for a meeting and user
+   * Get conversation history for a meeting and user (for LLM context)
    */
   async getConversationHistory(
     meetingId: string,
@@ -256,6 +280,36 @@ export class QaService {
       .limit(20); // Keep last 20 messages for context
 
     return messages as ConversationMessage[];
+  }
+
+  /**
+   * Get messages for a meeting and user (for client display, includes createdAt)
+   */
+  async getMessages(
+    meetingId: string,
+    userId: string,
+  ): Promise<Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }>> {
+    const rows = await this.drizzle.db
+      .select({
+        role: meetingConversations.role,
+        content: meetingConversations.content,
+        createdAt: meetingConversations.createdAt,
+      })
+      .from(meetingConversations)
+      .where(
+        and(
+          eq(meetingConversations.meetingId, meetingId),
+          eq(meetingConversations.userId, userId),
+        ),
+      )
+      .orderBy(asc(meetingConversations.createdAt))
+      .limit(100);
+
+    return rows.map((r) => ({
+      role: r.role as 'user' | 'assistant',
+      content: r.content,
+      createdAt: r.createdAt.toISOString(),
+    }));
   }
 
   /**
@@ -281,15 +335,88 @@ export class QaService {
   private buildSystemPromptWithContext(
     transcript: string,
     context?: string,
+    memoryAddendum?: string,
+    fileContext?: string,
   ): string {
     let prompt = QA_SYSTEM_PROMPT;
 
-    if (context) {
-      prompt += `\n\nMeeting Summary:\n${context}`;
+    if (memoryAddendum) {
+      prompt += `\n\n--- ORGANIZATIONAL CONTEXT ---\n${memoryAddendum}`;
     }
 
-    prompt += `\n\nMeeting Transcript:\n${transcript}`;
+    if (context) {
+      prompt += `\n\n--- MEETING SUMMARY (quick reference) ---\n${context}`;
+    }
+
+    if (fileContext) {
+      prompt += `\n\n--- ATTACHED FILES (supplemental) ---\n${fileContext}`;
+    }
+
+    prompt += `\n\n--- FULL TRANSCRIPT (primary source of truth) ---\n${transcript}`;
 
     return prompt;
+  }
+
+  private async buildFileContext(
+    parts?: Array<
+      | { type: 'text'; text: string }
+      | { type: 'file'; mediaType: string; url: string; filename?: string }
+    >,
+  ): Promise<string> {
+    if (!parts || parts.length === 0) {
+      return '';
+    }
+
+    const fileParts = parts.filter(
+      (
+        part,
+      ): part is {
+        type: 'file';
+        mediaType: string;
+        url: string;
+        filename?: string;
+      } => part.type === 'file',
+    );
+
+    if (fileParts.length === 0) {
+      return '';
+    }
+
+    const extractedSegments: string[] = [];
+
+    for (const part of fileParts) {
+      if (!this.fileProcessing.isSupportedFileType(part.mediaType)) {
+        this.logger.warn(`Unsupported file type for Q&A: ${part.mediaType}`);
+        continue;
+      }
+
+      const buffer = this.decodeDataUrl(part.url);
+      if (!buffer) {
+        this.logger.warn('Failed to decode file data URL for Q&A');
+        continue;
+      }
+
+      const extracted = await this.fileProcessing.extractText(
+        buffer,
+        part.mediaType,
+        part.filename,
+      );
+
+      if (extracted.text && extracted.text.trim()) {
+        const label = part.filename ? part.filename : part.mediaType;
+        extractedSegments.push(`File: ${label}\n${extracted.text.trim()}`);
+      }
+    }
+
+    return extractedSegments.join('\n\n');
+  }
+
+  private decodeDataUrl(dataUrl: string): Buffer | null {
+    const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+    if (!match) {
+      return null;
+    }
+
+    return Buffer.from(match[2], 'base64');
   }
 }

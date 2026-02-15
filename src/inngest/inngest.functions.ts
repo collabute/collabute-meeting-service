@@ -4,6 +4,13 @@ import type { CalendarSyncService } from '../calendar/calendar-sync.service';
 import type { CalendarNotificationService } from '../calendar/calendar-notification.service';
 import type { MeetingAiService } from '../ai';
 import type { WebSocketService } from '../websocket/websocket.service';
+import type {
+  ContextGraphPublisherService,
+  DecisionExtractorService,
+} from '../context-graph';
+import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
+import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
+import type { InboxClient } from '../common/clients/inbox.client';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
 import {
   createCalendarReminderWorkflow,
@@ -18,10 +25,20 @@ export interface InngestDependencies {
   calendarSync?: CalendarSyncService;
   calendarNotification?: CalendarNotificationService;
   websocket?: WebSocketService;
+  contextGraphPublisher?: ContextGraphPublisherService;
+  decisionExtractor?: DecisionExtractorService;
+  qualityAnalyzer?: QualityAnalyzerService;
+  shareGenerator?: ShareGeneratorService;
+  inboxClient?: InboxClient;
 }
 
 export function createInngestFunctions(deps: InngestDependencies) {
-  const functions: any[] = [createMeetingProcessorWorkflow(deps)];
+  const functions: ReturnType<
+    | typeof createMeetingProcessorWorkflow
+    | typeof createCalendarReminderWorkflow
+    | typeof createCalendarSyncWorkflow
+    | typeof createSuggestionNotificationWorkflow
+  >[] = [createMeetingProcessorWorkflow(deps)];
 
   // Add calendar workflows if dependencies are provided
   if (deps.calendarSync && deps.calendarNotification) {

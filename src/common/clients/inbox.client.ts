@@ -1,0 +1,117 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+export interface CreateNotificationInput {
+  userId: string;
+  organizationId: string;
+  type:
+    | 'SUGGESTION_CREATED'
+    | 'TASK_APPROVED'
+    | 'TASK_UPDATED'
+    | 'TASK_CREATED'
+    | 'MEETING_COMPLETED'
+    | 'TRANSCRIPT_READY'
+    | 'SYNC_COMPLETED';
+  title: string;
+  description?: string;
+  sourceType?: 'MEETING' | 'SUGGESTION' | 'EXTERNAL_TASK' | 'SYSTEM';
+  sourceId?: string;
+  actionUrl?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface InboxNotificationResponse {
+  id: string;
+  title: string;
+  description: string | null;
+  type: string;
+  sourceType: string | null;
+  sourceId: string | null;
+  actionUrl: string | null;
+  read: boolean;
+  createdAt: string;
+  metadata: Record<string, unknown> | null;
+}
+
+const TIMEOUT = 10000;
+
+/**
+ * HTTP client for gateway POST /api/inbox/internal/create.
+ * Creates inbox notifications that the desktop app displays.
+ */
+@Injectable()
+export class InboxClient {
+  private readonly logger = new Logger(InboxClient.name);
+  private readonly gatewayUrl: string | undefined;
+  private readonly internalKey: string | undefined;
+
+  constructor(private readonly config: ConfigService) {
+    this.gatewayUrl = this.config.get<string>('API_GATEWAY_URL');
+    this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY');
+  }
+
+  isAvailable(): boolean {
+    return Boolean(this.gatewayUrl && this.internalKey);
+  }
+
+  async createNotification(
+    input: CreateNotificationInput,
+  ): Promise<InboxNotificationResponse | null> {
+    if (!this.gatewayUrl || !this.internalKey) {
+      this.logger.warn(
+        'API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured, skipping inbox create',
+      );
+      return null;
+    }
+
+    const url = `${this.gatewayUrl}/api/inbox/internal/create`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT);
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.internalKey && { 'x-internal-key': this.internalKey }),
+        },
+        body: JSON.stringify({
+          userId: input.userId,
+          organizationId: input.organizationId,
+          type: input.type,
+          title: input.title,
+          description: input.description,
+          sourceType: input.sourceType,
+          sourceId: input.sourceId,
+          actionUrl: input.actionUrl,
+          metadata: input.metadata,
+        }),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => 'Unknown error');
+        this.logger.error(
+          `Gateway inbox create failed: ${response.status} - ${errorBody}`,
+        );
+        return null;
+      }
+
+      const result = (await response.json()) as {
+        notification: InboxNotificationResponse;
+      };
+      return result.notification;
+    } catch (error) {
+      clearTimeout(timeoutId);
+
+      if (error instanceof Error && error.name === 'AbortError') {
+        this.logger.warn(`Gateway inbox create timeout after ${TIMEOUT}ms`);
+      } else {
+        this.logger.warn('Gateway inbox create failed', error);
+      }
+      return null;
+    }
+  }
+}

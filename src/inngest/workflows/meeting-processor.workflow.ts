@@ -8,6 +8,8 @@ import {
 import { eq } from 'drizzle-orm';
 import type { MeetingProcessingResult } from '../inngest.types';
 import type { InngestDependencies } from '../inngest.functions';
+import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
+import type { BriefResult, EnrichmentResult } from '../../ai';
 
 export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
   return inngest.createFunction(
@@ -24,6 +26,10 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
       const { meetingId, organizationId } = event.data;
 
       try {
+        // ============================================================
+        // PHASE 1: Fast path - Get title + summary to user quickly
+        // ============================================================
+
         // Step 1: Save transcript from Redis to database
         const transcription = await step.run('transcribe', async () => {
           const result = await deps.transcription.processMeeting(
@@ -42,85 +48,298 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           return meeting;
         });
 
-        // Step 3: AI Processing (cleanup, summary, title, embeddings)
-        const aiResult = await step.run('ai-processing', async () => {
-          if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
-            console.log('AI service not available, skipping AI processing');
-            return null;
-          }
+        // Step 3: Generate brief (title + summary only) - FAST
+        const briefResult = await step.run(
+          'generate-brief',
+          async (): Promise<BriefResult | null> => {
+            if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
+              console.log(
+                'AI service not available, skipping brief generation',
+              );
+              return null;
+            }
 
-          if (!transcription.fullText?.trim()) {
-            console.log('Empty transcript, skipping AI processing');
-            return null;
+            if (!transcription.fullText?.trim()) {
+              console.log('Empty transcript, skipping brief generation');
+              return null;
+            }
+
+            try {
+              const result = await deps.meetingAi.generateBrief(
+                transcription.fullText,
+                currentMeeting?.title || undefined,
+                meetingId,
+                currentMeeting?.createdBy || undefined,
+                organizationId,
+              );
+
+              console.log(`Brief generated for meeting ${meetingId}`);
+              return result;
+            } catch (error) {
+              console.error('Brief generation failed:', error);
+              return null;
+            }
+          },
+        );
+
+        // Step 3b: Save summary record (separate from title generation to avoid losing title on DB errors)
+        await step.run('save-summary', async () => {
+          if (!briefResult) {
+            console.log('No brief result, skipping summary save');
+            return;
           }
 
           try {
-            // Pass current title (from calendar event) as fallback for title generation
-            const result = await deps.meetingAi.processTranscript(
-              transcription.fullText,
-              currentMeeting?.title || undefined,
-            );
-
+            // Try to insert summary record
             await deps.drizzle.db.insert(meetingSummaries).values({
               transcriptionId: transcription.id,
-              summary: result.summary,
-              cleanedText: result.cleanedText,
-              embedding: result.embedding.length > 0 ? result.embedding : null,
-              aiModel: result.aiModel,
-              embeddingModel:
-                result.embedding.length > 0 ? result.embeddingModel : null,
+              summary: briefResult.summary,
+              cleanedText: '', // Will be populated by background enrichment
+              embedding: null, // Will be populated by background enrichment
+              aiModel: briefResult.aiModel,
+              embeddingModel: null,
+              topics: [],
               processedAt: new Date(),
             });
 
-            console.log(`AI processing completed for meeting ${meetingId}`);
-            return result;
-          } catch (error) {
-            // Log but don't fail - AI processing is non-critical
-            console.error('AI processing failed:', error);
-            return null;
+            console.log(`Summary saved for meeting ${meetingId}`);
+          } catch (error: unknown) {
+            // If duplicate key error (workflow retry), update existing record instead
+            const err = error as { code?: string; message?: string };
+            if (
+              err?.code === '23505' ||
+              err?.message?.includes('duplicate key') ||
+              err?.message?.includes('unique constraint')
+            ) {
+              console.log(
+                `Summary already exists for transcription ${transcription.id}, updating instead`,
+              );
+              await deps.drizzle.db
+                .update(meetingSummaries)
+                .set({
+                  summary: briefResult.summary,
+                  aiModel: briefResult.aiModel,
+                  processedAt: new Date(),
+                  updatedAt: new Date(),
+                })
+                .where(eq(meetingSummaries.transcriptionId, transcription.id));
+            } else {
+              // Log other errors but don't fail the workflow - title update should still happen
+              console.error('Failed to save summary (non-fatal):', error);
+            }
           }
         });
 
-        // Step 4: Update meeting status to COMPLETED and set AI-generated title
-        const meetingInfo = await step.run('update-status', async () => {
+        // Step 4: Update title when brief is ready (but keep status as PROCESSING)
+        // Status will be updated to COMPLETED after enrichment completes
+        // IMPORTANT: This runs even if summary save failed, so title is always updated
+        const meetingInfo = await step.run('update-title', async () => {
           const [updated] = await deps.drizzle.db
             .update(meetings)
             .set({
-              status: 'COMPLETED',
-              // Use AI-generated title, fallback to current title
-              title: aiResult?.title || currentMeeting?.title || 'Untitled Meeting',
+              title:
+                briefResult?.title ||
+                currentMeeting?.title ||
+                'Untitled Meeting',
             })
             .where(eq(meetings.id, meetingId))
-            .returning({ title: meetings.title, createdBy: meetings.createdBy });
+            .returning({
+              title: meetings.title,
+              createdBy: meetings.createdBy,
+            });
           return updated;
         });
 
-        // Step 5: Notify user via WebSocket when transcript is ready
-        await step.run('notify-user', async () => {
-          if (!deps.websocket || !meetingInfo?.createdBy) {
-            console.log('WebSocket not available or no createdBy, skipping notification');
+        // ============================================================
+        // PHASE 2: Background enrichment - must complete before COMPLETED status
+        // ============================================================
+
+        // Step 5: Background AI enrichment (clean transcript, topics, embedding)
+        const enrichmentResult = await step.run(
+          'background-enrichment',
+          async (): Promise<EnrichmentResult | null> => {
+            if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
+              console.log(
+                'AI service not available, skipping background enrichment',
+              );
+              return null;
+            }
+
+            if (!transcription.fullText?.trim()) {
+              console.log('Empty transcript, skipping background enrichment');
+              return null;
+            }
+
+            try {
+              const result = await deps.meetingAi.processEnrichment(
+                transcription.fullText,
+                meetingId,
+                currentMeeting?.createdBy || undefined,
+                organizationId,
+              );
+
+              // Update the summary record with enrichment data
+              const topicsForSummary = result.topics.map((topic) => ({
+                id: topic.id,
+                name: topic.name,
+                description: topic.description,
+              }));
+
+              await deps.drizzle.db
+                .update(meetingSummaries)
+                .set({
+                  cleanedText: result.cleanedText,
+                  embedding:
+                    result.embedding.length > 0 ? result.embedding : null,
+                  embeddingModel:
+                    result.embedding.length > 0 ? result.embeddingModel : null,
+                  topics: topicsForSummary,
+                })
+                .where(eq(meetingSummaries.transcriptionId, transcription.id));
+
+              console.log(
+                `Background enrichment completed for meeting ${meetingId}`,
+              );
+              return result;
+            } catch (error) {
+              console.error('Background enrichment failed:', error);
+              return null;
+            }
+          },
+        );
+
+        // Step 6: Update meeting status to COMPLETED now that enrichment is done
+        // This ensures all enrichment fields (cleanedText, embedding, topics) are populated
+        const finalMeetingInfo = await step.run(
+          'update-status-completed',
+          async () => {
+            const [updated] = await deps.drizzle.db
+              .update(meetings)
+              .set({
+                status: 'COMPLETED',
+              })
+              .where(eq(meetings.id, meetingId))
+              .returning({
+                title: meetings.title,
+                createdBy: meetings.createdBy,
+              });
+            return updated || meetingInfo;
+          },
+        );
+
+        // Step 7: Notify user via WebSocket + create inbox notification (TRANSCRIPT_READY)
+        await step.run('notify-user-completed', async () => {
+          if (!finalMeetingInfo?.createdBy) {
+            console.log('No createdBy, skipping notification');
             return;
           }
 
-          deps.websocket.emitMeetingStatusChanged(meetingInfo.createdBy, {
-            meetingId,
-            title: meetingInfo.title || 'Untitled Meeting',
-            previousStatus: 'PROCESSING',
-            newStatus: 'COMPLETED',
-          });
-          console.log(`Notified user ${meetingInfo.createdBy} of transcript completion`);
+          const userId = finalMeetingInfo.createdBy;
+          const title = finalMeetingInfo.title || 'Untitled Meeting';
+
+          if (deps.websocket) {
+            deps.websocket.emitMeetingStatusChanged(userId, {
+              meetingId,
+              title,
+              previousStatus: 'PROCESSING',
+              newStatus: 'COMPLETED',
+            });
+          }
+
+          // Create inbox entry + emit for desktop app
+          if (deps.inboxClient?.isAvailable() && deps.websocket) {
+            const notification = await deps.inboxClient.createNotification({
+              userId,
+              organizationId,
+              type: 'TRANSCRIPT_READY',
+              title: `Transcript ready: ${title}`,
+              description: 'Your meeting transcript is ready to view.',
+              sourceType: 'MEETING',
+              sourceId: meetingId,
+              actionUrl: `/meetings/${meetingId}`,
+            });
+            if (notification) {
+              deps.websocket.emitInboxNotification(userId, notification);
+            }
+          }
+
+          console.log(
+            `Notified user ${userId} of meeting completion (with enrichment)`,
+          );
         });
 
-        // Step 6: Generate task suggestions via Task Service
-        await step.run('generate-suggestions', async () => {
-          const taskServiceUrl = process.env.TASK_SERVICE_URL;
-          if (!taskServiceUrl || !transcription.fullText) {
-            console.log('Task service URL not configured or no transcript, skipping suggestions');
+        // Step 8: Extract decisions from transcript
+        await step.run('extract-decisions', async () => {
+          if (!deps.decisionExtractor?.isAvailable()) {
+            console.log('Decision extractor not available, skipping');
+            return;
+          }
+
+          if (!transcription.fullText?.trim()) {
+            console.log('Empty transcript, skipping decision extraction');
             return;
           }
 
           try {
-            // Fetch meeting participants
+            const segments = await deps.drizzle.db
+              .select({
+                text: transcriptionSegments.text,
+                startTime: transcriptionSegments.startTime,
+                endTime: transcriptionSegments.endTime,
+                speakerLabel: transcriptionSegments.speakerLabel,
+              })
+              .from(transcriptionSegments)
+              .where(
+                eq(transcriptionSegments.transcriptionId, transcription.id),
+              );
+
+            const participants = await deps.drizzle.db
+              .select({
+                displayName: meetingParticipants.displayName,
+                matchedUserId: meetingParticipants.matchedUserId,
+              })
+              .from(meetingParticipants)
+              .where(eq(meetingParticipants.meetingId, meetingId));
+
+            const participantMapping = participants
+              .filter((p) => p.matchedUserId)
+              .map((p, index) => ({
+                speakerLabel: `Speaker ${index + 1}`,
+                userId: p.matchedUserId!,
+                displayName: p.displayName || undefined,
+              }));
+
+            const result = await deps.decisionExtractor.extractDecisions(
+              meetingId,
+              organizationId,
+              segments.map((s) => ({
+                text: s.text,
+                startTime: s.startTime,
+                endTime: s.endTime,
+                speakerLabel: s.speakerLabel || undefined,
+              })),
+              participantMapping,
+            );
+
+            console.log(
+              `Extracted ${result.decisions.length} decisions in ${result.processingTime}ms`,
+            );
+          } catch (error) {
+            console.error('Decision extraction failed:', error);
+          }
+        });
+
+        // Step 9: Generate task suggestions via Task Service
+        await step.run('generate-suggestions', async () => {
+          const taskServiceUrl = process.env.TASK_SERVICE_URL;
+          if (!taskServiceUrl || !transcription.fullText) {
+            console.log(
+              'Task service URL not configured or no transcript, skipping suggestions',
+            );
+            return;
+          }
+
+          try {
             const participants = await deps.drizzle.db
               .select({
                 displayName: meetingParticipants.displayName,
@@ -130,7 +349,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               .from(meetingParticipants)
               .where(eq(meetingParticipants.meetingId, meetingId));
 
-            // Fetch transcript segments with timing (limit to 100 most relevant)
             const segments = await deps.drizzle.db
               .select({
                 text: transcriptionSegments.text,
@@ -139,10 +357,11 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 speakerLabel: transcriptionSegments.speakerLabel,
               })
               .from(transcriptionSegments)
-              .where(eq(transcriptionSegments.transcriptionId, transcription.id))
+              .where(
+                eq(transcriptionSegments.transcriptionId, transcription.id),
+              )
               .limit(100);
 
-            // Get meeting start time
             const [meetingDetails] = await deps.drizzle.db
               .select({
                 actualStart: meetings.actualStart,
@@ -156,36 +375,44 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               meetingDetails?.scheduledStart ||
               new Date();
 
-            // Call suggestions/generate endpoint with enhanced context
-            const response = await fetch(`${taskServiceUrl}/suggestions/generate`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-internal-service-key': process.env.INTERNAL_SERVICE_KEY || '',
+            const response = await fetch(
+              `${taskServiceUrl}/suggestions/generate`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-internal-service-key':
+                    process.env.INTERNAL_SERVICE_KEY || '',
+                  'x-user-id': finalMeetingInfo?.createdBy || '',
+                  'x-organization-id': organizationId,
+                },
+                body: JSON.stringify({
+                  meetingId,
+                  organizationId,
+                  userId: finalMeetingInfo?.createdBy,
+                  transcriptSummary:
+                    briefResult?.summary || transcription.fullText,
+                  participants: participants.map((p) => ({
+                    displayName: p.displayName,
+                    email: p.email,
+                    platformUserId: p.platformUserId,
+                  })),
+                  transcriptSegments: segments.map((s) => ({
+                    text: s.text,
+                    startTime: s.startTime,
+                    endTime: s.endTime,
+                    speakerLabel: s.speakerLabel,
+                  })),
+                  meetingStartTime: meetingStartTime.toISOString(),
+                }),
               },
-              body: JSON.stringify({
-                meetingId,
-                organizationId,
-                userId: meetingInfo?.createdBy,
-                transcriptSummary: aiResult?.summary || transcription.fullText,
-                // Enhanced context for intelligent suggestions
-                participants: participants.map((p) => ({
-                  displayName: p.displayName,
-                  email: p.email,
-                  platformUserId: p.platformUserId,
-                })),
-                transcriptSegments: segments.map((s) => ({
-                  text: s.text,
-                  startTime: s.startTime,
-                  endTime: s.endTime,
-                  speakerLabel: s.speakerLabel,
-                })),
-                meetingStartTime: meetingStartTime.toISOString(),
-              }),
-            });
+            );
 
             if (!response.ok) {
-              console.error('Failed to generate suggestions:', await response.text());
+              console.error(
+                'Failed to generate suggestions:',
+                await response.text(),
+              );
             } else {
               const result = await response.json();
               console.log(
@@ -193,8 +420,233 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               );
             }
           } catch (error) {
-            // Log but don't fail the workflow if suggestion generation fails
             console.error('Failed to generate suggestions:', error);
+          }
+        });
+
+        // Step 10: Publish meeting.completed event to context graph
+        await step.run('publish-context-graph', async () => {
+          if (!deps.contextGraphPublisher) {
+            console.log('Context graph publisher not available, skipping');
+            return;
+          }
+
+          try {
+            const [meeting] = await deps.drizzle.db
+              .select({
+                id: meetings.id,
+                title: meetings.title,
+                actualStart: meetings.actualStart,
+                actualEnd: meetings.actualEnd,
+                scheduledStart: meetings.scheduledStart,
+                scheduledEnd: meetings.scheduledEnd,
+              })
+              .from(meetings)
+              .where(eq(meetings.id, meetingId));
+
+            const participants = await deps.drizzle.db
+              .select({ matchedUserId: meetingParticipants.matchedUserId })
+              .from(meetingParticipants)
+              .where(eq(meetingParticipants.meetingId, meetingId));
+
+            const segments = await deps.drizzle.db
+              .select({
+                id: transcriptionSegments.id,
+                text: transcriptionSegments.text,
+                startTime: transcriptionSegments.startTime,
+                endTime: transcriptionSegments.endTime,
+                speakerLabel: transcriptionSegments.speakerLabel,
+              })
+              .from(transcriptionSegments)
+              .where(
+                eq(transcriptionSegments.transcriptionId, transcription.id),
+              )
+              .limit(20);
+
+            await deps.contextGraphPublisher.publishMeetingCompleted({
+              meetingId,
+              organizationId,
+              title: meeting?.title || 'Untitled Meeting',
+              summary: briefResult?.summary,
+              embedding: enrichmentResult?.embedding,
+              startTime: (
+                meeting?.actualStart ||
+                meeting?.scheduledStart ||
+                new Date()
+              ).toISOString(),
+              endTime: (
+                meeting?.actualEnd ||
+                meeting?.scheduledEnd ||
+                new Date()
+              ).toISOString(),
+              participantIds: participants
+                .map((p) => p.matchedUserId)
+                .filter((id): id is string => id !== null),
+              transcriptSegments: segments.map((s) => ({
+                id: s.id,
+                text: s.text,
+                startTime: s.startTime,
+                endTime: s.endTime,
+                speakerLabel: s.speakerLabel || undefined,
+              })),
+            });
+
+            console.log(
+              `Published context graph event for meeting ${meetingId}`,
+            );
+          } catch (error) {
+            console.error('Failed to publish context graph event:', error);
+          }
+        });
+
+        // Step 11: Publish extracted topics to context graph
+        await step.run('publish-topics', async () => {
+          if (
+            !deps.contextGraphPublisher ||
+            !enrichmentResult?.topics?.length
+          ) {
+            console.log('No topics to publish or publisher not available');
+            return;
+          }
+
+          try {
+            await deps.contextGraphPublisher.publishTopicExtracted({
+              topics: enrichmentResult.topics.map((t) => ({
+                id: t.id,
+                name: t.name,
+                description: t.description,
+                embedding: t.embedding,
+              })),
+              meetingId,
+              organizationId,
+            });
+
+            console.log(
+              `Published ${enrichmentResult.topics.length} topics for meeting ${meetingId}`,
+            );
+          } catch (error) {
+            console.error('Failed to publish topics:', error);
+          }
+        });
+
+        // Step 12: Analyze meeting quality signals
+        const qualityResult = await step.run('analyze-quality', async () => {
+          if (!deps.qualityAnalyzer || !briefResult) {
+            console.log(
+              'Quality analyzer not available or no brief result, skipping',
+            );
+            return null;
+          }
+
+          try {
+            const [meetingDetails] = await deps.drizzle.db
+              .select({
+                actualStart: meetings.actualStart,
+                actualEnd: meetings.actualEnd,
+              })
+              .from(meetings)
+              .where(eq(meetings.id, meetingId));
+
+            const durationMinutes =
+              meetingDetails?.actualStart && meetingDetails?.actualEnd
+                ? Math.round(
+                    (meetingDetails.actualEnd.getTime() -
+                      meetingDetails.actualStart.getTime()) /
+                      60000,
+                  )
+                : 0;
+
+            const result: MeetingQualityResult = deps.qualityAnalyzer.analyze({
+              durationMinutes,
+              decisionCount: enrichmentResult?.topics?.length ?? 0,
+              topicCount: enrichmentResult?.topics?.length ?? 0,
+              actionItemCount: 0,
+              participantCount: 0,
+              hasRecurringUnresolved: false,
+            });
+
+            await deps.drizzle.db
+              .update(meetings)
+              .set({
+                qualityScore: result.score,
+                qualitySignals: JSON.stringify(result.signals),
+              })
+              .where(eq(meetings.id, meetingId));
+
+            console.log(
+              `Meeting quality: ${result.score} (${result.signals.length} signals)`,
+            );
+            return result;
+          } catch (error) {
+            console.error('Quality analysis failed:', error);
+            return null;
+          }
+        });
+
+        // Step 13: Generate post-meeting share content
+        await step.run('generate-share-content', async () => {
+          if (!deps.shareGenerator || !briefResult?.summary) {
+            console.log(
+              'Share generator not available or no summary, skipping',
+            );
+            return;
+          }
+
+          try {
+            const participants = await deps.drizzle.db
+              .select({ displayName: meetingParticipants.displayName })
+              .from(meetingParticipants)
+              .where(eq(meetingParticipants.meetingId, meetingId));
+
+            const shareContent = await deps.shareGenerator.generateShareContent(
+              {
+                meetingId,
+                organizationId,
+                createdBy: finalMeetingInfo?.createdBy || '',
+                title: finalMeetingInfo?.title || 'Untitled Meeting',
+                summary: briefResult.summary,
+                transcript: transcription.fullText || '',
+                participants: participants.map(
+                  (p) => p.displayName || 'Unknown',
+                ),
+              },
+            );
+
+            if (shareContent && deps.websocket && finalMeetingInfo?.createdBy) {
+              const userId = finalMeetingInfo.createdBy;
+              const meetingTitle = finalMeetingInfo.title || 'Untitled Meeting';
+
+              deps.websocket.emitMeetingShareReady(userId, {
+                meetingId,
+                title: meetingTitle,
+                formattedMessage: shareContent.formattedMessage,
+                decisions: shareContent.decisions,
+                actionItems: shareContent.actionItems,
+                qualityScore: qualityResult?.score ?? null,
+                qualitySignals: qualityResult?.signals ?? [],
+              });
+
+              // Create inbox entry + emit for desktop app (MEETING_COMPLETED)
+              if (deps.inboxClient?.isAvailable()) {
+                const notification = await deps.inboxClient.createNotification({
+                  userId,
+                  organizationId,
+                  type: 'MEETING_COMPLETED',
+                  title: `Share ready: ${meetingTitle}`,
+                  description: 'Meeting summary and share content are ready.',
+                  sourceType: 'MEETING',
+                  sourceId: meetingId,
+                  actionUrl: `/meetings/${meetingId}`,
+                });
+                if (notification) {
+                  deps.websocket.emitInboxNotification(userId, notification);
+                }
+              }
+
+              console.log(`Share content ready for meeting ${meetingId}`);
+            }
+          } catch (error) {
+            console.error('Share content generation failed:', error);
           }
         });
 

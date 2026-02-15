@@ -22,23 +22,30 @@ export class GmailService {
     const internalKey = this.configService.get('INTERNAL_SERVICE_KEY');
 
     if (!gatewayUrl || !internalKey) {
-      this.logger.error('API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured');
+      this.logger.error(
+        'API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured',
+      );
       return null;
     }
 
     try {
-      const response = await fetch(`${gatewayUrl}/api/google-oauth/access-token`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-internal-key': internalKey,
+      const response = await fetch(
+        `${gatewayUrl}/api/google-oauth/access-token`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-key': internalKey,
+          },
+          body: JSON.stringify({ userId }),
         },
-        body: JSON.stringify({ userId }),
-      });
+      );
 
       if (!response.ok) {
         const errorText = await response.text();
-        this.logger.error(`Gateway error for user ${userId}: ${response.status} - ${errorText}`);
+        this.logger.error(
+          `Gateway error for user ${userId}: ${response.status} - ${errorText}`,
+        );
         return null;
       }
 
@@ -51,14 +58,19 @@ export class GmailService {
         if (data.error === 'not_connected') {
           this.logger.debug(`No Gmail connection for user ${userId}`);
         } else {
-          this.logger.warn(`No access token for user ${userId}: ${data.error ?? 'unknown'}`);
+          this.logger.warn(
+            `No access token for user ${userId}: ${data.error ?? 'unknown'}`,
+          );
         }
         return null;
       }
 
       return data.accessToken;
     } catch (error) {
-      this.logger.error(`Failed to get access token for user ${userId}:`, error);
+      this.logger.error(
+        `Failed to get access token for user ${userId}:`,
+        error,
+      );
       return null;
     }
   }
@@ -95,7 +107,9 @@ export class GmailService {
 
       if (!listResponse.ok) {
         const errorText = await listResponse.text();
-        this.logger.error(`Gmail list error: ${listResponse.status} - ${errorText}`);
+        this.logger.error(
+          `Gmail list error: ${listResponse.status} - ${errorText}`,
+        );
         return { messages: [], resultSizeEstimate: 0 };
       }
 
@@ -180,7 +194,9 @@ export class GmailService {
       );
 
       if (!response.ok) {
-        this.logger.warn(`Failed to fetch message ${messageId}: ${response.status}`);
+        this.logger.warn(
+          `Failed to fetch message ${messageId}: ${response.status}`,
+        );
         return null;
       }
 
@@ -198,7 +214,8 @@ export class GmailService {
   private parseMessage(apiMessage: GmailApiMessage): GmailMessage {
     const headers = apiMessage.payload.headers;
     const getHeader = (name: string): string =>
-      headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
+      headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ??
+      '';
 
     const toHeader = getHeader('To');
     const toAddresses = toHeader

@@ -6,6 +6,7 @@ import {
   type CalendarEvent,
 } from '../database';
 import { WebSocketService } from '../websocket/websocket.service';
+import { GatewayMemoryClient, InboxClient } from '../common';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
 
 @Injectable()
@@ -15,6 +16,8 @@ export class CalendarNotificationService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly wsService: WebSocketService,
+    private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly inboxClient: InboxClient,
   ) {}
 
   /**
@@ -109,6 +112,19 @@ export class CalendarNotificationService {
       (event.startTime.getTime() - now.getTime()) / (60 * 1000),
     );
 
+    // Fetch memory context for 10-minute reminders (prep notes)
+    let contextNotes: string | undefined;
+    if (reminderType === '10min' && event.organizationId) {
+      const memory = await this.gatewayMemory.getMemory({
+        userId: event.userId,
+        organizationId: event.organizationId,
+        intentType: 'calendar_reminder',
+      });
+      if (memory.systemPromptAddendum) {
+        contextNotes = memory.systemPromptAddendum;
+      }
+    }
+
     const reminder: CalendarEventReminderPayload = {
       eventId: event.id,
       title: event.title,
@@ -117,10 +133,28 @@ export class CalendarNotificationService {
       meetingUrl: event.meetingUrl,
       minutesUntil,
       reminderType,
+      contextNotes,
     };
 
     // Send via WebSocket to the user
     this.wsService.emitCalendarEventReminder(event.userId, reminder);
+
+    // Create inbox entry + emit for desktop app (SYSTEM type, sourceType MEETING)
+    if (this.inboxClient.isAvailable() && event.organizationId) {
+      const notification = await this.inboxClient.createNotification({
+        userId: event.userId,
+        organizationId: event.organizationId,
+        type: 'MEETING_COMPLETED', // Reused; sourceType MEETING, metadata has reminderType
+        title: `${reminderType === '10min' ? '10 min' : '1 min'} until: ${event.title}`,
+        description: `Starts at ${event.startTime.toLocaleTimeString()}`,
+        sourceType: 'MEETING',
+        sourceId: event.id,
+        metadata: { reminderType, eventId: event.id },
+      });
+      if (notification) {
+        this.wsService.emitInboxNotification(event.userId, notification);
+      }
+    }
 
     // Mark reminder as sent
     const updateField =

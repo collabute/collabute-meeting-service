@@ -13,15 +13,21 @@ import { MeetingsService } from './meetings.service';
 import { TranscriptionService } from '../transcription';
 import {
   CreateMeetingSchema,
+  QuickStartMeetingSchema,
   UpdateMeetingSchema,
   AddParticipantSchema,
   MeetingQuerySchema,
   type CreateMeetingInput,
+  type QuickStartMeetingInput,
   type UpdateMeetingInput,
   type AddParticipantInput,
   type MeetingQueryInput,
 } from './meetings.types';
 import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
+import {
+  RequirePermissions,
+  Permission,
+} from '../common/guards/permissions.guard';
 
 @Controller('meetings')
 export class MeetingsController {
@@ -31,6 +37,7 @@ export class MeetingsController {
   ) {}
 
   @Post()
+  @RequirePermissions(Permission.MEETING_CREATE)
   async create(
     @CurrentUser() user: RequestUser,
     @Body(new ZodValidationPipe(CreateMeetingSchema)) input: CreateMeetingInput,
@@ -38,7 +45,18 @@ export class MeetingsController {
     return this.meetingsService.create(user.organizationId, user.id, input);
   }
 
+  @Post('quick-start')
+  @RequirePermissions(Permission.MEETING_CREATE)
+  async quickStart(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(QuickStartMeetingSchema))
+    input: QuickStartMeetingInput,
+  ) {
+    return this.meetingsService.quickStart(user.organizationId, user.id, input);
+  }
+
   @Get()
+  @RequirePermissions(Permission.MEETING_VIEW)
   async findAll(
     @CurrentUser() user: RequestUser,
     @Query(new ZodValidationPipe(MeetingQuerySchema)) query: MeetingQueryInput,
@@ -47,6 +65,7 @@ export class MeetingsController {
   }
 
   @Get(':id/transcript')
+  @RequirePermissions(Permission.MEETING_VIEW)
   async getTranscript(
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
@@ -64,6 +83,7 @@ export class MeetingsController {
   }
 
   @Get(':id')
+  @RequirePermissions(Permission.MEETING_VIEW)
   async findById(
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
@@ -81,6 +101,7 @@ export class MeetingsController {
   }
 
   @Delete(':id')
+  @RequirePermissions(Permission.MEETING_DELETE)
   async delete(
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
@@ -123,6 +144,9 @@ export class MeetingsController {
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
   ) {
-    return this.meetingsService.regenerateSummary(meetingId, user.organizationId);
+    return this.meetingsService.regenerateSummary(
+      meetingId,
+      user.organizationId,
+    );
   }
 }

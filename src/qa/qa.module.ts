@@ -4,11 +4,18 @@ import { QaService } from './qa.service';
 import { AiModule } from '../ai';
 import { TranscriptStoreModule } from '../transcript-store';
 import { DatabaseModule } from '../database';
+import { GatewayMemoryClient } from '../common';
+import { FileProcessingModule } from '../file-processing/file-processing.module';
 
 @Module({
-  imports: [AiModule, TranscriptStoreModule, DatabaseModule],
+  imports: [
+    AiModule,
+    TranscriptStoreModule,
+    DatabaseModule,
+    FileProcessingModule,
+  ],
   controllers: [QaController],
-  providers: [QaService],
+  providers: [QaService, GatewayMemoryClient],
   exports: [QaService],
 })
 export class QaModule {}

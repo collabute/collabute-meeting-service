@@ -1,18 +1,42 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { streamText, generateText, createGateway, tool, stepCountIs } from 'ai';
+import {
+  streamText,
+  generateText,
+  createGateway,
+  stepCountIs,
+  type ModelMessage,
+} from 'ai';
 import { z } from 'zod';
+
+// Content part types for multimodal messages
+export type TextContentPart = { type: 'text'; text: string };
+export type ImageContentPart = { type: 'image'; image: string };
+export type FileContentPart = { type: 'file'; data: string; mediaType: string };
+export type ContentPart = TextContentPart | ImageContentPart | FileContentPart;
+
+// Message content can be string (text-only) or array of parts (multimodal)
+export type MessageContent = string | ContentPart[];
 
 export interface ChatCompletionRequest {
   model: string;
-  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
-  temperature?: number;
+  messages: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content: MessageContent;
+  }>;
   maxOutputTokens?: number;
+  system?: string;
+  providerOptions?: {
+    gateway?: {
+      only?: string[];
+      order?: string[];
+    };
+  };
 }
 
 export interface ToolDefinition {
   description: string;
-  parameters: z.ZodType<unknown>;
+  inputSchema: z.ZodType<unknown>;
   execute: (args: unknown) => Promise<unknown>;
 }
 
@@ -62,9 +86,13 @@ export class VercelAiService {
     return this.gateway !== null;
   }
 
+  getGateway(): ReturnType<typeof createGateway> | null {
+    return this.gateway;
+  }
+
   /**
    * Stream chat completion using AI SDK streamText
-   * Model format: "provider/model" (e.g., "groq/gpt-oss-120b")
+   * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
    */
   async *streamChatText(
     request: ChatCompletionRequest,
@@ -79,8 +107,9 @@ export class VercelAiService {
 
     const { textStream } = streamText({
       model,
-      messages: request.messages,
-      temperature: request.temperature ?? 0.7,
+      // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
+      messages: request.messages as ModelMessage[],
+      providerOptions: request.providerOptions,
     });
 
     for await (const chunk of textStream) {
@@ -90,7 +119,7 @@ export class VercelAiService {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * Model format: "provider/model" (e.g., "groq/gpt-oss-120b")
+   * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
     if (!this.gateway) {
@@ -103,8 +132,9 @@ export class VercelAiService {
 
     const { text } = await generateText({
       model,
-      messages: request.messages,
-      temperature: request.temperature ?? 0.7,
+      // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
+      messages: request.messages as ModelMessage[],
+      providerOptions: request.providerOptions,
     });
 
     return text;
@@ -134,9 +164,11 @@ export class VercelAiService {
       const toolDef = def;
       aiTools[name] = {
         description: toolDef.description,
-        parameters: toolDef.parameters,
+        inputSchema: toolDef.inputSchema,
         execute: async (args: unknown) => {
-          this.logger.debug(`Executing tool: ${name}`);
+          this.logger.debug(
+            `Executing tool: ${name}, args: ${JSON.stringify(args)}`,
+          );
           return toolDef.execute(args);
         },
       };
@@ -145,23 +177,36 @@ export class VercelAiService {
     try {
       const result = streamText({
         model,
-        messages: request.messages,
+        // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
+        messages: request.messages as ModelMessage[],
+        system: request.system,
         tools: aiTools,
         stopWhen: stepCountIs(request.maxSteps ?? 3),
-        temperature: request.temperature ?? 0.7,
       });
 
-      // Stream the response with tool call/result events
+      // Stream fullStream events using AI SDK v6 TextStreamPart types
+      let eventCount = 0;
       for await (const part of result.fullStream) {
+        eventCount++;
+        this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
+
         switch (part.type) {
+          case 'text-delta':
+            if (part.text) {
+              yield { type: 'chunk', content: part.text };
+            }
+            break;
+
           case 'tool-call':
+            this.logger.debug(
+              `Tool call: ${part.toolName}, input=${JSON.stringify(part.input)}`,
+            );
             yield {
               type: 'tool_call',
               toolCall: {
                 id: part.toolCallId,
                 name: part.toolName,
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                arguments: (part as any).input ?? {},
+                arguments: (part.input as Record<string, unknown>) ?? {},
               },
             };
             break;
@@ -172,30 +217,67 @@ export class VercelAiService {
               toolResult: {
                 id: part.toolCallId,
                 name: part.toolName,
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                result: (part as any).output,
+                result: part.output,
               },
             };
             break;
 
-          case 'text-delta':
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const text = (part as any).text || (part as any).textDelta;
-            if (text) {
-              yield { type: 'chunk', content: text };
-            }
+          case 'tool-error':
+            this.logger.error(
+              `Tool error: ${part.toolName} - ${String(part.error)}`,
+            );
+            yield {
+              type: 'tool_result',
+              toolResult: {
+                id: part.toolCallId,
+                name: part.toolName,
+                result: { error: String(part.error) },
+              },
+            };
+            break;
+
+          case 'reasoning-start':
+          case 'reasoning-delta':
+          case 'reasoning-end':
+            this.logger.debug(`Reasoning event: ${part.type}`);
             break;
 
           case 'error':
+            this.logger.error(`Stream error event: ${JSON.stringify(part)}`);
             yield { type: 'error', error: String(part.error) };
+            break;
+
+          case 'start':
+          case 'start-step':
+          case 'text-start':
+          case 'text-end':
+          case 'finish-step':
+          case 'finish':
+          case 'source':
+          case 'file':
+          case 'tool-input-start':
+          case 'tool-input-delta':
+          case 'tool-input-end':
+          case 'tool-approval-request':
+          case 'tool-output-denied':
+          case 'raw':
+            break;
+
+          default:
+            this.logger.warn(
+              `Unknown fullStream event: type=${(part as { type: string }).type}`,
+            );
             break;
         }
       }
 
+      this.logger.log(`fullStream completed: ${eventCount} events total`);
       yield { type: 'done' };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
+      const stack = error instanceof Error ? error.stack : '';
       this.logger.error(`Stream with tools error: ${message}`);
+      this.logger.error(`Stream error stack: ${stack}`);
       yield { type: 'error', error: message };
     }
   }
