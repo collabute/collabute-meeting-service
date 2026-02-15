@@ -6,7 +6,7 @@ import {
   type CalendarEvent,
 } from '../database';
 import { WebSocketService } from '../websocket/websocket.service';
-import { GatewayMemoryClient } from '../common';
+import { GatewayMemoryClient, InboxClient } from '../common';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
 
 @Injectable()
@@ -17,6 +17,7 @@ export class CalendarNotificationService {
     private readonly drizzle: DrizzleService,
     private readonly wsService: WebSocketService,
     private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly inboxClient: InboxClient,
   ) {}
 
   /**
@@ -137,6 +138,23 @@ export class CalendarNotificationService {
 
     // Send via WebSocket to the user
     this.wsService.emitCalendarEventReminder(event.userId, reminder);
+
+    // Create inbox entry + emit for desktop app (SYSTEM type, sourceType MEETING)
+    if (this.inboxClient.isAvailable() && event.organizationId) {
+      const notification = await this.inboxClient.createNotification({
+        userId: event.userId,
+        organizationId: event.organizationId,
+        type: 'MEETING_COMPLETED', // Reused; sourceType MEETING, metadata has reminderType
+        title: `${reminderType === '10min' ? '10 min' : '1 min'} until: ${event.title}`,
+        description: `Starts at ${event.startTime.toLocaleTimeString()}`,
+        sourceType: 'MEETING',
+        sourceId: event.id,
+        metadata: { reminderType, eventId: event.id },
+      });
+      if (notification) {
+        this.wsService.emitInboxNotification(event.userId, notification);
+      }
+    }
 
     // Mark reminder as sent
     const updateField =

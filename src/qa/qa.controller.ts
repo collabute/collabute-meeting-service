@@ -9,7 +9,6 @@ import {
   Param,
   Post,
   Res,
-  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
@@ -52,17 +51,6 @@ export class QaController {
     // Validate input
     const validated = AskQuestionSchema.parse(input);
 
-    // Check rate limit
-    const rateLimit = await this.qaService.checkRateLimit(user.id);
-    if (!rateLimit.allowed) {
-      res.status(429).json({
-        error: 'Rate limit exceeded',
-        message: 'Maximum 10 questions per minute',
-        retryAfter: Math.ceil((rateLimit.resetAt - Date.now()) / 1000),
-      });
-      return;
-    }
-
     // Verify meeting exists and belongs to organization
     await this.verifyMeetingAccess(meetingId, user.organizationId);
 
@@ -75,7 +63,6 @@ export class QaController {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
-    res.setHeader('X-RateLimit-Remaining', String(rateLimit.remaining));
     res.flushHeaders();
 
     try {
@@ -130,16 +117,6 @@ export class QaController {
     // Validate input
     const validated = AskQuestionSchema.parse(input);
 
-    // Check rate limit
-    const rateLimit = await this.qaService.checkRateLimit(user.id);
-    if (!rateLimit.allowed) {
-      throw new ServiceUnavailableException({
-        error: 'Rate limit exceeded',
-        message: 'Maximum 10 questions per minute',
-        retryAfter: Math.ceil((rateLimit.resetAt - Date.now()) / 1000),
-      });
-    }
-
     // Verify meeting exists and belongs to organization
     await this.verifyMeetingAccess(meetingId, user.organizationId);
 
@@ -154,6 +131,25 @@ export class QaController {
     );
 
     return result;
+  }
+
+  /**
+   * Get conversation messages for a meeting
+   * GET /api/meetings/:id/qa/messages
+   */
+  @Get(':id/qa/messages')
+  async getMessages(
+    @Param('id') meetingId: string,
+    @CurrentUser() user: RequestUser,
+  ): Promise<{ messages: Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }> }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    await this.verifyMeetingAccess(meetingId, user.organizationId);
+
+    const messages = await this.qaService.getMessages(meetingId, user.id);
+    return { messages };
   }
 
   /**
@@ -175,12 +171,11 @@ export class QaController {
 
     await this.verifyMeetingAccess(meetingId, user.organizationId);
 
-    const rateLimit = await this.qaService.getRateLimitStatus(user.id);
     const transcriptAvailable = await this.qaService.hasTranscript(meetingId);
 
     return {
-      available: rateLimit.remaining > 0,
-      rateLimitRemaining: rateLimit.remaining,
+      available: transcriptAvailable,
+      rateLimitRemaining: 999,
       transcriptAvailable,
     };
   }

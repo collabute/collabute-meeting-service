@@ -1,5 +1,6 @@
 export * from './communication-service.client';
 export * from './gateway-memory.client';
+export * from './inbox.client';
 export {
   TaskServiceClient,
   type LinearIssue,

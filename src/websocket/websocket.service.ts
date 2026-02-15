@@ -14,6 +14,7 @@ import {
   type CalendarEventReminderPayload,
   type SuggestionReadyPayload,
   type MeetingShareReadyPayload,
+  type InboxNotificationPayload,
 } from './websocket.types';
 import type { Server } from 'socket.io';
 import { AppWebSocketGateway } from './websocket.gateway';
@@ -111,6 +112,14 @@ export class WebSocketService {
     payload: MeetingShareReadyPayload,
   ): void {
     this.emitToUser(userId, ServerEvents.MEETING_SHARE_READY, payload);
+  }
+
+  // Inbox notification (desktop app inbox UI)
+  emitInboxNotification(
+    userId: string,
+    notification: InboxNotificationPayload,
+  ): void {
+    this.emitToUser(userId, ServerEvents.INBOX_NOTIFICATION, notification);
   }
 
   // Low-level emit methods

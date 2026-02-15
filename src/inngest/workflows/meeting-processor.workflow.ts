@@ -227,23 +227,44 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           },
         );
 
-        // Step 7: Notify user via WebSocket - meeting is now fully completed with enrichment
+        // Step 7: Notify user via WebSocket + create inbox notification (TRANSCRIPT_READY)
         await step.run('notify-user-completed', async () => {
-          if (!deps.websocket || !finalMeetingInfo?.createdBy) {
-            console.log(
-              'WebSocket not available or no createdBy, skipping notification',
-            );
+          if (!finalMeetingInfo?.createdBy) {
+            console.log('No createdBy, skipping notification');
             return;
           }
 
-          deps.websocket.emitMeetingStatusChanged(finalMeetingInfo.createdBy, {
-            meetingId,
-            title: finalMeetingInfo.title || 'Untitled Meeting',
-            previousStatus: 'PROCESSING',
-            newStatus: 'COMPLETED',
-          });
+          const userId = finalMeetingInfo.createdBy;
+          const title = finalMeetingInfo.title || 'Untitled Meeting';
+
+          if (deps.websocket) {
+            deps.websocket.emitMeetingStatusChanged(userId, {
+              meetingId,
+              title,
+              previousStatus: 'PROCESSING',
+              newStatus: 'COMPLETED',
+            });
+          }
+
+          // Create inbox entry + emit for desktop app
+          if (deps.inboxClient?.isAvailable() && deps.websocket) {
+            const notification = await deps.inboxClient.createNotification({
+              userId,
+              organizationId,
+              type: 'TRANSCRIPT_READY',
+              title: `Transcript ready: ${title}`,
+              description: 'Your meeting transcript is ready to view.',
+              sourceType: 'MEETING',
+              sourceId: meetingId,
+              actionUrl: `/meetings/${meetingId}`,
+            });
+            if (notification) {
+              deps.websocket.emitInboxNotification(userId, notification);
+            }
+          }
+
           console.log(
-            `Notified user ${finalMeetingInfo.createdBy} of meeting completion (with enrichment)`,
+            `Notified user ${userId} of meeting completion (with enrichment)`,
           );
         });
 
@@ -592,15 +613,35 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             );
 
             if (shareContent && deps.websocket && finalMeetingInfo?.createdBy) {
-              deps.websocket.emitMeetingShareReady(finalMeetingInfo.createdBy, {
+              const userId = finalMeetingInfo.createdBy;
+              const meetingTitle = finalMeetingInfo.title || 'Untitled Meeting';
+
+              deps.websocket.emitMeetingShareReady(userId, {
                 meetingId,
-                title: finalMeetingInfo.title || 'Untitled Meeting',
+                title: meetingTitle,
                 formattedMessage: shareContent.formattedMessage,
                 decisions: shareContent.decisions,
                 actionItems: shareContent.actionItems,
                 qualityScore: qualityResult?.score ?? null,
                 qualitySignals: qualityResult?.signals ?? [],
               });
+
+              // Create inbox entry + emit for desktop app (MEETING_COMPLETED)
+              if (deps.inboxClient?.isAvailable()) {
+                const notification = await deps.inboxClient.createNotification({
+                  userId,
+                  organizationId,
+                  type: 'MEETING_COMPLETED',
+                  title: `Share ready: ${meetingTitle}`,
+                  description: 'Meeting summary and share content are ready.',
+                  sourceType: 'MEETING',
+                  sourceId: meetingId,
+                  actionUrl: `/meetings/${meetingId}`,
+                });
+                if (notification) {
+                  deps.websocket.emitInboxNotification(userId, notification);
+                }
+              }
 
               console.log(`Share content ready for meeting ${meetingId}`);
             }

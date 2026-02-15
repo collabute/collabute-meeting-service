@@ -10,6 +10,7 @@ import type {
 } from '../context-graph';
 import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
 import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
+import type { InboxClient } from '../common/clients/inbox.client';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
 import {
   createCalendarReminderWorkflow,
@@ -28,6 +29,7 @@ export interface InngestDependencies {
   decisionExtractor?: DecisionExtractorService;
   qualityAnalyzer?: QualityAnalyzerService;
   shareGenerator?: ShareGeneratorService;
+  inboxClient?: InboxClient;
 }
 
 export function createInngestFunctions(deps: InngestDependencies) {

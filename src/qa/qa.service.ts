@@ -8,7 +8,6 @@ import { eq, and, asc } from 'drizzle-orm';
 import { VercelAiService, LangfuseService } from '../ai';
 import { FileProcessingService } from '../file-processing/file-processing.service';
 import { TranscriptStoreService } from '../transcript-store';
-import { RedisService } from '../redis';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
 import { DrizzleService } from '../database';
 import { meetingConversations } from '../database/schema/conversations';
@@ -18,12 +17,6 @@ import {
   type AskQuestionInput,
   type QaStreamEvent,
 } from './qa.types';
-
-interface RateLimitResult {
-  allowed: boolean;
-  remaining: number;
-  resetAt: number;
-}
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -38,75 +31,10 @@ export class QaService {
     private readonly aiService: VercelAiService,
     private readonly langfuse: LangfuseService,
     private readonly transcriptStore: TranscriptStoreService,
-    private readonly redis: RedisService,
     private readonly drizzle: DrizzleService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly fileProcessing: FileProcessingService,
   ) {}
-
-  private static readonly RATE_LIMIT_WINDOW_SEC = 60;
-  private static readonly RATE_LIMIT_MAX_REQUESTS = 10;
-
-  /**
-   * Check rate limit for a user (10 requests per minute).
-   * Increments the counter when increment=true (for actual QA requests).
-   * Use increment=false for read-only status checks (e.g. GET /qa/status).
-   */
-  async checkRateLimit(
-    userId: string,
-    options?: { increment?: boolean },
-  ): Promise<RateLimitResult> {
-    const key = `qa:ratelimit:${userId}`;
-    const now = Date.now();
-    const windowSec = QaService.RATE_LIMIT_WINDOW_SEC;
-    const maxRequests = QaService.RATE_LIMIT_MAX_REQUESTS;
-    const increment = options?.increment !== false;
-
-    const countStr = await this.redis.get(key);
-    const currentCount = countStr ? parseInt(countStr, 10) : 0;
-
-    // Get remaining TTL for accurate resetAt (handles keys with no expiry from legacy bug)
-    let ttlSec = await this.redis.ttl(key);
-    if (ttlSec <= 0) {
-      ttlSec = windowSec;
-    }
-    const resetAt = now + ttlSec * 1000;
-
-    if (currentCount >= maxRequests) {
-      // Fix stuck keys with no expiry (legacy bug) so user can retry after window
-      if (ttlSec <= 0) {
-        await this.redis.expire(key, windowSec);
-      }
-      return {
-        allowed: false,
-        remaining: 0,
-        resetAt,
-      };
-    }
-
-    if (increment) {
-      if (currentCount === 0) {
-        await this.redis.set(key, '1', windowSec);
-      } else {
-        // Always pass TTL to preserve expiry (fixes bug where SET without TTL removed expiry)
-        await this.redis.set(key, String(currentCount + 1), ttlSec);
-      }
-    }
-
-    return {
-      allowed: true,
-      remaining: maxRequests - currentCount - (increment ? 1 : 0),
-      resetAt: increment ? now + windowSec * 1000 : resetAt,
-    };
-  }
-
-  /**
-   * Read-only rate limit status (does not consume the limit).
-   * Use for GET /qa/status and similar checks.
-   */
-  async getRateLimitStatus(userId: string): Promise<RateLimitResult> {
-    return this.checkRateLimit(userId, { increment: false });
-  }
 
   /**
    * Stream answer to a question with meeting transcript context
@@ -330,7 +258,7 @@ export class QaService {
   }
 
   /**
-   * Get conversation history for a meeting and user
+   * Get conversation history for a meeting and user (for LLM context)
    */
   async getConversationHistory(
     meetingId: string,
@@ -352,6 +280,36 @@ export class QaService {
       .limit(20); // Keep last 20 messages for context
 
     return messages as ConversationMessage[];
+  }
+
+  /**
+   * Get messages for a meeting and user (for client display, includes createdAt)
+   */
+  async getMessages(
+    meetingId: string,
+    userId: string,
+  ): Promise<Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }>> {
+    const rows = await this.drizzle.db
+      .select({
+        role: meetingConversations.role,
+        content: meetingConversations.content,
+        createdAt: meetingConversations.createdAt,
+      })
+      .from(meetingConversations)
+      .where(
+        and(
+          eq(meetingConversations.meetingId, meetingId),
+          eq(meetingConversations.userId, userId),
+        ),
+      )
+      .orderBy(asc(meetingConversations.createdAt))
+      .limit(100);
+
+    return rows.map((r) => ({
+      role: r.role as 'user' | 'assistant',
+      content: r.content,
+      createdAt: r.createdAt.toISOString(),
+    }));
   }
 
   /**

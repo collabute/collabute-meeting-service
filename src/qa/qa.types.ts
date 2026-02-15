@@ -25,12 +25,6 @@ export interface QaResponse {
   meetingId: string;
 }
 
-// Rate limiting constants
-export const QA_RATE_LIMIT = {
-  ttl: 60000,
-  limit: 10,
-} as const;
-
 // Optimized system prompt for real-time meeting Q&A
 export const QA_SYSTEM_PROMPT = `You answer questions about meeting transcripts. The full transcript is provided below.
 

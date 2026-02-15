@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { InngestService } from './inngest.service';
+import { InboxClient } from '../common/clients/inbox.client';
 import { MeetingsModule } from '../meetings';
 import { TranscriptionModule } from '../transcription';
 
@@ -8,7 +9,7 @@ import { TranscriptionModule } from '../transcription';
     forwardRef(() => MeetingsModule),
     forwardRef(() => TranscriptionModule),
   ],
-  providers: [InngestService],
-  exports: [InngestService],
+  providers: [InngestService, InboxClient],
+  exports: [InngestService, InboxClient],
 })
 export class InngestModule {}
