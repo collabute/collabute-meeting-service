@@ -8,6 +8,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { z } from 'zod';
 import { CurrentUser, type RequestUser, InternalAuthGuard } from '../common';
 import { ChatService } from './chat.service';
 import {
@@ -17,6 +18,12 @@ import {
   type AgentStreamRequest,
   type MessagePart,
 } from './chat.types';
+
+const ConfirmActionSchema = z.object({
+  pendingId: z.string().min(1),
+  confirmed: z.boolean(),
+  modifications: z.record(z.string(), z.unknown()).optional(),
+});
 
 @Controller('chat')
 @UseGuards(InternalAuthGuard)
@@ -193,5 +200,42 @@ export class ChatController {
     } finally {
       res.end();
     }
+  }
+
+  /**
+   * Confirm a pending action (task create/update/assign)
+   * Called by desktop when user confirms in the preview card
+   * POST /api/chat/confirm-action
+   */
+  @Post('confirm-action')
+  async confirmAction(
+    @CurrentUser() user: RequestUser,
+    @Body() body: unknown,
+  ): Promise<Record<string, unknown>> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const parsed = ConfirmActionSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues.map((e: z.ZodIssue) => e.message).join('; '),
+      );
+    }
+
+    const userContext = {
+      userId: user.id,
+      userName: user.name ?? null,
+      userEmail: user.email ?? 'unknown@example.com',
+      organizationId: user.organizationId,
+      organizationName: user.organizationName ?? null,
+    };
+
+    return this.chatService.confirmAction(
+      userContext,
+      parsed.data.pendingId,
+      parsed.data.confirmed,
+      parsed.data.modifications,
+    );
   }
 }

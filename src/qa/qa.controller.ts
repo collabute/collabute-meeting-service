@@ -70,6 +70,7 @@ export class QaController {
         meetingId,
         user.id,
         validated,
+        user.organizationId,
       );
 
       for await (const event of generator) {

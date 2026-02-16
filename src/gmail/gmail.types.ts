@@ -36,3 +36,17 @@ export interface GmailApiListResponse {
   nextPageToken?: string;
   resultSizeEstimate: number;
 }
+
+export interface SendEmailPayload {
+  fromEmail: string;
+  to: string[];
+  subject: string;
+  body: string;
+  cc?: string[];
+  bcc?: string[];
+}
+
+export interface SendEmailResult {
+  id: string;
+  threadId: string;
+}

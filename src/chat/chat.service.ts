@@ -33,6 +33,18 @@ import {
 import { buildToolPickerPrompt, parseToolPickerResponse } from './tool-router';
 import { shouldUseCasualRouting } from './casual-guard';
 import { normalizeGmailSearchQuery } from './gmail-query-builder';
+import {
+  type PendingTaskAction,
+  type PendingAction,
+  type PendingCreateTask,
+  type PendingBulkCreateTasks,
+  type PendingCreateCalendarEvent,
+  type PendingUpdateCalendarEvent,
+  type PendingCreateEmail,
+  PENDING_ACTION_TTL_SECONDS,
+  PENDING_ACTION_KEY_PREFIX,
+} from './pending-action.types';
+import { createId } from '@paralleldrive/cuid2';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -150,7 +162,9 @@ export class ChatService {
 
     // Step 3: Build all tools (26 total), then filter by intent
     // Intent-based tool filtering reduces from 26 to 3-8 tools
-    const allTools = this.buildTools(userContext, trace);
+    const allTools = this.buildTools(userContext, trace, {
+      meetingId: input.meetingId,
+    });
     const intentTools = this.getToolsForIntent(intent, allTools);
 
     this.logger.debug(
@@ -353,11 +367,34 @@ export class ChatService {
   }
 
   /**
+   * Get task mutation tools (prepare + confirm) for use in QA/meeting context
+   */
+  getTaskMutationTools(
+    userContext: UserContext,
+  ): Record<string, ToolDefinition> {
+    const all = this.buildTools(userContext);
+    const keys = [
+      'prepareCreateTask',
+      'prepareBulkCreateTasks',
+      'prepareUpdateTask',
+      'prepareAssignTask',
+      'confirmAction',
+      'getTaskSuggestions',
+    ] as const;
+    const out: Record<string, ToolDefinition> = {};
+    for (const k of keys) {
+      if (all[k]) out[k] = all[k];
+    }
+    return out;
+  }
+
+  /**
    * Build tools for AI to use
    */
   private buildTools(
     userContext: UserContext,
     trace?: ReturnType<LangfuseService['createTrace']>,
+    sessionContext?: { meetingId?: string },
   ): Record<string, ToolDefinition> {
     // Helper to wrap tool execution with Langfuse span
     const wrapWithSpan = <T>(
@@ -422,6 +459,87 @@ export class ChatService {
               this.executeCalendarDateTool(userContext, date),
             );
           },
+        ),
+      },
+
+      prepareCreateCalendarEvent: {
+        description:
+          'Prepare a calendar event for user confirmation. Use when the user asks to create, book, or schedule a calendar event (meeting, appointment). Returns a preview — does NOT create until user confirms.',
+        inputSchema: z.object({
+          title: z.string().describe('Event title'),
+          startTime: z
+            .string()
+            .describe(
+              'Start time in ISO 8601 format (e.g. 2025-02-16T14:00:00.000Z)',
+            ),
+          endTime: z
+            .string()
+            .describe(
+              'End time in ISO 8601 format (e.g. 2025-02-16T15:00:00.000Z)',
+            ),
+          attendees: z
+            .array(z.string())
+            .optional()
+            .describe('Attendee email addresses'),
+          description: z.string().optional().describe('Event description'),
+          location: z.string().optional().describe('Event location'),
+        }),
+        execute: wrapWithSpan('prepareCreateCalendarEvent', (args: unknown) =>
+          this.executePrepareCreateCalendarEvent(
+            userContext,
+            args as Record<string, unknown>,
+          ),
+        ),
+      },
+
+      prepareUpdateCalendarEvent: {
+        description:
+          'Prepare changes to an existing calendar event for user confirmation. Use when the user asks to update, reschedule, or modify an event. Event ID from getUpcomingCalendarEvents or getCalendarEventsForDate.',
+        inputSchema: z.object({
+          eventId: z
+            .string()
+            .describe(
+              'Event ID from calendar events list (getUpcomingCalendarEvents or getCalendarEventsForDate)',
+            ),
+          title: z.string().optional().describe('New event title'),
+          startTime: z
+            .string()
+            .optional()
+            .describe('New start time in ISO 8601 format'),
+          endTime: z
+            .string()
+            .optional()
+            .describe('New end time in ISO 8601 format'),
+          attendees: z
+            .array(z.string())
+            .optional()
+            .describe('New attendee email addresses'),
+          description: z.string().optional().describe('New event description'),
+          location: z.string().optional().describe('New event location'),
+        }),
+        execute: wrapWithSpan('prepareUpdateCalendarEvent', (args: unknown) =>
+          this.executePrepareUpdateCalendarEvent(
+            userContext,
+            args as Record<string, unknown>,
+          ),
+        ),
+      },
+
+      prepareCreateEmail: {
+        description:
+          'Prepare an email for user confirmation. Use when the user asks to send, compose, or email someone. Returns a preview — does NOT send until user confirms.',
+        inputSchema: z.object({
+          to: z.array(z.string()).min(1).describe('Recipient email addresses'),
+          subject: z.string().min(1).describe('Email subject'),
+          body: z.string().min(1).describe('Email body (plain text)'),
+          cc: z.array(z.string()).optional().describe('CC recipients'),
+          bcc: z.array(z.string()).optional().describe('BCC recipients'),
+        }),
+        execute: wrapWithSpan('prepareCreateEmail', (args: unknown) =>
+          this.executePrepareCreateEmail(
+            userContext,
+            args as Record<string, unknown>,
+          ),
         ),
       },
 
@@ -549,6 +667,31 @@ export class ChatService {
         }),
       },
 
+      getTaskCreationContext: {
+        description:
+          'Get rich context for creating a task: Neo4j user context (meetings, decisions, topics), meeting summary, task suggestions, project status, and your tasks. Call this BEFORE prepareCreateTask to write intelligent descriptions.',
+        inputSchema: z.object({
+          meetingId: z
+            .string()
+            .optional()
+            .describe(
+              'Meeting ID when in meeting view or when task relates to a specific meeting. Omit for general task creation.',
+            ),
+        }),
+        execute: wrapWithSpan(
+          'getTaskCreationContext',
+          async (args: unknown) => {
+            const { meetingId: argMeetingId } = args as { meetingId?: string };
+            const meetingId =
+              argMeetingId ?? sessionContext?.meetingId ?? undefined;
+            const cacheKey = `tool:task:creation:ctx:${userContext.userId}:${userContext.organizationId}:${meetingId ?? 'none'}`;
+            return this.getCachedOrExecute(cacheKey, 30, () =>
+              this.executeTaskCreationContextTool(userContext, meetingId),
+            );
+          },
+        ),
+      },
+
       getMyTasks: {
         description:
           'Get tasks assigned to the current user from Linear. Use when the user asks for their tasks or personal task list.',
@@ -660,6 +803,139 @@ export class ChatService {
             limit,
           });
         }),
+      },
+
+      // ========================================================================
+      // Mutation Tools (require user confirmation - prepare + confirm pattern)
+      // ========================================================================
+
+      prepareCreateTask: {
+        description:
+          'Prepare a new Linear task for creation. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Do NOT execute — user must confirm in UI.',
+        inputSchema: z.object({
+          title: z.string().min(1).max(200).describe('Task title'),
+          description: z
+            .string()
+            .optional()
+            .describe('Task description (markdown supported)'),
+          priority: z
+            .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+            .optional()
+            .describe('Task priority'),
+          assigneeEmail: z
+            .string()
+            .email()
+            .optional()
+            .describe('Email of user to assign'),
+          dueDate: z
+            .string()
+            .optional()
+            .describe('Due date in ISO format (YYYY-MM-DD or full ISO)'),
+          projectId: z.string().optional().describe('Linear team/project ID'),
+        }),
+        execute: wrapWithSpan('prepareCreateTask', (args: unknown) =>
+          this.executePrepareCreateTask(
+            userContext,
+            args as Record<string, unknown>,
+          ),
+        ),
+      },
+
+      prepareBulkCreateTasks: {
+        description:
+          'Prepare multiple Linear tasks for creation. Returns previews for user confirmation. Use when user asks to create multiple tasks at once (max 10).',
+        inputSchema: z.object({
+          tasks: z
+            .array(
+              z.object({
+                title: z.string().min(1).max(200),
+                description: z.string().optional(),
+                priority: z
+                  .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+                  .optional(),
+                assigneeEmail: z.string().email().optional(),
+                dueDate: z.string().optional(),
+                projectId: z.string().optional(),
+              }),
+            )
+            .min(1)
+            .max(10)
+            .describe('Array of tasks to create'),
+        }),
+        execute: wrapWithSpan('prepareBulkCreateTasks', (args: unknown) =>
+          this.executePrepareBulkCreateTasks(
+            userContext,
+            args as Record<string, unknown>,
+          ),
+        ),
+      },
+
+      prepareUpdateTask: {
+        description:
+          'Prepare changes to an existing Linear task. Returns a preview for user confirmation. Use when user asks to update task fields (priority, status, due date, etc.).',
+        inputSchema: z.object({
+          taskIdentifier: z
+            .string()
+            .describe('Task ID or key (e.g., ENG-123 or internal task ID)'),
+          title: z.string().optional(),
+          description: z.string().optional(),
+          priority: z
+            .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+            .optional(),
+          status: z
+            .enum([
+              'BACKLOG',
+              'TODO',
+              'IN_PROGRESS',
+              'IN_REVIEW',
+              'DONE',
+              'CANCELLED',
+            ])
+            .optional(),
+          dueDate: z.string().optional(),
+        }),
+        execute: wrapWithSpan('prepareUpdateTask', (args: unknown) =>
+          this.executePrepareUpdateTask(
+            userContext,
+            args as Record<string, unknown>,
+          ),
+        ),
+      },
+
+      prepareAssignTask: {
+        description:
+          'Prepare to assign a Linear task to a team member. Returns a preview for user confirmation.',
+        inputSchema: z.object({
+          taskIdentifier: z.string().describe('Task ID or key'),
+          assigneeEmail: z.string().email().describe('Email of user to assign'),
+        }),
+        execute: wrapWithSpan('prepareAssignTask', (args: unknown) =>
+          this.executePrepareAssignTask(
+            userContext,
+            args as Record<string, unknown>,
+          ),
+        ),
+      },
+
+      confirmAction: {
+        description:
+          'Execute a previously prepared task or calendar event action after user confirmation. ONLY call when user explicitly confirms (e.g., "yes", "confirm", "create it"). Never call without user saying they want to proceed.',
+        inputSchema: z.object({
+          pendingId: z.string().describe('The pendingId from the prepare step'),
+          confirmed: z
+            .boolean()
+            .describe('True if user confirmed, false if cancelled'),
+          modifications: z
+            .record(z.string(), z.unknown())
+            .optional()
+            .describe('User edits to apply before execution'),
+        }),
+        execute: wrapWithSpan('confirmAction', (args: unknown) =>
+          this.executeConfirmAction(
+            userContext,
+            args as Record<string, unknown>,
+          ),
+        ),
       },
 
       // ========================================================================
@@ -1515,6 +1791,55 @@ export class ChatService {
   }
 
   /**
+   * Execute getTaskCreationContext - aggregates user context, meeting summary,
+   * task suggestions, project status, and my tasks for intelligent task creation.
+   */
+  private async executeTaskCreationContextTool(
+    userContext: UserContext,
+    meetingId?: string,
+  ) {
+    const [
+      userContextResult,
+      meetingSummaryResult,
+      taskSuggestionsResult,
+      projectStatusResult,
+      myTasksResult,
+    ] = await Promise.all([
+      this.gatewayMemory.getUserContext(
+        userContext.userId,
+        userContext.organizationId,
+      ),
+      meetingId
+        ? this.executeMeetingSummaryTool(userContext, meetingId)
+        : Promise.resolve(null),
+      meetingId
+        ? this.executeTaskSuggestionsTool(userContext, meetingId)
+        : Promise.resolve(null),
+      this.executeProjectStatusTool(userContext),
+      this.executeMyTasksTool(userContext, false, 10),
+    ]);
+
+    return {
+      type: 'task_creation_context',
+      userContext: userContextResult,
+      meetingSummary:
+        meetingSummaryResult && 'meeting' in meetingSummaryResult
+          ? meetingSummaryResult.meeting
+          : null,
+      taskSuggestions:
+        taskSuggestionsResult && 'suggestions' in taskSuggestionsResult
+          ? taskSuggestionsResult.suggestions
+          : null,
+      projectStatus:
+        projectStatusResult && 'stats' in projectStatusResult
+          ? projectStatusResult.stats
+          : null,
+      myTasks:
+        myTasksResult && 'tasks' in myTasksResult ? myTasksResult.tasks : [],
+    };
+  }
+
+  /**
    * Execute task suggestions tool - fetches pending suggestions from task service
    */
   private async executeTaskSuggestionsTool(
@@ -1997,6 +2322,1255 @@ export class ChatService {
         tasks: [],
         total: 0,
         error: 'Failed to search tasks',
+      };
+    }
+  }
+
+  /**
+   * Resolve assignee email to external ID via team-members
+   */
+  private async resolveAssigneeExternalId(
+    organizationId: string,
+    userId: string,
+    assigneeEmail: string,
+  ): Promise<{ externalId: string; displayName: string } | null> {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+    if (!taskServiceUrl) return null;
+
+    try {
+      const response = await fetch(
+        `${taskServiceUrl}/external-tasks/team-members?providerType=LINEAR`,
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userId,
+            'x-organization-id': organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          },
+        },
+      );
+      if (!response.ok) return null;
+
+      const data = (await response.json()) as {
+        members: Array<{
+          externalId: string;
+          displayName: string;
+          email: string | null;
+        }>;
+      };
+      const normalized = assigneeEmail.toLowerCase().trim();
+      const member = data.members?.find(
+        (m) => m.email?.toLowerCase().trim() === normalized,
+      );
+      return member
+        ? { externalId: member.externalId, displayName: member.displayName }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Resolve task identifier (ENG-123 or internal id) to internal task id
+   */
+  private async resolveTaskId(
+    userContext: UserContext,
+    taskIdentifier: string,
+  ): Promise<{ taskId: string; taskKey?: string } | null> {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+    if (!taskServiceUrl) return null;
+
+    const trimmed = taskIdentifier.trim();
+    if (!trimmed) return null;
+
+    // If it looks like internal UUID (no hyphen in typical format or CUID)
+    const isLikelyInternalId =
+      /^[a-z0-9]{20,}$/i.test(trimmed) || /^[0-9a-f-]{36}$/i.test(trimmed);
+    if (isLikelyInternalId) {
+      try {
+        const res = await fetch(
+          `${taskServiceUrl}/external-tasks/${encodeURIComponent(trimmed)}`,
+          {
+            headers: {
+              'Content-Type': 'application/json',
+              'x-user-id': userContext.userId,
+              'x-organization-id': userContext.organizationId,
+              ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+            },
+          },
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            task?: { id: string; externalKey?: string };
+          };
+          if (data.task) {
+            return { taskId: data.task.id, taskKey: data.task.externalKey };
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+      return null;
+    }
+
+    // Likely external key (e.g. ENG-123) - search and find
+    try {
+      const params = new URLSearchParams({ limit: '50' });
+      const res = await fetch(`${taskServiceUrl}/external-tasks?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+        },
+      });
+      if (!res.ok) return null;
+
+      const data = (await res.json()) as {
+        tasks: Array<{ id: string; externalKey?: string }>;
+      };
+      const upper = trimmed.toUpperCase();
+      const task = data.tasks?.find(
+        (t) => t.externalKey?.toUpperCase() === upper || t.id === trimmed,
+      );
+      return task ? { taskId: task.id, taskKey: task.externalKey } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async executePrepareCreateTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const connectionStatus = await this.checkLinearConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('task_preview', 'LINEAR');
+    }
+
+    const title = String(args.title ?? '').trim();
+    if (!title) {
+      return { type: 'task_preview', error: 'Task title is required' };
+    }
+
+    const assigneeEmail = args.assigneeEmail as string | undefined;
+    let assigneeExternalId: string | undefined;
+    let assigneeName: string | undefined;
+    if (assigneeEmail) {
+      const resolved = await this.resolveAssigneeExternalId(
+        userContext.organizationId,
+        userContext.userId,
+        assigneeEmail,
+      );
+      if (resolved) {
+        assigneeExternalId = resolved.externalId;
+        assigneeName = resolved.displayName;
+      }
+    }
+
+    const priority = args.priority as
+      | 'NONE'
+      | 'LOW'
+      | 'MEDIUM'
+      | 'HIGH'
+      | 'URGENT'
+      | undefined;
+
+    const pendingId = createId();
+    const payload: PendingCreateTask['payload'] = {
+      title,
+      description: (args.description as string) || undefined,
+      priority: priority || undefined,
+      assigneeEmail,
+      assigneeExternalId,
+      assigneeName,
+      dueDate: (args.dueDate as string) || undefined,
+      projectId: (args.projectId as string) || undefined,
+    };
+
+    const pending: PendingTaskAction = {
+      action: 'create',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'task_preview',
+      action: 'create',
+      pendingId,
+      task: {
+        title: payload.title,
+        description: payload.description,
+        priority: payload.priority,
+        assigneeEmail: payload.assigneeEmail,
+        assigneeName: payload.assigneeName,
+        dueDate: payload.dueDate,
+      },
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareCreateCalendarEvent(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const connectionStatus = await this.checkGoogleCalendarConnection(
+      userContext.userId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse(
+        'calendar_event_preview',
+        'GOOGLE',
+      );
+    }
+
+    const title = String(args.title ?? '').trim();
+    if (!title) {
+      return {
+        type: 'calendar_event_preview',
+        error: 'Event title is required',
+      };
+    }
+
+    const startTime = String(args.startTime ?? '').trim();
+    const endTime = String(args.endTime ?? '').trim();
+    if (!startTime || !endTime) {
+      return {
+        type: 'calendar_event_preview',
+        error: 'Start time and end time are required',
+      };
+    }
+
+    const startDate = new Date(startTime);
+    const endDate = new Date(endTime);
+    if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
+      return {
+        type: 'calendar_event_preview',
+        error: 'Invalid start or end time format (use ISO 8601)',
+      };
+    }
+    if (endDate <= startDate) {
+      return {
+        type: 'calendar_event_preview',
+        error: 'End time must be after start time',
+      };
+    }
+
+    const rawAttendees = args.attendees;
+    const attendees = Array.isArray(rawAttendees)
+      ? (rawAttendees as string[]).filter(
+          (e): e is string => typeof e === 'string' && e.trim().length > 0,
+        )
+      : undefined;
+
+    const pendingId = createId();
+    const payload: PendingCreateCalendarEvent['payload'] = {
+      title,
+      startTime,
+      endTime,
+      attendees,
+      description: (args.description as string) || undefined,
+      location: (args.location as string) || undefined,
+    };
+
+    const pending: PendingCreateCalendarEvent = {
+      action: 'create_calendar_event',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'calendar_event_preview',
+      action: 'create',
+      pendingId,
+      event: {
+        title: payload.title,
+        startTime: payload.startTime,
+        endTime: payload.endTime,
+        attendees: payload.attendees,
+        description: payload.description,
+        location: payload.location,
+      },
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareUpdateCalendarEvent(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const connectionStatus = await this.checkGoogleCalendarConnection(
+      userContext.userId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse(
+        'calendar_event_preview',
+        'GOOGLE',
+      );
+    }
+
+    const eventId = String(args.eventId ?? '').trim();
+    if (!eventId) {
+      return {
+        type: 'calendar_event_preview',
+        error: 'Event ID is required',
+      };
+    }
+
+    const event = await this.calendarService.getEventById(
+      userContext.userId,
+      eventId,
+    );
+    if (!event) {
+      return {
+        type: 'calendar_event_preview',
+        error: `Event "${eventId}" not found`,
+      };
+    }
+
+    const proposedChanges: Record<string, unknown> = {};
+    if (args.title !== undefined) proposedChanges.title = args.title;
+    if (args.startTime !== undefined)
+      proposedChanges.startTime = args.startTime;
+    if (args.endTime !== undefined) proposedChanges.endTime = args.endTime;
+    if (args.description !== undefined)
+      proposedChanges.description = args.description;
+    if (args.location !== undefined) proposedChanges.location = args.location;
+    if (args.attendees !== undefined)
+      proposedChanges.attendees = args.attendees;
+
+    if (Object.keys(proposedChanges).length === 0) {
+      return {
+        type: 'calendar_event_preview',
+        error: 'No changes specified',
+      };
+    }
+
+    const currentValues: Record<string, unknown> = {
+      title: event.title,
+      startTime: event.startTime?.toISOString?.() ?? event.startTime,
+      endTime: event.endTime?.toISOString?.() ?? event.endTime,
+      description: event.description ?? undefined,
+      location: event.location ?? undefined,
+      attendees: event.attendees ?? undefined,
+    };
+
+    const pendingId = createId();
+    const pending: PendingUpdateCalendarEvent = {
+      action: 'update_calendar_event',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: {
+        googleEventId: event.googleEventId,
+        currentValues,
+        proposedChanges,
+      },
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    const merged = { ...currentValues, ...proposedChanges };
+    const startTime =
+      (merged.startTime as string) ??
+      (event.startTime instanceof Date
+        ? event.startTime.toISOString()
+        : String(event.startTime));
+    const endTime =
+      (merged.endTime as string) ??
+      (event.endTime instanceof Date
+        ? event.endTime.toISOString()
+        : String(event.endTime));
+
+    return {
+      type: 'calendar_event_preview',
+      action: 'update',
+      pendingId,
+      event: {
+        title: (merged.title as string) ?? event.title,
+        startTime,
+        endTime,
+        description:
+          (merged.description as string) ?? event.description ?? undefined,
+        location: (merged.location as string) ?? event.location ?? undefined,
+        attendees:
+          (merged.attendees as string[]) ?? event.attendees ?? undefined,
+      },
+      currentValues,
+      proposedChanges,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareCreateEmail(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const connectionStatus = await this.checkGmailConnection(
+      userContext.userId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('email_preview', 'GMAIL');
+    }
+
+    const rawTo = args.to;
+    const to = Array.isArray(rawTo)
+      ? (rawTo as string[]).map((e) => String(e).trim()).filter(Boolean)
+      : [];
+    if (to.length === 0) {
+      return {
+        type: 'email_preview',
+        error: 'At least one recipient (to) is required',
+      };
+    }
+
+    const subject = String(args.subject ?? '').trim();
+    if (!subject) {
+      return {
+        type: 'email_preview',
+        error: 'Subject is required',
+      };
+    }
+
+    const body = String(args.body ?? '').trim();
+    if (!body) {
+      return {
+        type: 'email_preview',
+        error: 'Body is required',
+      };
+    }
+
+    const rawCc = args.cc;
+    const cc = Array.isArray(rawCc)
+      ? (rawCc as string[]).map((e) => String(e).trim()).filter(Boolean)
+      : undefined;
+    const rawBcc = args.bcc;
+    const bcc = Array.isArray(rawBcc)
+      ? (rawBcc as string[]).map((e) => String(e).trim()).filter(Boolean)
+      : undefined;
+
+    const pendingId = createId();
+    const payload: PendingCreateEmail['payload'] = {
+      to,
+      subject,
+      body,
+      cc: cc?.length ? cc : undefined,
+      bcc: bcc?.length ? bcc : undefined,
+    };
+
+    const pending: PendingCreateEmail = {
+      action: 'create_email',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'email_preview',
+      pendingId,
+      email: {
+        to: payload.to,
+        subject: payload.subject,
+        body: payload.body,
+        cc: payload.cc,
+        bcc: payload.bcc,
+      },
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareBulkCreateTasks(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const connectionStatus = await this.checkLinearConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('bulk_task_preview', 'LINEAR');
+    }
+
+    const rawTasks = args.tasks as Array<Record<string, unknown>>;
+    if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
+      return {
+        type: 'bulk_task_preview',
+        error: 'At least one task is required',
+      };
+    }
+
+    type TaskPayload = PendingBulkCreateTasks['payload']['tasks'][number];
+    const tasks: TaskPayload[] = [];
+
+    for (const t of rawTasks.slice(0, 10)) {
+      const title = String(t.title ?? '').trim();
+      if (!title) continue;
+
+      const assigneeEmail = t.assigneeEmail as string | undefined;
+      let assigneeExternalId: string | undefined;
+      let assigneeName: string | undefined;
+      if (assigneeEmail) {
+        const resolved = await this.resolveAssigneeExternalId(
+          userContext.organizationId,
+          userContext.userId,
+          assigneeEmail,
+        );
+        if (resolved) {
+          assigneeExternalId = resolved.externalId;
+          assigneeName = resolved.displayName;
+        }
+      }
+
+      const priority = t.priority as
+        | 'NONE'
+        | 'LOW'
+        | 'MEDIUM'
+        | 'HIGH'
+        | 'URGENT'
+        | undefined;
+
+      tasks.push({
+        title,
+        description: (t.description as string) || undefined,
+        priority: priority || undefined,
+        assigneeEmail,
+        assigneeExternalId,
+        assigneeName,
+        dueDate: (t.dueDate as string) || undefined,
+        projectId: (t.projectId as string) || undefined,
+      });
+    }
+
+    if (tasks.length === 0) {
+      return { type: 'bulk_task_preview', error: 'No valid tasks to create' };
+    }
+
+    const pendingId = createId();
+    const pending: PendingTaskAction = {
+      action: 'bulk_create',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: { tasks },
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'bulk_task_preview',
+      action: 'create',
+      pendingId,
+      tasks: tasks.map((t) => ({
+        title: t.title,
+        description: t.description,
+        priority: t.priority,
+        assigneeEmail: t.assigneeEmail,
+        assigneeName: t.assigneeName,
+        dueDate: t.dueDate,
+      })),
+      count: tasks.length,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareUpdateTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const connectionStatus = await this.checkLinearConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('task_preview', 'LINEAR');
+    }
+
+    const taskIdentifier = String(args.taskIdentifier ?? '').trim();
+    if (!taskIdentifier) {
+      return { type: 'task_preview', error: 'Task identifier is required' };
+    }
+
+    const resolved = await this.resolveTaskId(userContext, taskIdentifier);
+    if (!resolved) {
+      return {
+        type: 'task_preview',
+        error: `Task "${taskIdentifier}" not found`,
+      };
+    }
+
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+    if (!taskServiceUrl) {
+      return { type: 'task_preview', error: 'Task service not available' };
+    }
+
+    const res = await fetch(
+      `${taskServiceUrl}/external-tasks/${resolved.taskId}`,
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+        },
+      },
+    );
+    if (!res.ok) {
+      return { type: 'task_preview', error: 'Failed to fetch task' };
+    }
+
+    const data = (await res.json()) as { task?: Record<string, unknown> };
+    const current = data.task ?? {};
+    const proposedChanges: Record<string, unknown> = {};
+    if (args.title !== undefined) proposedChanges.title = args.title;
+    if (args.description !== undefined)
+      proposedChanges.description = args.description;
+    if (args.priority !== undefined) proposedChanges.priority = args.priority;
+    if (args.status !== undefined) proposedChanges.status = args.status;
+    if (args.dueDate !== undefined) proposedChanges.dueDate = args.dueDate;
+
+    if (Object.keys(proposedChanges).length === 0) {
+      return { type: 'task_preview', error: 'No changes specified' };
+    }
+
+    const pendingId = createId();
+    const pending: PendingTaskAction = {
+      action: 'update',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: {
+        taskId: resolved.taskId,
+        taskKey: resolved.taskKey,
+        currentValues: current,
+        proposedChanges,
+      },
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'task_preview',
+      action: 'update',
+      pendingId,
+      taskIdentifier: resolved.taskKey ?? resolved.taskId,
+      currentValues: current,
+      proposedChanges,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareAssignTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const connectionStatus = await this.checkLinearConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('task_preview', 'LINEAR');
+    }
+
+    const taskIdentifier = String(args.taskIdentifier ?? '').trim();
+    const assigneeEmail = String(args.assigneeEmail ?? '').trim();
+    if (!taskIdentifier || !assigneeEmail) {
+      return {
+        type: 'task_preview',
+        error: 'Task identifier and assignee email are required',
+      };
+    }
+
+    const resolved = await this.resolveTaskId(userContext, taskIdentifier);
+    if (!resolved) {
+      return {
+        type: 'task_preview',
+        error: `Task "${taskIdentifier}" not found`,
+      };
+    }
+
+    const assigneeResolved = await this.resolveAssigneeExternalId(
+      userContext.organizationId,
+      userContext.userId,
+      assigneeEmail,
+    );
+    if (!assigneeResolved) {
+      return {
+        type: 'task_preview',
+        error: `Assignee "${assigneeEmail}" not found in Linear workspace`,
+      };
+    }
+
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+    if (!taskServiceUrl) {
+      return { type: 'task_preview', error: 'Task service not available' };
+    }
+
+    const taskRes = await fetch(
+      `${taskServiceUrl}/external-tasks/${resolved.taskId}`,
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+        },
+      },
+    );
+    if (!taskRes.ok) {
+      return { type: 'task_preview', error: 'Failed to fetch task' };
+    }
+
+    const taskData = (await taskRes.json()) as {
+      task?: { assigneeUserId?: string; assigneeName?: string };
+    };
+    const currentAssigneeName = taskData.task?.assigneeName ?? null;
+
+    const pendingId = createId();
+    const pending: PendingTaskAction = {
+      action: 'assign',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: {
+        taskId: resolved.taskId,
+        taskKey: resolved.taskKey,
+        currentAssigneeName: currentAssigneeName ?? undefined,
+        newAssigneeEmail: assigneeEmail,
+        newAssigneeExternalId: assigneeResolved.externalId,
+        newAssigneeName: assigneeResolved.displayName,
+      },
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'task_preview',
+      action: 'assign',
+      pendingId,
+      taskIdentifier: resolved.taskKey ?? resolved.taskId,
+      currentAssignee: currentAssigneeName,
+      proposedAssignee: {
+        name: assigneeResolved.displayName,
+        email: assigneeEmail,
+      },
+      requiresConfirmation: true,
+    };
+  }
+
+  /**
+   * Public entry point for confirm-action API (desktop calls when user confirms)
+   */
+  async confirmAction(
+    userContext: UserContext,
+    pendingId: string,
+    confirmed: boolean,
+    modifications?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.executeConfirmAction(userContext, {
+      pendingId,
+      confirmed,
+      modifications: modifications ?? {},
+    });
+  }
+
+  private async executeConfirmAction(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const pendingId = String(args.pendingId ?? '').trim();
+    const confirmed = args.confirmed === true;
+    const modifications = (args.modifications as Record<string, unknown>) ?? {};
+
+    if (!pendingId) {
+      return { type: 'task_executed', error: 'Missing pendingId' };
+    }
+
+    if (!this.redis.isAvailable()) {
+      return {
+        type: 'task_executed',
+        error: 'Confirmation service unavailable',
+      };
+    }
+
+    const pending = await this.redis.getJSON<PendingAction>(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+    );
+
+    if (!pending) {
+      return {
+        type: 'task_cancelled',
+        message: 'This action has expired. Please try again.',
+      };
+    }
+
+    if (pending.userId !== userContext.userId) {
+      return { type: 'task_cancelled', message: 'Unauthorized' };
+    }
+
+    if (pending.organizationId !== userContext.organizationId) {
+      return { type: 'task_cancelled', message: 'Unauthorized' };
+    }
+
+    await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`);
+
+    if (!confirmed) {
+      return { type: 'task_cancelled', message: 'Action cancelled by user' };
+    }
+
+    // Calendar event creation
+    if (pending.action === 'create_calendar_event') {
+      const p = pending.payload;
+      const title = (modifications.title as string) ?? p.title;
+      const startTime = (modifications.startTime as string) ?? p.startTime;
+      const endTime = (modifications.endTime as string) ?? p.endTime;
+      const attendees = (modifications.attendees as string[]) ?? p.attendees;
+      const description =
+        (modifications.description as string) ?? p.description;
+      const location = (modifications.location as string) ?? p.location;
+
+      const created = await this.calendarService.createEvent(pending.userId, {
+        title,
+        startTime,
+        endTime,
+        attendees,
+        description,
+        location,
+      });
+
+      if (!created) {
+        return {
+          type: 'calendar_executed',
+          error: 'Failed to create calendar event',
+        };
+      }
+
+      return {
+        type: 'calendar_executed',
+        action: 'create',
+        event: {
+          id: created.id,
+          htmlLink: created.htmlLink,
+          summary: created.summary,
+          start: created.start,
+          end: created.end,
+        },
+      };
+    }
+
+    if (pending.action === 'update_calendar_event') {
+      const p = pending.payload;
+      const title =
+        (modifications.title as string) ?? (p.proposedChanges.title as string);
+      const startTime =
+        (modifications.startTime as string) ??
+        (p.proposedChanges.startTime as string);
+      const endTime =
+        (modifications.endTime as string) ??
+        (p.proposedChanges.endTime as string);
+      const description =
+        (modifications.description as string) ??
+        (p.proposedChanges.description as string);
+      const location =
+        (modifications.location as string) ??
+        (p.proposedChanges.location as string);
+      const attendees =
+        (modifications.attendees as string[]) ??
+        (p.proposedChanges.attendees as string[]);
+
+      const updatePayload: Record<string, unknown> = {};
+      if (title !== undefined) updatePayload.title = title;
+      if (startTime !== undefined) updatePayload.startTime = startTime;
+      if (endTime !== undefined) updatePayload.endTime = endTime;
+      if (description !== undefined) updatePayload.description = description;
+      if (location !== undefined) updatePayload.location = location;
+      if (attendees !== undefined) updatePayload.attendees = attendees;
+
+      const updated = await this.calendarService.updateEvent(
+        pending.userId,
+        p.googleEventId,
+        updatePayload as {
+          title?: string;
+          startTime?: string;
+          endTime?: string;
+          description?: string;
+          location?: string;
+          attendees?: string[];
+        },
+      );
+
+      if (!updated) {
+        return {
+          type: 'calendar_executed',
+          error: 'Failed to update calendar event',
+        };
+      }
+
+      return {
+        type: 'calendar_executed',
+        action: 'update',
+        event: {
+          id: updated.id,
+          htmlLink: updated.htmlLink,
+          summary: updated.summary,
+          start: updated.start,
+          end: updated.end,
+        },
+      };
+    }
+
+    // Email creation
+    if (pending.action === 'create_email') {
+      const p = pending.payload;
+      const to = (modifications.to as string[]) ?? p.to;
+      const subject = (modifications.subject as string) ?? p.subject;
+      const body = (modifications.body as string) ?? p.body;
+      const cc = (modifications.cc as string[]) ?? p.cc;
+      const bcc = (modifications.bcc as string[]) ?? p.bcc;
+
+      const sent = await this.gmailService.sendEmail(pending.userId, {
+        fromEmail: userContext.userEmail,
+        to,
+        subject,
+        body,
+        cc,
+        bcc,
+      });
+
+      if (!sent) {
+        return {
+          type: 'email_executed',
+          error: 'Failed to send email',
+        };
+      }
+
+      return {
+        type: 'email_executed',
+        action: 'send',
+        messageId: sent.id,
+        threadId: sent.threadId,
+      };
+    }
+
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+    if (!taskServiceUrl) {
+      return { type: 'task_executed', error: 'Task service not available' };
+    }
+
+    const headers = {
+      'Content-Type': 'application/json',
+      'x-user-id': userContext.userId,
+      'x-organization-id': userContext.organizationId,
+      ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+    };
+
+    try {
+      if (pending.action === 'create') {
+        const p = pending.payload;
+        let title = (modifications.title as string) ?? p.title;
+        const description =
+          (modifications.description as string) ?? p.description;
+        const priority = (modifications.priority as string) ?? p.priority;
+        let assigneeExternalId =
+          (modifications.assigneeExternalId as string) ?? p.assigneeExternalId;
+        const assigneeEmail =
+          (modifications.assigneeEmail as string) ?? p.assigneeEmail;
+        if (assigneeEmail && !assigneeExternalId) {
+          const resolved = await this.resolveAssigneeExternalId(
+            pending.organizationId,
+            pending.userId,
+            assigneeEmail,
+          );
+          if (resolved) assigneeExternalId = resolved.externalId;
+        }
+        const dueDate = (modifications.dueDate as string) ?? p.dueDate;
+        const projectId = (modifications.projectId as string) ?? p.projectId;
+
+        const body = {
+          providerType: 'LINEAR',
+          title,
+          description: description || undefined,
+          priority: priority || undefined,
+          assigneeExternalId: assigneeExternalId || undefined,
+          dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
+          projectId: projectId || undefined,
+        };
+
+        const res = await fetch(`${taskServiceUrl}/external-tasks`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+
+        if (!res.ok) {
+          const errText = await res.text();
+          this.logger.error(`Task create error: ${res.status} ${errText}`);
+          return {
+            type: 'task_executed',
+            error: 'Failed to create task',
+          };
+        }
+
+        const data = (await res.json()) as { task?: Record<string, unknown> };
+        const task = data.task;
+        return {
+          type: 'task_executed',
+          action: 'create',
+          task: task
+            ? {
+                id: task.id,
+                key: task.externalKey,
+                title: task.title,
+                url: task.externalUrl,
+              }
+            : undefined,
+        };
+      }
+
+      if (pending.action === 'bulk_create') {
+        const mods = (modifications.tasks as Record<string, unknown>[]) ?? [];
+        const tasksToCreate = pending.payload.tasks.map((t, idx) => {
+          const m = mods[idx] as Record<string, unknown> | undefined;
+          const dueDate = (m?.dueDate as string) ?? t.dueDate;
+          return {
+            title: (m?.title as string) ?? t.title,
+            description: (m?.description as string) ?? t.description,
+            priority: (m?.priority as string) ?? t.priority,
+            assigneeExternalId:
+              (m?.assigneeExternalId as string) ?? t.assigneeExternalId,
+            dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
+            projectId: (m?.projectId as string) ?? t.projectId,
+          };
+        });
+
+        const res = await fetch(`${taskServiceUrl}/external-tasks/bulk`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            providerType: 'LINEAR',
+            tasks: tasksToCreate,
+          }),
+        });
+
+        if (!res.ok) {
+          const errText = await res.text();
+          this.logger.error(`Bulk task create error: ${res.status} ${errText}`);
+          return {
+            type: 'task_executed',
+            action: 'bulk_create',
+            created: 0,
+            failed: pending.payload.tasks.length,
+            tasks: pending.payload.tasks.map((t) => ({
+              title: t.title,
+              success: false,
+              error: `HTTP ${res.status}`,
+            })),
+          };
+        }
+
+        const data = (await res.json()) as {
+          tasks: Array<
+            | { success: true; task?: Record<string, unknown> }
+            | { success: false; error?: string }
+          >;
+        };
+        const apiResults = data.tasks ?? [];
+
+        const results: Array<{
+          title: string;
+          success: boolean;
+          task?: Record<string, unknown>;
+          error?: string;
+        }> = apiResults.map((r, i) => {
+          const t = pending.payload.tasks[i];
+          const title = t?.title ?? 'Task';
+          if (r.success && r.task) {
+            const task = r.task;
+            return {
+              title,
+              success: true,
+              task: {
+                id: task.id,
+                key: task.externalKey,
+                title: task.title,
+                url: task.externalUrl,
+              },
+            };
+          }
+          return {
+            title,
+            success: false,
+            error: (r as { error?: string }).error ?? 'Unknown error',
+          };
+        });
+
+        const created = results.filter((r) => r.success);
+        return {
+          type: 'task_executed',
+          action: 'bulk_create',
+          created: created.length,
+          failed: results.length - created.length,
+          tasks: results,
+        };
+      }
+
+      if (pending.action === 'update') {
+        const p = pending.payload;
+        const changes = { ...p.proposedChanges, ...modifications };
+        const body: Record<string, unknown> = {};
+        if (changes.title !== undefined) body.title = changes.title;
+        if (changes.description !== undefined)
+          body.description = changes.description;
+        if (changes.priority !== undefined) body.priority = changes.priority;
+        if (changes.status !== undefined) body.status = changes.status;
+        if (changes.dueDate !== undefined) {
+          body.dueDate = new Date(changes.dueDate as string).toISOString();
+        }
+
+        if (Object.keys(body).length === 0) {
+          return { type: 'task_executed', error: 'No changes to apply' };
+        }
+
+        const res = await fetch(
+          `${taskServiceUrl}/external-tasks/${p.taskId}`,
+          {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(body),
+          },
+        );
+
+        if (!res.ok) {
+          const errText = await res.text();
+          this.logger.error(`Task update error: ${res.status} ${errText}`);
+          return {
+            type: 'task_executed',
+            action: 'update',
+            error: 'Failed to update task',
+          };
+        }
+
+        const data = (await res.json()) as { task?: Record<string, unknown> };
+        const task = data.task;
+        return {
+          type: 'task_executed',
+          action: 'update',
+          task: task
+            ? {
+                id: task.id,
+                key: task.externalKey,
+                title: task.title,
+                url: task.externalUrl,
+              }
+            : undefined,
+        };
+      }
+
+      if (pending.action === 'assign') {
+        const p = pending.payload;
+        const body = {
+          assigneeExternalId:
+            (modifications.assigneeExternalId as string) ??
+            p.newAssigneeExternalId,
+        };
+
+        const res = await fetch(
+          `${taskServiceUrl}/external-tasks/${p.taskId}`,
+          {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(body),
+          },
+        );
+
+        if (!res.ok) {
+          const errText = await res.text();
+          this.logger.error(`Task assign error: ${res.status} ${errText}`);
+          return {
+            type: 'task_executed',
+            action: 'assign',
+            error: 'Failed to assign task',
+          };
+        }
+
+        const data = (await res.json()) as { task?: Record<string, unknown> };
+        const task = data.task;
+        return {
+          type: 'task_executed',
+          action: 'assign',
+          task: task
+            ? {
+                id: task.id,
+                key: task.externalKey,
+                title: task.title,
+                url: task.externalUrl,
+              }
+            : undefined,
+        };
+      }
+
+      return { type: 'task_cancelled', message: 'Unknown action' };
+    } catch (error) {
+      this.logger.error(`Confirm action error: ${error}`);
+      return {
+        type: 'task_executed',
+        error: error instanceof Error ? error.message : 'Unknown error',
       };
     }
   }
@@ -3607,24 +5181,26 @@ You can:
   // ============================================================================
 
   /**
-   * Check if Linear is connected for an organization
+   * Check if Linear is connected for an organization.
+   * Uses gateway's internal endpoint (source of truth for OAuth data).
    */
   private async checkLinearConnection(
     organizationId: string,
   ): Promise<{ isConnected: boolean; error?: string }> {
-    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    const gatewayUrl = process.env.API_GATEWAY_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
-    if (!taskServiceUrl) {
-      return { isConnected: false, error: 'Task service not available' };
+    if (!gatewayUrl) {
+      return { isConnected: false, error: 'Gateway not configured' };
     }
 
     try {
-      const response = await fetch(`${taskServiceUrl}/linear/status`, {
+      const response = await fetch(`${gatewayUrl}/internal/linear/status`, {
+        method: 'GET',
         headers: {
           'Content-Type': 'application/json',
           'x-organization-id': organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
+          ...(serviceKey && { 'x-internal-key': serviceKey }),
         },
       });
 
@@ -3632,8 +5208,8 @@ You can:
         return { isConnected: false, error: 'Failed to check Linear status' };
       }
 
-      const status = (await response.json()) as { isConnected: boolean };
-      return { isConnected: status.isConnected };
+      const body = (await response.json()) as { isConnected: boolean };
+      return { isConnected: body.isConnected === true };
     } catch (error) {
       this.logger.error(`Failed to check Linear connection: ${error}`);
       return { isConnected: false, error: 'Failed to check Linear status' };
@@ -3684,6 +5260,58 @@ You can:
     } catch (error) {
       this.logger.error(`Failed to check Gmail connection: ${error}`);
       return { isConnected: false, error: 'Failed to check Gmail status' };
+    }
+  }
+
+  /**
+   * Check if Google Calendar is connected for a user
+   */
+  private async checkGoogleCalendarConnection(
+    userId: string,
+  ): Promise<{ isConnected: boolean; error?: string }> {
+    try {
+      const gatewayUrl = process.env.API_GATEWAY_URL;
+      const internalKey = process.env.INTERNAL_SERVICE_KEY;
+
+      if (!gatewayUrl || !internalKey) {
+        return { isConnected: false, error: 'Gateway not configured' };
+      }
+
+      const response = await fetch(
+        `${gatewayUrl}/api/google-oauth/access-token`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-key': internalKey,
+          },
+          body: JSON.stringify({ userId }),
+        },
+      );
+
+      if (!response.ok) {
+        return {
+          isConnected: false,
+          error: 'Failed to check Google Calendar status',
+        };
+      }
+
+      const data = (await response.json()) as {
+        accessToken: string | null;
+        error?: string;
+      };
+
+      if (data.error === 'not_connected' || !data.accessToken) {
+        return { isConnected: false };
+      }
+
+      return { isConnected: true };
+    } catch (error) {
+      this.logger.error(`Failed to check Google Calendar connection: ${error}`);
+      return {
+        isConnected: false,
+        error: 'Failed to check Google Calendar status',
+      };
     }
   }
 
