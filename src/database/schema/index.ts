@@ -7,3 +7,4 @@ export * from './transcriptions';
 export * from './summaries';
 export * from './calendar';
 export * from './conversations';
+export * from './meeting-shares';

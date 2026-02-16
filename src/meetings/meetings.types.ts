@@ -34,7 +34,13 @@ export const MeetingQuerySchema = z.object({
   status: z.enum(meetingStatusEnum.enumValues).optional(),
 });
 
+export const QuickStartMeetingSchema = z.object({
+  title: sanitizedStr(1, 200).optional(),
+  source: z.enum(meetingSourceEnum.enumValues).default('MANUAL'),
+});
+
 export type CreateMeetingInput = z.infer<typeof CreateMeetingSchema>;
+export type QuickStartMeetingInput = z.infer<typeof QuickStartMeetingSchema>;
 export type UpdateMeetingInput = z.infer<typeof UpdateMeetingSchema>;
 export type AddParticipantInput = z.infer<typeof AddParticipantSchema>;
 export type MeetingQueryInput = z.infer<typeof MeetingQuerySchema>;
@@ -66,9 +72,16 @@ export interface MeetingResponse {
   hasTranscription: boolean;
 }
 
+export interface MeetingTopic {
+  id: string;
+  name: string;
+  description: string;
+}
+
 export interface MeetingDetailResponse extends MeetingResponse {
   participants: ParticipantResponse[];
   brief: string | null;
+  topics: MeetingTopic[];
 }
 
 export interface PaginatedMeetingsResponse {

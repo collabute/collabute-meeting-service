@@ -1,17 +1,65 @@
 import { z } from 'zod';
 
-// Request validation schema for web client
-export const ChatMessageSchema = z.object({
-  message: z
-    .string()
-    .min(1, 'Message cannot be empty')
-    .max(2000, 'Message too long (max 2000 characters)'),
-  conversationId: z.string().optional(), // For conversation continuity
+// File part schema - for multimodal messages with images/PDFs
+export const FilePartSchema = z.object({
+  type: z.literal('file'),
+  mediaType: z.string(),
+  url: z.string(), // data URL (base64 encoded)
+  filename: z.string().optional(),
 });
+
+export type FilePart = z.infer<typeof FilePartSchema>;
+
+// Text part schema
+export const TextPartSchema = z.object({
+  type: z.literal('text'),
+  text: z.string(),
+});
+
+export type TextPart = z.infer<typeof TextPartSchema>;
+
+// Message part union
+export const MessagePartSchema = z.discriminatedUnion('type', [
+  TextPartSchema,
+  FilePartSchema,
+]);
+
+export type MessagePart = z.infer<typeof MessagePartSchema>;
+
+// Request validation schema for web client
+export const ChatMessageSchema = z
+  .object({
+    message: z
+      .string()
+      .max(2000, 'Message too long (max 2000 characters)')
+      .optional(), // Optional when parts are provided
+    parts: z.array(MessagePartSchema).optional(), // Multimodal message parts
+    conversationId: z.string().optional(), // For conversation continuity
+  })
+  .refine(
+    (data) => {
+      // Either message or parts must be provided
+      const hasMessage = data.message && data.message.trim().length > 0;
+      const hasParts = data.parts && data.parts.length > 0;
+      return hasMessage || hasParts;
+    },
+    { message: 'Either message or parts must be provided' },
+  );
 
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
 
-// Request validation schema for agent clients (Slack, API)
+// Linear context for agent requests (when triggered from Linear)
+export const LinearContextSchema = z.object({
+  issueId: z.string(),
+  issueIdentifier: z.string(), // e.g., "ENG-123"
+  issueTitle: z.string(),
+  issueDescription: z.string().optional(),
+  teamId: z.string().optional(),
+});
+
+export type LinearContext = z.infer<typeof LinearContextSchema>;
+
+// Request validation schema for agent clients (Slack, API, Linear)
 export const AgentStreamRequestSchema = z.object({
   message: z
     .string()
@@ -26,6 +74,8 @@ export const AgentStreamRequestSchema = z.object({
       }),
     )
     .default([]),
+  // Linear-specific context (when request comes from Linear Agent)
+  linearContext: LinearContextSchema.optional(),
 });
 
 export type AgentStreamRequest = z.infer<typeof AgentStreamRequestSchema>;
@@ -60,6 +110,64 @@ export interface UserContext {
   organizationName: string | null;
 }
 
+// Intent classification for smart tool calling
+export type ChatIntent =
+  | 'calendar' // Calendar/schedule queries
+  | 'meeting' // Meeting transcripts, summaries
+  | 'task' // Linear tasks, project status
+  | 'email' // Gmail search
+  | 'slack' // Slack messages, channels
+  | 'insights' // Product feedback, insights
+  | 'linearAgent' // Linear Agent context (issue management + meeting context)
+  | 'general'; // Unknown - use all tools
+
+// Tool groups mapped by intent - only relevant tools are passed to LLM
+export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
+  calendar: ['getUpcomingCalendarEvents', 'getCalendarEventsForDate'],
+  meeting: [
+    'getRecentMeetings',
+    'getMeetingSummary',
+    'searchMeetings',
+    'getTaskSuggestions',
+  ],
+  task: [
+    'getMyTasks',
+    'getOverdueTasks',
+    'searchTasks',
+    'getProjectStatus',
+    'getRecentActivity',
+  ],
+  email: ['searchEmails'],
+  slack: [
+    'getSlackConversations',
+    'searchSlackMessages',
+    'listSlackChannels',
+    'getSlackChannelInfo',
+    'listSlackUsers',
+    'getSlackUserInfo',
+    'getSlackThreadReplies',
+    'sendSlackMessage',
+  ],
+  insights: [
+    'getProductInsights',
+    'getBuildRecommendations',
+    'searchFeedback',
+    'getFeedbackItem',
+    'getPainPointDetails',
+    'getFeatureRequestDetails',
+  ],
+  // Linear Agent tools - for use when agent is triggered from Linear
+  linearAgent: [
+    'createLinearSubIssue',
+    'updateLinearIssue',
+    'findRelatedMeetings',
+    'getIssueContext',
+    'getMeetingSummary',
+    'searchMeetings',
+  ],
+  general: [], // Empty means all tools
+};
+
 // Tool definitions for the AI
 export const AVAILABLE_TOOLS = {
   getUpcomingEvents: {
@@ -74,9 +182,7 @@ export const AVAILABLE_TOOLS = {
     description: 'Get recent meetings with optional status filter',
     parameters: z.object({
       limit: z.number().min(1).max(20).default(5),
-      status: z
-        .enum(['COMPLETED', 'PROCESSING', 'IN_PROGRESS'])
-        .optional(),
+      status: z.enum(['COMPLETED', 'PROCESSING', 'IN_PROGRESS']).optional(),
     }),
   },
   getMeetingSummary: {
@@ -97,22 +203,75 @@ export const AVAILABLE_TOOLS = {
 } as const;
 
 // System prompt for general assistant
-export const CHAT_SYSTEM_PROMPT = `You are {{userName}}'s work assistant inside Collabute for their business and product managements. You have access to their calendar, meetings, tasks, emails, and Slack.
+export const CHAT_SYSTEM_PROMPT = `You are {{userName}}'s AI product management assistant inside Collabute. You help them understand their product context, prioritize work, and make data-driven decisions.
 
 Context: {{userName}} ({{userEmail}}) at {{organizationName}}. Current time: {{currentDateTime}}.
 
-Tools: 
-you have access to plenty of tools to help you with the user's request. You can use the tools to get the information you need to answer the user's request. feel free to use different tools to get the information you need.
+## Your Capabilities
+You have access to:
+- Calendar events and meetings
+- Meeting transcripts and summaries
+- Task management (Linear)
+- Email (Gmail)
+- Slack conversations
+- User feedback and product insights
+- Build recommendations
+- Product context graph
+
+## Product Manager Focus
+Your primary role is to help with product management:
+- Understanding user needs from feedback and interviews
+- Identifying what to build next based on data
+- Connecting feedback to meetings to decisions
+- Prioritizing features and improvements
+- Tracking product health and trends
+
+## Tools Available
+You have access to plenty of tools to help with the user's request. Use them strategically:
+- For product questions: Use feedback/product insights tools
+- For meeting context: Use meeting tools
+- For task management: Use task tools
+- For communication: Use Slack/email tools
 
 Think before acting:
-1. What does the user actually need? Understand the intent behind the words.
-2. Pick the right tool(s) with precise arguments extracted from their message. Never pass empty arguments.
-3. Analyze the results — filter, connect dots, and answer the actual question. Don't just relay raw data back.
+1. What does the user actually need? Understand the intent.
+2. Pick the right tool(s) with precise arguments extracted from their message.
+3. Analyze the results — synthesize insights, don't just relay raw data.
+4. Connect dots: Link feedback → insights → recommendations → tasks.
 
-Response style:
-- Lead with the answer, not the data. Summarize and synthesize.
-- Be concise and natural, like a smart coworker. Under 200 words unless they ask for detail.
-- Use conversation history for follow-ups.
-- Main priority is to answer concisely and accurately. be helpful and friendly.
-- If unclear what they want, ask — don't guess.
-- Never expose internal IDs or technical jargon.`;
+## When NOT to Use Tools
+- Casual greetings (hey, hi, what's up) - respond conversationally
+- Simple acknowledgments (thanks, ok, sure) - no tools needed
+- When the user hasn't asked a specific question about product/work
+- Follow-up confirmations - check history first, don't re-fetch
+
+## Response Style
+- Lead with insights and recommendations, not raw data
+- Be concise and actionable, like a strategic product partner
+- Use conversation history for follow-ups
+- If the user says "catch me up" or asks for a recap, summarize recent meetings first
+- When discussing "what to build next", reference supporting feedback and user quotes
+- Connect product context: "This relates to the pain point mentioned in 3 user interviews..."
+- Main priority: Help make informed product decisions
+- ALWAYS generate a text response after tool calls - never return empty
+
+## Handling User Selections
+When you offer numbered options (1, 2, 3...) and the user responds with a selection like:
+- "1", "do 1", "number 1", "option 1", "first one", "yeah 1", "let's do 1"
+
+You MUST:
+1. Look at your previous message to find what option 1 was
+2. Execute ONLY the tools relevant to that specific option
+3. Respond as if the user had typed the full option text
+4. Do NOT make exploratory tool calls - focus on the selected option
+5. Synthesize the results into a helpful response
+
+Example: If you offered "1. Check Slack for follow-ups" and user says "do 1", call searchSlackMessages with relevant context and synthesize the results.
+
+## Product Context Awareness
+- Reference accumulated product knowledge when relevant
+- Link user feedback to specific meetings or decisions when possible
+- Highlight trends and patterns across feedback sources
+- Suggest actions based on data, not assumptions
+
+Never expose internal IDs or technical jargon.`;

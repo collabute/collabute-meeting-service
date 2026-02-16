@@ -16,6 +16,7 @@ export const ServerEvents = {
   CALENDAR_EVENT_REMINDER: 'calendar:event-reminder',
   SUGGESTION_READY: 'suggestion:ready',
   MEETING_SHARE_READY: 'meeting:share-ready',
+  INBOX_NOTIFICATION: 'inbox:notification',
   ERROR: 'error',
 } as const;
 
@@ -147,6 +148,8 @@ export interface CalendarEventReminderPayload {
   meetingUrl: string | null;
   minutesUntil: number;
   reminderType: '10min' | '1min';
+  /** Memory-enriched context notes (e.g. attendee tasks, recent decisions) */
+  contextNotes?: string;
 }
 
 export interface MeetingStatusChangedPayload {
@@ -162,6 +165,20 @@ export interface SuggestionReadyPayload {
   contextType: string;
   contextId: string;
   preview: string;
+}
+
+// Inbox notification (from gateway user_notifications)
+export interface InboxNotificationPayload {
+  id: string;
+  title: string;
+  description: string | null;
+  type: string;
+  sourceType: string | null;
+  sourceId: string | null;
+  actionUrl: string | null;
+  read: boolean;
+  createdAt: string;
+  metadata: Record<string, unknown> | null;
 }
 
 // Post-meeting share content ready

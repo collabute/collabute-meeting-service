@@ -100,6 +100,11 @@ export class RedisService implements OnModuleDestroy {
     await this.ensureClient().expire(key, seconds);
   }
 
+  /** Returns TTL in seconds. -1 = no expiry, -2 = key does not exist. */
+  async ttl(key: string): Promise<number> {
+    return this.ensureClient().ttl(key);
+  }
+
   async keys(pattern: string): Promise<string[]> {
     return this.ensureClient().keys(pattern);
   }

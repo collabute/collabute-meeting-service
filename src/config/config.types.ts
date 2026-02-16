@@ -1,5 +1,6 @@
-import 'dotenv/config';
+import { loadEnv } from './env';
 import { z } from 'zod';
+loadEnv();
 
 // Zod v4: Use z.url() for URL validation (returns ZodURL, coerce to string)
 const urlString = z

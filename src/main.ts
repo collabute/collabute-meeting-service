@@ -12,9 +12,13 @@ import { MeetingAiService } from './ai';
 import { CalendarSyncService } from './calendar/calendar-sync.service';
 import { CalendarNotificationService } from './calendar/calendar-notification.service';
 import { WebSocketService } from './websocket/websocket.service';
-import { ContextGraphPublisherService, DecisionExtractorService } from './context-graph';
+import {
+  ContextGraphPublisherService,
+  DecisionExtractorService,
+} from './context-graph';
 import { QualityAnalyzerService } from './meetings/services/quality-analyzer.service';
 import { ShareGeneratorService } from './meetings/services/share-generator.service';
+import { InboxClient } from './common/clients/inbox.client';
 import { PinoLoggerService } from './common/services/pino-logger.service';
 
 async function bootstrap() {
@@ -58,6 +62,7 @@ async function bootstrap() {
     decisionExtractor: app.get(DecisionExtractorService),
     qualityAnalyzer: app.get(QualityAnalyzerService),
     shareGenerator: app.get(ShareGeneratorService),
+    inboxClient: app.get(InboxClient),
   });
 
   app.use(

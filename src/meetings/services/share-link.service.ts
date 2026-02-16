@@ -1,0 +1,253 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { and, eq, isNull, gt } from 'drizzle-orm';
+import { nanoid } from 'nanoid';
+import {
+  DrizzleService,
+  meetings,
+  meetingParticipants,
+  meetingSummaries,
+  meetingShares,
+  transcriptions,
+} from '../../database';
+import type {
+  CreateShareLinkInput,
+  ShareLinkResponse,
+  SharedMeetingContent,
+} from '../share-link.types';
+
+@Injectable()
+export class ShareLinkService {
+  private readonly logger = new Logger(ShareLinkService.name);
+
+  constructor(private readonly drizzle: DrizzleService) {}
+
+  async createShareLink(
+    meetingId: string,
+    organizationId: string,
+    userId: string,
+    input: CreateShareLinkInput,
+  ): Promise<ShareLinkResponse> {
+    // Validate meeting exists and belongs to org
+    const [meeting] = await this.drizzle.db
+      .select()
+      .from(meetings)
+      .where(eq(meetings.id, meetingId))
+      .limit(1);
+
+    if (!meeting) {
+      throw new NotFoundException('Meeting not found');
+    }
+
+    if (meeting.organizationId !== organizationId) {
+      throw new ForbiddenException('Cannot access this meeting');
+    }
+
+    if (meeting.status !== 'COMPLETED') {
+      throw new BadRequestException('Meeting must be completed to share');
+    }
+
+    // Fetch summary
+    const [summaryRecord] = await this.drizzle.db
+      .select({
+        summary: meetingSummaries.summary,
+        topics: meetingSummaries.topics,
+      })
+      .from(meetingSummaries)
+      .innerJoin(
+        transcriptions,
+        eq(meetingSummaries.transcriptionId, transcriptions.id),
+      )
+      .where(eq(transcriptions.meetingId, meetingId))
+      .limit(1);
+
+    if (!summaryRecord?.summary) {
+      throw new BadRequestException('Meeting has no summary to share');
+    }
+
+    // Revoke any existing active link
+    await this.revokeActiveLinks(meetingId);
+
+    // Fetch participants for snapshot
+    const participants = await this.drizzle.db
+      .select({
+        displayName: meetingParticipants.displayName,
+        email: meetingParticipants.email,
+      })
+      .from(meetingParticipants)
+      .where(eq(meetingParticipants.meetingId, meetingId));
+
+    // Calculate duration
+    const duration = this.calculateDuration(
+      meeting.actualStart,
+      meeting.actualEnd,
+    );
+
+    // Generate token and insert
+    const token = nanoid(21);
+    const expiresAt = new Date();
+    expiresAt.setDate(expiresAt.getDate() + input.expiresInDays);
+
+    await this.drizzle.db.insert(meetingShares).values({
+      token,
+      accessMode: input.accessMode,
+      expiresAt,
+      sharedTitle: meeting.title,
+      sharedSummary: summaryRecord.summary,
+      sharedParticipants: JSON.stringify(participants),
+      sharedTopics: summaryRecord.topics
+        ? JSON.stringify(summaryRecord.topics)
+        : null,
+      sharedMeetingDate: meeting.actualStart ?? meeting.scheduledStart,
+      sharedDuration: duration,
+      sharedQualityScore: meeting.qualityScore,
+      meetingId,
+      organizationId,
+      createdBy: userId,
+    });
+
+    const baseUrl =
+      process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
+    const shareUrl = `${baseUrl}/${token}`;
+
+    return {
+      token,
+      shareUrl,
+      accessMode: input.accessMode,
+      expiresAt: expiresAt.toISOString(),
+    };
+  }
+
+  async getShareLink(
+    meetingId: string,
+    organizationId: string,
+  ): Promise<ShareLinkResponse | null> {
+    const [share] = await this.drizzle.db
+      .select()
+      .from(meetingShares)
+      .where(
+        and(
+          eq(meetingShares.meetingId, meetingId),
+          eq(meetingShares.organizationId, organizationId),
+          isNull(meetingShares.revokedAt),
+          gt(meetingShares.expiresAt, new Date()),
+        ),
+      )
+      .limit(1);
+
+    if (!share) return null;
+
+    const baseUrl =
+      process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
+
+    return {
+      token: share.token,
+      shareUrl: `${baseUrl}/${share.token}`,
+      accessMode: share.accessMode as 'public' | 'private',
+      expiresAt: share.expiresAt.toISOString(),
+    };
+  }
+
+  async revokeShareLink(
+    meetingId: string,
+    organizationId: string,
+  ): Promise<void> {
+    const result = await this.drizzle.db
+      .update(meetingShares)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(meetingShares.meetingId, meetingId),
+          eq(meetingShares.organizationId, organizationId),
+          isNull(meetingShares.revokedAt),
+        ),
+      );
+
+    this.logger.log(`Revoked share link for meeting ${meetingId}`);
+  }
+
+  async getSharedContent(
+    token: string,
+    organizationId?: string,
+  ): Promise<SharedMeetingContent> {
+    const [share] = await this.drizzle.db
+      .select()
+      .from(meetingShares)
+      .where(eq(meetingShares.token, token))
+      .limit(1);
+
+    if (!share) {
+      throw new NotFoundException('Share link not found');
+    }
+
+    if (share.revokedAt) {
+      throw new NotFoundException('Share link has been revoked');
+    }
+
+    if (share.expiresAt < new Date()) {
+      throw new NotFoundException('Share link has expired');
+    }
+
+    if (share.accessMode === 'private') {
+      if (!organizationId) {
+        throw new ForbiddenException('AUTH_REQUIRED');
+      }
+      if (organizationId !== share.organizationId) {
+        throw new ForbiddenException('ORG_MISMATCH');
+      }
+    }
+
+    return {
+      title: share.sharedTitle,
+      summary: share.sharedSummary,
+      participants: share.sharedParticipants
+        ? (JSON.parse(share.sharedParticipants) as Array<{
+            displayName: string;
+            email: string | null;
+          }>)
+        : null,
+      topics: share.sharedTopics
+        ? (JSON.parse(share.sharedTopics) as Array<{
+            id: string;
+            name: string;
+            description: string;
+          }>)
+        : null,
+      meetingDate: share.sharedMeetingDate?.toISOString() ?? null,
+      duration: share.sharedDuration,
+      qualityScore: share.sharedQualityScore,
+      accessMode: share.accessMode as 'public' | 'private',
+      organizationId: share.organizationId,
+    };
+  }
+
+  private async revokeActiveLinks(meetingId: string): Promise<void> {
+    await this.drizzle.db
+      .update(meetingShares)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(meetingShares.meetingId, meetingId),
+          isNull(meetingShares.revokedAt),
+        ),
+      );
+  }
+
+  private calculateDuration(
+    start: Date | null,
+    end: Date | null,
+  ): string | null {
+    if (!start || !end) return null;
+    const diffMs = end.getTime() - start.getTime();
+    const minutes = Math.round(diffMs / 60_000);
+    if (minutes < 60) return `${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    const remainingMinutes = minutes % 60;
+    return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`;
+  }
+}

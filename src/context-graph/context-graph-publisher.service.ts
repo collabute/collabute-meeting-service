@@ -48,7 +48,14 @@ export interface ToolCallData {
 }
 
 export interface ContextSourceRef {
-  type: 'meeting' | 'task' | 'conversation' | 'decision';
+  type:
+    | 'meeting'
+    | 'task'
+    | 'conversation'
+    | 'decision'
+    | 'feedback'
+    | 'insight'
+    | 'recommendation';
   id: string;
 }
 
@@ -86,7 +93,9 @@ export class ContextGraphPublisherService {
 
   constructor(private readonly redis: RedisService) {}
 
-  async publishMeetingCompleted(data: MeetingCompletedEventData): Promise<void> {
+  async publishMeetingCompleted(
+    data: MeetingCompletedEventData,
+  ): Promise<void> {
     await this.publish({
       type: 'meeting.completed',
       timestamp: new Date().toISOString(),
@@ -94,7 +103,9 @@ export class ContextGraphPublisherService {
     });
   }
 
-  async publishDecisionExtracted(data: DecisionExtractedEventData): Promise<void> {
+  async publishDecisionExtracted(
+    data: DecisionExtractedEventData,
+  ): Promise<void> {
     await this.publish({
       type: 'decision.extracted',
       timestamp: new Date().toISOString(),
@@ -133,7 +144,10 @@ export class ContextGraphPublisherService {
       await this.redis.publish(CONTEXT_GRAPH_CHANNEL, payload);
       this.logger.debug(`Published context event: ${event.type}`);
     } catch (error) {
-      this.logger.error(`Failed to publish context event: ${event.type}`, error);
+      this.logger.error(
+        `Failed to publish context event: ${event.type}`,
+        error,
+      );
     }
   }
 }

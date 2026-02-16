@@ -14,6 +14,7 @@ import { QaModule } from './qa';
 import { CalendarModule } from './calendar';
 import { ChatModule } from './chat';
 import { ContextGraphModule } from './context-graph';
+import { InternalModule } from './internal/internal.module';
 import { AppController } from './app.controller';
 
 @Module({
@@ -49,6 +50,7 @@ import { AppController } from './app.controller';
     CalendarModule,
     ChatModule,
     ContextGraphModule,
+    InternalModule,
   ],
   controllers: [AppController],
 })

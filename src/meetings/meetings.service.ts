@@ -7,7 +7,7 @@ import {
   NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray } from 'drizzle-orm';
 import {
   DrizzleService,
   meetingParticipants,
@@ -19,6 +19,7 @@ import {
 } from '../database';
 import { InngestService } from '../inngest';
 import { MeetingAiService } from '../ai';
+import { WebSocketService } from '../websocket/websocket.service';
 import type {
   AddParticipantInput,
   CreateMeetingInput,
@@ -27,6 +28,7 @@ import type {
   MeetingResponse,
   PaginatedMeetingsResponse,
   ParticipantResponse,
+  QuickStartMeetingInput,
   UpdateMeetingInput,
 } from './meetings.types';
 
@@ -39,6 +41,7 @@ export class MeetingsService {
     @Inject(forwardRef(() => InngestService))
     private readonly inngest: InngestService,
     private readonly meetingAi: MeetingAiService,
+    private readonly wsService: WebSocketService,
   ) {}
 
   async create(
@@ -46,26 +49,223 @@ export class MeetingsService {
     userId: string,
     input: CreateMeetingInput,
   ): Promise<MeetingResponse> {
-    const [meeting] = await this.drizzle.db
-      .insert(meetings)
-      .values({
-        title: input.title,
-        source: input.source,
-        externalId: input.externalId,
-        meetingUrl: input.meetingUrl,
-        scheduledStart: input.scheduledStart,
-        scheduledEnd: input.scheduledEnd,
-        organizationId,
-        createdBy: userId,
-      })
-      .returning();
+    try {
+      const [meeting] = await this.drizzle.db
+        .insert(meetings)
+        .values({
+          title: input.title,
+          source: input.source,
+          externalId: input.externalId,
+          meetingUrl: input.meetingUrl,
+          scheduledStart: input.scheduledStart,
+          scheduledEnd: input.scheduledEnd,
+          organizationId,
+          createdBy: userId,
+        })
+        .returning();
 
-    return this.mapToMeetingResponse({
-      ...meeting,
-      participantCount: 0,
-      taskCount: 0,
-      hasTranscription: false,
-    });
+      return this.mapToMeetingResponse({
+        ...meeting,
+        participantCount: 0,
+        taskCount: 0,
+        hasTranscription: false,
+      });
+    } catch (error) {
+      // Extract full error details - Drizzle wraps PostgreSQL errors
+      const errorDetails: Record<string, unknown> = {
+        message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      };
+
+      // Try to extract underlying PostgreSQL error from Drizzle wrapper
+      let pgError: unknown = error;
+
+      // Drizzle wraps errors - check for cause chain
+      if (error && typeof error === 'object') {
+        // Check for common error properties
+        if ('cause' in error && error.cause) {
+          pgError = error.cause;
+          errorDetails.cause = error.cause;
+        }
+        if ('code' in error) {
+          errorDetails.code = error.code;
+        }
+        if ('detail' in error) {
+          errorDetails.detail = error.detail;
+        }
+        if ('constraint' in error) {
+          errorDetails.constraint = error.constraint;
+        }
+        if ('table' in error) {
+          errorDetails.table = error.table;
+        }
+        if ('column' in error) {
+          errorDetails.column = error.column;
+        }
+
+        // Check nested error objects
+        if ('error' in error && error.error) {
+          pgError = error.error;
+          errorDetails.nestedError = error.error;
+        }
+      }
+
+      // Extract from nested error if found
+      if (pgError && typeof pgError === 'object') {
+        if ('code' in pgError) {
+          errorDetails.pgCode = pgError.code;
+        }
+        if ('detail' in pgError) {
+          errorDetails.pgDetail = pgError.detail;
+        }
+        if ('constraint' in pgError) {
+          errorDetails.pgConstraint = pgError.constraint;
+        }
+        if ('message' in pgError && typeof pgError.message === 'string') {
+          errorDetails.pgMessage = pgError.message;
+        }
+      }
+
+      // Log full error details - including the raw error object
+      this.logger.error(
+        `Failed to create meeting: ${JSON.stringify(errorDetails, null, 2)}`,
+      );
+      this.logger.error(
+        `Raw error object: ${JSON.stringify(error, Object.getOwnPropertyNames(error), 2)}`,
+      );
+      this.logger.error(
+        `Error stack: ${error instanceof Error ? error.stack : 'No stack trace'}`,
+      );
+
+      // Check for foreign key constraint violations
+      const errorMessage =
+        error instanceof Error
+          ? error.message.toLowerCase()
+          : String(error).toLowerCase();
+      const errorString = JSON.stringify(errorDetails).toLowerCase();
+      const pgCode = errorDetails.pgCode || errorDetails.code;
+      const pgDetail = String(
+        errorDetails.pgDetail || errorDetails.detail || '',
+      );
+      const pgMessage = String(
+        errorDetails.pgMessage || errorDetails.message || '',
+      ).toLowerCase();
+
+      // Check for PostgreSQL error code 23503 (foreign key violation)
+      if (pgCode === '23503' || pgCode === 23503) {
+        const detailStr = String(pgDetail).toLowerCase();
+        if (
+          detailStr.includes('organization_id') ||
+          pgMessage.includes('organization')
+        ) {
+          throw new BadRequestException(
+            `Organization ${organizationId} does not exist`,
+          );
+        }
+        if (
+          detailStr.includes('created_by') ||
+          detailStr.includes('user_id') ||
+          pgMessage.includes('user')
+        ) {
+          throw new BadRequestException(`User ${userId} does not exist`);
+        }
+        // Generic foreign key violation
+        throw new BadRequestException(
+          `Foreign key constraint violation: ${pgDetail || 'Referenced record does not exist'}`,
+        );
+      }
+
+      // Check error message strings for foreign key violations
+      if (
+        errorMessage.includes('foreign key') ||
+        errorMessage.includes('violates foreign key constraint') ||
+        errorString.includes('foreign key') ||
+        errorString.includes('violates foreign key constraint') ||
+        pgMessage.includes('foreign key')
+      ) {
+        if (
+          errorMessage.includes('organization_id') ||
+          errorString.includes('organization_id') ||
+          pgMessage.includes('organization')
+        ) {
+          throw new BadRequestException(
+            `Organization ${organizationId} does not exist`,
+          );
+        }
+        if (
+          errorMessage.includes('created_by') ||
+          errorMessage.includes('user_id') ||
+          errorString.includes('created_by') ||
+          errorString.includes('user_id') ||
+          pgMessage.includes('user')
+        ) {
+          throw new BadRequestException(`User ${userId} does not exist`);
+        }
+      }
+
+      throw error;
+    }
+  }
+
+  /** Create + start a meeting in a single DB operation (for manual recordings) */
+  async quickStart(
+    organizationId: string,
+    userId: string,
+    input: QuickStartMeetingInput,
+  ): Promise<MeetingResponse> {
+    const now = new Date();
+
+    try {
+      const [meeting] = await this.drizzle.db
+        .insert(meetings)
+        .values({
+          title: input.title,
+          source: input.source,
+          organizationId,
+          createdBy: userId,
+          status: 'IN_PROGRESS',
+          actualStart: now,
+        })
+        .returning();
+
+      this.wsService.emitMeetingStarted(meeting.id, {
+        meetingId: meeting.id,
+        title: meeting.title,
+        startedAt: (meeting.actualStart ?? now).toISOString(),
+      });
+
+      return this.mapToMeetingResponse({
+        ...meeting,
+        participantCount: 0,
+        taskCount: 0,
+        hasTranscription: false,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+
+      // Check for foreign key constraint violations
+      const errorStr = message.toLowerCase();
+      if (
+        errorStr.includes('foreign key') ||
+        errorStr.includes('violates') ||
+        (error &&
+          typeof error === 'object' &&
+          'code' in error &&
+          error.code === '23503')
+      ) {
+        if (errorStr.includes('organization')) {
+          throw new BadRequestException(
+            `Organization ${organizationId} does not exist`,
+          );
+        }
+        if (errorStr.includes('created_by') || errorStr.includes('user')) {
+          throw new BadRequestException(`User ${userId} does not exist`);
+        }
+        throw new BadRequestException('Referenced record does not exist');
+      }
+
+      throw error;
+    }
   }
 
   async findAll(
@@ -157,31 +357,38 @@ export class MeetingsService {
       throw new ForbiddenException('Cannot access this meeting');
     }
 
-    const [participants, [{ participantCount }], [transcription], [summary]] =
-      await Promise.all([
-        this.drizzle.db
-          .select()
-          .from(meetingParticipants)
-          .where(eq(meetingParticipants.meetingId, meetingId)),
-        this.drizzle.db
-          .select({ participantCount: count() })
-          .from(meetingParticipants)
-          .where(eq(meetingParticipants.meetingId, meetingId)),
-        this.drizzle.db
-          .select({ id: transcriptions.id })
-          .from(transcriptions)
-          .where(eq(transcriptions.meetingId, meetingId))
-          .limit(1),
-        this.drizzle.db
-          .select({ summary: meetingSummaries.summary })
-          .from(meetingSummaries)
-          .innerJoin(
-            transcriptions,
-            eq(meetingSummaries.transcriptionId, transcriptions.id),
-          )
-          .where(eq(transcriptions.meetingId, meetingId))
-          .limit(1),
-      ]);
+    const [
+      participants,
+      [{ participantCount }],
+      [transcription],
+      [summaryRecord],
+    ] = await Promise.all([
+      this.drizzle.db
+        .select()
+        .from(meetingParticipants)
+        .where(eq(meetingParticipants.meetingId, meetingId)),
+      this.drizzle.db
+        .select({ participantCount: count() })
+        .from(meetingParticipants)
+        .where(eq(meetingParticipants.meetingId, meetingId)),
+      this.drizzle.db
+        .select({ id: transcriptions.id })
+        .from(transcriptions)
+        .where(eq(transcriptions.meetingId, meetingId))
+        .limit(1),
+      this.drizzle.db
+        .select({
+          summary: meetingSummaries.summary,
+          topics: meetingSummaries.topics,
+        })
+        .from(meetingSummaries)
+        .innerJoin(
+          transcriptions,
+          eq(meetingSummaries.transcriptionId, transcriptions.id),
+        )
+        .where(eq(transcriptions.meetingId, meetingId))
+        .limit(1),
+    ]);
 
     return {
       ...this.mapToMeetingResponse({
@@ -191,8 +398,75 @@ export class MeetingsService {
         hasTranscription: Boolean(transcription),
       }),
       participants: participants.map((p) => this.mapToParticipantResponse(p)),
-      brief: summary?.summary ?? null,
+      brief: summaryRecord?.summary ?? null,
+      topics: summaryRecord?.topics ?? [],
     };
+  }
+
+  /**
+   * Search meetings by title
+   */
+  async search(
+    organizationId: string,
+    query: string,
+    limit = 10,
+  ): Promise<
+    Array<{
+      id: string;
+      title: string | null;
+      startTime: Date | null;
+      createdAt: Date;
+      participants: { id: string; name: string | null; email: string | null }[];
+    }>
+  > {
+    const searchPattern = `%${query}%`;
+
+    const results = await this.drizzle.db
+      .select({
+        id: meetings.id,
+        title: meetings.title,
+        startTime: meetings.scheduledStart,
+        createdAt: meetings.createdAt,
+      })
+      .from(meetings)
+      .where(
+        and(
+          eq(meetings.organizationId, organizationId),
+          ilike(meetings.title, searchPattern),
+        ),
+      )
+      .orderBy(desc(meetings.createdAt))
+      .limit(limit);
+
+    if (results.length === 0) {
+      return [];
+    }
+
+    const meetingIds = results.map((m) => m.id);
+    const participantsList = await this.drizzle.db
+      .select({
+        meetingId: meetingParticipants.meetingId,
+        id: meetingParticipants.id,
+        name: meetingParticipants.displayName,
+        email: meetingParticipants.email,
+      })
+      .from(meetingParticipants)
+      .where(inArray(meetingParticipants.meetingId, meetingIds));
+
+    const participantsByMeeting = new Map<
+      string,
+      { id: string; name: string | null; email: string | null }[]
+    >();
+    for (const p of participantsList) {
+      const list = participantsByMeeting.get(p.meetingId) ?? [];
+      list.push({ id: p.id, name: p.name, email: p.email });
+      participantsByMeeting.set(p.meetingId, list);
+    }
+
+    return results.map((m) => ({
+      ...m,
+      participants: participantsByMeeting.get(m.id) ?? [],
+    }));
   }
 
   async update(
@@ -303,6 +577,13 @@ export class MeetingsService {
         .where(eq(transcriptions.meetingId, meetingId))
         .limit(1),
     ]);
+
+    // Emit meeting:started WebSocket event for real-time clients
+    this.wsService.emitMeetingStarted(meetingId, {
+      meetingId: updated.id,
+      title: updated.title,
+      startedAt: updated.actualStart!.toISOString(),
+    });
 
     return this.mapToMeetingResponse({
       ...updated,
@@ -442,6 +723,12 @@ export class MeetingsService {
       meeting.title || undefined,
     );
 
+    const topicsForSummary = result.topics.map((topic) => ({
+      id: topic.id,
+      name: topic.name,
+      description: topic.description,
+    }));
+
     // Check if summary already exists
     const [existingSummary] = await this.drizzle.db
       .select()
@@ -458,7 +745,9 @@ export class MeetingsService {
           cleanedText: result.cleanedText,
           embedding: result.embedding.length > 0 ? result.embedding : null,
           aiModel: result.aiModel,
-          embeddingModel: result.embedding.length > 0 ? result.embeddingModel : null,
+          embeddingModel:
+            result.embedding.length > 0 ? result.embeddingModel : null,
+          topics: topicsForSummary,
           processedAt: new Date(),
         })
         .where(eq(meetingSummaries.id, existingSummary.id));
@@ -470,7 +759,9 @@ export class MeetingsService {
         cleanedText: result.cleanedText,
         embedding: result.embedding.length > 0 ? result.embedding : null,
         aiModel: result.aiModel,
-        embeddingModel: result.embedding.length > 0 ? result.embeddingModel : null,
+        embeddingModel:
+          result.embedding.length > 0 ? result.embeddingModel : null,
+        topics: topicsForSummary,
         processedAt: new Date(),
       });
     }

@@ -1,13 +1,37 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { streamText, generateText, createGateway, tool, stepCountIs } from 'ai';
+import {
+  streamText,
+  generateText,
+  createGateway,
+  stepCountIs,
+  type ModelMessage,
+} from 'ai';
 import { z } from 'zod';
+
+// Content part types for multimodal messages
+export type TextContentPart = { type: 'text'; text: string };
+export type ImageContentPart = { type: 'image'; image: string };
+export type FileContentPart = { type: 'file'; data: string; mediaType: string };
+export type ContentPart = TextContentPart | ImageContentPart | FileContentPart;
+
+// Message content can be string (text-only) or array of parts (multimodal)
+export type MessageContent = string | ContentPart[];
 
 export interface ChatCompletionRequest {
   model: string;
-  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  messages: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content: MessageContent;
+  }>;
   maxOutputTokens?: number;
   system?: string;
+  providerOptions?: {
+    gateway?: {
+      only?: string[];
+      order?: string[];
+    };
+  };
 }
 
 export interface ToolDefinition {
@@ -62,6 +86,10 @@ export class VercelAiService {
     return this.gateway !== null;
   }
 
+  getGateway(): ReturnType<typeof createGateway> | null {
+    return this.gateway;
+  }
+
   /**
    * Stream chat completion using AI SDK streamText
    * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
@@ -79,7 +107,9 @@ export class VercelAiService {
 
     const { textStream } = streamText({
       model,
-      messages: request.messages,
+      // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
+      messages: request.messages as ModelMessage[],
+      providerOptions: request.providerOptions,
     });
 
     for await (const chunk of textStream) {
@@ -102,7 +132,9 @@ export class VercelAiService {
 
     const { text } = await generateText({
       model,
-      messages: request.messages,
+      // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
+      messages: request.messages as ModelMessage[],
+      providerOptions: request.providerOptions,
     });
 
     return text;
@@ -134,7 +166,9 @@ export class VercelAiService {
         description: toolDef.description,
         inputSchema: toolDef.inputSchema,
         execute: async (args: unknown) => {
-          this.logger.debug(`Executing tool: ${name}, args: ${JSON.stringify(args)}`);
+          this.logger.debug(
+            `Executing tool: ${name}, args: ${JSON.stringify(args)}`,
+          );
           return toolDef.execute(args);
         },
       };
@@ -143,7 +177,8 @@ export class VercelAiService {
     try {
       const result = streamText({
         model,
-        messages: request.messages,
+        // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
+        messages: request.messages as ModelMessage[],
         system: request.system,
         tools: aiTools,
         stopWhen: stepCountIs(request.maxSteps ?? 3),
@@ -153,9 +188,7 @@ export class VercelAiService {
       let eventCount = 0;
       for await (const part of result.fullStream) {
         eventCount++;
-        this.logger.log(
-          `fullStream event #${eventCount}: type=${part.type}`,
-        );
+        this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
 
         switch (part.type) {
           case 'text-delta':
@@ -189,6 +222,20 @@ export class VercelAiService {
             };
             break;
 
+          case 'tool-error':
+            this.logger.error(
+              `Tool error: ${part.toolName} - ${String(part.error)}`,
+            );
+            yield {
+              type: 'tool_result',
+              toolResult: {
+                id: part.toolCallId,
+                name: part.toolName,
+                result: { error: String(part.error) },
+              },
+            };
+            break;
+
           case 'reasoning-start':
           case 'reasoning-delta':
           case 'reasoning-end':
@@ -211,14 +258,15 @@ export class VercelAiService {
           case 'tool-input-start':
           case 'tool-input-delta':
           case 'tool-input-end':
-          case 'tool-error':
           case 'tool-approval-request':
           case 'tool-output-denied':
           case 'raw':
             break;
 
           default:
-            this.logger.warn(`Unknown fullStream event: type=${(part as { type: string }).type}`);
+            this.logger.warn(
+              `Unknown fullStream event: type=${(part as { type: string }).type}`,
+            );
             break;
         }
       }

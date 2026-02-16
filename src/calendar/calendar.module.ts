@@ -5,11 +5,17 @@ import { WebSocketModule } from '../websocket/websocket.module';
 import { CalendarController } from './calendar.controller';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
+import { GatewayMemoryClient, InboxClient } from '../common';
 
 @Module({
   imports: [ConfigModule, DatabaseModule, forwardRef(() => WebSocketModule)],
   controllers: [CalendarController],
-  providers: [CalendarSyncService, CalendarNotificationService],
+  providers: [
+    CalendarSyncService,
+    CalendarNotificationService,
+    GatewayMemoryClient,
+    InboxClient,
+  ],
   exports: [CalendarSyncService, CalendarNotificationService],
 })
 export class CalendarModule {}

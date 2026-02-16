@@ -1,7 +1,8 @@
-import 'dotenv/config';
+import { loadEnv } from '../config/env';
 import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import * as schema from './schema';
+loadEnv();
 
 const connectionString = process.env.DATABASE_URL;
 

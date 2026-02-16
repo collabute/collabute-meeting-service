@@ -6,12 +6,21 @@ import { CalendarModule } from '../calendar';
 import { GmailModule } from '../gmail';
 import { MeetingsModule } from '../meetings';
 import { RedisModule } from '../redis';
-import { CommunicationServiceClient } from '../common';
+import {
+  CommunicationServiceClient,
+  GatewayMemoryClient,
+  TaskServiceClient,
+} from '../common';
 
 @Module({
   imports: [AiModule, CalendarModule, GmailModule, MeetingsModule, RedisModule],
   controllers: [ChatController],
-  providers: [ChatService, CommunicationServiceClient],
+  providers: [
+    ChatService,
+    CommunicationServiceClient,
+    GatewayMemoryClient,
+    TaskServiceClient,
+  ],
   exports: [ChatService],
 })
 export class ChatModule {}

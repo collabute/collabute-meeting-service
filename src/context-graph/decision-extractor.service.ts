@@ -1,9 +1,30 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
-import { embed, gateway } from 'ai';
+import { embed, gateway, generateText, Output } from 'ai';
+import { z } from 'zod';
 import { VercelAiService } from '../ai/vercel-ai.service';
 import { ContextGraphPublisherService } from './context-graph-publisher.service';
-import { DEFAULT_CHAT_MODEL, DEFAULT_EMBEDDING_MODEL } from '../common/constants';
+import {
+  DEFAULT_CHAT_MODEL,
+  DEFAULT_EMBEDDING_MODEL,
+  EMBEDDING_DIMENSIONS,
+} from '../common/constants';
+import { GatewayMemoryClient } from '../common';
+
+// Zod schema for decision extraction
+const DecisionSchema = z.object({
+  title: z.string(),
+  description: z.string(),
+  decisionType: z.enum(['technical', 'process', 'resource', 'strategic']),
+  confidence: z.number().min(0).max(1),
+  madeByLabel: z.string().optional(),
+  agreedByLabels: z.array(z.string()).optional(),
+  reasoning: z.string(),
+});
+
+const DecisionsResponseSchema = z.object({
+  decisions: z.array(DecisionSchema),
+});
 
 interface TranscriptSegment {
   text: string;
@@ -51,6 +72,7 @@ export class DecisionExtractorService {
   constructor(
     private readonly vercelAi: VercelAiService,
     private readonly contextGraphPublisher: ContextGraphPublisherService,
+    private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
 
   isAvailable(): boolean {
@@ -62,6 +84,7 @@ export class DecisionExtractorService {
     organizationId: string,
     segments: TranscriptSegment[],
     participantMapping?: ParticipantMapping[],
+    userId?: string,
   ): Promise<DecisionExtractionResult> {
     if (!this.vercelAi.isAvailable()) {
       this.logger.warn('Decision extraction unavailable - AI not configured');
@@ -80,8 +103,23 @@ export class DecisionExtractorService {
       return { decisions: [], processingTime: Date.now() - startTime };
     }
 
-    // Fetch existing decisions for deduplication
-    const existingDecisions = await this.fetchExistingDecisions(organizationId);
+    // Fetch existing decisions and org memory context in parallel
+    const [existingDecisions, memoryContext] = await Promise.all([
+      this.fetchExistingDecisions(organizationId),
+      userId
+        ? this.gatewayMemory.getMemory({
+            userId,
+            organizationId,
+            intentType: 'decision_extraction',
+            meetingId,
+          })
+        : Promise.resolve({
+            systemPromptAddendum: '',
+            structuredContext: {},
+            confidence: 0,
+            sources: [],
+          }),
+    ]);
 
     try {
       // Build deduplication section for prompt
@@ -95,6 +133,27 @@ ${existingDecisions.map((d) => `- "${d.title}": ${d.description.slice(0, 100)}`)
 
 If you see a decision similar to any of the above, skip it.
 `;
+      }
+
+      // Build org context section with explicit guidance for terminology and framework
+      let orgContextSection = '';
+      if (memoryContext.systemPromptAddendum) {
+        orgContextSection = `
+
+## Organizational Context
+${memoryContext.systemPromptAddendum}
+
+Use this context to:
+- Recognize domain-specific terminology as decision language
+- Align decision categories with the org's existing decision type distribution
+- Adjust confidence thresholds based on the org's decision-making patterns
+`;
+      }
+
+      const aiGateway = this.vercelAi.getGateway();
+      if (!aiGateway) {
+        this.logger.warn('AI gateway not available for decision extraction');
+        return { decisions: [], processingTime: Date.now() - startTime };
       }
 
       const prompt = `Analyze this meeting transcript and extract ONLY clear, explicit decisions.
@@ -119,42 +178,28 @@ For each decision provide:
 6. agreedByLabels: Speakers who explicitly agreed
 7. reasoning: One sentence on why this qualifies as a decision
 
-Return ONLY valid JSON:
-{"decisions": [{"title": "...", "description": "...", "decisionType": "technical", "confidence": 0.8, "madeByLabel": "Speaker 1", "agreedByLabels": ["Speaker 2"], "reasoning": "..."}]}
-
-If no clear decisions: {"decisions": []}${dedupSection}
+If no clear decisions, return an empty decisions array.${dedupSection}${orgContextSection}
 Meeting transcript:
 ${transcriptText.slice(0, 15000)}`;
 
-      const response = await this.vercelAi.generateChatText({
-        model: this.model,
+      const { output } = await generateText({
+        model: aiGateway.languageModel(this.model),
         messages: [{ role: 'user', content: prompt }],
+        output: Output.object({ schema: DecisionsResponseSchema }),
       });
 
-      // Parse the JSON response
-      const jsonMatch = response.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) {
-        this.logger.warn('Could not parse decision extraction response');
+      if (!output || !output.decisions) {
+        this.logger.warn('AI did not return decisions');
         return { decisions: [], processingTime: Date.now() - startTime };
       }
 
-      const parsed = JSON.parse(jsonMatch[0]) as { decisions: ExtractedDecision[] };
-      const decisions = parsed.decisions || [];
-
-      // Filter and validate decisions
-      const validDecisions = decisions.filter(
-        (d) =>
-          d.title &&
-          d.description &&
-          ['technical', 'process', 'resource', 'strategic'].includes(d.decisionType) &&
-          typeof d.confidence === 'number' &&
-          d.confidence >= 0 &&
-          d.confidence <= 1,
-      );
+      const validDecisions = output.decisions as ExtractedDecision[];
 
       // Generate embeddings in parallel for all decisions
       const embeddingResults = await Promise.all(
-        validDecisions.map((d) => this.generateEmbedding(`${d.title}: ${d.description}`)),
+        validDecisions.map((d) =>
+          this.generateEmbedding(`${d.title}: ${d.description}`),
+        ),
       );
 
       // Publish each decision to the context graph
@@ -183,7 +228,8 @@ ${transcriptText.slice(0, 15000)}`;
           sourceType: 'meeting',
           sourceId: meetingId,
           madeByUserId,
-          agreedByUserIds: agreedByUserIds.length > 0 ? agreedByUserIds : undefined,
+          agreedByUserIds:
+            agreedByUserIds.length > 0 ? agreedByUserIds : undefined,
         });
 
         this.logger.log(
@@ -223,32 +269,41 @@ ${transcriptText.slice(0, 15000)}`;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!gatewayUrl || !serviceKey) {
-      this.logger.debug('Gateway URL or service key not configured, skipping dedup check');
+      this.logger.debug(
+        'Gateway URL or service key not configured, skipping dedup check',
+      );
       return [];
     }
 
     try {
-      const response = await fetch(`${gatewayUrl}/internal/context/existing-decisions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-internal-key': serviceKey,
+      const response = await fetch(
+        `${gatewayUrl}/internal/context/existing-decisions`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-key': serviceKey,
+          },
+          body: JSON.stringify({
+            organizationId,
+            timeWindowDays: 30,
+            limit: 20,
+          }),
+          signal: AbortSignal.timeout(5000),
         },
-        body: JSON.stringify({
-          organizationId,
-          timeWindowDays: 30,
-          limit: 20,
-        }),
-        signal: AbortSignal.timeout(5000),
-      });
+      );
 
       if (!response.ok) {
-        this.logger.warn(`Failed to fetch existing decisions: ${response.status}`);
+        this.logger.warn(
+          `Failed to fetch existing decisions: ${response.status}`,
+        );
         return [];
       }
 
       const data = (await response.json()) as { decisions: ExistingDecision[] };
-      this.logger.debug(`Fetched ${data.decisions.length} existing decisions for deduplication`);
+      this.logger.debug(
+        `Fetched ${data.decisions.length} existing decisions for deduplication`,
+      );
 
       return data.decisions;
     } catch (error) {
@@ -266,6 +321,7 @@ ${transcriptText.slice(0, 15000)}`;
       const { embedding } = await embed({
         model: gateway.embeddingModel(`openai/${this.embeddingModel}`),
         value: truncatedText,
+        providerOptions: { openai: { dimensions: EMBEDDING_DIMENSIONS } },
       });
 
       return embedding;

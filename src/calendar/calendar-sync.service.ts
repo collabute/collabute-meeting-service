@@ -25,10 +25,7 @@ export class CalendarSyncService {
   /**
    * Gets an access token from the gateway for a user via direct Google OAuth
    */
-  private async getAccessToken(
-    userId: string,
-    _organizationId?: string,
-  ): Promise<string | null> {
+  private async getAccessToken(userId: string): Promise<string | null> {
     const gatewayUrl = this.configService.get('API_GATEWAY_URL');
     const internalKey = this.configService.get('INTERNAL_SERVICE_KEY');
 
@@ -102,7 +99,7 @@ export class CalendarSyncService {
       errors: [],
     };
 
-    const accessToken = await this.getAccessToken(userId, organizationId);
+    const accessToken = await this.getAccessToken(userId);
     if (!accessToken) {
       result.errors.push('No valid access token');
       return result;
@@ -367,9 +364,12 @@ export class CalendarSyncService {
     minutesAhead: number = 60,
   ): Promise<CalendarEvent[]> {
     // Validate minutesAhead is a positive number, default to 60 if invalid
-    const validMinutes = typeof minutesAhead === 'number' && !isNaN(minutesAhead) && minutesAhead > 0
-      ? minutesAhead
-      : 60;
+    const validMinutes =
+      typeof minutesAhead === 'number' &&
+      !isNaN(minutesAhead) &&
+      minutesAhead > 0
+        ? minutesAhead
+        : 60;
 
     const now = new Date();
     const cutoff = new Date(now.getTime() + validMinutes * 60 * 1000);
@@ -403,7 +403,9 @@ export class CalendarSyncService {
       .set({ syncToken: null })
       .where(eq(calendarSyncState.userId, userId));
 
-    this.logger.log(`Cleared sync token for user ${userId}, next sync will be full`);
+    this.logger.log(
+      `Cleared sync token for user ${userId}, next sync will be full`,
+    );
   }
 
   /**
@@ -473,5 +475,20 @@ export class CalendarSyncService {
     );
 
     return events;
+  }
+
+  /**
+   * Remove all calendar data for a user (called when Google OAuth is disconnected)
+   */
+  async cleanupUserCalendarData(userId: string): Promise<void> {
+    await this.drizzle.db
+      .delete(calendarEvents)
+      .where(eq(calendarEvents.userId, userId));
+
+    await this.drizzle.db
+      .delete(calendarSyncState)
+      .where(eq(calendarSyncState.userId, userId));
+
+    this.logger.log(`Cleaned up calendar data for user ${userId}`);
   }
 }
