@@ -743,10 +743,7 @@ export class MeetingsService {
         .set({
           summary: result.summary,
           cleanedText: result.cleanedText,
-          embedding: result.embedding.length > 0 ? result.embedding : null,
           aiModel: result.aiModel,
-          embeddingModel:
-            result.embedding.length > 0 ? result.embeddingModel : null,
           topics: topicsForSummary,
           processedAt: new Date(),
         })
@@ -757,10 +754,7 @@ export class MeetingsService {
         transcriptionId: transcription.id,
         summary: result.summary,
         cleanedText: result.cleanedText,
-        embedding: result.embedding.length > 0 ? result.embedding : null,
         aiModel: result.aiModel,
-        embeddingModel:
-          result.embedding.length > 0 ? result.embeddingModel : null,
         topics: topicsForSummary,
         processedAt: new Date(),
       });

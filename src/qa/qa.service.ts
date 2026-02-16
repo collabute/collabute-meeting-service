@@ -12,6 +12,7 @@ import { DEFAULT_CHAT_MODEL } from '../common/constants';
 import { DrizzleService } from '../database';
 import { meetingConversations } from '../database/schema/conversations';
 import { GatewayMemoryClient } from '../common';
+import { ChatService } from '../chat/chat.service';
 import {
   QA_SYSTEM_PROMPT,
   type AskQuestionInput,
@@ -34,6 +35,7 @@ export class QaService {
     private readonly drizzle: DrizzleService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly fileProcessing: FileProcessingService,
+    private readonly chatService: ChatService,
   ) {}
 
   /**
@@ -128,15 +130,63 @@ export class QaService {
     let fullResponse = '';
 
     try {
-      const generator = this.aiService.streamChatText({
-        model: DEFAULT_CHAT_MODEL,
-        messages,
-        maxOutputTokens: 2048,
-      });
+      const userContext = {
+        userId,
+        userName: null as string | null,
+        userEmail: '',
+        organizationId: organizationId ?? '',
+        organizationName: null as string | null,
+      };
 
-      for await (const chunk of generator) {
-        fullResponse += chunk;
-        yield { type: 'chunk', content: chunk };
+      const tools =
+        organizationId && userContext.organizationId
+          ? this.chatService.getTaskMutationTools(userContext)
+          : {};
+
+      const hasTools = Object.keys(tools).length > 0;
+
+      if (hasTools) {
+        const generator = this.aiService.streamChatWithTools({
+          model: DEFAULT_CHAT_MODEL,
+          messages: messages.slice(1), // Skip system - passed separately
+          system: messages[0].content,
+          tools,
+          maxOutputTokens: 2048,
+          maxSteps: 3,
+        });
+
+        for await (const event of generator) {
+          if (event.type === 'chunk' && event.content) {
+            fullResponse += event.content;
+            yield { type: 'chunk', content: event.content };
+          } else if (event.type === 'tool_call' && event.toolCall) {
+            yield {
+              type: 'tool_call',
+              toolCall: event.toolCall,
+            };
+          } else if (event.type === 'tool_result' && event.toolResult) {
+            yield {
+              type: 'tool_result',
+              toolResult: event.toolResult,
+            };
+          } else if (event.type === 'done') {
+            break;
+          } else if (event.type === 'error') {
+            yield { type: 'error', error: event.error };
+            return;
+          }
+        }
+      } else {
+        const generator = this.aiService.streamChatText({
+          model: DEFAULT_CHAT_MODEL,
+          messages,
+          maxOutputTokens: 2048,
+        });
+
+        for await (const chunk of generator) {
+          fullResponse += chunk;
+          yield { type: 'chunk', content: chunk };
+        }
       }
 
       // Save assistant response to DB

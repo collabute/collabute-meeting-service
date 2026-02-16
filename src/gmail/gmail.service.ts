@@ -5,6 +5,8 @@ import type {
   GmailSearchResult,
   GmailApiMessage,
   GmailApiListResponse,
+  SendEmailPayload,
+  SendEmailResult,
 } from './gmail.types';
 
 @Injectable()
@@ -257,5 +259,83 @@ export class GmailService {
     } catch {
       return '';
     }
+  }
+
+  /**
+   * Encode string to base64url (Gmail API raw format)
+   */
+  private encodeBase64Url(data: string): string {
+    const base64 = Buffer.from(data, 'utf-8').toString('base64');
+    return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  /**
+   * Send an email via Gmail API
+   */
+  async sendEmail(
+    userId: string,
+    payload: SendEmailPayload,
+  ): Promise<SendEmailResult | null> {
+    const accessToken = await this.getAccessToken(userId);
+    if (!accessToken) {
+      return null;
+    }
+
+    const toLine = payload.to.join(', ');
+    const ccLine = payload.cc?.length ? `Cc: ${payload.cc.join(', ')}` : '';
+    const bccLine = payload.bcc?.length ? `Bcc: ${payload.bcc.join(', ')}` : '';
+
+    const rfc2822 = [
+      `From: ${payload.fromEmail}`,
+      `To: ${toLine}`,
+      ccLine,
+      bccLine,
+      `Subject: ${this.encodeRfc2822Header(payload.subject)}`,
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      payload.body,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const raw = this.encodeBase64Url(rfc2822);
+
+    try {
+      const response = await fetch(
+        `${this.gmailApiBase}/users/me/messages/send`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ raw }),
+        },
+      );
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        this.logger.error(
+          `Gmail send error: ${response.status} - ${errorText}`,
+        );
+        return null;
+      }
+
+      const data = (await response.json()) as { id: string; threadId: string };
+      return { id: data.id, threadId: data.threadId };
+    } catch (error) {
+      this.logger.error('Gmail send error:', error);
+      return null;
+    }
+  }
+
+  /**
+   * Encode header value for RFC 2822 (handle special chars, line length)
+   */
+  private encodeRfc2822Header(value: string): string {
+    if (!/[\r\n]/.test(value)) {
+      return value;
+    }
+    return value.replace(/\r?\n/g, ' ');
   }
 }

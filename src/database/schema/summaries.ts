@@ -1,11 +1,4 @@
-import {
-  pgTable,
-  text,
-  timestamp,
-  index,
-  customType,
-  jsonb,
-} from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, index, jsonb } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 import { createId } from './utils';
 import { transcriptions } from './transcriptions';
@@ -16,19 +9,6 @@ type MeetingTopic = {
   description: string;
 };
 
-// Custom type for pgvector
-const vector = customType<{ data: number[]; driverData: string }>({
-  dataType() {
-    return 'vector(1536)';
-  },
-  toDriver(value: number[]): string {
-    return `[${value.join(',')}]`;
-  },
-  fromDriver(value: string): number[] {
-    return JSON.parse(value);
-  },
-});
-
 export const meetingSummaries = pgTable(
   'meeting_summaries',
   {
@@ -36,10 +16,8 @@ export const meetingSummaries = pgTable(
 
     summary: text('summary').notNull(),
     cleanedText: text('cleaned_text').notNull(),
-    embedding: vector('embedding'),
 
     aiModel: text('ai_model').notNull(),
-    embeddingModel: text('embedding_model'),
     topics: jsonb('topics').$type<MeetingTopic[]>(),
 
     processedAt: timestamp('processed_at', { withTimezone: true }).notNull(),

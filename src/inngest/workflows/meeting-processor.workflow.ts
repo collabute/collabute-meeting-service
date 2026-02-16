@@ -95,9 +95,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               transcriptionId: transcription.id,
               summary: briefResult.summary,
               cleanedText: '', // Will be populated by background enrichment
-              embedding: null, // Will be populated by background enrichment
               aiModel: briefResult.aiModel,
-              embeddingModel: null,
               topics: [],
               processedAt: new Date(),
             });
@@ -189,10 +187,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 .update(meetingSummaries)
                 .set({
                   cleanedText: result.cleanedText,
-                  embedding:
-                    result.embedding.length > 0 ? result.embedding : null,
-                  embeddingModel:
-                    result.embedding.length > 0 ? result.embeddingModel : null,
                   topics: topicsForSummary,
                 })
                 .where(eq(meetingSummaries.transcriptionId, transcription.id));
