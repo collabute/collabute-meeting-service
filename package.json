@@ -1,6 +1,6 @@
 {
   "name": "collabute-meeting-service",
-  "version": "2026.01.0",
+  "version": "2026.02.1",
   "description": "Collabute Meeting Service - Handles meetings, transcription, audio, Q&A, and WebSocket",
   "author": "",
   "private": true,
