@@ -1,9 +1,4 @@
-import {
-  pgTable,
-  text,
-  timestamp,
-  index,
-} from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, index } from 'drizzle-orm/pg-core';
 import { relations, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
 import { meetings } from './meetings';

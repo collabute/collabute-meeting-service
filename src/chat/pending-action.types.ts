@@ -30,6 +30,20 @@ export interface PendingUpdateCalendarEvent {
   };
 }
 
+export interface PendingCreateEmail {
+  action: 'create_email';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    to: string[];
+    subject: string;
+    body: string;
+    cc?: string[];
+    bcc?: string[];
+  };
+}
+
 export type PendingTaskAction =
   | PendingCreateTask
   | PendingBulkCreateTasks
@@ -39,7 +53,8 @@ export type PendingTaskAction =
 export type PendingAction =
   | PendingTaskAction
   | PendingCreateCalendarEvent
-  | PendingUpdateCalendarEvent;
+  | PendingUpdateCalendarEvent
+  | PendingCreateEmail;
 
 export interface PendingCreateTask {
   action: 'create';

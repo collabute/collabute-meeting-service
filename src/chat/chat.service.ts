@@ -40,6 +40,7 @@ import {
   type PendingBulkCreateTasks,
   type PendingCreateCalendarEvent,
   type PendingUpdateCalendarEvent,
+  type PendingCreateEmail,
   PENDING_ACTION_TTL_SECONDS,
   PENDING_ACTION_KEY_PREFIX,
 } from './pending-action.types';
@@ -468,10 +469,14 @@ export class ChatService {
           title: z.string().describe('Event title'),
           startTime: z
             .string()
-            .describe('Start time in ISO 8601 format (e.g. 2025-02-16T14:00:00.000Z)'),
+            .describe(
+              'Start time in ISO 8601 format (e.g. 2025-02-16T14:00:00.000Z)',
+            ),
           endTime: z
             .string()
-            .describe('End time in ISO 8601 format (e.g. 2025-02-16T15:00:00.000Z)'),
+            .describe(
+              'End time in ISO 8601 format (e.g. 2025-02-16T15:00:00.000Z)',
+            ),
           attendees: z
             .array(z.string())
             .optional()
@@ -514,6 +519,24 @@ export class ChatService {
         }),
         execute: wrapWithSpan('prepareUpdateCalendarEvent', (args: unknown) =>
           this.executePrepareUpdateCalendarEvent(
+            userContext,
+            args as Record<string, unknown>,
+          ),
+        ),
+      },
+
+      prepareCreateEmail: {
+        description:
+          'Prepare an email for user confirmation. Use when the user asks to send, compose, or email someone. Returns a preview — does NOT send until user confirms.',
+        inputSchema: z.object({
+          to: z.array(z.string()).min(1).describe('Recipient email addresses'),
+          subject: z.string().min(1).describe('Email subject'),
+          body: z.string().min(1).describe('Email body (plain text)'),
+          cc: z.array(z.string()).optional().describe('CC recipients'),
+          bcc: z.array(z.string()).optional().describe('BCC recipients'),
+        }),
+        execute: wrapWithSpan('prepareCreateEmail', (args: unknown) =>
+          this.executePrepareCreateEmail(
             userContext,
             args as Record<string, unknown>,
           ),
@@ -790,11 +813,7 @@ export class ChatService {
         description:
           'Prepare a new Linear task for creation. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Do NOT execute — user must confirm in UI.',
         inputSchema: z.object({
-          title: z
-            .string()
-            .min(1)
-            .max(200)
-            .describe('Task title'),
+          title: z.string().min(1).max(200).describe('Task title'),
           description: z
             .string()
             .optional()
@@ -812,13 +831,13 @@ export class ChatService {
             .string()
             .optional()
             .describe('Due date in ISO format (YYYY-MM-DD or full ISO)'),
-          projectId: z
-            .string()
-            .optional()
-            .describe('Linear team/project ID'),
+          projectId: z.string().optional().describe('Linear team/project ID'),
         }),
         execute: wrapWithSpan('prepareCreateTask', (args: unknown) =>
-          this.executePrepareCreateTask(userContext, args as Record<string, unknown>),
+          this.executePrepareCreateTask(
+            userContext,
+            args as Record<string, unknown>,
+          ),
         ),
       },
 
@@ -844,7 +863,10 @@ export class ChatService {
             .describe('Array of tasks to create'),
         }),
         execute: wrapWithSpan('prepareBulkCreateTasks', (args: unknown) =>
-          this.executePrepareBulkCreateTasks(userContext, args as Record<string, unknown>),
+          this.executePrepareBulkCreateTasks(
+            userContext,
+            args as Record<string, unknown>,
+          ),
         ),
       },
 
@@ -861,12 +883,22 @@ export class ChatService {
             .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
             .optional(),
           status: z
-            .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
+            .enum([
+              'BACKLOG',
+              'TODO',
+              'IN_PROGRESS',
+              'IN_REVIEW',
+              'DONE',
+              'CANCELLED',
+            ])
             .optional(),
           dueDate: z.string().optional(),
         }),
         execute: wrapWithSpan('prepareUpdateTask', (args: unknown) =>
-          this.executePrepareUpdateTask(userContext, args as Record<string, unknown>),
+          this.executePrepareUpdateTask(
+            userContext,
+            args as Record<string, unknown>,
+          ),
         ),
       },
 
@@ -878,7 +910,10 @@ export class ChatService {
           assigneeEmail: z.string().email().describe('Email of user to assign'),
         }),
         execute: wrapWithSpan('prepareAssignTask', (args: unknown) =>
-          this.executePrepareAssignTask(userContext, args as Record<string, unknown>),
+          this.executePrepareAssignTask(
+            userContext,
+            args as Record<string, unknown>,
+          ),
         ),
       },
 
@@ -887,14 +922,19 @@ export class ChatService {
           'Execute a previously prepared task or calendar event action after user confirmation. ONLY call when user explicitly confirms (e.g., "yes", "confirm", "create it"). Never call without user saying they want to proceed.',
         inputSchema: z.object({
           pendingId: z.string().describe('The pendingId from the prepare step'),
-          confirmed: z.boolean().describe('True if user confirmed, false if cancelled'),
+          confirmed: z
+            .boolean()
+            .describe('True if user confirmed, false if cancelled'),
           modifications: z
             .record(z.string(), z.unknown())
             .optional()
             .describe('User edits to apply before execution'),
         }),
         execute: wrapWithSpan('confirmAction', (args: unknown) =>
-          this.executeConfirmAction(userContext, args as Record<string, unknown>),
+          this.executeConfirmAction(
+            userContext,
+            args as Record<string, unknown>,
+          ),
         ),
       },
 
@@ -1758,21 +1798,26 @@ export class ChatService {
     userContext: UserContext,
     meetingId?: string,
   ) {
-    const [userContextResult, meetingSummaryResult, taskSuggestionsResult, projectStatusResult, myTasksResult] =
-      await Promise.all([
-        this.gatewayMemory.getUserContext(
-          userContext.userId,
-          userContext.organizationId,
-        ),
-        meetingId
-          ? this.executeMeetingSummaryTool(userContext, meetingId)
-          : Promise.resolve(null),
-        meetingId
-          ? this.executeTaskSuggestionsTool(userContext, meetingId)
-          : Promise.resolve(null),
-        this.executeProjectStatusTool(userContext),
-        this.executeMyTasksTool(userContext, false, 10),
-      ]);
+    const [
+      userContextResult,
+      meetingSummaryResult,
+      taskSuggestionsResult,
+      projectStatusResult,
+      myTasksResult,
+    ] = await Promise.all([
+      this.gatewayMemory.getUserContext(
+        userContext.userId,
+        userContext.organizationId,
+      ),
+      meetingId
+        ? this.executeMeetingSummaryTool(userContext, meetingId)
+        : Promise.resolve(null),
+      meetingId
+        ? this.executeTaskSuggestionsTool(userContext, meetingId)
+        : Promise.resolve(null),
+      this.executeProjectStatusTool(userContext),
+      this.executeMyTasksTool(userContext, false, 10),
+    ]);
 
     return {
       type: 'task_creation_context',
@@ -2308,7 +2353,11 @@ export class ChatService {
       if (!response.ok) return null;
 
       const data = (await response.json()) as {
-        members: Array<{ externalId: string; displayName: string; email: string | null }>;
+        members: Array<{
+          externalId: string;
+          displayName: string;
+          email: string | null;
+        }>;
       };
       const normalized = assigneeEmail.toLowerCase().trim();
       const member = data.members?.find(
@@ -2353,7 +2402,9 @@ export class ChatService {
           },
         );
         if (res.ok) {
-          const data = (await res.json()) as { task?: { id: string; externalKey?: string } };
+          const data = (await res.json()) as {
+            task?: { id: string; externalKey?: string };
+          };
           if (data.task) {
             return { taskId: data.task.id, taskKey: data.task.externalKey };
           }
@@ -2367,17 +2418,14 @@ export class ChatService {
     // Likely external key (e.g. ENG-123) - search and find
     try {
       const params = new URLSearchParams({ limit: '50' });
-      const res = await fetch(
-        `${taskServiceUrl}/external-tasks?${params}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-          },
+      const res = await fetch(`${taskServiceUrl}/external-tasks?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
         },
-      );
+      });
       if (!res.ok) return null;
 
       const data = (await res.json()) as {
@@ -2385,9 +2433,7 @@ export class ChatService {
       };
       const upper = trimmed.toUpperCase();
       const task = data.tasks?.find(
-        (t) =>
-          t.externalKey?.toUpperCase() === upper ||
-          t.id === trimmed,
+        (t) => t.externalKey?.toUpperCase() === upper || t.id === trimmed,
       );
       return task ? { taskId: task.id, taskKey: task.externalKey } : null;
     } catch {
@@ -2608,12 +2654,14 @@ export class ChatService {
 
     const proposedChanges: Record<string, unknown> = {};
     if (args.title !== undefined) proposedChanges.title = args.title;
-    if (args.startTime !== undefined) proposedChanges.startTime = args.startTime;
+    if (args.startTime !== undefined)
+      proposedChanges.startTime = args.startTime;
     if (args.endTime !== undefined) proposedChanges.endTime = args.endTime;
     if (args.description !== undefined)
       proposedChanges.description = args.description;
     if (args.location !== undefined) proposedChanges.location = args.location;
-    if (args.attendees !== undefined) proposedChanges.attendees = args.attendees;
+    if (args.attendees !== undefined)
+      proposedChanges.attendees = args.attendees;
 
     if (Object.keys(proposedChanges).length === 0) {
       return {
@@ -2672,12 +2720,100 @@ export class ChatService {
         title: (merged.title as string) ?? event.title,
         startTime,
         endTime,
-        description: (merged.description as string) ?? event.description ?? undefined,
+        description:
+          (merged.description as string) ?? event.description ?? undefined,
         location: (merged.location as string) ?? event.location ?? undefined,
-        attendees: (merged.attendees as string[]) ?? event.attendees ?? undefined,
+        attendees:
+          (merged.attendees as string[]) ?? event.attendees ?? undefined,
       },
       currentValues,
       proposedChanges,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareCreateEmail(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const connectionStatus = await this.checkGmailConnection(
+      userContext.userId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('email_preview', 'GMAIL');
+    }
+
+    const rawTo = args.to;
+    const to = Array.isArray(rawTo)
+      ? (rawTo as string[]).map((e) => String(e).trim()).filter(Boolean)
+      : [];
+    if (to.length === 0) {
+      return {
+        type: 'email_preview',
+        error: 'At least one recipient (to) is required',
+      };
+    }
+
+    const subject = String(args.subject ?? '').trim();
+    if (!subject) {
+      return {
+        type: 'email_preview',
+        error: 'Subject is required',
+      };
+    }
+
+    const body = String(args.body ?? '').trim();
+    if (!body) {
+      return {
+        type: 'email_preview',
+        error: 'Body is required',
+      };
+    }
+
+    const rawCc = args.cc;
+    const cc = Array.isArray(rawCc)
+      ? (rawCc as string[]).map((e) => String(e).trim()).filter(Boolean)
+      : undefined;
+    const rawBcc = args.bcc;
+    const bcc = Array.isArray(rawBcc)
+      ? (rawBcc as string[]).map((e) => String(e).trim()).filter(Boolean)
+      : undefined;
+
+    const pendingId = createId();
+    const payload: PendingCreateEmail['payload'] = {
+      to,
+      subject,
+      body,
+      cc: cc?.length ? cc : undefined,
+      bcc: bcc?.length ? bcc : undefined,
+    };
+
+    const pending: PendingCreateEmail = {
+      action: 'create_email',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'email_preview',
+      pendingId,
+      email: {
+        to: payload.to,
+        subject: payload.subject,
+        body: payload.body,
+        cc: payload.cc,
+        bcc: payload.bcc,
+      },
       requiresConfirmation: true,
     };
   }
@@ -2695,7 +2831,10 @@ export class ChatService {
 
     const rawTasks = args.tasks as Array<Record<string, unknown>>;
     if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
-      return { type: 'bulk_task_preview', error: 'At least one task is required' };
+      return {
+        type: 'bulk_task_preview',
+        error: 'At least one task is required',
+      };
     }
 
     type TaskPayload = PendingBulkCreateTasks['payload']['tasks'][number];
@@ -2827,7 +2966,8 @@ export class ChatService {
     const current = data.task ?? {};
     const proposedChanges: Record<string, unknown> = {};
     if (args.title !== undefined) proposedChanges.title = args.title;
-    if (args.description !== undefined) proposedChanges.description = args.description;
+    if (args.description !== undefined)
+      proposedChanges.description = args.description;
     if (args.priority !== undefined) proposedChanges.priority = args.priority;
     if (args.status !== undefined) proposedChanges.status = args.status;
     if (args.dueDate !== undefined) proposedChanges.dueDate = args.dueDate;
@@ -3002,7 +3142,10 @@ export class ChatService {
     }
 
     if (!this.redis.isAvailable()) {
-      return { type: 'task_executed', error: 'Confirmation service unavailable' };
+      return {
+        type: 'task_executed',
+        error: 'Confirmation service unavailable',
+      };
     }
 
     const pending = await this.redis.getJSON<PendingAction>(
@@ -3037,7 +3180,8 @@ export class ChatService {
       const startTime = (modifications.startTime as string) ?? p.startTime;
       const endTime = (modifications.endTime as string) ?? p.endTime;
       const attendees = (modifications.attendees as string[]) ?? p.attendees;
-      const description = (modifications.description as string) ?? p.description;
+      const description =
+        (modifications.description as string) ?? p.description;
       const location = (modifications.location as string) ?? p.location;
 
       const created = await this.calendarService.createEvent(pending.userId, {
@@ -3071,12 +3215,23 @@ export class ChatService {
 
     if (pending.action === 'update_calendar_event') {
       const p = pending.payload;
-      const title = (modifications.title as string) ?? (p.proposedChanges.title as string);
-      const startTime = (modifications.startTime as string) ?? (p.proposedChanges.startTime as string);
-      const endTime = (modifications.endTime as string) ?? (p.proposedChanges.endTime as string);
-      const description = (modifications.description as string) ?? (p.proposedChanges.description as string);
-      const location = (modifications.location as string) ?? (p.proposedChanges.location as string);
-      const attendees = (modifications.attendees as string[]) ?? (p.proposedChanges.attendees as string[]);
+      const title =
+        (modifications.title as string) ?? (p.proposedChanges.title as string);
+      const startTime =
+        (modifications.startTime as string) ??
+        (p.proposedChanges.startTime as string);
+      const endTime =
+        (modifications.endTime as string) ??
+        (p.proposedChanges.endTime as string);
+      const description =
+        (modifications.description as string) ??
+        (p.proposedChanges.description as string);
+      const location =
+        (modifications.location as string) ??
+        (p.proposedChanges.location as string);
+      const attendees =
+        (modifications.attendees as string[]) ??
+        (p.proposedChanges.attendees as string[]);
 
       const updatePayload: Record<string, unknown> = {};
       if (title !== undefined) updatePayload.title = title;
@@ -3089,7 +3244,14 @@ export class ChatService {
       const updated = await this.calendarService.updateEvent(
         pending.userId,
         p.googleEventId,
-        updatePayload as { title?: string; startTime?: string; endTime?: string; description?: string; location?: string; attendees?: string[] },
+        updatePayload as {
+          title?: string;
+          startTime?: string;
+          endTime?: string;
+          description?: string;
+          location?: string;
+          attendees?: string[];
+        },
       );
 
       if (!updated) {
@@ -3112,6 +3274,39 @@ export class ChatService {
       };
     }
 
+    // Email creation
+    if (pending.action === 'create_email') {
+      const p = pending.payload;
+      const to = (modifications.to as string[]) ?? p.to;
+      const subject = (modifications.subject as string) ?? p.subject;
+      const body = (modifications.body as string) ?? p.body;
+      const cc = (modifications.cc as string[]) ?? p.cc;
+      const bcc = (modifications.bcc as string[]) ?? p.bcc;
+
+      const sent = await this.gmailService.sendEmail(pending.userId, {
+        fromEmail: userContext.userEmail,
+        to,
+        subject,
+        body,
+        cc,
+        bcc,
+      });
+
+      if (!sent) {
+        return {
+          type: 'email_executed',
+          error: 'Failed to send email',
+        };
+      }
+
+      return {
+        type: 'email_executed',
+        action: 'send',
+        messageId: sent.id,
+        threadId: sent.threadId,
+      };
+    }
+
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
     if (!taskServiceUrl) {
@@ -3129,11 +3324,13 @@ export class ChatService {
       if (pending.action === 'create') {
         const p = pending.payload;
         let title = (modifications.title as string) ?? p.title;
-        const description = (modifications.description as string) ?? p.description;
+        const description =
+          (modifications.description as string) ?? p.description;
         const priority = (modifications.priority as string) ?? p.priority;
         let assigneeExternalId =
           (modifications.assigneeExternalId as string) ?? p.assigneeExternalId;
-        const assigneeEmail = (modifications.assigneeEmail as string) ?? p.assigneeEmail;
+        const assigneeEmail =
+          (modifications.assigneeEmail as string) ?? p.assigneeEmail;
         if (assigneeEmail && !assigneeExternalId) {
           const resolved = await this.resolveAssigneeExternalId(
             pending.organizationId,
@@ -3195,7 +3392,8 @@ export class ChatService {
             title: (m?.title as string) ?? t.title,
             description: (m?.description as string) ?? t.description,
             priority: (m?.priority as string) ?? t.priority,
-            assigneeExternalId: (m?.assigneeExternalId as string) ?? t.assigneeExternalId,
+            assigneeExternalId:
+              (m?.assigneeExternalId as string) ?? t.assigneeExternalId,
             dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
             projectId: (m?.projectId as string) ?? t.projectId,
           };
@@ -3277,7 +3475,8 @@ export class ChatService {
         const changes = { ...p.proposedChanges, ...modifications };
         const body: Record<string, unknown> = {};
         if (changes.title !== undefined) body.title = changes.title;
-        if (changes.description !== undefined) body.description = changes.description;
+        if (changes.description !== undefined)
+          body.description = changes.description;
         if (changes.priority !== undefined) body.priority = changes.priority;
         if (changes.status !== undefined) body.status = changes.status;
         if (changes.dueDate !== undefined) {
@@ -3326,7 +3525,9 @@ export class ChatService {
       if (pending.action === 'assign') {
         const p = pending.payload;
         const body = {
-          assigneeExternalId: (modifications.assigneeExternalId as string) ?? p.newAssigneeExternalId,
+          assigneeExternalId:
+            (modifications.assigneeExternalId as string) ??
+            p.newAssigneeExternalId,
         };
 
         const res = await fetch(
@@ -5089,7 +5290,10 @@ You can:
       );
 
       if (!response.ok) {
-        return { isConnected: false, error: 'Failed to check Google Calendar status' };
+        return {
+          isConnected: false,
+          error: 'Failed to check Google Calendar status',
+        };
       }
 
       const data = (await response.json()) as {
@@ -5104,7 +5308,10 @@ You can:
       return { isConnected: true };
     } catch (error) {
       this.logger.error(`Failed to check Google Calendar connection: ${error}`);
-      return { isConnected: false, error: 'Failed to check Google Calendar status' };
+      return {
+        isConnected: false,
+        error: 'Failed to check Google Calendar status',
+      };
     }
   }
 

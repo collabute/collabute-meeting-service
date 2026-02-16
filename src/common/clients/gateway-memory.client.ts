@@ -133,10 +133,7 @@ export class GatewayMemoryClient {
         organizationId,
       });
     } catch (error) {
-      this.logger.warn(
-        `User context fetch failed for user ${userId}`,
-        error,
-      );
+      this.logger.warn(`User context fetch failed for user ${userId}`, error);
       return {
         recentMeetings: [],
         pendingTasks: [],

@@ -150,7 +150,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareAssignTask',
     'confirmAction',
   ],
-  email: ['searchEmails'],
+  email: ['searchEmails', 'prepareCreateEmail', 'confirmAction'],
   slack: [
     'getSlackConversations',
     'searchSlackMessages',
@@ -268,6 +268,12 @@ When the user asks to create a calendar event (book a meeting, schedule an appoi
 
 When the user asks to update, reschedule, or modify an existing calendar event:
 - Use prepareUpdateCalendarEvent with eventId (from getUpcomingCalendarEvents or getCalendarEventsForDate) and the fields to change (title, startTime, endTime, description, location, attendees).
+
+When the user asks to send, compose, or email someone:
+- Use prepareCreateEmail first with to (array of recipient emails), subject, body, and optionally cc, bcc. This returns a preview — it does NOT send until user confirms.
+- Show the preview to the user and wait for them to confirm in the UI (Confirm/Cancel buttons).
+- ONLY call confirmAction when the user explicitly confirms. Never call confirmAction without the user saying they want to proceed.
+- If the user cancels or says "no", do NOT call confirmAction. Acknowledge the cancellation.
 
 Think before acting:
 1. What does the user actually need? Understand the intent.
