@@ -104,3 +104,21 @@ export interface SyncResult {
   deleted: number;
   errors: string[];
 }
+
+export interface CreateCalendarEventPayload {
+  title: string;
+  startTime: string;
+  endTime: string;
+  attendees?: string[];
+  description?: string;
+  location?: string;
+}
+
+export interface UpdateCalendarEventPayload {
+  title?: string;
+  startTime?: string;
+  endTime?: string;
+  attendees?: string[];
+  description?: string;
+  location?: string;
+}

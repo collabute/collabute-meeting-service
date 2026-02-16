@@ -11,6 +11,8 @@ import type {
   GoogleCalendarEvent,
   GoogleCalendarListResponse,
   SyncResult,
+  CreateCalendarEventPayload,
+  UpdateCalendarEventPayload,
 } from './calendar.types';
 
 @Injectable()
@@ -475,6 +477,172 @@ export class CalendarSyncService {
     );
 
     return events;
+  }
+
+  /**
+   * Creates a calendar event in Google Calendar via API
+   */
+  async createEvent(
+    userId: string,
+    payload: CreateCalendarEventPayload,
+  ): Promise<GoogleCalendarEvent | null> {
+    const accessToken = await this.getAccessToken(userId);
+    if (!accessToken) {
+      this.logger.warn(`No access token for user ${userId}, cannot create event`);
+      return null;
+    }
+
+    const startDate = new Date(payload.startTime);
+    const endDate = new Date(payload.endTime);
+    if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
+      this.logger.error('Invalid start or end time for calendar event');
+      return null;
+    }
+
+    const timeZone = 'UTC';
+    const body = {
+      summary: payload.title,
+      description: payload.description ?? undefined,
+      location: payload.location ?? undefined,
+      start: {
+        dateTime: startDate.toISOString(),
+        timeZone,
+      },
+      end: {
+        dateTime: endDate.toISOString(),
+        timeZone,
+      },
+      attendees:
+        payload.attendees?.length && payload.attendees.length > 0
+          ? payload.attendees.map((email) => ({ email: email.trim() })).filter((a) => a.email)
+          : undefined,
+    };
+
+    try {
+      const response = await fetch(
+        'https://www.googleapis.com/calendar/v3/calendars/primary/events',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        },
+      );
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        this.logger.error(
+          `Google Calendar create event failed: ${response.status} - ${errorText}`,
+        );
+        return null;
+      }
+
+      const created = (await response.json()) as GoogleCalendarEvent;
+      this.logger.log(`Created calendar event ${created.id} for user ${userId}`);
+      return created;
+    } catch (error) {
+      this.logger.error(`Failed to create calendar event: ${error}`);
+      return null;
+    }
+  }
+
+  /**
+   * Updates a calendar event in Google Calendar via API
+   */
+  async updateEvent(
+    userId: string,
+    googleEventId: string,
+    payload: UpdateCalendarEventPayload,
+  ): Promise<GoogleCalendarEvent | null> {
+    const accessToken = await this.getAccessToken(userId);
+    if (!accessToken) {
+      this.logger.warn(`No access token for user ${userId}, cannot update event`);
+      return null;
+    }
+
+    const body: Record<string, unknown> = {};
+    if (payload.title !== undefined) body.summary = payload.title;
+    if (payload.description !== undefined) body.description = payload.description;
+    if (payload.location !== undefined) body.location = payload.location;
+    if (payload.startTime !== undefined) {
+      const startDate = new Date(payload.startTime);
+      if (!isNaN(startDate.getTime())) {
+        body.start = { dateTime: startDate.toISOString(), timeZone: 'UTC' };
+      }
+    }
+    if (payload.endTime !== undefined) {
+      const endDate = new Date(payload.endTime);
+      if (!isNaN(endDate.getTime())) {
+        body.end = { dateTime: endDate.toISOString(), timeZone: 'UTC' };
+      }
+    }
+    if (payload.attendees !== undefined) {
+      body.attendees =
+        payload.attendees.length > 0
+          ? payload.attendees
+              .map((email) => ({ email: email.trim() }))
+              .filter((a) => a.email)
+          : [];
+    }
+
+    if (Object.keys(body).length === 0) {
+      this.logger.warn('No valid fields to update');
+      return null;
+    }
+
+    try {
+      const response = await fetch(
+        `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(googleEventId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        },
+      );
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        this.logger.error(
+          `Google Calendar update event failed: ${response.status} - ${errorText}`,
+        );
+        return null;
+      }
+
+      const updated = (await response.json()) as GoogleCalendarEvent;
+      this.logger.log(
+        `Updated calendar event ${updated.id} for user ${userId}`,
+      );
+      return updated;
+    } catch (error) {
+      this.logger.error(`Failed to update calendar event: ${error}`);
+      return null;
+    }
+  }
+
+  /**
+   * Get a calendar event by internal ID (for update flow)
+   */
+  async getEventById(
+    userId: string,
+    eventId: string,
+  ): Promise<CalendarEvent | null> {
+    const [event] = await this.drizzle.db
+      .select()
+      .from(calendarEvents)
+      .where(
+        and(
+          eq(calendarEvents.id, eventId),
+          eq(calendarEvents.userId, userId),
+        ),
+      )
+      .limit(1);
+
+    return event ?? null;
   }
 
   /**

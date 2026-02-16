@@ -35,6 +35,31 @@ export interface EmbedResponse {
   embeddings: number[][];
 }
 
+export interface UserContextResponse {
+  recentMeetings: Array<{
+    id: string;
+    title: string;
+    summary?: string;
+    startTime: string;
+  }>;
+  pendingTasks: Array<{
+    id: string;
+    title: string;
+    status: string;
+    priority: string;
+  }>;
+  recentDecisions: Array<{
+    id: string;
+    title: string;
+    description: string;
+    decisionType: string;
+  }>;
+  frequentTopics: Array<{
+    id: string;
+    name: string;
+  }>;
+}
+
 const TIMEOUT = 5000;
 
 /**
@@ -49,7 +74,9 @@ export class GatewayMemoryClient {
 
   constructor(private readonly config: ConfigService) {
     this.gatewayUrl =
-      this.config.get<string>('GATEWAY_URL') ?? 'http://localhost:8080';
+      this.config.get<string>('API_GATEWAY_URL') ??
+      this.config.get<string>('GATEWAY_URL') ??
+      'http://localhost:8080';
     this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY') ?? '';
   }
 
@@ -93,6 +120,30 @@ export class GatewayMemoryClient {
   async embedOne(text: string): Promise<number[] | null> {
     const results = await this.embed([text]);
     return results[0] ?? null;
+  }
+
+  /** Fetch user context from Neo4j (recent meetings, pending tasks, decisions, topics) */
+  async getUserContext(
+    userId: string,
+    organizationId: string,
+  ): Promise<UserContextResponse> {
+    try {
+      return await this.post<UserContextResponse>('/internal/context/user', {
+        userId,
+        organizationId,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `User context fetch failed for user ${userId}`,
+        error,
+      );
+      return {
+        recentMeetings: [],
+        pendingTasks: [],
+        recentDecisions: [],
+        frequentTopics: [],
+      };
+    }
   }
 
   private async post<T>(path: string, body: unknown): Promise<T> {

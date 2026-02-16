@@ -6,6 +6,7 @@ import { TranscriptStoreModule } from '../transcript-store';
 import { DatabaseModule } from '../database';
 import { GatewayMemoryClient } from '../common';
 import { FileProcessingModule } from '../file-processing/file-processing.module';
+import { ChatModule } from '../chat/chat.module';
 
 @Module({
   imports: [
@@ -13,6 +14,7 @@ import { FileProcessingModule } from '../file-processing/file-processing.module'
     TranscriptStoreModule,
     DatabaseModule,
     FileProcessingModule,
+    ChatModule,
   ],
   controllers: [QaController],
   providers: [QaService, GatewayMemoryClient],

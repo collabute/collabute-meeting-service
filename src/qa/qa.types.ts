@@ -13,12 +13,19 @@ export const AskQuestionSchema = z.object({
 
 export type AskQuestionInput = z.infer<typeof AskQuestionSchema>;
 
-// Response types
-export interface QaStreamEvent {
-  type: 'chunk' | 'done' | 'error';
-  content?: string;
-  error?: string;
-}
+// Response types - extends to support tool calls (Phase 3: task preview in meeting chat)
+export type QaStreamEvent =
+  | { type: 'chunk'; content?: string }
+  | { type: 'done' }
+  | { type: 'error'; error?: string }
+  | {
+      type: 'tool_call';
+      toolCall: { id: string; name: string; arguments: Record<string, unknown> };
+    }
+  | {
+      type: 'tool_result';
+      toolResult: { id: string; name: string; result: unknown };
+    };
 
 export interface QaResponse {
   answer: string;
@@ -57,4 +64,11 @@ ACCURACY:
 - Never invent or fill in gaps
 
 TONE:
-Helpful and friendly, like a coworker who took great notes.`;
+Helpful and friendly, like a coworker who took great notes.
+
+## Task Tools (when user asks to create/update/assign Linear tasks)
+When the user asks to create tasks from action items, update a task, or assign someone:
+- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask first. These return a preview — they do NOT execute.
+- Extract task details from the transcript (titles, assignees, priorities, deadlines).
+- ONLY call confirmAction when the user explicitly confirms. Never call it without user confirmation.
+- If the user cancels or says "no", do NOT call confirmAction.`;
