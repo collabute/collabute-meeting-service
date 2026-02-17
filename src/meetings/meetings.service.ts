@@ -10,6 +10,7 @@ import {
 import { and, count, desc, eq, ilike, inArray } from 'drizzle-orm';
 import {
   DrizzleService,
+  calendarEvents,
   meetingParticipants,
   meetings,
   meetingSummaries,
@@ -24,6 +25,7 @@ import type {
   AddParticipantInput,
   CreateMeetingInput,
   MeetingDetailResponse,
+  MeetingParticipantPreview,
   MeetingQueryInput,
   MeetingResponse,
   PaginatedMeetingsResponse,
@@ -296,7 +298,7 @@ export class MeetingsService {
 
     const meetingIds = meetingsList.map((m) => m.id);
 
-    const [participantCounts, meetingsWithTranscription] =
+    const [participantCounts, meetingsWithTranscription, listParticipants] =
       meetingIds.length > 0
         ? await Promise.all([
             this.drizzle.db
@@ -311,24 +313,109 @@ export class MeetingsService {
               .selectDistinct({ meetingId: transcriptions.meetingId })
               .from(transcriptions)
               .where(inArray(transcriptions.meetingId, meetingIds)),
+            this.drizzle.db
+              .select({
+                meetingId: meetingParticipants.meetingId,
+                displayName: meetingParticipants.displayName,
+                email: meetingParticipants.email,
+                joinedAt: meetingParticipants.joinedAt,
+                id: meetingParticipants.id,
+              })
+              .from(meetingParticipants)
+              .where(inArray(meetingParticipants.meetingId, meetingIds)),
           ])
-        : [[], []];
+        : [[], [], []];
+
+    const externalIds = Array.from(
+      new Set(
+        meetingsList
+          .map((meeting) => meeting.externalId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+
+    let calendarProfileRows: Array<{
+      googleEventId: string;
+      attendeeProfiles: unknown;
+    }> = [];
+
+    if (externalIds.length > 0) {
+      try {
+        calendarProfileRows = await this.drizzle.db
+          .select({
+            googleEventId: calendarEvents.googleEventId,
+            attendeeProfiles: calendarEvents.attendeeProfiles,
+          })
+          .from(calendarEvents)
+          .where(
+            and(
+              eq(calendarEvents.organizationId, organizationId),
+              inArray(calendarEvents.googleEventId, externalIds),
+            ),
+          );
+      } catch (error) {
+        if (!this.isMissingAttendeeProfilesColumn(error)) {
+          throw error;
+        }
+        this.logger.warn(
+          'calendar_events.attendee_profiles is missing; returning meetings without participant avatars.',
+        );
+      }
+    }
 
     const participantCountMap = new Map(
-      participantCounts.map((p) => [p.meetingId, p.count]),
+      participantCounts.map((participant) => [participant.meetingId, participant.count]),
     );
     const transcriptionSet = new Set(
-      meetingsWithTranscription.map((t) => t.meetingId),
+      meetingsWithTranscription.map((transcription) => transcription.meetingId),
     );
 
-    const meetingsWithCounts = meetingsList.map((meeting) =>
-      this.mapToMeetingResponse({
+    const participantsByMeeting = new Map<
+      string,
+      Array<{ displayName: string | null; email: string | null; joinedAt: Date | null; id: string }>
+    >();
+    for (const participant of listParticipants) {
+      const current = participantsByMeeting.get(participant.meetingId) ?? [];
+      current.push(participant);
+      participantsByMeeting.set(participant.meetingId, current);
+    }
+
+    for (const [meetingId, participants] of participantsByMeeting.entries()) {
+      participants.sort((a, b) => {
+        const aTime = a.joinedAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        const bTime = b.joinedAt?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        if (aTime !== bTime) return aTime - bTime;
+        return a.id.localeCompare(b.id);
+      });
+      participantsByMeeting.set(meetingId, participants);
+    }
+
+    const attendeeProfilesByEventId = new Map<string, MeetingParticipantPreview[]>();
+    for (const row of calendarProfileRows) {
+      attendeeProfilesByEventId.set(
+        row.googleEventId,
+        this.parseAttendeeProfiles(row.attendeeProfiles),
+      );
+    }
+
+    const meetingsWithCounts = meetingsList.map((meeting) => {
+      const participants = participantsByMeeting.get(meeting.id) ?? [];
+      const attendeeProfiles = meeting.externalId
+        ? attendeeProfilesByEventId.get(meeting.externalId) ?? []
+        : [];
+
+      return this.mapToMeetingResponse({
         ...meeting,
         participantCount: participantCountMap.get(meeting.id) ?? 0,
         taskCount: 0, // Task count comes from Task Service now
         hasTranscription: transcriptionSet.has(meeting.id),
-      }),
-    );
+        participantsPreview: this.buildParticipantsPreview({
+          participants,
+          attendeeProfiles,
+          max: 5,
+        }),
+      });
+    });
 
     return {
       meetings: meetingsWithCounts,
@@ -357,38 +444,69 @@ export class MeetingsService {
       throw new ForbiddenException('Cannot access this meeting');
     }
 
-    const [
-      participants,
-      [{ participantCount }],
-      [transcription],
-      [summaryRecord],
-    ] = await Promise.all([
-      this.drizzle.db
-        .select()
-        .from(meetingParticipants)
-        .where(eq(meetingParticipants.meetingId, meetingId)),
-      this.drizzle.db
-        .select({ participantCount: count() })
-        .from(meetingParticipants)
-        .where(eq(meetingParticipants.meetingId, meetingId)),
-      this.drizzle.db
-        .select({ id: transcriptions.id })
-        .from(transcriptions)
-        .where(eq(transcriptions.meetingId, meetingId))
-        .limit(1),
-      this.drizzle.db
-        .select({
-          summary: meetingSummaries.summary,
-          topics: meetingSummaries.topics,
-        })
-        .from(meetingSummaries)
-        .innerJoin(
-          transcriptions,
-          eq(meetingSummaries.transcriptionId, transcriptions.id),
-        )
-        .where(eq(transcriptions.meetingId, meetingId))
-        .limit(1),
-    ]);
+    const [participants, [{ participantCount }], [transcription], [summaryRecord]] =
+      await Promise.all([
+        this.drizzle.db
+          .select()
+          .from(meetingParticipants)
+          .where(eq(meetingParticipants.meetingId, meetingId)),
+        this.drizzle.db
+          .select({ participantCount: count() })
+          .from(meetingParticipants)
+          .where(eq(meetingParticipants.meetingId, meetingId)),
+        this.drizzle.db
+          .select({ id: transcriptions.id })
+          .from(transcriptions)
+          .where(eq(transcriptions.meetingId, meetingId))
+          .limit(1),
+        this.drizzle.db
+          .select({
+            summary: meetingSummaries.summary,
+            topics: meetingSummaries.topics,
+          })
+          .from(meetingSummaries)
+          .innerJoin(
+            transcriptions,
+            eq(meetingSummaries.transcriptionId, transcriptions.id),
+          )
+          .where(eq(transcriptions.meetingId, meetingId))
+          .limit(1),
+      ]);
+
+    let calendarProfileRows: Array<{ attendeeProfiles: unknown }> = [];
+    if (meeting.externalId) {
+      try {
+        calendarProfileRows = await this.drizzle.db
+          .select({ attendeeProfiles: calendarEvents.attendeeProfiles })
+          .from(calendarEvents)
+          .where(
+            and(
+              eq(calendarEvents.organizationId, organizationId),
+              eq(calendarEvents.googleEventId, meeting.externalId),
+            ),
+          );
+      } catch (error) {
+        if (!this.isMissingAttendeeProfilesColumn(error)) {
+          throw error;
+        }
+        this.logger.warn(
+          'calendar_events.attendee_profiles is missing; returning meeting detail without participant avatars.',
+        );
+      }
+    }
+
+    const attendeeProfiles = calendarProfileRows.flatMap((row) =>
+      this.parseAttendeeProfiles(row.attendeeProfiles),
+    );
+
+    const participantsWithAvatars = participants.map((participant) => {
+      const matchedProfile = this.findProfileByEmail(
+        attendeeProfiles,
+        participant.email,
+      );
+
+      return this.mapToParticipantResponse(participant, matchedProfile);
+    });
 
     return {
       ...this.mapToMeetingResponse({
@@ -396,8 +514,16 @@ export class MeetingsService {
         participantCount,
         taskCount: 0,
         hasTranscription: Boolean(transcription),
+        participantsPreview: this.buildParticipantsPreview({
+          participants: participants.map((participant) => ({
+            displayName: participant.displayName,
+            email: participant.email,
+          })),
+          attendeeProfiles,
+          max: 5,
+        }),
       }),
-      participants: participants.map((p) => this.mapToParticipantResponse(p)),
+      participants: participantsWithAvatars,
       brief: summaryRecord?.summary ?? null,
       topics: summaryRecord?.topics ?? [],
     };
@@ -786,6 +912,7 @@ export class MeetingsService {
     participantCount?: number;
     taskCount?: number;
     hasTranscription?: boolean;
+    participantsPreview?: MeetingParticipantPreview[];
   }): MeetingResponse {
     return {
       id: meeting.id,
@@ -802,18 +929,22 @@ export class MeetingsService {
       participantCount: meeting.participantCount ?? 0,
       taskCount: meeting.taskCount ?? 0,
       hasTranscription: meeting.hasTranscription ?? false,
+      participantsPreview: meeting.participantsPreview ?? [],
     };
   }
 
-  private mapToParticipantResponse(participant: {
-    id: string;
-    displayName: string;
-    email: string | null;
-    matchedUserId: string | null;
-    matchConfidence: number | null;
-    joinedAt: Date | null;
-    leftAt: Date | null;
-  }): ParticipantResponse {
+  private mapToParticipantResponse(
+    participant: {
+      id: string;
+      displayName: string;
+      email: string | null;
+      matchedUserId: string | null;
+      matchConfidence: number | null;
+      joinedAt: Date | null;
+      leftAt: Date | null;
+    },
+    preview?: MeetingParticipantPreview,
+  ): ParticipantResponse {
     return {
       id: participant.id,
       displayName: participant.displayName,
@@ -822,6 +953,123 @@ export class MeetingsService {
       matchConfidence: participant.matchConfidence,
       joinedAt: participant.joinedAt,
       leftAt: participant.leftAt,
+      avatarUrl: preview?.avatarUrl ?? null,
+      avatarSource: preview?.avatarUrl ? 'google' : 'fallback',
     };
+  }
+
+  private isMissingAttendeeProfilesColumn(error: unknown): boolean {
+    const message =
+      error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+
+    return message.includes('attendee_profiles') && message.includes('column');
+  }
+
+  private normalizeEmail(email: string | null | undefined): string | null {
+    if (!email) return null;
+    const normalized = email.trim().toLowerCase();
+    return normalized.length > 0 ? normalized : null;
+  }
+
+  private parseAttendeeProfiles(raw: unknown): MeetingParticipantPreview[] {
+    if (!Array.isArray(raw)) return [];
+
+    const parsed: MeetingParticipantPreview[] = [];
+
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+
+      const record = entry as {
+        email?: unknown;
+        displayName?: unknown;
+        avatarUrl?: unknown;
+      };
+
+      const email = typeof record.email === 'string' ? record.email : null;
+      const displayName =
+        typeof record.displayName === 'string' ? record.displayName : null;
+      const avatarUrl =
+        typeof record.avatarUrl === 'string' ? record.avatarUrl : null;
+
+      parsed.push({
+        email,
+        displayName,
+        avatarUrl,
+        avatarSource: avatarUrl ? 'google' : 'fallback',
+      });
+    }
+
+    return parsed;
+  }
+
+  private findProfileByEmail(
+    profiles: MeetingParticipantPreview[],
+    email: string | null,
+  ): MeetingParticipantPreview | undefined {
+    const normalized = this.normalizeEmail(email);
+    if (!normalized) return undefined;
+
+    return profiles.find(
+      (profile) => this.normalizeEmail(profile.email) === normalized,
+    );
+  }
+
+  private buildParticipantsPreview(input: {
+    participants: Array<{ displayName: string | null; email: string | null }>;
+    attendeeProfiles: MeetingParticipantPreview[];
+    max: number;
+  }): MeetingParticipantPreview[] {
+    const merged = new Map<string, MeetingParticipantPreview>();
+
+    const addProfile = (profile: MeetingParticipantPreview) => {
+      const normalizedEmail = this.normalizeEmail(profile.email);
+      const normalizedName = profile.displayName?.trim().toLowerCase() ?? '';
+      const dedupeKey = normalizedEmail ?? (normalizedName ? `name:${normalizedName}` : null);
+      if (!dedupeKey) return;
+
+      const existing = merged.get(dedupeKey);
+      if (!existing) {
+        merged.set(dedupeKey, profile);
+        return;
+      }
+
+      if (!existing.avatarUrl && profile.avatarUrl) {
+        merged.set(dedupeKey, {
+          ...existing,
+          avatarUrl: profile.avatarUrl,
+          avatarSource: 'google',
+        });
+      }
+
+      if (!existing.displayName && profile.displayName) {
+        merged.set(dedupeKey, {
+          ...merged.get(dedupeKey)!,
+          displayName: profile.displayName,
+        });
+      }
+    };
+
+    for (const participant of input.participants) {
+      const matched = this.findProfileByEmail(
+        input.attendeeProfiles,
+        participant.email,
+      );
+
+      addProfile({
+        email: participant.email,
+        displayName: participant.displayName ?? matched?.displayName ?? null,
+        avatarUrl: matched?.avatarUrl ?? null,
+        avatarSource: matched?.avatarUrl ? 'google' : 'fallback',
+      });
+    }
+
+    for (const profile of input.attendeeProfiles) {
+      addProfile({
+        ...profile,
+        avatarSource: profile.avatarUrl ? 'google' : 'fallback',
+      });
+    }
+
+    return Array.from(merged.values()).slice(0, input.max);
   }
 }

@@ -45,6 +45,13 @@ export type UpdateMeetingInput = z.infer<typeof UpdateMeetingSchema>;
 export type AddParticipantInput = z.infer<typeof AddParticipantSchema>;
 export type MeetingQueryInput = z.infer<typeof MeetingQuerySchema>;
 
+export interface MeetingParticipantPreview {
+  email: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+  avatarSource: "google" | "fallback";
+}
+
 export interface ParticipantResponse {
   id: string;
   displayName: string;
@@ -53,6 +60,8 @@ export interface ParticipantResponse {
   matchConfidence: number | null;
   joinedAt: Date | null;
   leftAt: Date | null;
+  avatarUrl?: string | null;
+  avatarSource?: "google" | "fallback";
 }
 
 export interface MeetingResponse {
@@ -70,6 +79,7 @@ export interface MeetingResponse {
   participantCount: number;
   taskCount: number;
   hasTranscription: boolean;
+  participantsPreview?: MeetingParticipantPreview[];
 }
 
 export interface MeetingTopic {

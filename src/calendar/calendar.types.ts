@@ -13,6 +13,12 @@ export type CalendarEventsQueryInput = z.infer<
   typeof CalendarEventsQuerySchema
 >;
 
+export interface CalendarAttendeeProfile {
+  email: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+}
+
 // API Response types
 export interface CalendarEventResponse {
   id: string;
@@ -62,6 +68,7 @@ export interface GoogleCalendarEvent {
     email: string;
     displayName?: string;
     responseStatus?: string;
+    self?: boolean;
   }>;
   hangoutLink?: string;
   conferenceData?: {
