@@ -14,6 +14,7 @@ import type {
   CreateCalendarEventPayload,
   UpdateCalendarEventPayload,
 } from './calendar.types';
+import { CalendarAvatarService } from './calendar-avatar.service';
 
 @Injectable()
 export class CalendarSyncService {
@@ -22,6 +23,7 @@ export class CalendarSyncService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly configService: ConfigService,
+    private readonly calendarAvatarService: CalendarAvatarService,
   ) {}
 
   /**
@@ -126,7 +128,12 @@ export class CalendarSyncService {
       // Process each event
       for (const event of events.items) {
         try {
-          await this.upsertCalendarEvent(userId, organizationId, event);
+          await this.upsertCalendarEvent(
+            userId,
+            organizationId,
+            accessToken,
+            event,
+          );
           result.synced++;
         } catch (error) {
           const message =
@@ -238,6 +245,7 @@ export class CalendarSyncService {
   private async upsertCalendarEvent(
     userId: string,
     organizationId: string | undefined,
+    accessToken: string,
     event: GoogleCalendarEvent,
   ): Promise<void> {
     // Skip cancelled events
@@ -277,6 +285,15 @@ export class CalendarSyncService {
     // Extract attendee emails
     const attendees = event.attendees?.map((a) => a.email) ?? [];
 
+    // Enrich attendee metadata with best-effort Google avatar lookup
+    const attendeeProfiles = await this.calendarAvatarService.enrichProfiles(
+      userId,
+      accessToken,
+      event.attendees?.filter((a): a is { email: string; displayName?: string } =>
+        Boolean(a.email),
+      ),
+    );
+
     // Check if event already exists
     const existing = await this.drizzle.db
       .select({ id: calendarEvents.id })
@@ -289,7 +306,7 @@ export class CalendarSyncService {
       )
       .limit(1);
 
-    const eventData = {
+    const baseEventData = {
       googleEventId: event.id,
       googleCalendarId: 'primary',
       title: event.summary || 'Untitled Event',
@@ -303,17 +320,59 @@ export class CalendarSyncService {
       organizationId: organizationId ?? null,
     };
 
+    const eventDataWithProfiles = {
+      ...baseEventData,
+      attendeeProfiles,
+    };
+
     if (existing.length) {
-      await this.drizzle.db
-        .update(calendarEvents)
-        .set(eventData)
-        .where(eq(calendarEvents.id, existing[0].id));
+      try {
+        await this.drizzle.db
+          .update(calendarEvents)
+          .set(eventDataWithProfiles)
+          .where(eq(calendarEvents.id, existing[0].id));
+      } catch (error) {
+        if (!this.isMissingAttendeeProfilesColumn(error)) {
+          throw error;
+        }
+
+        this.logger.warn(
+          'calendar_events.attendee_profiles is missing; saving events without attendee profile enrichment.',
+        );
+
+        await this.drizzle.db
+          .update(calendarEvents)
+          .set(baseEventData)
+          .where(eq(calendarEvents.id, existing[0].id));
+      }
     } else {
-      await this.drizzle.db.insert(calendarEvents).values({
-        ...eventData,
-        userId,
-      });
+      try {
+        await this.drizzle.db.insert(calendarEvents).values({
+          ...eventDataWithProfiles,
+          userId,
+        });
+      } catch (error) {
+        if (!this.isMissingAttendeeProfilesColumn(error)) {
+          throw error;
+        }
+
+        this.logger.warn(
+          'calendar_events.attendee_profiles is missing; saving events without attendee profile enrichment.',
+        );
+
+        await this.drizzle.db.insert(calendarEvents).values({
+          ...baseEventData,
+          userId,
+        });
+      }
     }
+  }
+
+  private isMissingAttendeeProfilesColumn(error: unknown): boolean {
+    const message =
+      error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+
+    return message.includes('attendee_profiles') && message.includes('column');
   }
 
   /**
