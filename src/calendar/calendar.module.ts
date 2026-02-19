@@ -5,6 +5,7 @@ import { WebSocketModule } from '../websocket/websocket.module';
 import { CalendarController } from './calendar.controller';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
+import { CalendarAvatarService } from './calendar-avatar.service';
 import { GatewayMemoryClient, InboxClient } from '../common';
 
 @Module({
@@ -13,6 +14,7 @@ import { GatewayMemoryClient, InboxClient } from '../common';
   providers: [
     CalendarSyncService,
     CalendarNotificationService,
+    CalendarAvatarService,
     GatewayMemoryClient,
     InboxClient,
   ],
