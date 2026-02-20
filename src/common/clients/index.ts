@@ -1,6 +1,7 @@
 export * from './communication-service.client';
 export * from './gateway-memory.client';
 export * from './inbox.client';
+export * from './vercel-mcp.client';
 export {
   TaskServiceClient,
   type LinearIssue,

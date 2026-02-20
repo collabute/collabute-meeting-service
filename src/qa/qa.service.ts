@@ -9,13 +9,21 @@ import { VercelAiService, LangfuseService } from '../ai';
 import { FileProcessingService } from '../file-processing/file-processing.service';
 import { TranscriptStoreService } from '../transcript-store';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
-import { DrizzleService } from '../database';
+import {
+  DrizzleService,
+  meetingSummaries,
+  transcriptionSegments,
+  transcriptions,
+} from '../database';
 import { meetingConversations } from '../database/schema/conversations';
 import { GatewayMemoryClient } from '../common';
 import { ChatService } from '../chat/chat.service';
 import {
   QA_SYSTEM_PROMPT,
   type AskQuestionInput,
+  type MeetingRetrievalEvidenceInput,
+  type MeetingRetrievalEvidenceResponse,
+  type RetrievalItemV1,
   type QaStreamEvent,
 } from './qa.types';
 
@@ -52,12 +60,61 @@ export class QaService {
       return;
     }
 
+    const questionText = input.question?.trim() || '';
+
+    if (input.selection) {
+      if (!organizationId) {
+        yield {
+          type: 'error',
+          error: 'Selection resume requires organization context.',
+        };
+        return;
+      }
+
+      const userContext = {
+        userId,
+        userName: null as string | null,
+        userEmail: '',
+        organizationId,
+        organizationName: null as string | null,
+      };
+
+      for await (const event of this.chatService.streamChat(
+        {
+          message: questionText || 'Selected option',
+          meetingId,
+          selection: input.selection,
+        },
+        userContext,
+      )) {
+        if (event.type === 'tool_call' && event.toolCall) {
+          yield { type: 'tool_call', toolCall: event.toolCall };
+        } else if (event.type === 'tool_result' && event.toolResult) {
+          yield {
+            type: 'tool_result',
+            toolResult: {
+              id: event.toolResult.id,
+              name: 'unknown',
+              result: event.toolResult.result,
+            },
+          };
+        } else if (event.type === 'chunk') {
+          yield { type: 'chunk', content: event.content };
+        } else if (event.type === 'error') {
+          yield { type: 'error', error: event.error };
+        } else if (event.type === 'done') {
+          yield { type: 'done' };
+        }
+      }
+      return;
+    }
+
     // Create Langfuse trace
     const trace = this.langfuse.createTrace({
       name: 'qa',
       userId,
       sessionId: `qa_${meetingId}_${userId}`,
-      input: { question: input.question, meetingId },
+      input: { question: questionText, meetingId },
       metadata: { meetingId },
     });
 
@@ -83,7 +140,7 @@ export class QaService {
         userId,
         organizationId,
         intentType: 'qa',
-        query: input.question,
+        query: questionText,
         meetingId,
       });
       memoryAddendum = memory.systemPromptAddendum;
@@ -107,7 +164,7 @@ export class QaService {
       meetingId,
       userId,
       'user',
-      input.question,
+      questionText,
     );
 
     // Build messages array with history
@@ -117,14 +174,14 @@ export class QaService {
     }> = [
       { role: 'system', content: systemPrompt },
       ...history.map((m) => ({ role: m.role, content: m.content })),
-      { role: 'user', content: input.question },
+      { role: 'user', content: questionText },
     ];
 
     // Create generation span
     const generation = trace?.generation({
       name: 'qa-completion',
       model: DEFAULT_CHAT_MODEL,
-      input: { question: input.question, historyLength: history.length },
+      input: { question: questionText, historyLength: history.length },
     });
 
     let fullResponse = '';
@@ -227,6 +284,8 @@ export class QaService {
       throw new ServiceUnavailableException('AI service not configured');
     }
 
+    const questionText = input.question?.trim() || '';
+
     const transcript = await this.transcriptStore.getTranscriptForAi(meetingId);
 
     if (!transcript) {
@@ -240,7 +299,7 @@ export class QaService {
         userId,
         organizationId,
         intentType: 'qa',
-        query: input.question,
+        query: questionText,
         meetingId,
       });
       memoryAddendum = memory.systemPromptAddendum;
@@ -264,7 +323,7 @@ export class QaService {
       meetingId,
       userId,
       'user',
-      input.question,
+      questionText,
     );
 
     // Build messages array with history
@@ -274,7 +333,7 @@ export class QaService {
     }> = [
       { role: 'system', content: systemPrompt },
       ...history.map((m) => ({ role: m.role, content: m.content })),
-      { role: 'user', content: input.question },
+      { role: 'user', content: questionText },
     ];
 
     let fullAnswer = '';
@@ -360,6 +419,122 @@ export class QaService {
       content: r.content,
       createdAt: r.createdAt.toISOString(),
     }));
+  }
+
+  async getMeetingRetrievalEvidence(
+    meetingId: string,
+    input: MeetingRetrievalEvidenceInput,
+  ): Promise<MeetingRetrievalEvidenceResponse> {
+    const startedAt = Date.now();
+    const topK = input.topK ?? 12;
+    const query = input.query.trim();
+    const queryTokens = this.tokenizeQuery(query);
+
+    const rawSegments = await this.drizzle.db
+      .select({
+        id: transcriptionSegments.id,
+        text: transcriptionSegments.text,
+        startTime: transcriptionSegments.startTime,
+        endTime: transcriptionSegments.endTime,
+      })
+      .from(transcriptionSegments)
+      .innerJoin(
+        transcriptions,
+        eq(transcriptionSegments.transcriptionId, transcriptions.id),
+      )
+      .where(eq(transcriptions.meetingId, meetingId))
+      .orderBy(asc(transcriptionSegments.startTime))
+      .limit(400);
+
+    const transcriptItems = rawSegments
+      .map((segment) => {
+        const score = this.lexicalScore(segment.text, queryTokens);
+        return {
+          id: segment.id,
+          type: 'meeting' as const,
+          text: segment.text,
+          score,
+          source: 'meeting_transcript' as const,
+          timestamp: `${segment.startTime ?? 0}`,
+          metadata: {
+            startTime: segment.startTime,
+            endTime: segment.endTime,
+            meetingId,
+          },
+        };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, Math.max(topK, 8));
+
+    const [summaryRow] = await this.drizzle.db
+      .select({ summary: meetingSummaries.summary })
+      .from(meetingSummaries)
+      .innerJoin(
+        transcriptions,
+        eq(meetingSummaries.transcriptionId, transcriptions.id),
+      )
+      .where(eq(transcriptions.meetingId, meetingId))
+      .limit(1);
+
+    const decisionCandidates = this.extractDecisionCandidates(
+      summaryRow?.summary ?? '',
+    );
+    const decisionItems = decisionCandidates
+      .map((decision, index) => ({
+        id: `decision_${meetingId}_${index}`,
+        type: 'decision' as const,
+        text: decision,
+        score: this.lexicalScore(decision, queryTokens) || 0.52,
+        source: 'meeting_transcript' as const,
+        metadata: {
+          source: 'meeting_summary',
+          meetingId,
+        },
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, Math.max(4, Math.floor(topK / 2)));
+
+    const merged = this.dedupeRetrievalItems([
+      ...decisionItems,
+      ...transcriptItems,
+    ]).slice(0, topK);
+
+    const traces = merged.map((item) => ({
+      nodeId: item.id,
+      relationPath:
+        item.type === 'decision'
+          ? ['MEETING', 'HAS_DECISION', 'DECISION']
+          : ['MEETING', 'HAS_TRANSCRIPT_SEGMENT', 'SEGMENT'],
+      whySelected:
+        item.type === 'decision'
+          ? 'Decision candidate extracted from meeting summary'
+          : 'Transcript snippet ranked by lexical overlap',
+    }));
+
+    const maxScore = merged.length ? Math.max(...merged.map((i) => i.score)) : 0;
+
+    return {
+      mode: 'memory_first',
+      contextScope: 'meeting',
+      query,
+      meetingId,
+      memory: {
+        items: merged,
+        traces,
+        maxScore,
+      },
+      fallback: {
+        used: merged.length === 0,
+        reason: merged.length === 0 ? 'no_memory_items' : undefined,
+        items: [],
+      },
+      diagnostics: {
+        latencyMs: Date.now() - startedAt,
+        transcriptSnippetCount: transcriptItems.length,
+        decisionCount: decisionItems.length,
+      },
+    };
   }
 
   /**
@@ -468,5 +643,60 @@ export class QaService {
     }
 
     return Buffer.from(match[2], 'base64');
+  }
+
+  private tokenizeQuery(query: string): string[] {
+    return query
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .map((token) => token.trim())
+      .filter((token) => token.length >= 3);
+  }
+
+  private lexicalScore(text: string, queryTokens: string[]): number {
+    if (queryTokens.length === 0) {
+      return 0;
+    }
+    const haystack = text.toLowerCase();
+    const matches = queryTokens.filter((token) => haystack.includes(token)).length;
+    return Number((matches / queryTokens.length).toFixed(4));
+  }
+
+  private extractDecisionCandidates(summary: string): string[] {
+    if (!summary.trim()) {
+      return [];
+    }
+
+    const lines = summary
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    const decisionLike = lines.filter((line) => {
+      const value = line.toLowerCase();
+      return (
+        value.includes('decision') ||
+        value.includes('decided') ||
+        value.includes('agreed') ||
+        value.includes('approved') ||
+        value.includes('we will')
+      );
+    });
+
+    return decisionLike
+      .map((line) => line.replace(/^[-*]\s*/, '').trim())
+      .filter((line) => line.length > 5);
+  }
+
+  private dedupeRetrievalItems(items: RetrievalItemV1[]): RetrievalItemV1[] {
+    const seen = new Map<string, RetrievalItemV1>();
+    for (const item of items) {
+      const key = `${item.type}:${item.text.toLowerCase().slice(0, 120)}`;
+      const existing = seen.get(key);
+      if (!existing || item.score > existing.score) {
+        seen.set(key, item);
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => b.score - a.score);
   }
 }

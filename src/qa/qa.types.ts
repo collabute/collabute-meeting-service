@@ -6,12 +6,33 @@ export const AskQuestionSchema = z.object({
   question: z
     .string()
     .min(1, 'Question cannot be empty')
-    .max(1000, 'Question too long (max 1000 characters)'),
+    .max(1000, 'Question too long (max 1000 characters)')
+    .optional(),
   context: z.string().max(5000).optional(), // Additional context like meeting brief
   parts: z.array(MessagePartSchema).optional(),
-});
+  selection: z
+    .object({
+      pendingId: z.string().min(1),
+      optionId: z.string().min(1),
+    })
+    .optional(),
+}).refine(
+  (data) =>
+    Boolean(data.selection) ||
+    (typeof data.question === 'string' && data.question.trim().length > 0),
+  { message: 'Either question or selection must be provided' },
+);
 
 export type AskQuestionInput = z.infer<typeof AskQuestionSchema>;
+
+export const MeetingRetrievalEvidenceSchema = z.object({
+  query: z.string().min(1).max(1000),
+  topK: z.number().int().min(1).max(50).default(12).optional(),
+});
+
+export type MeetingRetrievalEvidenceInput = z.infer<
+  typeof MeetingRetrievalEvidenceSchema
+>;
 
 // Response types - extends to support tool calls (Phase 3: task preview in meeting chat)
 export type QaStreamEvent =
@@ -30,6 +51,55 @@ export type QaStreamEvent =
 export interface QaResponse {
   answer: string;
   meetingId: string;
+}
+
+export interface RetrievalItemV1 {
+  id: string;
+  type:
+    | 'meeting'
+    | 'decision'
+    | 'topic'
+    | 'task'
+    | 'outcome'
+    | 'feedback'
+    | 'insight';
+  text: string;
+  score: number;
+  source:
+    | 'neo4j_memory'
+    | 'meeting_transcript'
+    | 'task_service'
+    | 'feedback_store';
+  timestamp?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface RetrievalTraceV1 {
+  nodeId: string;
+  relationPath?: string[];
+  whySelected: string;
+}
+
+export interface MeetingRetrievalEvidenceResponse {
+  mode: 'memory_first';
+  contextScope: 'meeting';
+  query: string;
+  meetingId: string;
+  memory: {
+    items: RetrievalItemV1[];
+    traces: RetrievalTraceV1[];
+    maxScore: number;
+  };
+  fallback: {
+    used: boolean;
+    reason?: 'no_memory_items' | 'low_confidence' | 'insufficient_coverage';
+    items: RetrievalItemV1[];
+  };
+  diagnostics: {
+    latencyMs: number;
+    transcriptSnippetCount: number;
+    decisionCount: number;
+  };
 }
 
 // Optimized system prompt for real-time meeting Q&A
@@ -62,6 +132,18 @@ ACCURACY:
 - Distinguish between decisions (agreed upon) and suggestions (proposed but not confirmed)
 - If unsure, say "Based on the transcript, it seems..." rather than stating as fact
 - Never invent or fill in gaps
+- Use memory evidence first when available.
+- Do not make claims without evidence.
+- Cite source category and confidence when possible.
+- Do not invent recommendation engine state.
+
+SAFE RESPONSE TEMPLATES:
+1. High-confidence answer:
+   "Based on meeting evidence (Source: <category>, confidence: <score>), <answer>. Supporting evidence: <brief quote/snippet>."
+2. Low-confidence / insufficient-memory answer:
+   "I have limited evidence to answer confidently (best confidence: <score>). Can you clarify <specific scope>?"
+3. Conflict-between-sources answer:
+   "I found conflicting evidence across <source A> and <source B>. Conflict: <difference>. Can you confirm <clarifying question>?"
 
 TONE:
 Helpful and friendly, like a coworker who took great notes.

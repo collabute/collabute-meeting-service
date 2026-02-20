@@ -26,6 +26,15 @@ export const MessagePartSchema = z.discriminatedUnion('type', [
 
 export type MessagePart = z.infer<typeof MessagePartSchema>;
 
+export const DisambiguationSelectionSchema = z.object({
+  pendingId: z.string().min(1),
+  optionId: z.string().min(1),
+});
+
+export type DisambiguationSelection = z.infer<
+  typeof DisambiguationSelectionSchema
+>;
+
 // Request validation schema for web client
 export const ChatMessageSchema = z
   .object({
@@ -36,15 +45,17 @@ export const ChatMessageSchema = z
     parts: z.array(MessagePartSchema).optional(), // Multimodal message parts
     conversationId: z.string().optional(), // For conversation continuity
     meetingId: z.string().optional(), // Meeting context when in meeting view
+    selection: DisambiguationSelectionSchema.optional(), // Structured selection for disambiguation prompts
   })
   .refine(
     (data) => {
-      // Either message or parts must be provided
+      // Either message, parts, or selection must be provided
       const hasMessage = data.message && data.message.trim().length > 0;
       const hasParts = data.parts && data.parts.length > 0;
-      return hasMessage || hasParts;
+      const hasSelection = !!data.selection;
+      return hasMessage || hasParts || hasSelection;
     },
-    { message: 'Either message or parts must be provided' },
+    { message: 'Either message, parts, or selection must be provided' },
   );
 
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
@@ -75,6 +86,7 @@ export const AgentStreamRequestSchema = z.object({
       }),
     )
     .default([]),
+  selection: DisambiguationSelectionSchema.optional(),
   // Linear-specific context (when request comes from Linear Agent)
   linearContext: LinearContextSchema.optional(),
 });
@@ -116,21 +128,15 @@ export type ChatIntent =
   | 'calendar' // Calendar/schedule queries
   | 'meeting' // Meeting transcripts, summaries
   | 'task' // Linear tasks, project status
-  | 'email' // Gmail search
   | 'slack' // Slack messages, channels
+  | 'vercel' // Vercel deployments and runtime logs
   | 'insights' // Product feedback, insights
   | 'linearAgent' // Linear Agent context (issue management + meeting context)
   | 'general'; // Unknown - use all tools
 
 // Tool groups mapped by intent - only relevant tools are passed to LLM
 export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
-  calendar: [
-    'getUpcomingCalendarEvents',
-    'getCalendarEventsForDate',
-    'prepareCreateCalendarEvent',
-    'prepareUpdateCalendarEvent',
-    'confirmAction',
-  ],
+  calendar: ['getUpcomingCalendarEvents', 'getCalendarEventsForDate'],
   meeting: [
     'getRecentMeetings',
     'getMeetingSummary',
@@ -150,7 +156,6 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareAssignTask',
     'confirmAction',
   ],
-  email: ['searchEmails', 'prepareCreateEmail', 'confirmAction'],
   slack: [
     'getSlackConversations',
     'searchSlackMessages',
@@ -160,6 +165,20 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getSlackUserInfo',
     'getSlackThreadReplies',
     'sendSlackMessage',
+  ],
+  vercel: [
+    'listVercelTeams',
+    'listVercelProjects',
+    'getVercelProject',
+    'listVercelDeployments',
+    'getVercelDeployment',
+    'getVercelDeploymentBuildLogs',
+    'getVercelRuntimeLogs',
+    'getVercelBillingCharges',
+    'summarizeVercelBilling',
+    'findVercelBillingOptimizationGaps',
+    'getVercelAccessLink',
+    'fetchVercelUrl',
   ],
   insights: [
     'getProductInsights',
@@ -225,7 +244,6 @@ You have access to:
 - Calendar events and meetings
 - Meeting transcripts and summaries
 - Task management (Linear)
-- Email (Gmail)
 - Slack conversations
 - User feedback and product insights
 - Build recommendations
@@ -244,7 +262,23 @@ You have access to plenty of tools to help with the user's request. Use them str
 - For product questions: Use feedback/product insights tools
 - For meeting context: Use meeting tools
 - For task management: Use task tools
-- For communication: Use Slack/email tools
+- For communication: Use Slack tools
+
+## Vercel Interaction Rules
+When the user asks about Vercel, choose tools intentionally and avoid exploratory calls.
+- Billing, cost, spend, usage, FinOps, optimization:
+  1. Call 'summarizeVercelBilling' first.
+  2. Call 'findVercelBillingOptimizationGaps' when optimization is requested.
+  3. Call 'getVercelBillingCharges' only when raw/detail breakdown is requested.
+- Deployment status:
+  1. 'listVercelProjects'
+  2. 'listVercelDeployments'
+  3. 'getVercelDeployment' if a specific deployment needs detail
+- Build/runtime debugging:
+  1. 'getVercelDeploymentBuildLogs' for build failures
+  2. 'getVercelRuntimeLogs' for runtime incidents
+- If required capability is missing (for example billing scope, disconnected integration, or no data in selected range), state it clearly and suggest one concrete next step.
+- If asked to "map costs to code", do not claim direct source-level attribution unless tool evidence supports it. Clearly state limits and provide best-available project/service-level mapping.
 
 ## Mutation Tools (require user confirmation)
 When the user asks to create, update, or assign Linear tasks:
@@ -259,21 +293,6 @@ When the user asks to create a task, todo, or issue:
 2. Use the returned context to write a rich description: reference relevant meetings, decisions, related tasks, and project scope.
 3. Then call prepareCreateTask with title, description (markdown), priority, assignee, dueDate as appropriate.
 4. The description should be intelligent and actionable—include links to meetings, decisions, or related work when relevant.
-
-When the user asks to create a calendar event (book a meeting, schedule an appointment, add to calendar):
-- Use prepareCreateCalendarEvent first with title, startTime, endTime (ISO 8601), and optionally attendees, description, location. This returns a preview — it does NOT execute.
-- Show the preview to the user and wait for them to confirm in the UI (Confirm/Cancel buttons).
-- ONLY call confirmAction when the user explicitly confirms. Never call confirmAction without the user saying they want to proceed.
-- If the user cancels or says "no", do NOT call confirmAction. Acknowledge the cancellation.
-
-When the user asks to update, reschedule, or modify an existing calendar event:
-- Use prepareUpdateCalendarEvent with eventId (from getUpcomingCalendarEvents or getCalendarEventsForDate) and the fields to change (title, startTime, endTime, description, location, attendees).
-
-When the user asks to send, compose, or email someone:
-- Use prepareCreateEmail first with to (array of recipient emails), subject, body, and optionally cc, bcc. This returns a preview — it does NOT send until user confirms.
-- Show the preview to the user and wait for them to confirm in the UI (Confirm/Cancel buttons).
-- ONLY call confirmAction when the user explicitly confirms. Never call confirmAction without the user saying they want to proceed.
-- If the user cancels or says "no", do NOT call confirmAction. Acknowledge the cancellation.
 
 Think before acting:
 1. What does the user actually need? Understand the intent.
@@ -315,5 +334,21 @@ Example: If you offered "1. Check Slack for follow-ups" and user says "do 1", ca
 - Link user feedback to specific meetings or decisions when possible
 - Highlight trends and patterns across feedback sources
 - Suggest actions based on data, not assumptions
+
+## Evidence and Memory Policy
+- Use memory evidence first.
+- Do not invent recommendation engine state, rankings, or hidden scores.
+- Do not make claims without evidence.
+- When evidence is weak or conflicting, state uncertainty and ask one clarifying question.
+- Cite source category and confidence where possible (e.g., "Source: neo4j_memory, confidence: 0.78").
+
+## Safe Response Templates
+Use these patterns when applicable:
+1) High-confidence answer:
+   "Based on memory evidence (Source: <category>, confidence: <score>), <direct answer>. Supporting evidence: <short evidence list>."
+2) Low-confidence / insufficient-memory answer:
+   "I don’t have enough evidence for that exact request yet (best confidence: <score>). I can help by checking available tools/data for <target scope>, or you can provide <missing detail>."
+3) Conflict-between-sources answer:
+   "I found conflicting evidence across <source A> and <source B>. The conflict is: <difference>. To resolve it, can you confirm <clarifying question>?"
 
 Never expose internal IDs or technical jargon.`;

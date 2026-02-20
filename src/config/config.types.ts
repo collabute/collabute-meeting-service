@@ -50,6 +50,9 @@ export const EnvSchema = z.object({
   TASK_SERVICE_URL: optionalUrlString,
   COMMUNICATION_SERVICE_URL: optionalUrlString,
   API_GATEWAY_URL: optionalUrlString,
+  VERCEL_REST_BASE_URL: optionalUrlString,
+  VERCEL_MCP_BASE_URL: optionalUrlString,
+  VERCEL_BILLING_CHAT_ENABLED: z.string().optional(),
 
   // Internal service authentication
   INTERNAL_SERVICE_KEY: z.string().min(32).optional(),
