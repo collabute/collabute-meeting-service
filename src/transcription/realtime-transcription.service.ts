@@ -432,8 +432,12 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     this.cleanupInterval = null;
   }
 
-  private parseBool(value: string | undefined, defaultValue: boolean): boolean {
-    if (value === undefined) return defaultValue;
+  private parseBool(value: unknown, defaultValue: boolean): boolean {
+    if (value === undefined || value === null) return defaultValue;
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value !== 0;
+    if (typeof value !== 'string') return defaultValue;
+
     const v = value.trim().toLowerCase();
     if (v === 'false' || v === '0' || v === 'off') return false;
     if (v === 'true' || v === '1' || v === 'on') return true;
