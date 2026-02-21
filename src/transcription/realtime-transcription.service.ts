@@ -11,10 +11,13 @@ import { createId } from '@paralleldrive/cuid2';
 import { TranscriptStoreService } from '../transcript-store';
 import type {
   AudioChunkPayload,
+  EchoRiskPayload,
   LiveTranscriptChunk,
   RealtimeTranscriptPayload,
   SpeakerLabel,
 } from './transcription.types';
+import { LoopbackRiskAnalyzerService } from './loopback-risk-analyzer.service';
+import { TranscriptMergeService } from './transcript-merge.service';
 
 interface LiveSession {
   meetingId: string;
@@ -24,20 +27,43 @@ interface LiveSession {
   lastActivityAt: number;
 }
 
-type TranscriptCallback = (payload: RealtimeTranscriptPayload) => void;
+interface MeetingCallbacks {
+  onTranscript: (payload: RealtimeTranscriptPayload) => void;
+  onEchoRisk?: (payload: EchoRiskPayload) => void;
+}
 
 @Injectable()
 export class RealtimeTranscriptionService implements OnModuleDestroy {
   private readonly logger = new Logger(RealtimeTranscriptionService.name);
   private readonly client: DeepgramClient | null;
   private readonly sessions = new Map<string, LiveSession>();
-  private readonly callbacks = new Map<string, TranscriptCallback>();
+  private readonly callbacks = new Map<string, MeetingCallbacks>();
   private cleanupInterval: NodeJS.Timeout | null = null;
+
+  private readonly mergeEnabled: boolean;
+  private readonly loopbackEnabled: boolean;
+  private readonly corrThreshold: number;
+  private readonly reorderWindowMs: number;
 
   constructor(
     private readonly configService: ConfigService,
     private readonly transcriptStore: TranscriptStoreService,
+    private readonly loopbackAnalyzer: LoopbackRiskAnalyzerService,
+    private readonly transcriptMerge: TranscriptMergeService,
   ) {
+    this.mergeEnabled = this.parseBool(
+      this.configService.get<string>('RT_TRANSCRIPT_MERGE_ENABLED'),
+      true,
+    );
+    this.loopbackEnabled = this.parseBool(
+      this.configService.get<string>('RT_LOOPBACK_GATING_ENABLED'),
+      true,
+    );
+    this.corrThreshold =
+      this.configService.get<number>('RT_LOOPBACK_CORR_THRESHOLD') ?? 0.72;
+    this.reorderWindowMs =
+      this.configService.get<number>('RT_MERGE_REORDER_WINDOW_MS') ?? 1200;
+
     const apiKey = this.configService.get<string>('DEEPGRAM_API_KEY');
     if (!apiKey) {
       this.logger.warn(
@@ -61,8 +87,8 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     return this.client !== null;
   }
 
-  registerCallback(meetingId: string, callback: TranscriptCallback): void {
-    this.callbacks.set(meetingId, callback);
+  registerCallback(meetingId: string, callbacks: MeetingCallbacks): void {
+    this.callbacks.set(meetingId, callbacks);
   }
 
   unregisterCallback(meetingId: string): void {
@@ -93,15 +119,29 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
     session.lastActivityAt = Date.now();
 
-    const audioBuffer = this.decodeAudioChunk(chunk);
-    if (!audioBuffer) {
+    const decoded = this.decodeAudioChunk(chunk);
+    if (!decoded) {
       return;
     }
 
+    if (this.loopbackEnabled) {
+      const echoRisk = this.loopbackAnalyzer.ingestChunk(
+        chunk.meetingId,
+        chunk.source,
+        decoded.float,
+        chunk.sampleRate,
+        Date.now(),
+        this.corrThreshold,
+      );
+      if (echoRisk) {
+        this.callbacks.get(chunk.meetingId)?.onEchoRisk?.(echoRisk);
+      }
+    }
+
     try {
-      const arrayBuffer = audioBuffer.buffer.slice(
-        audioBuffer.byteOffset,
-        audioBuffer.byteOffset + audioBuffer.byteLength,
+      const arrayBuffer = decoded.pcm16.buffer.slice(
+        decoded.pcm16.byteOffset,
+        decoded.pcm16.byteOffset + decoded.pcm16.byteLength,
       );
       session.connection.send(arrayBuffer);
     } catch (error) {
@@ -115,23 +155,30 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     const sessionKey = this.getSessionKey(meetingId, source);
     const session = this.sessions.get(sessionKey);
 
-    if (session) {
-      try {
-        session.connection.requestClose();
-      } catch {
-        // Ignore close errors
-      }
-      this.sessions.delete(sessionKey);
-      this.logger.log(
-        `Closed Deepgram session for meeting ${meetingId} (${source})`,
-      );
+    if (!session) return;
+
+    try {
+      session.connection.requestClose();
+    } catch {
+      // ignore close errors
     }
+    this.sessions.delete(sessionKey);
+    this.logger.log(`Closed Deepgram session for meeting ${meetingId} (${source})`);
   }
 
   closeAllSessions(meetingId: string): void {
     this.closeSession(meetingId, 'system');
     this.closeSession(meetingId, 'microphone');
+    this.flushPendingSegments(meetingId);
     this.unregisterCallback(meetingId);
+  }
+
+  private flushPendingSegments(meetingId: string): void {
+    if (!this.mergeEnabled) return;
+    const pending = this.transcriptMerge.flushMeeting(meetingId);
+    for (const segment of pending) {
+      this.emitAndStoreFinalSegment(segment);
+    }
   }
 
   private createSession(
@@ -169,11 +216,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
       this.setupConnectionHandlers(session);
       this.sessions.set(sessionKey, session);
-
       this.logger.log(
         `Created Deepgram live session for meeting ${meetingId} (${source})`,
       );
-
       return session;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
@@ -195,68 +240,43 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       LiveTranscriptionEvents.Transcript,
       (data: LiveTranscriptionEvent) => {
         const alternative = data.channel?.alternatives?.[0];
-        if (!alternative?.transcript) {
-          return;
-        }
+        if (!alternative?.transcript?.trim()) return;
 
         const words = alternative.words ?? [];
         const startTime = words[0]?.start ?? 0;
         const endTime = words[words.length - 1]?.end ?? startTime;
+        const diarizedSpeaker = this.extractDiarizedSpeaker(words);
 
-        // Determine speaker based on source and diarization
-        const speakerNum = words[0]?.speaker;
-        let speaker: SpeakerLabel = 'unknown';
-        if (source === 'microphone') {
-          speaker = 'me';
-        } else if (speakerNum !== undefined) {
-          // Use diarization speaker number for system audio
-          speaker = `them-${speakerNum}`;
-        }
+        const sourceForcedSpeaker = this.getSourceForcedSpeaker(
+          source,
+          diarizedSpeaker,
+        );
 
         const payload: RealtimeTranscriptPayload = {
           id: createId(),
           meetingId,
           text: alternative.transcript,
-          speaker,
+          speaker: sourceForcedSpeaker.speaker,
           startTime: session.startTime / 1000 + startTime,
           endTime: session.startTime / 1000 + endTime,
           confidence: alternative.confidence ?? 0,
           isFinal: data.is_final ?? false,
           source,
+          attributionMode: sourceForcedSpeaker.mode,
+          attributionConfidence: sourceForcedSpeaker.confidence,
+          isOverlap: false,
         };
 
-        // Log transcript results (final transcripts at INFO level, interim at DEBUG)
         if (data.is_final) {
-          this.logger.log(
-            `[Deepgram] Final transcript (${source}/${speaker}): "${alternative.transcript}" [confidence: ${(alternative.confidence ?? 0).toFixed(2)}]`,
-          );
+          this.handleFinalTranscript(payload);
         } else {
-          this.logger.debug(
-            `[Deepgram] Interim (${source}): "${alternative.transcript}"`,
-          );
-        }
-
-        // Only emit and store final transcripts with actual content
-        if (data.is_final && alternative.transcript.trim()) {
-          // Emit to callback for WebSocket
-          const callback = this.callbacks.get(meetingId);
-          if (callback) {
-            callback(payload);
-          }
-
-          // Store final transcripts to Redis for AI
-          void this.storeTranscriptChunk({
-            ...payload,
-            timestamp: Date.now(),
-          });
+          this.callbacks.get(meetingId)?.onTranscript(payload);
         }
       },
     );
 
     connection.on(LiveTranscriptionEvents.Error, (error: Error) => {
-      this.logger.error(
-        `Deepgram error for meeting ${meetingId}: ${error.message}`,
-      );
+      this.logger.error(`Deepgram error for meeting ${meetingId}: ${error.message}`);
     });
 
     connection.on(LiveTranscriptionEvents.Close, () => {
@@ -265,9 +285,80 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     });
   }
 
-  private async storeTranscriptChunk(
-    chunk: LiveTranscriptChunk,
-  ): Promise<void> {
+  private handleFinalTranscript(payload: RealtimeTranscriptPayload): void {
+    const snapshot = this.loopbackEnabled
+      ? this.loopbackAnalyzer.getSnapshot(payload.meetingId)
+      : null;
+
+    const isMic = payload.source === 'microphone';
+    const highLoopback = Boolean(snapshot?.highLoopback);
+    const isOverlap = Boolean(snapshot?.overlap);
+
+    if (isMic && highLoopback) {
+      this.logger.debug(
+        `[RealtimeTranscription] Suppressed mic segment due to loopback echo (${payload.meetingId})`,
+      );
+      return;
+    }
+
+    const finalPayload: RealtimeTranscriptPayload = {
+      ...payload,
+      isOverlap,
+      attributionMode: isOverlap ? 'overlap' : payload.attributionMode,
+    };
+
+    if (!this.mergeEnabled) {
+      this.emitAndStoreFinalSegment(finalPayload);
+      return;
+    }
+
+    const merged = this.transcriptMerge.enqueue(
+      finalPayload,
+      this.reorderWindowMs,
+    );
+    for (const segment of merged) {
+      this.emitAndStoreFinalSegment(segment);
+    }
+  }
+
+  private emitAndStoreFinalSegment(payload: RealtimeTranscriptPayload): void {
+    this.callbacks.get(payload.meetingId)?.onTranscript(payload);
+    void this.storeTranscriptChunk({
+      ...payload,
+      timestamp: Date.now(),
+    });
+  }
+
+  private extractDiarizedSpeaker(
+    words: Array<{ speaker?: number }>,
+  ): number | null {
+    const speakerNum = words[0]?.speaker;
+    if (speakerNum === undefined || Number.isNaN(speakerNum)) {
+      return null;
+    }
+    return speakerNum;
+  }
+
+  private getSourceForcedSpeaker(
+    source: 'system' | 'microphone',
+    diarizedSpeaker: number | null,
+  ): { speaker: SpeakerLabel; mode: 'source_forced' | 'diarized'; confidence: number } {
+    if (source === 'microphone') {
+      return { speaker: 'me', mode: 'source_forced', confidence: 0.95 };
+    }
+
+    if (diarizedSpeaker !== null) {
+      return {
+        speaker: `them-${diarizedSpeaker}`,
+        mode: 'diarized',
+        confidence: 0.8,
+      };
+    }
+
+    return { speaker: 'unknown', mode: 'source_forced', confidence: 0.6 };
+  }
+
+  private async storeTranscriptChunk(chunk: LiveTranscriptChunk): Promise<void> {
     try {
       await this.transcriptStore.appendChunk({
         meetingId: chunk.meetingId,
@@ -281,12 +372,11 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     }
   }
 
-  private decodeAudioChunk(chunk: AudioChunkPayload): Buffer | null {
+  private decodeAudioChunk(
+    chunk: AudioChunkPayload,
+  ): { float: Float32Array; pcm16: Buffer } | null {
     try {
-      // Decode base64 to buffer containing Float32Array data
       const float32Buffer = Buffer.from(chunk.data, 'base64');
-
-      // Convert Float32Array to Int16Array (PCM16) for Deepgram
       const floatArray = new Float32Array(
         float32Buffer.buffer,
         float32Buffer.byteOffset,
@@ -295,12 +385,14 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
       const int16Array = new Int16Array(floatArray.length);
       for (let i = 0; i < floatArray.length; i++) {
-        // Clamp and convert float [-1, 1] to int16 [-32768, 32767]
         const sample = Math.max(-1, Math.min(1, floatArray[i]));
         int16Array[i] = Math.round(sample * 32767);
       }
 
-      return Buffer.from(int16Array.buffer);
+      return {
+        float: floatArray,
+        pcm16: Buffer.from(int16Array.buffer),
+      };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Failed to decode audio chunk: ${message}`);
@@ -316,31 +408,35 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   }
 
   private startCleanupInterval(): void {
-    // Clean up stale sessions every 30 seconds
     this.cleanupInterval = setInterval(() => {
       const now = Date.now();
-      const staleThreshold = 60000; // 1 minute of inactivity
-
+      const staleThreshold = 60000;
       for (const [key, session] of this.sessions.entries()) {
-        if (now - session.lastActivityAt > staleThreshold) {
-          this.logger.log(
-            `Cleaning up stale session for meeting ${session.meetingId}`,
-          );
-          try {
-            session.connection.requestClose();
-          } catch {
-            // Ignore
-          }
-          this.sessions.delete(key);
+        if (now - session.lastActivityAt <= staleThreshold) continue;
+        this.logger.log(
+          `Cleaning up stale session for meeting ${session.meetingId}`,
+        );
+        try {
+          session.connection.requestClose();
+        } catch {
+          // ignore
         }
+        this.sessions.delete(key);
       }
     }, 30000);
   }
 
   private stopCleanupInterval(): void {
-    if (this.cleanupInterval) {
-      clearInterval(this.cleanupInterval);
-      this.cleanupInterval = null;
-    }
+    if (!this.cleanupInterval) return;
+    clearInterval(this.cleanupInterval);
+    this.cleanupInterval = null;
+  }
+
+  private parseBool(value: string | undefined, defaultValue: boolean): boolean {
+    if (value === undefined) return defaultValue;
+    const v = value.trim().toLowerCase();
+    if (v === 'false' || v === '0' || v === 'off') return false;
+    if (v === 'true' || v === '1' || v === 'on') return true;
+    return defaultValue;
   }
 }
