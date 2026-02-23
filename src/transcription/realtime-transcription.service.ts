@@ -344,23 +344,4 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     }
   }
 
-  private debugTranscriptDecision(
-    decision: 'emit' | 'drop',
-    payload: RealtimeTranscriptPayload,
-    meta: Record<string, unknown> = {},
-  ): void {
-    if (!this.debugEnabled) return;
-    const preview = payload.text.replace(/\s+/g, ' ').trim().slice(0, 140);
-    const fields = {
-      decision,
-      meetingId: payload.meetingId,
-      source: payload.source,
-      speaker: payload.speaker,
-      confidence: Number(payload.confidence.toFixed(3)),
-      isFinal: payload.isFinal,
-      textPreview: preview,
-      ...meta,
-    };
-    this.logger.debug(`[RT_DEBUG] ${JSON.stringify(fields)}`);
-  }
 }
