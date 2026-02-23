@@ -39,14 +39,16 @@ export class LoopbackRiskAnalyzerService {
     sampleRate: number,
     timestampMs: number,
     corrThreshold = 0.72,
+    highRiskHoldMs = 2000,
   ): EchoRiskPayload | null {
     const state = this.getState(meetingId);
+    const rms = this.computeRms(samples);
     const frame: SourceFrame = {
       samples,
       timestampMs,
       sampleRate,
-      rms: this.computeRms(samples),
-      speechActive: this.computeRms(samples) >= this.vadThreshold,
+      rms,
+      speechActive: rms >= this.vadThreshold,
     };
 
     state.latest[source] = frame;
@@ -91,7 +93,8 @@ export class LoopbackRiskAnalyzerService {
 
     const highDurationMs = timestampMs - state.highRiskStartedAt;
     const shouldEmit =
-      highDurationMs >= 2000 && timestampMs - state.lastRiskEmitAt >= 60000;
+      highDurationMs >= highRiskHoldMs &&
+      timestampMs - state.lastRiskEmitAt >= 60000;
     if (!shouldEmit) {
       return null;
     }

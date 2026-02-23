@@ -18,6 +18,7 @@ import type {
 } from './transcription.types';
 import { LoopbackRiskAnalyzerService } from './loopback-risk-analyzer.service';
 import { TranscriptMergeService } from './transcript-merge.service';
+import { TranscriptDedupeService } from './transcript-dedupe.service';
 
 interface LiveSession {
   meetingId: string;
@@ -43,13 +44,20 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   private readonly mergeEnabled: boolean;
   private readonly loopbackEnabled: boolean;
   private readonly corrThreshold: number;
+  private readonly highRiskHoldMs: number;
   private readonly reorderWindowMs: number;
+  private readonly dedupeWindowSec: number;
+  private readonly dedupeSimilarityThreshold: number;
+  private readonly repeatWindowSec: number;
+  private readonly repeatSimilarityThreshold: number;
+  private readonly debugEnabled: boolean;
 
   constructor(
     private readonly configService: ConfigService,
     private readonly transcriptStore: TranscriptStoreService,
     private readonly loopbackAnalyzer: LoopbackRiskAnalyzerService,
     private readonly transcriptMerge: TranscriptMergeService,
+    private readonly transcriptDedupe: TranscriptDedupeService,
   ) {
     this.mergeEnabled = this.parseBool(
       this.configService.get<string>('RT_TRANSCRIPT_MERGE_ENABLED'),
@@ -60,9 +68,25 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       true,
     );
     this.corrThreshold =
-      this.configService.get<number>('RT_LOOPBACK_CORR_THRESHOLD') ?? 0.72;
+      this.configService.get<number>('RT_LOOPBACK_CORR_THRESHOLD') ?? 0.6;
+    this.highRiskHoldMs =
+      this.configService.get<number>('RT_LOOPBACK_HIGH_RISK_HOLD_MS') ?? 800;
     this.reorderWindowMs =
       this.configService.get<number>('RT_MERGE_REORDER_WINDOW_MS') ?? 1200;
+    this.dedupeWindowSec =
+      this.configService.get<number>('RT_TRANSCRIPT_DEDUPE_WINDOW_SEC') ?? 1.5;
+    this.dedupeSimilarityThreshold =
+      this.configService.get<number>('RT_TRANSCRIPT_DEDUPE_SIM_THRESHOLD') ??
+      0.85;
+    this.repeatWindowSec =
+      this.configService.get<number>('RT_TRANSCRIPT_REPEAT_WINDOW_SEC') ?? 4;
+    this.repeatSimilarityThreshold =
+      this.configService.get<number>('RT_TRANSCRIPT_REPEAT_SIM_THRESHOLD') ??
+      0.82;
+    this.debugEnabled = this.parseBool(
+      this.configService.get<unknown>('RT_TRANSCRIPT_DEBUG_ENABLED'),
+      false,
+    );
 
     const apiKey = this.configService.get<string>('DEEPGRAM_API_KEY');
     if (!apiKey) {
@@ -132,6 +156,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         chunk.sampleRate,
         Date.now(),
         this.corrThreshold,
+        this.highRiskHoldMs,
       );
       if (echoRisk) {
         this.callbacks.get(chunk.meetingId)?.onEchoRisk?.(echoRisk);
@@ -170,6 +195,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     this.closeSession(meetingId, 'system');
     this.closeSession(meetingId, 'microphone');
     this.flushPendingSegments(meetingId);
+    this.transcriptDedupe.clearMeeting(meetingId);
     this.unregisterCallback(meetingId);
   }
 
@@ -247,7 +273,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         const endTime = words[words.length - 1]?.end ?? startTime;
         const diarizedSpeaker = this.extractDiarizedSpeaker(words);
 
-        const sourceForcedSpeaker = this.getSourceForcedSpeaker(
+        const sourceSpeaker = this.getSourceSpeaker(
           source,
           diarizedSpeaker,
         );
@@ -256,16 +282,25 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
           id: createId(),
           meetingId,
           text: alternative.transcript,
-          speaker: sourceForcedSpeaker.speaker,
+          speaker: sourceSpeaker.speaker,
           startTime: session.startTime / 1000 + startTime,
           endTime: session.startTime / 1000 + endTime,
           confidence: alternative.confidence ?? 0,
           isFinal: data.is_final ?? false,
           source,
-          attributionMode: sourceForcedSpeaker.mode,
-          attributionConfidence: sourceForcedSpeaker.confidence,
+          attributionMode: sourceSpeaker.mode,
+          attributionConfidence: sourceSpeaker.confidence,
           isOverlap: false,
         };
+
+        if (!data.is_final && source === 'microphone') {
+          const snapshot = this.loopbackEnabled
+            ? this.loopbackAnalyzer.getSnapshot(meetingId)
+            : null;
+          if (snapshot?.highLoopback || snapshot?.systemSpeechActive) {
+            return;
+          }
+        }
 
         if (data.is_final) {
           this.handleFinalTranscript(payload);
@@ -293,19 +328,46 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     const isMic = payload.source === 'microphone';
     const highLoopback = Boolean(snapshot?.highLoopback);
     const isOverlap = Boolean(snapshot?.overlap);
+    const echoEval = this.transcriptDedupe.evaluateSystemEcho(
+      payload,
+      this.dedupeWindowSec,
+      this.dedupeSimilarityThreshold,
+    );
+    const isDuplicateEcho = echoEval.matched;
 
-    if (isMic && highLoopback) {
+    if (isMic && (highLoopback || isDuplicateEcho)) {
+      this.debugTranscriptDecision('drop', payload, {
+        reason: highLoopback ? 'loopback' : 'text-duplicate-echo',
+        correlation: snapshot?.correlation ?? null,
+        echoScore: echoEval.bestScore,
+        echoCandidates: echoEval.candidateCount,
+      });
       this.logger.debug(
-        `[RealtimeTranscription] Suppressed mic segment due to loopback echo (${payload.meetingId})`,
+        `[RealtimeTranscription] Suppressed mic segment (${payload.meetingId}) due to ${highLoopback ? 'loopback' : 'text-duplicate-echo'}`,
       );
       return;
     }
 
-    const finalPayload: RealtimeTranscriptPayload = {
+    let finalPayload: RealtimeTranscriptPayload = {
       ...payload,
       isOverlap,
       attributionMode: isOverlap ? 'overlap' : payload.attributionMode,
     };
+
+    if (isMic) {
+      const strongLocal = this.hasStrongLocalSpeechEvidence(
+        payload,
+        snapshot,
+        isDuplicateEcho,
+      );
+      finalPayload = {
+        ...finalPayload,
+        speaker: strongLocal ? 'me' : 'unknown',
+        attributionMode: strongLocal ? 'source_forced' : 'suppressed',
+        attributionConfidence: strongLocal ? 0.92 : 0.35,
+        suppressedReason: strongLocal ? undefined : 'low_snr',
+      };
+    }
 
     if (!this.mergeEnabled) {
       this.emitAndStoreFinalSegment(finalPayload);
@@ -322,10 +384,61 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   }
 
   private emitAndStoreFinalSegment(payload: RealtimeTranscriptPayload): void {
+    if (payload.source === 'microphone') {
+      const echoEval = this.transcriptDedupe.evaluateSystemEcho(
+        payload,
+        this.dedupeWindowSec,
+        this.dedupeSimilarityThreshold,
+      );
+      if (echoEval.matched) {
+        this.debugTranscriptDecision('drop', payload, {
+          reason: 'text-duplicate-echo-post-merge',
+          echoScore: echoEval.bestScore,
+          echoCandidates: echoEval.candidateCount,
+        });
+        return;
+      }
+    }
+
+    const repeatEval = this.transcriptDedupe.evaluateSameSourceRepeat(
+      payload,
+      this.repeatWindowSec,
+      this.repeatSimilarityThreshold,
+    );
+    if (repeatEval.matched) {
+      this.debugTranscriptDecision('drop', payload, {
+        reason: 'same-source-repeat',
+        repeatScore: repeatEval.bestScore,
+        repeatCandidates: repeatEval.candidateCount,
+      });
+      return;
+    }
+
+    if (
+      payload.source === 'microphone' &&
+      payload.speaker === 'unknown' &&
+      payload.suppressedReason === 'low_snr'
+    ) {
+      this.debugTranscriptDecision('drop', payload, {
+        reason: 'low-snr-unknown-mic',
+      });
+      return;
+    }
+
+    if (payload.source === 'system') {
+      this.transcriptDedupe.rememberSystemSegment(payload);
+    }
+    this.transcriptDedupe.rememberFinalSegment(payload);
+
     this.callbacks.get(payload.meetingId)?.onTranscript(payload);
     void this.storeTranscriptChunk({
       ...payload,
       timestamp: Date.now(),
+    });
+    this.debugTranscriptDecision('emit', payload, {
+      attributionMode: payload.attributionMode,
+      attributionConfidence: payload.attributionConfidence ?? null,
+      overlap: payload.isOverlap ?? false,
     });
   }
 
@@ -339,12 +452,12 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     return speakerNum;
   }
 
-  private getSourceForcedSpeaker(
+  private getSourceSpeaker(
     source: 'system' | 'microphone',
     diarizedSpeaker: number | null,
   ): { speaker: SpeakerLabel; mode: 'source_forced' | 'diarized'; confidence: number } {
     if (source === 'microphone') {
-      return { speaker: 'me', mode: 'source_forced', confidence: 0.95 };
+      return { speaker: 'unknown', mode: 'source_forced', confidence: 0.5 };
     }
 
     if (diarizedSpeaker !== null) {
@@ -356,6 +469,29 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     }
 
     return { speaker: 'unknown', mode: 'source_forced', confidence: 0.6 };
+  }
+
+  private hasStrongLocalSpeechEvidence(
+    payload: RealtimeTranscriptPayload,
+    snapshot:
+      | {
+          correlation: number;
+          micSpeechActive: boolean;
+          systemSpeechActive: boolean;
+          highLoopback: boolean;
+          overlap: boolean;
+        }
+      | null,
+    isDuplicateEcho: boolean,
+  ): boolean {
+    if (isDuplicateEcho) return false;
+    if (payload.text.trim().length < 8) return false;
+    if (!snapshot) return payload.confidence >= 0.9;
+    if (!snapshot.micSpeechActive) return false;
+    if (snapshot.systemSpeechActive) return false;
+    if (snapshot.highLoopback) return false;
+    if (snapshot.correlation >= this.corrThreshold * 0.85) return false;
+    return payload.confidence >= 0.8;
   }
 
   private async storeTranscriptChunk(chunk: LiveTranscriptChunk): Promise<void> {
@@ -442,5 +578,25 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     if (v === 'false' || v === '0' || v === 'off') return false;
     if (v === 'true' || v === '1' || v === 'on') return true;
     return defaultValue;
+  }
+
+  private debugTranscriptDecision(
+    decision: 'emit' | 'drop',
+    payload: RealtimeTranscriptPayload,
+    meta: Record<string, unknown> = {},
+  ): void {
+    if (!this.debugEnabled) return;
+    const preview = payload.text.replace(/\s+/g, ' ').trim().slice(0, 140);
+    const fields = {
+      decision,
+      meetingId: payload.meetingId,
+      source: payload.source,
+      speaker: payload.speaker,
+      confidence: Number(payload.confidence.toFixed(3)),
+      isFinal: payload.isFinal,
+      textPreview: preview,
+      ...meta,
+    };
+    this.logger.debug(`[RT_DEBUG] ${JSON.stringify(fields)}`);
   }
 }

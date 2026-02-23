@@ -39,7 +39,7 @@ describe('TranscriptMergeService', () => {
 
     const flushed = service.flushMeeting('m1');
     expect(flushed).toHaveLength(2);
-    expect(flushed[0].source).toBe('microphone');
-    expect(flushed[1].source).toBe('system');
+    expect(flushed[0].source).toBe('system');
+    expect(flushed[1].source).toBe('microphone');
   });
 });

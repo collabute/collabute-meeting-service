@@ -81,7 +81,7 @@ export class TranscriptMergeService {
     }
 
     if (a.source !== b.source) {
-      return a.source === 'microphone' ? -1 : 1;
+      return a.source === 'system' ? -1 : 1;
     }
 
     return a.sourceSequence - b.sourceSequence;
