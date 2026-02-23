@@ -150,6 +150,35 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
     return this.client !== null;
   }
 
+  private extractUserEmail(properties?: Record<string, unknown>): string | undefined {
+    const candidate =
+      (typeof properties?.userEmail === 'string' && properties.userEmail) ||
+      (typeof properties?.email === 'string' && properties.email) ||
+      undefined;
+
+    if (!candidate) return undefined;
+
+    const email = candidate.trim().toLowerCase();
+    if (!email || email === 'unknown@example.com') return undefined;
+    return email;
+  }
+
+  private identifyDistinctId(
+    distinctId: string | undefined,
+    properties?: Record<string, unknown>,
+  ): void {
+    if (!this.client || !distinctId) return;
+    const email = this.extractUserEmail(properties);
+    if (!email) return;
+    this.client.identify({
+      distinctId,
+      properties: {
+        email,
+        userEmail: email,
+      },
+    });
+  }
+
   createTrace(options: {
     name: string;
     userId?: string;
@@ -160,6 +189,7 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
     if (!this.client) return null;
 
     const traceId = options.sessionId || createId();
+    this.identifyDistinctId(options.userId, options.metadata);
     const identifiers: TraceIdentifiers = {
       distinctId: options.userId || 'system',
       traceId,
@@ -179,15 +209,27 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
     properties?: Record<string, unknown>,
   ): void {
     if (!this.client) return;
+    const distinctId = identifiers.distinctId || 'system';
+    const mergedProperties = {
+      traceId: identifiers.traceId,
+      ...identifiers.properties,
+      ...properties,
+    };
+    this.identifyDistinctId(distinctId, mergedProperties);
+    const email = this.extractUserEmail(mergedProperties);
 
     this.client.capture({
       event,
-      distinctId: identifiers.distinctId || 'system',
-      properties: {
-        traceId: identifiers.traceId,
-        ...identifiers.properties,
-        ...properties,
-      },
+      distinctId,
+      properties: email
+        ? {
+            ...mergedProperties,
+            $set: {
+              email,
+              userEmail: email,
+            },
+          }
+        : mergedProperties,
       groups: identifiers.groups,
     });
   }
