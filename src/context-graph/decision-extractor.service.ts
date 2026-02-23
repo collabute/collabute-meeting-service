@@ -2,7 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
 import { embed, gateway, generateText, Output } from 'ai';
 import { z } from 'zod';
-import { VercelAiService } from '../ai/vercel-ai.service';
+import {
+  VercelAiService,
+  type LlmAnalyticsContext,
+} from '../ai/vercel-ai.service';
 import { ContextGraphPublisherService } from './context-graph-publisher.service';
 import {
   DEFAULT_CHAT_MODEL,
@@ -74,6 +77,25 @@ export class DecisionExtractorService {
     private readonly contextGraphPublisher: ContextGraphPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
+
+  private buildDecisionAnalyticsContext(
+    meetingId: string,
+    organizationId: string,
+    userId?: string,
+    properties?: Record<string, unknown>,
+  ): LlmAnalyticsContext {
+    return {
+      distinctId: userId,
+      traceId: `meeting_${meetingId}_decision_extraction`,
+      groups: { organization: organizationId },
+      privacyMode: true,
+      properties: {
+        aiSurface: 'meeting-decision-extraction',
+        meetingId,
+        ...properties,
+      },
+    };
+  }
 
   isAvailable(): boolean {
     return this.vercelAi.isAvailable();
@@ -150,8 +172,7 @@ Use this context to:
 `;
       }
 
-      const aiGateway = this.vercelAi.getGateway();
-      if (!aiGateway) {
+      if (!this.vercelAi.getGateway()) {
         this.logger.warn('AI gateway not available for decision extraction');
         return { decisions: [], processingTime: Date.now() - startTime };
       }
@@ -183,7 +204,15 @@ Meeting transcript:
 ${transcriptText.slice(0, 15000)}`;
 
       const { output } = await generateText({
-        model: aiGateway.languageModel(this.model),
+        model: this.vercelAi.getLanguageModel(
+          this.model,
+          this.buildDecisionAnalyticsContext(
+            meetingId,
+            organizationId,
+            userId,
+            { phase: 'extract_decisions' },
+          ),
+        ),
         messages: [{ role: 'user', content: prompt }],
         output: Output.object({ schema: DecisionsResponseSchema }),
       });
@@ -198,7 +227,15 @@ ${transcriptText.slice(0, 15000)}`;
       // Generate embeddings in parallel for all decisions
       const embeddingResults = await Promise.all(
         validDecisions.map((d) =>
-          this.generateEmbedding(`${d.title}: ${d.description}`),
+          this.generateEmbedding(
+            `${d.title}: ${d.description}`,
+            this.buildDecisionAnalyticsContext(
+              meetingId,
+              organizationId,
+              userId,
+              { phase: 'decision_embedding' },
+            ),
+          ),
         ),
       );
 
@@ -314,12 +351,18 @@ ${transcriptText.slice(0, 15000)}`;
     }
   }
 
-  private async generateEmbedding(text: string): Promise<number[]> {
+  private async generateEmbedding(
+    text: string,
+    analytics?: LlmAnalyticsContext,
+  ): Promise<number[]> {
     try {
       const truncatedText = text.slice(0, 8000);
 
       const { embedding } = await embed({
-        model: gateway.embeddingModel(`openai/${this.embeddingModel}`),
+        model: this.vercelAi.getEmbeddingModel(
+          `openai/${this.embeddingModel}`,
+          analytics,
+        ),
         value: truncatedText,
         providerOptions: { openai: { dimensions: EMBEDDING_DIMENSIONS } },
       });

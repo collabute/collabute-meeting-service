@@ -1,6 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
-import { VercelAiService, LangfuseService, type ToolDefinition } from '../ai';
+import {
+  VercelAiService,
+  PosthogAnalyticsService,
+  type ToolDefinition,
+  type LlmAnalyticsContext,
+} from '../ai';
 import { CalendarSyncService } from '../calendar';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
@@ -80,7 +85,7 @@ export class ChatService {
 
   constructor(
     private readonly aiService: VercelAiService,
-    private readonly langfuse: LangfuseService,
+    private readonly analytics: PosthogAnalyticsService,
     private readonly calendarService: CalendarSyncService,
     private readonly gmailService: GmailService,
     private readonly meetingsService: MeetingsService,
@@ -91,6 +96,29 @@ export class ChatService {
     private readonly taskService: TaskServiceClient,
     private readonly vercelMcp: VercelMcpClient,
   ) {}
+
+  private buildHomepageAnalyticsContext(
+    userContext: UserContext,
+    options: {
+      traceId: string;
+      surface: string;
+      properties?: Record<string, unknown>;
+    },
+  ): LlmAnalyticsContext {
+    return {
+      distinctId: userContext.userId,
+      traceId: options.traceId,
+      groups: {
+        organization: userContext.organizationId,
+      },
+      properties: {
+        aiSurface: options.surface,
+        organizationId: userContext.organizationId,
+        userEmail: userContext.userEmail,
+        ...options.properties,
+      },
+    };
+  }
 
   /**
    * Stream chat response with AI-driven tool calling
@@ -251,8 +279,8 @@ export class ChatService {
 
     // Step 3: Not casual - proceed with tool-based response
 
-    // Create Langfuse trace for this conversation
-    const trace = this.langfuse.createTrace({
+    // Create PostHog trace for this conversation
+    const trace = this.analytics.createTrace({
       name: 'chat',
       userId: userContext.userId,
       sessionId: conversationId,
@@ -378,6 +406,15 @@ export class ChatService {
         messages,
         tools, // Filtered tools based on intent
         maxSteps: effectiveMaxSteps, // Dynamic: bounded for focused workflows
+        analytics: this.buildHomepageAnalyticsContext(userContext, {
+          traceId: conversationId,
+          surface: 'homepage-chat',
+          properties: {
+            intent,
+            meetingId: input.meetingId,
+            toolCount: Object.keys(tools).length,
+          },
+        }),
       });
 
       let fullResponse = '';
@@ -507,8 +544,8 @@ export class ChatService {
                 ),
               );
 
-            // Flush Langfuse events
-            this.langfuse.flush().catch(() => {});
+            // Flush PostHog events
+            this.analytics.flush().catch(() => {});
 
             yield { type: 'done', content: conversationId };
             break;
@@ -518,7 +555,7 @@ export class ChatService {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Chat streaming error: ${message}`);
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -550,10 +587,10 @@ export class ChatService {
    */
   private buildTools(
     userContext: UserContext,
-    trace?: ReturnType<LangfuseService['createTrace']>,
+    trace?: ReturnType<PosthogAnalyticsService['createTrace']>,
     sessionContext?: { meetingId?: string },
   ): Record<string, ToolDefinition> {
-    // Helper to wrap tool execution with Langfuse span
+    // Helper to wrap tool execution with PostHog span
     const wrapWithSpan = <T>(
       toolName: string,
       fn: (args: unknown) => Promise<T>,
@@ -4026,8 +4063,8 @@ export class ChatService {
     const isLinearAgent = Boolean(linearContext);
     const source = isLinearAgent ? 'linear-agent' : 'agent';
 
-    // Create Langfuse trace
-    const trace = this.langfuse.createTrace({
+    // Create PostHog trace
+    const trace = this.analytics.createTrace({
       name: 'agent-chat',
       userId: userContext.userId,
       sessionId: conversationId,
@@ -4098,6 +4135,14 @@ export class ChatService {
         messages,
         system: systemPrompt,
         tools,
+        analytics: this.buildHomepageAnalyticsContext(userContext, {
+          traceId: conversationId,
+          surface: isLinearAgent ? 'homepage-agent-linear' : 'homepage-agent',
+          properties: {
+            source,
+            toolCount: Object.keys(tools).length,
+          },
+        }),
       });
 
       let fullResponse = '';
@@ -4223,7 +4268,7 @@ export class ChatService {
                 ),
               );
 
-            this.langfuse.flush().catch(() => {});
+            this.analytics.flush().catch(() => {});
 
             // Return conversation ID in done event for client to store
             yield { type: 'done', content: conversationId };
@@ -4235,7 +4280,7 @@ export class ChatService {
         error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Agent chat streaming error: ${errorMessage}`);
       trace?.update({ output: { error: errorMessage } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -7608,8 +7653,8 @@ You can:
       `[Chat] Fast path for casual message: "${textContent.substring(0, 30)}..."`,
     );
 
-    // Create Langfuse trace for tracking
-    const trace = this.langfuse.createTrace({
+    // Create PostHog trace for tracking
+    const trace = this.analytics.createTrace({
       name: 'chat-casual',
       userId: userContext.userId,
       sessionId: conversationId,
@@ -7639,6 +7684,11 @@ User name: ${userContext.userName || 'User'}`;
             only: ['groq'], // Force Groq provider for fast classification
           },
         },
+        analytics: this.buildHomepageAnalyticsContext(userContext, {
+          traceId: conversationId,
+          surface: 'homepage-chat-casual',
+          properties: { fastPath: true },
+        }),
       });
 
       let fullResponse = '';
@@ -7655,14 +7705,14 @@ User name: ${userContext.userName || 'User'}`;
 
       // Update trace
       trace?.update({ output: { response: fullResponse, fastPath: true } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
 
       yield { type: 'done', content: conversationId };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Casual response error: ${message}`);
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }

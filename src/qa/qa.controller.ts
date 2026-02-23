@@ -74,6 +74,7 @@ export class QaController {
         user.id,
         validated,
         user.organizationId,
+        user.email,
       );
 
       for await (const event of generator) {
@@ -132,6 +133,8 @@ export class QaController {
       meetingId,
       user.id,
       validated,
+      user.organizationId,
+      user.email,
     );
 
     return result;

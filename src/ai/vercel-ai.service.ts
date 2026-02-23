@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   streamText,
@@ -7,6 +7,8 @@ import {
   stepCountIs,
   type ModelMessage,
 } from 'ai';
+import { withTracing } from '@posthog/ai';
+import { PostHog } from 'posthog-node';
 import { z } from 'zod';
 
 // Content part types for multimodal messages
@@ -26,6 +28,7 @@ export interface ChatCompletionRequest {
   }>;
   maxOutputTokens?: number;
   system?: string;
+  analytics?: LlmAnalyticsContext;
   providerOptions?: {
     gateway?: {
       only?: string[];
@@ -38,6 +41,14 @@ export interface ToolDefinition {
   description: string;
   inputSchema: z.ZodType<unknown>;
   execute: (args: unknown) => Promise<unknown>;
+}
+
+export interface LlmAnalyticsContext {
+  distinctId?: string;
+  traceId?: string;
+  properties?: Record<string, unknown>;
+  groups?: Record<string, string>;
+  privacyMode?: boolean;
 }
 
 export interface ChatWithToolsRequest extends ChatCompletionRequest {
@@ -62,13 +73,22 @@ export interface StreamEvent {
 }
 
 @Injectable()
-export class VercelAiService {
+export class VercelAiService implements OnModuleDestroy {
   private readonly logger = new Logger(VercelAiService.name);
   private readonly apiKey: string;
   private readonly gateway: ReturnType<typeof createGateway> | null;
+  private readonly posthogClient: PostHog | null;
 
   constructor(private readonly configService: ConfigService) {
     this.apiKey = this.configService.get<string>('AI_GATEWAY_API_KEY', '');
+    const posthogApiKey = this.configService.get<string>(
+      'POSTHOG_PROJECT_API_KEY',
+      '',
+    );
+    const posthogHost = this.configService.get<string>(
+      'POSTHOG_HOST',
+      'https://us.i.posthog.com',
+    );
 
     if (!this.apiKey) {
       this.logger.warn(
@@ -80,6 +100,94 @@ export class VercelAiService {
         apiKey: this.apiKey,
       });
     }
+
+    if (!posthogApiKey) {
+      this.posthogClient = null;
+      this.logger.warn(
+        'POSTHOG_PROJECT_API_KEY not configured - LLM analytics disabled',
+      );
+    } else {
+      this.posthogClient = new PostHog(posthogApiKey, {
+        host: posthogHost,
+      });
+      this.logger.log('PostHog LLM analytics enabled');
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (!this.posthogClient) return;
+    try {
+      await this.posthogClient.shutdown();
+    } catch (error) {
+      this.logger.warn(
+        `Failed to shutdown PostHog client: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+  }
+
+  private withPosthogTracing<TModel>(
+    model: TModel,
+    analytics?: LlmAnalyticsContext,
+  ): TModel {
+    if (!this.posthogClient) return model;
+    return withTracing(model, this.posthogClient, {
+      posthogDistinctId: analytics?.distinctId,
+      posthogTraceId: analytics?.traceId,
+      posthogProperties: analytics?.properties,
+      posthogGroups: analytics?.groups,
+      posthogPrivacyMode: analytics?.privacyMode ?? true,
+    }) as TModel;
+  }
+
+  getLanguageModel(
+    modelId: string,
+    analytics?: LlmAnalyticsContext,
+  ): ReturnType<ReturnType<typeof createGateway>['languageModel']> {
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
+    }
+    return this.withPosthogTracing(
+      this.gateway.languageModel(modelId),
+      analytics,
+    );
+  }
+
+  getEmbeddingModel(
+    modelId: string,
+    analytics?: LlmAnalyticsContext,
+  ): ReturnType<ReturnType<typeof createGateway>['embeddingModel']> {
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
+    }
+    return this.withPosthogTracing(
+      this.gateway.embeddingModel(modelId),
+      analytics,
+    );
+  }
+
+  private isContentPartEmpty(part: ContentPart): boolean {
+    if (part.type === 'text') return !part.text?.trim();
+    if (part.type === 'image') return !part.image?.trim();
+    if (part.type === 'file')
+      return !part.data?.trim() || !part.mediaType?.trim();
+    return false;
+  }
+
+  private isMessageContentEmpty(content: MessageContent): boolean {
+    if (typeof content === 'string') return !content.trim();
+    if (!Array.isArray(content) || content.length === 0) return true;
+    return content.every((part) => this.isContentPartEmpty(part));
+  }
+
+  private sanitizeMessages(
+    messages: ChatCompletionRequest['messages'],
+  ): ChatCompletionRequest['messages'] {
+    const sanitized = messages.filter((m) => !this.isMessageContentEmpty(m.content));
+    const removed = messages.length - sanitized.length;
+    if (removed > 0) {
+      this.logger.warn(`Dropped ${removed} empty message(s) before LLM call`);
+    }
+    return sanitized;
   }
 
   isAvailable(): boolean {
@@ -103,12 +211,13 @@ export class VercelAiService {
 
     this.logger.debug(`Streaming chat request: model=${request.model}`);
 
-    const model = this.gateway.languageModel(request.model);
+    const model = this.getLanguageModel(request.model, request.analytics);
 
+    const sanitizedMessages = this.sanitizeMessages(request.messages);
     const { textStream } = streamText({
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
-      messages: request.messages as ModelMessage[],
+      messages: sanitizedMessages as ModelMessage[],
       providerOptions: request.providerOptions,
     });
 
@@ -128,12 +237,13 @@ export class VercelAiService {
 
     this.logger.debug(`Generating chat response: model=${request.model}`);
 
-    const model = this.gateway.languageModel(request.model);
+    const model = this.getLanguageModel(request.model, request.analytics);
 
+    const sanitizedMessages = this.sanitizeMessages(request.messages);
     const { text } = await generateText({
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
-      messages: request.messages as ModelMessage[],
+      messages: sanitizedMessages as ModelMessage[],
       providerOptions: request.providerOptions,
     });
 
@@ -155,7 +265,7 @@ export class VercelAiService {
       `Streaming chat with tools: model=${request.model}, tools=${Object.keys(request.tools).join(', ')}`,
     );
 
-    const model = this.gateway.languageModel(request.model);
+    const model = this.getLanguageModel(request.model, request.analytics);
 
     // Build tools object for streamText
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -175,10 +285,11 @@ export class VercelAiService {
     }
 
     try {
+      const sanitizedMessages = this.sanitizeMessages(request.messages);
       const result = streamText({
         model,
         // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
-        messages: request.messages as ModelMessage[],
+        messages: sanitizedMessages as ModelMessage[],
         system: request.system,
         tools: aiTools,
         stopWhen: stepCountIs(request.maxSteps ?? 3),

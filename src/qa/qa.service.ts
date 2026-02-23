@@ -5,7 +5,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { eq, and, asc } from 'drizzle-orm';
-import { VercelAiService, LangfuseService } from '../ai';
+import {
+  VercelAiService,
+  PosthogAnalyticsService,
+  type LlmAnalyticsContext,
+} from '../ai';
 import { FileProcessingService } from '../file-processing/file-processing.service';
 import { TranscriptStoreService } from '../transcript-store';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
@@ -38,13 +42,33 @@ export class QaService {
 
   constructor(
     private readonly aiService: VercelAiService,
-    private readonly langfuse: LangfuseService,
+    private readonly analytics: PosthogAnalyticsService,
     private readonly transcriptStore: TranscriptStoreService,
     private readonly drizzle: DrizzleService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly fileProcessing: FileProcessingService,
     private readonly chatService: ChatService,
   ) {}
+
+  private buildMeetingDetailsAnalyticsContext(
+    meetingId: string,
+    userId: string,
+    organizationId?: string,
+    userEmail?: string,
+    properties?: Record<string, unknown>,
+  ): LlmAnalyticsContext {
+    return {
+      distinctId: userId,
+      traceId: `meeting_${meetingId}_qa`,
+      groups: organizationId ? { organization: organizationId } : undefined,
+      properties: {
+        aiSurface: 'meeting-details-qa',
+        meetingId,
+        userEmail: userEmail ?? '',
+        ...properties,
+      },
+    };
+  }
 
   /**
    * Stream answer to a question with meeting transcript context
@@ -54,6 +78,7 @@ export class QaService {
     userId: string,
     input: AskQuestionInput,
     organizationId?: string,
+    userEmail?: string,
   ): AsyncGenerator<QaStreamEvent> {
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
@@ -74,7 +99,7 @@ export class QaService {
       const userContext = {
         userId,
         userName: null as string | null,
-        userEmail: '',
+        userEmail: userEmail ?? '',
         organizationId,
         organizationName: null as string | null,
       };
@@ -109,8 +134,8 @@ export class QaService {
       return;
     }
 
-    // Create Langfuse trace
-    const trace = this.langfuse.createTrace({
+    // Create PostHog trace
+    const trace = this.analytics.createTrace({
       name: 'qa',
       userId,
       sessionId: `qa_${meetingId}_${userId}`,
@@ -190,7 +215,7 @@ export class QaService {
       const userContext = {
         userId,
         userName: null as string | null,
-        userEmail: '',
+        userEmail: userEmail ?? '',
         organizationId: organizationId ?? '',
         organizationName: null as string | null,
       };
@@ -210,6 +235,17 @@ export class QaService {
           tools,
           maxOutputTokens: 2048,
           maxSteps: 3,
+          analytics: this.buildMeetingDetailsAnalyticsContext(
+            meetingId,
+            userId,
+            organizationId,
+            userEmail,
+            {
+              mode: 'stream',
+              hasTools: true,
+              historyLength: history.length,
+            },
+          ),
         });
 
         for await (const event of generator) {
@@ -238,6 +274,17 @@ export class QaService {
           model: DEFAULT_CHAT_MODEL,
           messages,
           maxOutputTokens: 2048,
+          analytics: this.buildMeetingDetailsAnalyticsContext(
+            meetingId,
+            userId,
+            organizationId,
+            userEmail,
+            {
+              mode: 'stream',
+              hasTools: false,
+              historyLength: history.length,
+            },
+          ),
         });
 
         for await (const chunk of generator) {
@@ -258,7 +305,7 @@ export class QaService {
 
       generation?.end({ output: fullResponse });
       trace?.update({ output: { response: fullResponse } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
 
       yield { type: 'done' };
     } catch (error) {
@@ -266,7 +313,7 @@ export class QaService {
       this.logger.error(`AI streaming error: ${message}`);
       generation?.end({ output: null, statusMessage: message });
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -279,6 +326,7 @@ export class QaService {
     userId: string,
     input: AskQuestionInput,
     organizationId?: string,
+    userEmail?: string,
   ): Promise<{ answer: string; meetingId: string }> {
     if (!this.aiService.isAvailable()) {
       throw new ServiceUnavailableException('AI service not configured');
@@ -340,6 +388,16 @@ export class QaService {
     const generator = this.aiService.streamChatText({
       model: DEFAULT_CHAT_MODEL,
       messages,
+      analytics: this.buildMeetingDetailsAnalyticsContext(
+        meetingId,
+        userId,
+        organizationId,
+        userEmail,
+        {
+          mode: 'non_stream',
+          historyLength: history.length,
+        },
+      ),
     });
 
     for await (const chunk of generator) {
