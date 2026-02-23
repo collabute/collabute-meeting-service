@@ -5,7 +5,6 @@ import {
   type MeetingEndedPayload,
   type MeetingStatusChangedPayload,
   type AudioChunkReceivedPayload,
-  type AudioEchoRiskPayload,
   type TranscriptionProgressPayload,
   type TranscriptionCompletePayload,
   type RealtimeTranscriptPayload,
@@ -55,10 +54,6 @@ export class WebSocketService {
     payload: AudioChunkReceivedPayload,
   ): void {
     this.emitToMeeting(meetingId, ServerEvents.AUDIO_CHUNK_RECEIVED, payload);
-  }
-
-  emitAudioEchoRisk(meetingId: string, payload: AudioEchoRiskPayload): void {
-    this.emitToMeeting(meetingId, ServerEvents.AUDIO_ECHO_RISK, payload);
   }
 
   // Transcription events

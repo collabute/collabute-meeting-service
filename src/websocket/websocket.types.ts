@@ -10,7 +10,6 @@ export const ServerEvents = {
   TRANSCRIPTION_PROGRESS: 'transcription:progress',
   TRANSCRIPTION_COMPLETE: 'transcription:complete',
   REALTIME_TRANSCRIPT: 'transcript:realtime',
-  AUDIO_ECHO_RISK: 'audio:echo-risk',
   TASK_EXTRACTED: 'task:extracted',
   TASK_UPDATED: 'task:updated',
   NOTIFICATION_SENT: 'notification:sent',
@@ -104,17 +103,6 @@ export interface RealtimeTranscriptPayload {
   confidence: number;
   isFinal: boolean;
   source: 'system' | 'microphone';
-  attributionMode?: 'source_forced' | 'diarized' | 'overlap' | 'suppressed';
-  attributionConfidence?: number;
-  isOverlap?: boolean;
-  suppressedReason?: 'loopback_echo' | 'low_snr';
-}
-
-export interface AudioEchoRiskPayload {
-  meetingId: string;
-  riskLevel: 'low' | 'medium' | 'high';
-  correlation: number;
-  recommendedAction: 'switch_to_headset';
 }
 
 export interface TranscriptionCompletePayload {

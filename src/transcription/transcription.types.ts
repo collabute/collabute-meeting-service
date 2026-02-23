@@ -46,12 +46,6 @@ export interface DeepgramTranscriptionResult {
 
 // Speaker label type matching frontend - supports diarization
 export type SpeakerLabel = 'me' | 'unknown' | `them-${number}`;
-export type AttributionMode =
-  | 'source_forced'
-  | 'diarized'
-  | 'overlap'
-  | 'suppressed';
-export type SuppressedReason = 'loopback_echo' | 'low_snr';
 
 // Live transcript types (real-time transcription)
 export interface LiveTranscriptChunk {
@@ -99,15 +93,4 @@ export interface RealtimeTranscriptPayload {
   confidence: number;
   isFinal: boolean;
   source: 'system' | 'microphone';
-  attributionMode?: AttributionMode;
-  attributionConfidence?: number;
-  isOverlap?: boolean;
-  suppressedReason?: SuppressedReason;
-}
-
-export interface EchoRiskPayload {
-  meetingId: string;
-  riskLevel: 'low' | 'medium' | 'high';
-  correlation: number;
-  recommendedAction: 'switch_to_headset';
 }

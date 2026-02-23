@@ -297,13 +297,8 @@ export class AppWebSocketGateway
       return;
     }
 
-    this.realtimeTranscription.registerCallback(meetingId, {
-      onTranscript: (payload) => {
-        this.wsService.emitRealtimeTranscript(meetingId, payload);
-      },
-      onEchoRisk: (payload) => {
-        this.wsService.emitAudioEchoRisk(meetingId, payload);
-      },
+    this.realtimeTranscription.registerCallback(meetingId, (payload) => {
+      this.wsService.emitRealtimeTranscript(meetingId, payload);
     });
   }
 

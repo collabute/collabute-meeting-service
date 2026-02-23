@@ -31,25 +31,6 @@ export const EnvSchema = z.object({
 
   // Deepgram (for real-time transcription)
   DEEPGRAM_API_KEY: z.string().optional(),
-  RT_TRANSCRIPT_MERGE_ENABLED: z
-    .string()
-    .optional()
-    .transform((v) => v !== 'false'),
-  RT_LOOPBACK_GATING_ENABLED: z
-    .string()
-    .optional()
-    .transform((v) => v !== 'false'),
-  RT_LOOPBACK_CORR_THRESHOLD: z.coerce.number().default(0.6),
-  RT_LOOPBACK_HIGH_RISK_HOLD_MS: z.coerce.number().default(800),
-  RT_MERGE_REORDER_WINDOW_MS: z.coerce.number().default(1200),
-  RT_TRANSCRIPT_DEDUPE_WINDOW_SEC: z.coerce.number().default(1.5),
-  RT_TRANSCRIPT_DEDUPE_SIM_THRESHOLD: z.coerce.number().default(0.85),
-  RT_TRANSCRIPT_REPEAT_WINDOW_SEC: z.coerce.number().default(4),
-  RT_TRANSCRIPT_REPEAT_SIM_THRESHOLD: z.coerce.number().default(0.82),
-  RT_TRANSCRIPT_DEBUG_ENABLED: z
-    .string()
-    .optional()
-    .transform((v) => v === 'true'),
 
   // AI Gateway (for Q&A streaming) - auto-detected by AI SDK
   AI_GATEWAY_API_KEY: z.string().optional(),
