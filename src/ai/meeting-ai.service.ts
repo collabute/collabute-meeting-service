@@ -2,8 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { embed, gateway, generateText, Output } from 'ai';
 import { z } from 'zod';
 import { createId } from '@paralleldrive/cuid2';
-import { VercelAiService } from './vercel-ai.service';
-import { LangfuseService } from './langfuse.service';
+import { VercelAiService, type LlmAnalyticsContext } from './vercel-ai.service';
+import { PosthogAnalyticsService } from './posthog-analytics.service';
 import {
   DEFAULT_CHAT_MODEL,
   DEFAULT_EMBEDDING_MODEL,
@@ -61,9 +61,30 @@ export class MeetingAiService {
 
   constructor(
     private readonly vercelAi: VercelAiService,
-    private readonly langfuse: LangfuseService,
+    private readonly analytics: PosthogAnalyticsService,
     private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
+
+  private buildMeetingAnalyticsContext(
+    flow: string,
+    meetingId?: string,
+    userId?: string,
+    organizationId?: string,
+    properties?: Record<string, unknown>,
+  ): LlmAnalyticsContext {
+    return {
+      distinctId: userId,
+      traceId: meetingId ? `meeting_${meetingId}_${flow}` : `meeting_${flow}`,
+      groups: organizationId ? { organization: organizationId } : undefined,
+      privacyMode: true,
+      properties: {
+        aiSurface: 'meeting-processing',
+        flow,
+        meetingId,
+        ...properties,
+      },
+    };
+  }
 
   isAvailable(): boolean {
     return this.vercelAi.isAvailable();
@@ -86,7 +107,7 @@ export class MeetingAiService {
 
     this.logger.log('Starting brief generation (title + summary)');
 
-    const trace = this.langfuse.createTrace({
+    const trace = this.analytics.createTrace({
       name: 'meeting-brief',
       input: { transcriptLength: rawTranscript.length, calendarEventTitle },
       metadata: { meetingId },
@@ -118,7 +139,16 @@ export class MeetingAiService {
       const titleSpan = trace?.span({ name: 'generate-title' });
 
       const [summary, title] = await Promise.all([
-        this.generateSummary(rawTranscript, memoryContext.summary).then((r) => {
+        this.generateSummary(
+          rawTranscript,
+          memoryContext.summary,
+          this.buildMeetingAnalyticsContext(
+            'brief_summary',
+            meetingId,
+            userId,
+            organizationId,
+          ),
+        ).then((r) => {
           summarySpan?.end({ output: { length: r.length } });
           return r;
         }),
@@ -126,6 +156,12 @@ export class MeetingAiService {
           rawTranscript,
           calendarEventTitle,
           memoryContext.title,
+          this.buildMeetingAnalyticsContext(
+            'brief_title',
+            meetingId,
+            userId,
+            organizationId,
+          ),
         ).then((r) => {
           titleSpan?.end({ output: { title: r } });
           return r;
@@ -139,7 +175,7 @@ export class MeetingAiService {
       trace?.update({
         output: { title, summaryLength: summary.length },
       });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
 
       return {
         title,
@@ -149,7 +185,7 @@ export class MeetingAiService {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       throw error;
     }
   }
@@ -170,7 +206,7 @@ export class MeetingAiService {
 
     this.logger.log('Starting background enrichment processing');
 
-    const trace = this.langfuse.createTrace({
+    const trace = this.analytics.createTrace({
       name: 'meeting-enrichment',
       input: { transcriptLength: rawTranscript.length },
       metadata: { meetingId },
@@ -193,11 +229,28 @@ export class MeetingAiService {
       const topicsSpan = trace?.span({ name: 'extract-topics' });
 
       const [cleanedText, topics] = await Promise.all([
-        this.cleanTranscript(rawTranscript).then((r) => {
+        this.cleanTranscript(
+          rawTranscript,
+          this.buildMeetingAnalyticsContext(
+            'enrichment_clean',
+            meetingId,
+            userId,
+            organizationId,
+          ),
+        ).then((r) => {
           cleanSpan?.end({ output: { length: r.length } });
           return r;
         }),
-        this.extractTopics(rawTranscript, topicsMemory).then((r) => {
+        this.extractTopics(
+          rawTranscript,
+          topicsMemory,
+          this.buildMeetingAnalyticsContext(
+            'enrichment_topics',
+            meetingId,
+            userId,
+            organizationId,
+          ),
+        ).then((r) => {
           topicsSpan?.end({ output: { topicsCount: r.length } });
           return r;
         }),
@@ -205,7 +258,15 @@ export class MeetingAiService {
 
       // Generate embedding from cleaned text
       const embeddingSpan = trace?.span({ name: 'generate-embedding' });
-      const embedding = await this.generateEmbedding(cleanedText);
+      const embedding = await this.generateEmbedding(
+        cleanedText,
+        this.buildMeetingAnalyticsContext(
+          'enrichment_embedding',
+          meetingId,
+          userId,
+          organizationId,
+        ),
+      );
       embeddingSpan?.end({ output: { dimensions: embedding.length } });
 
       this.logger.log(
@@ -219,7 +280,7 @@ export class MeetingAiService {
           topicsCount: topics.length,
         },
       });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
 
       return {
         cleanedText,
@@ -230,7 +291,7 @@ export class MeetingAiService {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       throw error;
     }
   }
@@ -248,8 +309,8 @@ export class MeetingAiService {
 
     this.logger.log('Starting AI processing of transcript');
 
-    // Create Langfuse trace
-    const trace = this.langfuse.createTrace({
+    // Create PostHog trace
+    const trace = this.analytics.createTrace({
       name: 'meeting-processing',
       input: { transcriptLength: rawTranscript.length, calendarEventTitle },
       metadata: { meetingId },
@@ -291,11 +352,28 @@ export class MeetingAiService {
       const topicsSpan = trace?.span({ name: 'extract-topics' });
 
       const [cleanedText, summary, title, topics] = await Promise.all([
-        this.cleanTranscript(rawTranscript).then((r) => {
+        this.cleanTranscript(
+          rawTranscript,
+          this.buildMeetingAnalyticsContext(
+            'transcript_clean',
+            meetingId,
+            userId,
+            organizationId,
+          ),
+        ).then((r) => {
           cleanSpan?.end({ output: { length: r.length } });
           return r;
         }),
-        this.generateSummary(rawTranscript, memoryContext.summary).then((r) => {
+        this.generateSummary(
+          rawTranscript,
+          memoryContext.summary,
+          this.buildMeetingAnalyticsContext(
+            'transcript_summary',
+            meetingId,
+            userId,
+            organizationId,
+          ),
+        ).then((r) => {
           summarySpan?.end({ output: { length: r.length } });
           return r;
         }),
@@ -303,11 +381,26 @@ export class MeetingAiService {
           rawTranscript,
           calendarEventTitle,
           memoryContext.title,
+          this.buildMeetingAnalyticsContext(
+            'transcript_title',
+            meetingId,
+            userId,
+            organizationId,
+          ),
         ).then((r) => {
           titleSpan?.end({ output: { title: r } });
           return r;
         }),
-        this.extractTopics(rawTranscript, memoryContext.topics).then((r) => {
+        this.extractTopics(
+          rawTranscript,
+          memoryContext.topics,
+          this.buildMeetingAnalyticsContext(
+            'transcript_topics',
+            meetingId,
+            userId,
+            organizationId,
+          ),
+        ).then((r) => {
           topicsSpan?.end({ output: { topicsCount: r.length } });
           return r;
         }),
@@ -315,7 +408,15 @@ export class MeetingAiService {
 
       // Generate embedding from cleaned text
       const embeddingSpan = trace?.span({ name: 'generate-embedding' });
-      const embedding = await this.generateEmbedding(cleanedText);
+      const embedding = await this.generateEmbedding(
+        cleanedText,
+        this.buildMeetingAnalyticsContext(
+          'transcript_embedding',
+          meetingId,
+          userId,
+          organizationId,
+        ),
+      );
       embeddingSpan?.end({ output: { dimensions: embedding.length } });
 
       this.logger.log(
@@ -330,7 +431,7 @@ export class MeetingAiService {
           topicsCount: topics.length,
         },
       });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
 
       return {
         cleanedText,
@@ -344,12 +445,15 @@ export class MeetingAiService {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       throw error;
     }
   }
 
-  private async cleanTranscript(rawTranscript: string): Promise<string> {
+  private async cleanTranscript(
+    rawTranscript: string,
+    analytics?: LlmAnalyticsContext,
+  ): Promise<string> {
     const prompt = `Clean this meeting transcript. Output only the cleaned transcript.
 
 RULES:
@@ -372,6 +476,7 @@ ${rawTranscript}`;
       const cleanedText = await this.vercelAi.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
+        analytics,
       });
       return cleanedText;
     } catch (error) {
@@ -384,6 +489,7 @@ ${rawTranscript}`;
   private async generateSummary(
     rawTranscript: string,
     memoryAddendum?: string,
+    analytics?: LlmAnalyticsContext,
   ): Promise<string> {
     let contextSection = '';
     if (memoryAddendum) {
@@ -427,6 +533,7 @@ ${rawTranscript}`;
       const summary = await this.vercelAi.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
+        analytics,
       });
       return summary;
     } catch (error) {
@@ -443,6 +550,7 @@ ${rawTranscript}`;
     rawTranscript: string,
     calendarEventTitle?: string,
     memoryAddendum?: string,
+    analytics?: LlmAnalyticsContext,
   ): Promise<string> {
     let contextSection = '';
     if (memoryAddendum) {
@@ -469,6 +577,7 @@ ${rawTranscript.slice(0, 8000)}`;
       const title = await this.vercelAi.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
+        analytics,
       });
       // Clean up: remove quotes, trim, ensure reasonable length
       const cleanedTitle = title
@@ -482,13 +591,19 @@ ${rawTranscript.slice(0, 8000)}`;
     }
   }
 
-  private async generateEmbedding(text: string): Promise<number[]> {
+  private async generateEmbedding(
+    text: string,
+    analytics?: LlmAnalyticsContext,
+  ): Promise<number[]> {
     try {
       // Limit input for embedding model (max ~8000 tokens)
       const truncatedText = text.slice(0, 30000);
 
       const { embedding } = await embed({
-        model: gateway.embeddingModel(`openai/${this.embeddingModel}`),
+        model: this.vercelAi.getEmbeddingModel(
+          `openai/${this.embeddingModel}`,
+          analytics,
+        ),
         value: truncatedText,
         providerOptions: {
           openai: { dimensions: EMBEDDING_DIMENSIONS },
@@ -505,9 +620,9 @@ ${rawTranscript.slice(0, 8000)}`;
   private async extractTopics(
     rawTranscript: string,
     memoryAddendum?: string,
+    analytics?: LlmAnalyticsContext,
   ): Promise<ExtractedTopic[]> {
-    const aiGateway = this.vercelAi.getGateway();
-    if (!aiGateway) {
+    if (!this.vercelAi.getGateway()) {
       this.logger.warn('AI gateway not available for topic extraction');
       return [];
     }
@@ -537,7 +652,7 @@ ${rawTranscript.slice(0, 15000)}`;
 
     try {
       const { output } = await generateText({
-        model: aiGateway.languageModel(this.model),
+        model: this.vercelAi.getLanguageModel(this.model, analytics),
         messages: [{ role: 'user', content: prompt }],
         output: Output.object({ schema: TopicsResponseSchema }),
       });
@@ -556,7 +671,7 @@ ${rawTranscript.slice(0, 15000)}`;
       const topics = await Promise.all(
         validTopics.map(async (topic) => {
           const embeddingText = `${topic.name}: ${topic.description}`;
-          const embedding = await this.generateEmbedding(embeddingText);
+          const embedding = await this.generateEmbedding(embeddingText, analytics);
           return {
             id: createId(),
             name: topic.name.trim(),

@@ -10,6 +10,7 @@ import {
   CommunicationServiceClient,
   GatewayMemoryClient,
   TaskServiceClient,
+  VercelMcpClient,
 } from '../common';
 
 @Module({
@@ -20,6 +21,7 @@ import {
     CommunicationServiceClient,
     GatewayMemoryClient,
     TaskServiceClient,
+    VercelMcpClient,
   ],
   exports: [ChatService],
 })

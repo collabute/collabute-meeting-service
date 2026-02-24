@@ -18,7 +18,10 @@ import { eq, and } from 'drizzle-orm';
 import { QaService } from './qa.service';
 import {
   AskQuestionSchema,
+  MeetingRetrievalEvidenceSchema,
   type AskQuestionInput,
+  type MeetingRetrievalEvidenceInput,
+  type MeetingRetrievalEvidenceResponse,
   type QaResponse,
 } from './qa.types';
 
@@ -71,6 +74,7 @@ export class QaController {
         user.id,
         validated,
         user.organizationId,
+        user.email,
       );
 
       for await (const event of generator) {
@@ -129,6 +133,8 @@ export class QaController {
       meetingId,
       user.id,
       validated,
+      user.organizationId,
+      user.email,
     );
 
     return result;
@@ -179,6 +185,26 @@ export class QaController {
       rateLimitRemaining: 999,
       transcriptAvailable,
     };
+  }
+
+  /**
+   * Concise retrieval endpoint for transcript snippets + decisions.
+   * POST /api/meetings/:id/qa/retrieval-evidence
+   */
+  @Post(':id/qa/retrieval-evidence')
+  async getRetrievalEvidence(
+    @Param('id') meetingId: string,
+    @CurrentUser() user: RequestUser,
+    @Body() input: MeetingRetrievalEvidenceInput,
+  ): Promise<MeetingRetrievalEvidenceResponse> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const validated = MeetingRetrievalEvidenceSchema.parse(input);
+    await this.verifyMeetingAccess(meetingId, user.organizationId);
+
+    return this.qaService.getMeetingRetrievalEvidence(meetingId, validated);
   }
 
   private async verifyMeetingAccess(

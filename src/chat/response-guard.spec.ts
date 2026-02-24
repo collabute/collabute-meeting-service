@@ -32,6 +32,30 @@ const errorToolCall: ToolCallData = {
   },
 };
 
+const vercelBillingToolCall: ToolCallData = {
+  id: 'tool-3',
+  toolName: 'summarizeVercelBilling',
+  arguments: {
+    from: '2026-01-01T00:00:00.000Z',
+    to: '2026-02-01T00:00:00.000Z',
+  },
+  success: true,
+  result: {
+    type: 'vercel_billing_summary',
+    totalCost: { amount: 120.5, currency: 'USD' },
+    topServices: [{ name: 'Serverless Functions', amount: 82.25, pct: 68.25 }],
+    topProjects: [{ project: 'collabute', amount: 88.1, pct: 73.11 }],
+    optimizationGaps: [
+      {
+        title: 'Preview traffic dominates spend',
+        impactUsd: 18,
+        suggestion: 'Reduce preview retention window',
+      },
+    ],
+    notes: [],
+  },
+};
+
 describe('isGenericResponse', () => {
   it('detects empty response as generic', () => {
     expect(isGenericResponse('')).toBe(true);
@@ -50,6 +74,10 @@ describe('isGenericResponse', () => {
       isGenericResponse("Here's a quick recap of your recent meetings:"),
     ).toBe(false);
   });
+
+  it('treats provisional planner text as generic', () => {
+    expect(isGenericResponse('Now let me check runtime logs:')).toBe(true);
+  });
 });
 
 describe('buildToolSummary', () => {
@@ -58,6 +86,14 @@ describe('buildToolSummary', () => {
 
     expect(result).toContain('Netflix Parental Control Discussion');
     expect(result).toContain('This discussion focused on parental concerns');
+  });
+
+  it('summarizes Vercel billing results when available', () => {
+    const result = buildToolSummary([vercelBillingToolCall]);
+
+    expect(result).toContain('Total Vercel spend');
+    expect(result).toContain('Top cost driver');
+    expect(result).toContain('Highest-cost project');
   });
 });
 

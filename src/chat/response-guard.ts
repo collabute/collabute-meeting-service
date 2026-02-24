@@ -7,6 +7,9 @@ const GENERIC_RESPONSE_PATTERNS = [
   /i didn'?t understand/i,
   /not sure what you mean/i,
   /can you elaborate/i,
+  /let me start by/i,
+  /now let me/i,
+  /^i(?:'|’)ll help you/i,
 ];
 
 const SERVICE_ERROR_RESPONSE =
@@ -79,14 +82,118 @@ const extractRecentMeetingTitles = (toolCalls: ToolCallData[]): string[] => {
   return titles;
 };
 
+const extractLatestVercelBillingResult = (
+  toolCalls: ToolCallData[],
+): Record<string, unknown> | null => {
+  for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
+    const result = toolCalls[i]?.result;
+    if (!result || typeof result !== 'object') continue;
+    if ((result as Record<string, unknown>).type !== 'vercel_billing_summary') {
+      continue;
+    }
+    return result as Record<string, unknown>;
+  }
+  return null;
+};
+
+const formatCurrency = (amount: number, currency: string): string => {
+  const safeCurrency = currency || 'USD';
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: safeCurrency,
+      maximumFractionDigits: 2,
+    }).format(amount);
+  } catch {
+    return `${safeCurrency} ${amount.toFixed(2)}`;
+  }
+};
+
+const buildVercelBillingSummary = (
+  result: Record<string, unknown>,
+): string | null => {
+  if (result.notConnected === true) {
+    return 'Vercel is not connected for this organization. Connect it in Integrations, then retry this request.';
+  }
+
+  if (typeof result.error === 'string' && result.error.trim()) {
+    return `I could not fetch Vercel billing data: ${result.error}. Please reconnect Vercel with billing read access and try again.`;
+  }
+
+  const totalCost = result.totalCost as
+    | { amount?: unknown; currency?: unknown }
+    | undefined;
+  const amount = Number(totalCost?.amount ?? 0);
+  const currency =
+    typeof totalCost?.currency === 'string' ? totalCost.currency : 'USD';
+
+  const topServices = Array.isArray(result.topServices)
+    ? (result.topServices as Array<{ name?: unknown; amount?: unknown }>)
+    : [];
+  const topProjects = Array.isArray(result.topProjects)
+    ? (result.topProjects as Array<{ project?: unknown; amount?: unknown }>)
+    : [];
+  const gaps = Array.isArray(result.optimizationGaps)
+    ? (result.optimizationGaps as Array<{ title?: unknown; impactUsd?: unknown }>)
+    : [];
+  const notes = Array.isArray(result.notes)
+    ? result.notes.filter((n): n is string => typeof n === 'string')
+    : [];
+
+  if (amount <= 0) {
+    if (notes.some((n) => /no charges in selected range/i.test(n))) {
+      return 'No Vercel charges were found in the selected date range.';
+    }
+    return 'I did not find billable Vercel usage in the selected date range.';
+  }
+
+  const service = topServices[0];
+  const project = topProjects[0];
+  const serviceText =
+    service && typeof service.name === 'string' && Number.isFinite(Number(service.amount))
+      ? `${service.name} (${formatCurrency(Number(service.amount), currency)})`
+      : null;
+  const projectText =
+    project &&
+    typeof project.project === 'string' &&
+    Number.isFinite(Number(project.amount))
+      ? `${project.project} (${formatCurrency(Number(project.amount), currency)})`
+      : null;
+
+  let summary = `Total Vercel spend in this range is ${formatCurrency(amount, currency)}.`;
+  if (serviceText) summary += ` Top cost driver: ${serviceText}.`;
+  if (projectText) summary += ` Highest-cost project: ${projectText}.`;
+  if (gaps.length > 0) {
+    const topGap = gaps[0];
+    const impact =
+      Number.isFinite(Number(topGap.impactUsd)) && Number(topGap.impactUsd) > 0
+        ? ` (~${formatCurrency(Number(topGap.impactUsd), 'USD')} potential impact)`
+        : '';
+    const title = typeof topGap.title === 'string' ? topGap.title : 'Optimization gap identified';
+    summary += ` ${title}${impact}.`;
+  }
+  return summary;
+};
+
 export const isGenericResponse = (response: string): boolean => {
   const trimmed = response.trim();
   if (!trimmed) return true;
+  if (
+    /^(let me|i(?:'|’)ll|i will)\b/i.test(trimmed) &&
+    trimmed.length < 220
+  ) {
+    return true;
+  }
 
   return GENERIC_RESPONSE_PATTERNS.some((pattern) => pattern.test(trimmed));
 };
 
 export const buildToolSummary = (toolCalls: ToolCallData[]): string | null => {
+  const vercelBillingResult = extractLatestVercelBillingResult(toolCalls);
+  if (vercelBillingResult) {
+    return buildVercelBillingSummary(vercelBillingResult);
+  }
+
   const summaries = extractMeetingSummaries(toolCalls);
   if (summaries.length > 0) {
     const lines = summaries

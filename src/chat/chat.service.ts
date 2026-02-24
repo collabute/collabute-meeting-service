@@ -1,6 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
-import { VercelAiService, LangfuseService, type ToolDefinition } from '../ai';
+import {
+  VercelAiService,
+  PosthogAnalyticsService,
+  type ToolDefinition,
+  type LlmAnalyticsContext,
+} from '../ai';
 import { CalendarSyncService } from '../calendar';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
@@ -9,6 +14,7 @@ import {
   CommunicationServiceClient,
   GatewayMemoryClient,
   TaskServiceClient,
+  VercelMcpClient,
 } from '../common';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
 import {
@@ -22,9 +28,19 @@ import {
   type ChatStreamEvent,
   type UserContext,
   type MessagePart,
+  type DisambiguationSelection,
   type ChatIntent,
   TOOL_GROUPS,
 } from './chat.types';
+import {
+  CONVERSATION_SCOPE_KEY_PREFIX,
+  PENDING_DISAMBIGUATION_KEY_PREFIX,
+  PENDING_DISAMBIGUATION_TTL_SECONDS,
+  type DisambiguationPromptResult,
+  type ConversationScopeMemory,
+  type DisambiguationOption,
+  type PendingDisambiguation,
+} from './pending-disambiguation.types';
 import {
   buildFallbackResponse,
   buildToolSummary,
@@ -32,7 +48,6 @@ import {
 } from './response-guard';
 import { buildToolPickerPrompt, parseToolPickerResponse } from './tool-router';
 import { shouldUseCasualRouting } from './casual-guard';
-import { normalizeGmailSearchQuery } from './gmail-query-builder';
 import {
   type PendingTaskAction,
   type PendingAction,
@@ -51,13 +66,26 @@ interface ConversationMessage {
   content: string;
 }
 
+interface VercelBillingChargeNormalized {
+  date: string;
+  service: string;
+  projectId?: string;
+  projectName?: string;
+  teamId?: string;
+  amount: number;
+  currency: string;
+  quantity?: number;
+  unit?: string;
+  raw: Record<string, unknown>;
+}
+
 @Injectable()
 export class ChatService {
   private readonly logger = new Logger(ChatService.name);
 
   constructor(
     private readonly aiService: VercelAiService,
-    private readonly langfuse: LangfuseService,
+    private readonly analytics: PosthogAnalyticsService,
     private readonly calendarService: CalendarSyncService,
     private readonly gmailService: GmailService,
     private readonly meetingsService: MeetingsService,
@@ -66,7 +94,31 @@ export class ChatService {
     private readonly contextGraph: ContextGraphPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly taskService: TaskServiceClient,
+    private readonly vercelMcp: VercelMcpClient,
   ) {}
+
+  private buildHomepageAnalyticsContext(
+    userContext: UserContext,
+    options: {
+      traceId: string;
+      surface: string;
+      properties?: Record<string, unknown>;
+    },
+  ): LlmAnalyticsContext {
+    return {
+      distinctId: userContext.userId,
+      traceId: options.traceId,
+      groups: {
+        organization: userContext.organizationId,
+      },
+      properties: {
+        aiSurface: options.surface,
+        organizationId: userContext.organizationId,
+        userEmail: userContext.userEmail,
+        ...options.properties,
+      },
+    };
+  }
 
   /**
    * Stream chat response with AI-driven tool calling
@@ -86,11 +138,7 @@ export class ChatService {
     }
 
     // Step 1: Extract text content from input
-    const textContent = this.extractTextFromInput(input);
-    if (!textContent) {
-      yield { type: 'error', error: 'Message content is required' };
-      return;
-    }
+    let textContent = this.extractTextFromInput(input);
 
     const conversationId =
       input.conversationId ||
@@ -98,6 +146,45 @@ export class ChatService {
 
     // Get conversation history (used for routing decisions and context)
     const history = await this.getConversationHistory(conversationId);
+
+    const selectionResolution = await this.resolveDisambiguationSelectionInput(
+      input.selection,
+      userContext,
+      conversationId,
+    );
+    if (selectionResolution.errorEvent) {
+      const toolId = createId();
+      yield {
+        type: 'tool_call',
+        toolCall: {
+          id: toolId,
+          name: 'resolveDisambiguationSelection',
+          arguments: input.selection ?? {},
+        },
+      };
+      yield {
+        type: 'tool_result',
+        toolResult: {
+          id: toolId,
+          result: selectionResolution.errorEvent,
+        },
+      };
+      yield { type: 'chunk', content: selectionResolution.errorMessage };
+      yield { type: 'done', content: conversationId };
+      return;
+    }
+    if (selectionResolution.resolvedMessage) {
+      textContent = selectionResolution.resolvedMessage;
+    }
+
+    if (!textContent) {
+      yield { type: 'error', error: 'Message content is required' };
+      return;
+    }
+
+    const conversationScope = await this.getConversationScopeMemory(
+      conversationId,
+    );
 
     // Step 2: Casual Check + Intent Classification (Fast LLM - GPT OSS 120B)
     // Single call that returns: { isCasual, intent, maxSteps }
@@ -113,10 +200,87 @@ export class ChatService {
       return;
     }
 
+    const shouldRunVercelDisambiguation =
+      this.isDisambiguationEnabled() &&
+      (intent === 'vercel' ||
+        /\bvercel\b/i.test(textContent) ||
+        !!conversationScope.vercel?.projectId ||
+        !!conversationScope.vercel?.teamId ||
+        !!conversationScope.vercel?.logType);
+
+    if (shouldRunVercelDisambiguation) {
+      const logTypePrompt = await this.maybeBuildVercelLogTypeDisambiguationPrompt(
+        textContent,
+        userContext,
+        conversationId,
+        conversationScope,
+      );
+      if (logTypePrompt) {
+        const toolId = createId();
+        const assistantPrompt =
+          logTypePrompt.description ?? 'I need your selection before I can continue.';
+        history.push({ role: 'user', content: textContent });
+        history.push({ role: 'assistant', content: assistantPrompt });
+        await this.saveConversationHistory(conversationId, history);
+        yield {
+          type: 'tool_call',
+          toolCall: {
+            id: toolId,
+            name: 'requestDisambiguation',
+            arguments: {
+              scope: logTypePrompt.scope,
+              optionCount: logTypePrompt.options.length,
+            },
+          },
+        };
+        yield {
+          type: 'tool_result',
+          toolResult: { id: toolId, result: logTypePrompt },
+        };
+        yield { type: 'chunk', content: assistantPrompt };
+        yield { type: 'done', content: conversationId };
+        return;
+      }
+
+      const prompt = await this.maybeBuildVercelProjectDisambiguationPrompt(
+        textContent,
+        userContext,
+        conversationId,
+        conversationScope,
+      );
+      if (prompt) {
+        const toolId = createId();
+        const assistantPrompt =
+          prompt.description ??
+          'I need your project selection before I can continue.';
+        history.push({ role: 'user', content: textContent });
+        history.push({ role: 'assistant', content: assistantPrompt });
+        await this.saveConversationHistory(conversationId, history);
+        yield {
+          type: 'tool_call',
+          toolCall: {
+            id: toolId,
+            name: 'requestDisambiguation',
+            arguments: {
+              scope: prompt.scope,
+              optionCount: prompt.options.length,
+            },
+          },
+        };
+        yield {
+          type: 'tool_result',
+          toolResult: { id: toolId, result: prompt },
+        };
+        yield { type: 'chunk', content: assistantPrompt };
+        yield { type: 'done', content: conversationId };
+        return;
+      }
+    }
+
     // Step 3: Not casual - proceed with tool-based response
 
-    // Create Langfuse trace for this conversation
-    const trace = this.langfuse.createTrace({
+    // Create PostHog trace for this conversation
+    const trace = this.analytics.createTrace({
       name: 'chat',
       userId: userContext.userId,
       sessionId: conversationId,
@@ -145,13 +309,27 @@ export class ChatService {
     });
 
     // Build system prompt with user context and memory
-    const systemPrompt = this.buildSystemPrompt(
+    const systemPromptBase = this.buildSystemPrompt(
       userContext,
       memory.systemPromptAddendum || null,
     );
+    const systemPrompt = this.appendScopeContextToSystemPrompt(
+      systemPromptBase,
+      conversationScope,
+    );
 
-    // Build multimodal content if file parts are present
-    const userMessageContent = this.buildMultimodalContent(input);
+    const userMessageContent = this.buildFinalUserMessageContent(
+      input,
+      textContent,
+    );
+    if (!userMessageContent) {
+      yield {
+        type: 'error',
+        error:
+          'selection_resume_invalid_content: Unable to continue because resolved message content is empty.',
+      };
+      return;
+    }
 
     // Add user message to history (text only for history storage)
     history.push({ role: 'user', content: textContent });
@@ -178,6 +356,13 @@ export class ChatService {
       intentTools,
     );
 
+    const effectiveMaxSteps = this.resolveMaxStepsForMessage(
+      textContent,
+      intent,
+      maxSteps,
+      tools,
+    );
+
     try {
       // Build messages array - use multimodal content for the last user message if present
       const historyMessages = history.slice(0, -1).map((m) => ({
@@ -195,7 +380,7 @@ export class ChatService {
       // Log message count being sent to LLM (system + history + current)
       this.logger.debug(
         `[Chat] Sending ${messages.length} messages to LLM (1 system + ${historyMessages.length} history + 1 current), ` +
-          `using ${Object.keys(tools).length} tools (filtered from ${Object.keys(allTools).length})`,
+          `using ${Object.keys(tools).length} tools (filtered from ${Object.keys(allTools).length}), maxSteps=${effectiveMaxSteps}`,
       );
 
       // Create generation span for the LLM call
@@ -207,7 +392,7 @@ export class ChatService {
           toolCount: Object.keys(tools).length,
           totalToolCount: Object.keys(allTools).length,
           intent,
-          maxSteps,
+          maxSteps: effectiveMaxSteps,
         },
       });
 
@@ -220,7 +405,16 @@ export class ChatService {
         model: DEFAULT_CHAT_MODEL,
         messages,
         tools, // Filtered tools based on intent
-        maxSteps, // Dynamic: 2 for focused queries, 4 for general
+        maxSteps: effectiveMaxSteps, // Dynamic: bounded for focused workflows
+        analytics: this.buildHomepageAnalyticsContext(userContext, {
+          traceId: conversationId,
+          surface: 'homepage-chat',
+          properties: {
+            intent,
+            meetingId: input.meetingId,
+            toolCount: Object.keys(tools).length,
+          },
+        }),
       });
 
       let fullResponse = '';
@@ -350,8 +544,8 @@ export class ChatService {
                 ),
               );
 
-            // Flush Langfuse events
-            this.langfuse.flush().catch(() => {});
+            // Flush PostHog events
+            this.analytics.flush().catch(() => {});
 
             yield { type: 'done', content: conversationId };
             break;
@@ -361,7 +555,7 @@ export class ChatService {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Chat streaming error: ${message}`);
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -393,10 +587,10 @@ export class ChatService {
    */
   private buildTools(
     userContext: UserContext,
-    trace?: ReturnType<LangfuseService['createTrace']>,
+    trace?: ReturnType<PosthogAnalyticsService['createTrace']>,
     sessionContext?: { meetingId?: string },
   ): Record<string, ToolDefinition> {
-    // Helper to wrap tool execution with Langfuse span
+    // Helper to wrap tool execution with PostHog span
     const wrapWithSpan = <T>(
       toolName: string,
       fn: (args: unknown) => Promise<T>,
@@ -462,87 +656,6 @@ export class ChatService {
         ),
       },
 
-      prepareCreateCalendarEvent: {
-        description:
-          'Prepare a calendar event for user confirmation. Use when the user asks to create, book, or schedule a calendar event (meeting, appointment). Returns a preview — does NOT create until user confirms.',
-        inputSchema: z.object({
-          title: z.string().describe('Event title'),
-          startTime: z
-            .string()
-            .describe(
-              'Start time in ISO 8601 format (e.g. 2025-02-16T14:00:00.000Z)',
-            ),
-          endTime: z
-            .string()
-            .describe(
-              'End time in ISO 8601 format (e.g. 2025-02-16T15:00:00.000Z)',
-            ),
-          attendees: z
-            .array(z.string())
-            .optional()
-            .describe('Attendee email addresses'),
-          description: z.string().optional().describe('Event description'),
-          location: z.string().optional().describe('Event location'),
-        }),
-        execute: wrapWithSpan('prepareCreateCalendarEvent', (args: unknown) =>
-          this.executePrepareCreateCalendarEvent(
-            userContext,
-            args as Record<string, unknown>,
-          ),
-        ),
-      },
-
-      prepareUpdateCalendarEvent: {
-        description:
-          'Prepare changes to an existing calendar event for user confirmation. Use when the user asks to update, reschedule, or modify an event. Event ID from getUpcomingCalendarEvents or getCalendarEventsForDate.',
-        inputSchema: z.object({
-          eventId: z
-            .string()
-            .describe(
-              'Event ID from calendar events list (getUpcomingCalendarEvents or getCalendarEventsForDate)',
-            ),
-          title: z.string().optional().describe('New event title'),
-          startTime: z
-            .string()
-            .optional()
-            .describe('New start time in ISO 8601 format'),
-          endTime: z
-            .string()
-            .optional()
-            .describe('New end time in ISO 8601 format'),
-          attendees: z
-            .array(z.string())
-            .optional()
-            .describe('New attendee email addresses'),
-          description: z.string().optional().describe('New event description'),
-          location: z.string().optional().describe('New event location'),
-        }),
-        execute: wrapWithSpan('prepareUpdateCalendarEvent', (args: unknown) =>
-          this.executePrepareUpdateCalendarEvent(
-            userContext,
-            args as Record<string, unknown>,
-          ),
-        ),
-      },
-
-      prepareCreateEmail: {
-        description:
-          'Prepare an email for user confirmation. Use when the user asks to send, compose, or email someone. Returns a preview — does NOT send until user confirms.',
-        inputSchema: z.object({
-          to: z.array(z.string()).min(1).describe('Recipient email addresses'),
-          subject: z.string().min(1).describe('Email subject'),
-          body: z.string().min(1).describe('Email body (plain text)'),
-          cc: z.array(z.string()).optional().describe('CC recipients'),
-          bcc: z.array(z.string()).optional().describe('BCC recipients'),
-        }),
-        execute: wrapWithSpan('prepareCreateEmail', (args: unknown) =>
-          this.executePrepareCreateEmail(
-            userContext,
-            args as Record<string, unknown>,
-          ),
-        ),
-      },
-
       getRecentMeetings: {
         description:
           'Get recent Collabute-recorded meetings (titles, dates, participants). Use when the user wants a recap or list of recent meetings.',
@@ -599,42 +712,6 @@ export class ChatService {
         execute: wrapWithSpan('searchMeetings', async (args: unknown) => {
           const { query, limit } = args as { query: string; limit: number };
           return this.executeSearchMeetingsTool(userContext, query, limit);
-        }),
-      },
-
-      searchEmails: {
-        description:
-          'Search Gmail inbox (supports from:, subject:, newer_than:Nd|Nm|Ny, or keywords). Use newer_than with days (d), months (m), or years (y).',
-        inputSchema: z.object({
-          query: z
-            .string()
-            .min(1)
-            .describe(
-              'Search query — extract relevant keywords from the user message.',
-            ),
-          maxResults: z
-            .number()
-            .min(1)
-            .max(20)
-            .default(10)
-            .describe('Maximum emails to return'),
-        }),
-        execute: wrapWithSpan('searchEmails', async (args: unknown) => {
-          const { query, maxResults } = args as {
-            query: string;
-            maxResults: number;
-          };
-          const normalizedQuery = normalizeGmailSearchQuery(
-            query.replace(
-              /newer_than:(\d+)w/gi,
-              (_match, weeks) => `newer_than:${Number(weeks) * 7}d`,
-            ),
-          );
-          return this.executeGmailTool(
-            userContext,
-            normalizedQuery,
-            maxResults,
-          );
         }),
       },
 
@@ -1125,6 +1202,384 @@ export class ChatService {
             text,
             threadTs,
           );
+        }),
+      },
+
+      // ========================================================================
+      // Vercel Ops Tools (Read-only in V1)
+      // ========================================================================
+
+      listVercelTeams: {
+        description:
+          'List Vercel teams available to the authenticated organization integration. Use this first when team context is unknown.',
+        inputSchema: z.object({}),
+        execute: wrapWithSpan('listVercelTeams', async () => {
+          const cacheKey = `tool:vercel:teams:${userContext.organizationId}`;
+          return this.getCachedOrExecute(cacheKey, 120, () =>
+            this.executeListVercelTeamsTool(userContext),
+          );
+        }),
+      },
+
+      listVercelProjects: {
+        description:
+          'List Vercel projects for a team. If omitted, defaults to installed Vercel team context when available.',
+        inputSchema: z.object({
+          teamId: z
+            .string()
+            .optional()
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+        }),
+        execute: wrapWithSpan('listVercelProjects', async (args: unknown) => {
+          const { teamId } = args as { teamId?: string };
+          const cacheKey = `tool:vercel:projects:${userContext.organizationId}:${teamId ?? 'none'}`;
+          return this.getCachedOrExecute(cacheKey, 120, () =>
+            this.executeListVercelProjectsTool(userContext, teamId),
+          );
+        }),
+      },
+
+      getVercelProject: {
+        description:
+          'Get details for a Vercel project, including framework/domains/latest deployment references.',
+        inputSchema: z.object({
+          projectId: z.string().describe('Vercel project ID (prj_...) or slug'),
+          teamId: z
+            .string()
+            .optional()
+            .describe('Vercel team ID (team_...) or slug. Optional when default team is linked.'),
+        }),
+        execute: wrapWithSpan('getVercelProject', async (args: unknown) => {
+          const { projectId, teamId } = args as {
+            projectId: string;
+            teamId?: string;
+          };
+          const cacheKey = `tool:vercel:project:${userContext.organizationId}:${teamId ?? 'default'}:${projectId}`;
+          return this.getCachedOrExecute(cacheKey, 90, () =>
+            this.executeGetVercelProjectTool(userContext, projectId, teamId),
+          );
+        }),
+      },
+
+      listVercelDeployments: {
+        description:
+          'List deployments for a Vercel project with state, target, creation time, and URL metadata.',
+        inputSchema: z.object({
+          projectId: z.string().describe('Vercel project ID'),
+          teamId: z
+            .string()
+            .optional()
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+          since: z
+            .number()
+            .optional()
+            .describe('Optional unix timestamp (ms) lower bound'),
+          until: z
+            .number()
+            .optional()
+            .describe('Optional unix timestamp (ms) upper bound'),
+        }),
+        execute: wrapWithSpan('listVercelDeployments', async (args: unknown) => {
+          const { projectId, teamId, since, until } = args as {
+            projectId: string;
+            teamId?: string;
+            since?: number;
+            until?: number;
+          };
+          const cacheKey = `tool:vercel:deployments:${userContext.organizationId}:${teamId ?? 'default'}:${projectId}:${since ?? 'none'}:${until ?? 'none'}`;
+          return this.getCachedOrExecute(cacheKey, 60, () =>
+            this.executeListVercelDeploymentsTool(
+              userContext,
+              projectId,
+              teamId,
+              since,
+              until,
+            ),
+          );
+        }),
+      },
+
+      getVercelDeployment: {
+        description:
+          'Get details for a specific deployment by deployment ID or URL hostname.',
+        inputSchema: z.object({
+          idOrUrl: z.string().describe('Deployment ID or deployment URL hostname'),
+          teamId: z
+            .string()
+            .optional()
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+        }),
+        execute: wrapWithSpan('getVercelDeployment', async (args: unknown) => {
+          const { idOrUrl, teamId } = args as {
+            idOrUrl: string;
+            teamId?: string;
+          };
+          const cacheKey = `tool:vercel:deployment:${userContext.organizationId}:${teamId ?? 'default'}:${idOrUrl}`;
+          return this.getCachedOrExecute(cacheKey, 60, () =>
+            this.executeGetVercelDeploymentTool(userContext, idOrUrl, teamId),
+          );
+        }),
+      },
+
+      getVercelDeploymentBuildLogs: {
+        description:
+          'Get deployment build logs and summarize likely root causes and fixes when builds fail.',
+        inputSchema: z.object({
+          idOrUrl: z.string().describe('Deployment ID or deployment URL hostname'),
+          teamId: z
+            .string()
+            .optional()
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+          limit: z
+            .number()
+            .min(1)
+            .max(1000)
+            .default(150)
+            .describe('Maximum number of build log lines'),
+        }),
+        execute: wrapWithSpan(
+          'getVercelDeploymentBuildLogs',
+          async (args: unknown) => {
+            const { idOrUrl, teamId, limit } = args as {
+              idOrUrl: string;
+              teamId?: string;
+              limit: number;
+            };
+            const cacheKey = `tool:vercel:build-logs:${userContext.organizationId}:${teamId ?? 'default'}:${idOrUrl}:${limit}`;
+            return this.getCachedOrExecute(cacheKey, 20, () =>
+              this.executeGetVercelDeploymentBuildLogsTool(
+                userContext,
+                idOrUrl,
+                teamId,
+                limit,
+              ),
+            );
+          },
+        ),
+      },
+
+      getVercelRuntimeLogs: {
+        description:
+          'Get runtime logs for a Vercel project/deployment with filters for environment, level, status, source, and time range.',
+        inputSchema: z.object({
+          projectId: z.string().describe('Vercel project ID'),
+          teamId: z
+            .string()
+            .optional()
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+          deploymentId: z
+            .string()
+            .optional()
+            .describe('Optional deployment ID or URL to scope logs'),
+          environment: z
+            .enum(['production', 'preview'])
+            .optional()
+            .describe('Filter by runtime environment'),
+          level: z
+            .array(z.enum(['error', 'warning', 'info', 'fatal']))
+            .optional()
+            .describe('Log levels to include'),
+          statusCode: z
+            .string()
+            .optional()
+            .describe('HTTP status code filter, e.g. 500, 4xx'),
+          source: z
+            .array(
+              z.enum(['serverless', 'edge-function', 'edge-middleware', 'static']),
+            )
+            .optional()
+            .describe('Runtime source filter'),
+          since: z
+            .string()
+            .optional()
+            .describe('Start time (ISO or relative like 1h/30m/7d)'),
+          until: z
+            .string()
+            .optional()
+            .describe('End time (ISO or relative)'),
+          limit: z
+            .number()
+            .min(1)
+            .max(1000)
+            .default(200)
+            .describe('Maximum number of runtime entries'),
+          query: z.string().optional().describe('Full text search query'),
+          requestId: z.string().optional().describe('Filter by request ID'),
+        }),
+        execute: wrapWithSpan('getVercelRuntimeLogs', async (args: unknown) => {
+          const input = args as {
+            projectId: string;
+            teamId?: string;
+            deploymentId?: string;
+            environment?: 'production' | 'preview';
+            level?: Array<'error' | 'warning' | 'info' | 'fatal'>;
+            statusCode?: string;
+            source?: Array<'serverless' | 'edge-function' | 'edge-middleware' | 'static'>;
+            since?: string;
+            until?: string;
+            limit: number;
+            query?: string;
+            requestId?: string;
+          };
+          const cacheKey =
+            `tool:vercel:runtime:${userContext.organizationId}:${input.teamId ?? 'default'}:${input.projectId}:` +
+            `${input.deploymentId ?? 'none'}:${input.environment ?? 'all'}:${input.statusCode ?? 'all'}:` +
+            `${(input.level ?? []).join(',')}:${input.since ?? '24h'}:${input.until ?? 'now'}:${input.limit}:` +
+            `${input.query ?? ''}:${input.requestId ?? ''}`;
+
+          return this.getCachedOrExecute(cacheKey, 15, () =>
+            this.executeGetVercelRuntimeLogsTool(userContext, input),
+          );
+        }),
+      },
+
+      ...(this.isVercelBillingChatEnabled()
+        ? {
+            getVercelBillingCharges: {
+              description:
+                'Fetch raw Vercel billing charges (daily granularity) for a date range.',
+              inputSchema: z.object({
+                teamId: z
+                  .string()
+                  .optional()
+                  .describe('Vercel team ID or slug. Omit for personal scope'),
+                from: z.string().describe('Start timestamp in ISO format'),
+                to: z.string().describe('End timestamp in ISO format'),
+                limit: z
+                  .number()
+                  .min(1)
+                  .max(20000)
+                  .default(5000)
+                  .describe('Max normalized billing rows to return'),
+              }),
+              execute: wrapWithSpan('getVercelBillingCharges', async (args: unknown) => {
+                const input = args as {
+                  teamId?: string;
+                  from: string;
+                  to: string;
+                  limit: number;
+                };
+                const window = this.normalizeBillingWindow(input.from, input.to);
+                const cacheKey =
+                  `tool:vercel:billing:charges:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
+                  `${window.from}:${window.to}:${input.limit}`;
+                return this.getCachedOrExecute(cacheKey, 30, () =>
+                  this.executeGetVercelBillingChargesTool(userContext, {
+                    teamId: input.teamId,
+                    from: window.from,
+                    to: window.to,
+                    limit: input.limit,
+                    notes: window.notes,
+                  }),
+                );
+              }),
+            },
+
+            summarizeVercelBilling: {
+              description:
+                'Summarize Vercel billing by service/project/day and return actionable spend insights.',
+              inputSchema: z.object({
+                teamId: z
+                  .string()
+                  .optional()
+                  .describe('Vercel team ID or slug. Omit for personal scope'),
+                from: z.string().describe('Start timestamp in ISO format'),
+                to: z.string().describe('End timestamp in ISO format'),
+                groupBy: z
+                  .enum(['service', 'project', 'day'])
+                  .optional()
+                  .default('service')
+                  .describe('Primary summarization grouping'),
+              }),
+              execute: wrapWithSpan('summarizeVercelBilling', async (args: unknown) => {
+                const input = args as {
+                  teamId?: string;
+                  from: string;
+                  to: string;
+                  groupBy?: 'service' | 'project' | 'day';
+                };
+                const window = this.normalizeBillingWindow(input.from, input.to);
+                const cacheKey =
+                  `tool:vercel:billing:summary:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
+                  `${window.from}:${window.to}:${input.groupBy ?? 'service'}`;
+                return this.getCachedOrExecute(cacheKey, 60, () =>
+                  this.executeSummarizeVercelBillingTool(userContext, {
+                    teamId: input.teamId,
+                    from: window.from,
+                    to: window.to,
+                    groupBy: input.groupBy ?? 'service',
+                    notes: window.notes,
+                  }),
+                );
+              }),
+            },
+
+            findVercelBillingOptimizationGaps: {
+              description:
+                'Detect Vercel cost optimization gaps and estimate impact with concrete recommendations.',
+              inputSchema: z.object({
+                teamId: z
+                  .string()
+                  .optional()
+                  .describe('Vercel team ID or slug. Omit for personal scope'),
+                from: z.string().describe('Start timestamp in ISO format'),
+                to: z.string().describe('End timestamp in ISO format'),
+                minCostUsd: z
+                  .number()
+                  .min(0)
+                  .max(100000)
+                  .default(10)
+                  .describe('Minimum cost threshold for optimization candidates'),
+              }),
+              execute: wrapWithSpan(
+                'findVercelBillingOptimizationGaps',
+                async (args: unknown) => {
+                  const input = args as {
+                    teamId?: string;
+                    from: string;
+                    to: string;
+                    minCostUsd: number;
+                  };
+                  const window = this.normalizeBillingWindow(input.from, input.to);
+                  const cacheKey =
+                    `tool:vercel:billing:gaps:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
+                    `${window.from}:${window.to}:${input.minCostUsd}`;
+                  return this.getCachedOrExecute(cacheKey, 60, () =>
+                    this.executeFindVercelBillingOptimizationGapsTool(userContext, {
+                      teamId: input.teamId,
+                      from: window.from,
+                      to: window.to,
+                      minCostUsd: input.minCostUsd,
+                      notes: window.notes,
+                    }),
+                  );
+                },
+              ),
+            },
+          }
+        : {}),
+
+      getVercelAccessLink: {
+        description:
+          'Create a temporary access link for a protected Vercel deployment URL.',
+        inputSchema: z.object({
+          url: z.string().url().describe('Protected Vercel deployment URL'),
+        }),
+        execute: wrapWithSpan('getVercelAccessLink', async (args: unknown) => {
+          const { url } = args as { url: string };
+          return this.executeGetVercelAccessLinkTool(userContext, url);
+        }),
+      },
+
+      fetchVercelUrl: {
+        description:
+          'Fetch content from a Vercel deployment URL and return a safe preview for verification.',
+        inputSchema: z.object({
+          url: z.string().url().describe('Vercel deployment URL including path'),
+        }),
+        execute: wrapWithSpan('fetchVercelUrl', async (args: unknown) => {
+          const { url } = args as { url: string };
+          return this.executeFetchVercelUrlTool(userContext, url);
         }),
       },
 
@@ -3608,8 +4063,8 @@ export class ChatService {
     const isLinearAgent = Boolean(linearContext);
     const source = isLinearAgent ? 'linear-agent' : 'agent';
 
-    // Create Langfuse trace
-    const trace = this.langfuse.createTrace({
+    // Create PostHog trace
+    const trace = this.analytics.createTrace({
       name: 'agent-chat',
       userId: userContext.userId,
       sessionId: conversationId,
@@ -3680,6 +4135,14 @@ export class ChatService {
         messages,
         system: systemPrompt,
         tools,
+        analytics: this.buildHomepageAnalyticsContext(userContext, {
+          traceId: conversationId,
+          surface: isLinearAgent ? 'homepage-agent-linear' : 'homepage-agent',
+          properties: {
+            source,
+            toolCount: Object.keys(tools).length,
+          },
+        }),
       });
 
       let fullResponse = '';
@@ -3805,7 +4268,7 @@ export class ChatService {
                 ),
               );
 
-            this.langfuse.flush().catch(() => {});
+            this.analytics.flush().catch(() => {});
 
             // Return conversation ID in done event for client to store
             yield { type: 'done', content: conversationId };
@@ -3817,7 +4280,7 @@ export class ChatService {
         error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Agent chat streaming error: ${errorMessage}`);
       trace?.update({ output: { error: errorMessage } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -4095,6 +4558,453 @@ You can:
     }
   }
 
+  private isDisambiguationEnabled(): boolean {
+    const raw = (process.env.AI_DISAMBIGUATION_ENABLED ?? 'true')
+      .trim()
+      .toLowerCase();
+    return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+  }
+
+  private getConversationScopeKey(conversationId: string): string {
+    return `${CONVERSATION_SCOPE_KEY_PREFIX}${conversationId}`;
+  }
+
+  private async getConversationScopeMemory(
+    conversationId: string,
+  ): Promise<ConversationScopeMemory> {
+    if (!this.redis.isAvailable()) return {};
+    try {
+      const data = await this.redis.get(this.getConversationScopeKey(conversationId));
+      if (!data) return {};
+      const parsed = JSON.parse(data) as ConversationScopeMemory;
+      return parsed ?? {};
+    } catch {
+      return {};
+    }
+  }
+
+  private async saveConversationScopeMemory(
+    conversationId: string,
+    scope: ConversationScopeMemory,
+  ): Promise<void> {
+    if (!this.redis.isAvailable()) return;
+    try {
+      await this.redis.set(
+        this.getConversationScopeKey(conversationId),
+        JSON.stringify(scope),
+        86400,
+      );
+    } catch (error) {
+      this.logger.warn(`Failed to save conversation scope memory: ${String(error)}`);
+    }
+  }
+
+  private appendScopeContextToSystemPrompt(
+    basePrompt: string,
+    scope: ConversationScopeMemory,
+  ): string {
+    const additions: string[] = [];
+    if (scope.vercel?.projectId) {
+      additions.push(
+        `Resolved Vercel scope for this conversation: projectId=${scope.vercel.projectId}${scope.vercel.teamId ? `, teamId=${scope.vercel.teamId}` : ''}. Reuse this scope unless user asks to change it.`,
+      );
+    }
+    if (scope.vercel?.logType) {
+      additions.push(
+        `Resolved Vercel log scope for this conversation: logType=${scope.vercel.logType}. Reuse unless user asks to change it.`,
+      );
+    }
+    if (scope.slack?.channelId) {
+      additions.push(
+        `Resolved Slack scope for this conversation: channelId=${scope.slack.channelId}. Reuse unless user asks to change it.`,
+      );
+    }
+    if (scope.linear?.teamId) {
+      additions.push(
+        `Resolved Linear scope for this conversation: teamId=${scope.linear.teamId}. Reuse unless user asks to change it.`,
+      );
+    }
+    if (additions.length === 0) return basePrompt;
+    return `${basePrompt}\n\nCONVERSATION SCOPE MEMORY:\n- ${additions.join('\n- ')}`;
+  }
+
+  private async resolveDisambiguationSelectionInput(
+    selection: DisambiguationSelection | undefined,
+    userContext: UserContext,
+    conversationId: string,
+  ): Promise<{
+    resolvedMessage?: string;
+    errorEvent?: Record<string, unknown>;
+    errorMessage: string;
+  }> {
+    if (!selection) {
+      return { errorMessage: '' };
+    }
+    if (!this.redis.isAvailable()) {
+      return {
+        errorMessage:
+          'Selection could not be applied because disambiguation state is unavailable. Please ask again.',
+        errorEvent: {
+          type: 'disambiguation_prompt',
+          pendingId: selection.pendingId,
+          scope: 'unknown',
+          title: 'Selection unavailable',
+          description:
+            'Disambiguation state is currently unavailable. Please retry your request.',
+          required: true,
+          options: [],
+          expiresAt: new Date().toISOString(),
+          conversationId,
+          error: 'Selection state unavailable',
+        },
+      };
+    }
+
+    const raw = await this.redis.get(
+      `${PENDING_DISAMBIGUATION_KEY_PREFIX}${selection.pendingId}`,
+    );
+    if (!raw) {
+      return {
+        errorMessage:
+          'That selection has expired. Please ask again and choose from a fresh list.',
+        errorEvent: {
+          type: 'disambiguation_prompt',
+          pendingId: selection.pendingId,
+          scope: 'unknown',
+          title: 'Selection expired',
+          description:
+            'This selection is no longer valid. Ask again to get a fresh option list.',
+          required: true,
+          options: [],
+          expiresAt: new Date().toISOString(),
+          conversationId,
+          error: 'Selection expired',
+        },
+      };
+    }
+
+    let pending: PendingDisambiguation;
+    try {
+      pending = JSON.parse(raw) as PendingDisambiguation;
+    } catch {
+      return {
+        errorMessage:
+          'That selection is invalid. Please ask again and choose from a fresh list.',
+        errorEvent: {
+          type: 'disambiguation_prompt',
+          pendingId: selection.pendingId,
+          scope: 'unknown',
+          title: 'Selection invalid',
+          description:
+            'Stored selection payload was invalid. Ask again to continue.',
+          required: true,
+          options: [],
+          expiresAt: new Date().toISOString(),
+          conversationId,
+          error: 'Selection invalid',
+        },
+      };
+    }
+
+    if (
+      pending.orgId !== userContext.organizationId ||
+      pending.userId !== userContext.userId ||
+      pending.conversationId !== conversationId
+    ) {
+      return {
+        errorMessage:
+          'This selection does not match your active conversation scope. Please ask again.',
+        errorEvent: {
+          type: 'disambiguation_prompt',
+          pendingId: selection.pendingId,
+          scope: pending.scope,
+          title: 'Selection mismatch',
+          description: 'This selection belongs to a different context.',
+          required: true,
+          options: [],
+          expiresAt: pending.expiresAt,
+          conversationId,
+          error: 'Selection mismatch',
+        },
+      };
+    }
+
+    const option = pending.options.find((o) => o.id === selection.optionId);
+    if (!option) {
+      return {
+        errorMessage: 'Invalid selection option. Please pick one of the listed options.',
+        errorEvent: {
+          type: 'disambiguation_prompt',
+          pendingId: selection.pendingId,
+          scope: pending.scope,
+          title: 'Invalid option',
+          description: 'Selected option was not in the original list.',
+          required: true,
+          options: pending.options,
+          expiresAt: pending.expiresAt,
+          conversationId,
+          error: 'Invalid selection option',
+        },
+      };
+    }
+
+    await this.redis.del(`${PENDING_DISAMBIGUATION_KEY_PREFIX}${selection.pendingId}`);
+
+    if (pending.scope === 'vercel.project') {
+      const currentScope = await this.getConversationScopeMemory(conversationId);
+      currentScope.vercel = {
+        teamId: (option.metadata?.teamId as string | undefined) ?? currentScope.vercel?.teamId,
+        projectId:
+          (option.metadata?.projectId as string | undefined) ??
+          option.id ??
+          currentScope.vercel?.projectId,
+        projectName:
+          (option.metadata?.projectName as string | undefined) ??
+          option.label ??
+          currentScope.vercel?.projectName,
+      };
+      await this.saveConversationScopeMemory(conversationId, currentScope);
+      return {
+        resolvedMessage: `${pending.message}\n\nUse Vercel project "${currentScope.vercel.projectName ?? option.label}" (projectId=${currentScope.vercel.projectId ?? option.id}) for this request.`,
+        errorMessage: '',
+      };
+    }
+
+    if (pending.scope === 'vercel.logType') {
+      const selectedLogType =
+        ((option.metadata?.logType as string | undefined) ?? option.id) === 'build'
+          ? 'build'
+          : 'runtime';
+      const currentScope = await this.getConversationScopeMemory(conversationId);
+      currentScope.vercel = {
+        ...currentScope.vercel,
+        logType: selectedLogType,
+      };
+      await this.saveConversationScopeMemory(conversationId, currentScope);
+      return {
+        resolvedMessage: `${pending.message}\n\nUse ${selectedLogType} logs for this request.`,
+        errorMessage: '',
+      };
+    }
+
+    return { resolvedMessage: pending.message, errorMessage: '' };
+  }
+
+  private isCrossEntityExplicit(message: string): boolean {
+    return /\ball\s+projects\b|\bacross\s+all\b|\bevery\s+project\b|\ball\s+channels\b|\bevery\s+channel\b/i.test(
+      message,
+    );
+  }
+
+  private isVercelQueryRequiringProjectScope(message: string): boolean {
+    return /deployment|deployments|runtime|build\s+log|latest\s+deploy|status|billing|cost|spend|usage/i.test(
+      message,
+    );
+  }
+
+  private isVercelLogsQuery(message: string): boolean {
+    return /\blog\b|\blogs\b|runtime|build\s+log/i.test(message);
+  }
+
+  private extractExplicitVercelLogType(message: string): 'runtime' | 'build' | null {
+    if (/\bruntime\b|incident|5xx|500|prod(uction)?\s+error/i.test(message)) {
+      return 'runtime';
+    }
+    if (/\bbuild\b|compile|build\s+fail|build\s+error/i.test(message)) {
+      return 'build';
+    }
+    return null;
+  }
+
+  private async maybeBuildVercelLogTypeDisambiguationPrompt(
+    message: string,
+    userContext: UserContext,
+    conversationId: string,
+    scopeMemory: ConversationScopeMemory,
+  ): Promise<DisambiguationPromptResult | null> {
+    if (!this.isVercelLogsQuery(message)) {
+      return null;
+    }
+    if (scopeMemory.vercel?.logType) {
+      return null;
+    }
+    if (this.extractExplicitVercelLogType(message)) {
+      return null;
+    }
+
+    const pendingId = createId();
+    const expiresAt = new Date(
+      Date.now() + PENDING_DISAMBIGUATION_TTL_SECONDS * 1000,
+    ).toISOString();
+    const options: DisambiguationOption[] = [
+      {
+        id: 'runtime',
+        label: 'Runtime logs',
+        description: 'Live application execution logs and runtime incidents.',
+        metadata: { logType: 'runtime' },
+      },
+      {
+        id: 'build',
+        label: 'Build logs',
+        description: 'Deployment build output and compile/install failures.',
+        metadata: { logType: 'build' },
+      },
+    ];
+
+    const pendingPayload: PendingDisambiguation = {
+      id: pendingId,
+      status: 'pending',
+      intent: 'vercel',
+      scope: 'vercel.logType',
+      orgId: userContext.organizationId,
+      userId: userContext.userId,
+      conversationId,
+      message,
+      options,
+      createdAt: new Date().toISOString(),
+      expiresAt,
+    };
+    if (this.redis.isAvailable()) {
+      await this.redis.set(
+        `${PENDING_DISAMBIGUATION_KEY_PREFIX}${pendingId}`,
+        JSON.stringify(pendingPayload),
+        PENDING_DISAMBIGUATION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'disambiguation_prompt',
+      pendingId,
+      scope: 'vercel.logType',
+      title: 'Select log type',
+      description: 'Choose the log type to continue.',
+      options,
+      required: true,
+      expiresAt,
+      conversationId,
+      originTool: 'requestDisambiguation',
+    };
+  }
+
+  private async maybeBuildVercelProjectDisambiguationPrompt(
+    message: string,
+    userContext: UserContext,
+    conversationId: string,
+    scopeMemory: ConversationScopeMemory,
+  ): Promise<DisambiguationPromptResult | null> {
+    if (!this.isVercelQueryRequiringProjectScope(message)) {
+      return null;
+    }
+    if (this.isCrossEntityExplicit(message)) {
+      return null;
+    }
+    if (scopeMemory.vercel?.projectId) {
+      return null;
+    }
+
+    const connection = await this.checkVercelConnection(userContext.organizationId);
+    if (!connection.isConnected) {
+      return null;
+    }
+
+    const projectsResult = await this.executeListVercelProjectsTool(
+      userContext,
+      connection.defaultTeamId,
+    );
+    const projects = Array.isArray((projectsResult as { projects?: unknown[] }).projects)
+      ? ((projectsResult as { projects: Array<Record<string, unknown>> }).projects ?? [])
+      : [];
+
+    if (projects.length <= 1) {
+      if (projects.length === 1) {
+        const only = projects[0];
+        const nextScope = await this.getConversationScopeMemory(conversationId);
+        nextScope.vercel = {
+          teamId:
+            (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
+          projectId: this.safeString(only.id) ?? undefined,
+          projectName: this.safeString(only.name) ?? undefined,
+        };
+        await this.saveConversationScopeMemory(conversationId, nextScope);
+      }
+      return null;
+    }
+
+    const normalized = message.toLowerCase();
+    const directMatch = projects.find((project) => {
+      const name = this.safeString(project.name)?.toLowerCase();
+      return !!name && normalized.includes(name);
+    });
+    if (directMatch) {
+      const nextScope = await this.getConversationScopeMemory(conversationId);
+      nextScope.vercel = {
+        teamId:
+          (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
+        projectId: this.safeString(directMatch.id) ?? undefined,
+        projectName: this.safeString(directMatch.name) ?? undefined,
+      };
+      await this.saveConversationScopeMemory(conversationId, nextScope);
+      return null;
+    }
+
+    const options: DisambiguationOption[] = projects
+      .map((project) => ({
+        id: this.safeString(project.id) ?? '',
+        label: this.safeString(project.name) ?? 'Unnamed project',
+        description: this.safeString(project.framework) ?? undefined,
+        metadata: {
+          projectId: this.safeString(project.id) ?? undefined,
+          projectName: this.safeString(project.name) ?? undefined,
+          teamId:
+            (projectsResult as { teamId?: string | null }).teamId ??
+            connection.defaultTeamId,
+        },
+      }))
+      .filter((option) => option.id)
+      .slice(0, 30);
+
+    if (options.length === 0) return null;
+
+    const pendingId = createId();
+    const expiresAt = new Date(
+      Date.now() + PENDING_DISAMBIGUATION_TTL_SECONDS * 1000,
+    ).toISOString();
+    const pendingPayload: PendingDisambiguation = {
+      id: pendingId,
+      status: 'pending',
+      intent: 'vercel',
+      scope: 'vercel.project',
+      orgId: userContext.organizationId,
+      userId: userContext.userId,
+      conversationId,
+      message,
+      options,
+      createdAt: new Date().toISOString(),
+      expiresAt,
+    };
+    if (this.redis.isAvailable()) {
+      await this.redis.set(
+        `${PENDING_DISAMBIGUATION_KEY_PREFIX}${pendingId}`,
+        JSON.stringify(pendingPayload),
+        PENDING_DISAMBIGUATION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'disambiguation_prompt',
+      pendingId,
+      scope: 'vercel.project',
+      title: 'Select a Vercel project',
+      description:
+        'I need a single project before I fetch deployment details. Pick one to continue.',
+      options,
+      required: true,
+      expiresAt,
+      conversationId,
+      originTool: 'listVercelProjects',
+    };
+  }
+
   private async getConversationHistory(
     conversationId: string,
   ): Promise<ConversationMessage[]> {
@@ -4212,6 +5122,45 @@ You can:
     }
 
     return contentParts;
+  }
+
+  private buildFinalUserMessageContent(
+    input: ChatMessageInput,
+    resolvedText: string,
+  ):
+    | string
+    | Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; image: string }
+        | { type: 'file'; data: string; mediaType: string }
+      >
+    | null {
+    const normalizedInput: ChatMessageInput = {
+      ...input,
+      message: resolvedText,
+    };
+    const content = this.buildMultimodalContent(normalizedInput);
+
+    if (typeof content === 'string') {
+      return content.trim() ? content : null;
+    }
+
+    if (!Array.isArray(content) || content.length === 0) {
+      return null;
+    }
+
+    const hasNonEmptyText = content.some(
+      (part) => part.type === 'text' && part.text.trim().length > 0,
+    );
+
+    if (!hasNonEmptyText) {
+      content.unshift({ type: 'text', text: resolvedText.trim() });
+    }
+
+    const finalHasText = content.some(
+      (part) => part.type === 'text' && part.text.trim().length > 0,
+    );
+    return finalHasText ? content : null;
   }
 
   private async saveConversationHistory(
@@ -4657,6 +5606,1311 @@ You can:
         error: 'Failed to send Slack message. Slack may not be connected.',
       };
     }
+  }
+
+  // ============================================================================
+  // Vercel Tool Execution Methods
+  // ============================================================================
+
+  private async executeListVercelTeamsTool(userContext: UserContext) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
+    }
+
+    try {
+      const raw = await this.vercelMcp.listTeams({
+        organizationId: userContext.organizationId,
+      });
+
+      const teams = this.extractVercelList(raw, ['teams', 'items', 'data']).map((team) => ({
+        id: this.safeString(team.id) ?? this.safeString(team.teamId) ?? this.safeString(team.slug),
+        name: this.safeString(team.name) ?? this.safeString(team.slug) ?? 'Unnamed team',
+        slug: this.safeString(team.slug) ?? null,
+      }));
+
+      return {
+        type: 'vercel_project_selection',
+        selectionKind: 'team',
+        teams,
+        teamCount: teams.length,
+      };
+    } catch (error) {
+      this.logger.error(`Vercel list teams tool error: ${error}`);
+      return {
+        type: 'vercel_project_selection',
+        selectionKind: 'team',
+        teams: [],
+        error: 'Failed to list Vercel teams',
+      };
+    }
+  }
+
+  private async executeListVercelProjectsTool(
+    userContext: UserContext,
+    teamId?: string,
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
+    }
+
+    try {
+      const raw = await this.vercelMcp.listProjects(
+        { organizationId: userContext.organizationId },
+        { teamId: teamId ?? connectionStatus.defaultTeamId },
+      );
+
+      const projects = this.extractVercelList(raw, ['projects', 'items', 'data']).map((project) => ({
+        id:
+          this.safeString(project.id) ??
+          this.safeString(project.projectId) ??
+          this.safeString(project.name),
+        name: this.safeString(project.name) ?? this.safeString(project.slug) ?? 'Untitled project',
+        slug: this.safeString(project.slug) ?? null,
+        framework: this.safeString(project.framework) ?? null,
+        latestDeploymentUrl:
+          this.safeString(project.latestDeploymentUrl) ??
+          this.safeString(project.url) ??
+          this.safeString(project.link) ??
+          null,
+      }));
+
+      return {
+        type: 'vercel_project_selection',
+        selectionKind: 'project',
+        teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
+        projects,
+        projectCount: projects.length,
+      };
+    } catch (error) {
+      this.logger.error(`Vercel list projects tool error: ${error}`);
+      return {
+        type: 'vercel_project_selection',
+        selectionKind: 'project',
+        teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
+        projects: [],
+        error: 'Failed to list Vercel projects',
+      };
+    }
+  }
+
+  private async executeGetVercelProjectTool(
+    userContext: UserContext,
+    projectId: string,
+    teamId?: string,
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
+    }
+
+    try {
+      const raw = await this.vercelMcp.getProject(
+        { organizationId: userContext.organizationId },
+        { projectId, teamId: teamId ?? connectionStatus.defaultTeamId },
+      );
+
+      const record = this.asRecord(raw) ?? {};
+      const project = this.asRecord(record.project) ?? record;
+
+      return {
+        type: 'vercel_project_selection',
+        selectionKind: 'project_detail',
+        teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
+        project: {
+          id:
+            this.safeString(project.id) ??
+            this.safeString(project.projectId) ??
+            projectId,
+          name:
+            this.safeString(project.name) ??
+            this.safeString(project.slug) ??
+            projectId,
+          slug: this.safeString(project.slug) ?? null,
+          framework: this.safeString(project.framework) ?? null,
+          domains: this.extractVercelList(project.domains, ['items']).map((domain) =>
+            this.safeString(domain.name) ?? this.safeString(domain.domain),
+          ).filter((domain): domain is string => Boolean(domain)),
+          latestDeploymentUrl:
+            this.safeString(project.latestDeploymentUrl) ??
+            this.safeString(project.url) ??
+            null,
+        },
+      };
+    } catch (error) {
+      this.logger.error(`Vercel get project tool error: ${error}`);
+      return {
+        type: 'vercel_project_selection',
+        selectionKind: 'project_detail',
+        teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
+        project: null,
+        error: 'Failed to fetch Vercel project details',
+      };
+    }
+  }
+
+  private async executeListVercelDeploymentsTool(
+    userContext: UserContext,
+    projectId: string,
+    teamId: string | undefined,
+    since?: number,
+    until?: number,
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
+    }
+
+    try {
+      const raw = await this.vercelMcp.listDeployments(
+        { organizationId: userContext.organizationId },
+        {
+          projectId,
+          teamId: teamId ?? connectionStatus.defaultTeamId,
+          since,
+          until,
+        },
+      );
+
+      const deployments = this.extractVercelList(raw, [
+        'deployments',
+        'items',
+        'data',
+      ]).map((deployment) => ({
+        id: this.safeString(deployment.id) ?? this.safeString(deployment.uid) ?? null,
+        url: this.resolvePossibleUrl(deployment),
+        state:
+          this.safeString(deployment.state) ??
+          this.safeString(deployment.readyState) ??
+          this.safeString(deployment.status) ??
+          'UNKNOWN',
+        target:
+          this.safeString(deployment.target) ??
+          this.safeString(deployment.environment) ??
+          null,
+        createdAt:
+          this.safeString(deployment.createdAt) ??
+          this.safeString(deployment.created) ??
+          this.safeString(deployment.created_at) ??
+          null,
+      }));
+
+      const latestDeployment = deployments[0] ?? null;
+
+      return {
+        type: 'vercel_deployment_status',
+        projectId,
+        teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
+        deployments,
+        deploymentCount: deployments.length,
+        latestDeployment,
+      };
+    } catch (error) {
+      this.logger.error(`Vercel list deployments tool error: ${error}`);
+      return {
+        type: 'vercel_deployment_status',
+        projectId,
+        teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
+        deployments: [],
+        error: 'Failed to list Vercel deployments',
+      };
+    }
+  }
+
+  private async executeGetVercelDeploymentTool(
+    userContext: UserContext,
+    idOrUrl: string,
+    teamId: string | undefined,
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
+    }
+
+    try {
+      const raw = await this.vercelMcp.getDeployment(
+        { organizationId: userContext.organizationId },
+        { idOrUrl, teamId: teamId ?? connectionStatus.defaultTeamId },
+      );
+
+      const record = this.asRecord(raw) ?? {};
+      const deployment = this.asRecord(record.deployment) ?? record;
+
+      return {
+        type: 'vercel_deployment_status',
+        teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
+        deployment: {
+          id:
+            this.safeString(deployment.id) ??
+            this.safeString(deployment.uid) ??
+            idOrUrl,
+          url: this.resolvePossibleUrl(deployment) ?? idOrUrl,
+          state:
+            this.safeString(deployment.state) ??
+            this.safeString(deployment.readyState) ??
+            this.safeString(deployment.status) ??
+            'UNKNOWN',
+          target:
+            this.safeString(deployment.target) ??
+            this.safeString(deployment.environment) ??
+            null,
+          createdAt:
+            this.safeString(deployment.createdAt) ??
+            this.safeString(deployment.created) ??
+            this.safeString(deployment.created_at) ??
+            null,
+          readyAt:
+            this.safeString(deployment.readyAt) ??
+            this.safeString(deployment.ready) ??
+            null,
+          projectId:
+            this.safeString(deployment.projectId) ??
+            this.safeString(deployment.project) ??
+            null,
+        },
+      };
+    } catch (error) {
+      this.logger.error(`Vercel get deployment tool error: ${error}`);
+      return {
+        type: 'vercel_deployment_status',
+        deployment: null,
+        error: 'Failed to get deployment details',
+      };
+    }
+  }
+
+  private async executeGetVercelDeploymentBuildLogsTool(
+    userContext: UserContext,
+    idOrUrl: string,
+    teamId: string | undefined,
+    limit: number,
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_build_log_summary', 'VERCEL');
+    }
+
+    try {
+      const raw = await this.vercelMcp.getDeploymentBuildLogs(
+        { organizationId: userContext.organizationId },
+        { idOrUrl, teamId: teamId ?? connectionStatus.defaultTeamId, limit },
+      );
+
+      const logLines = this.extractBuildLogLines(raw)
+        .map((line) => this.sanitizeUntrustedText(line))
+        .filter((line) => line.length > 0)
+        .slice(0, limit);
+
+      const summary = this.summarizeBuildFailures(logLines);
+
+      return {
+        type: 'vercel_build_log_summary',
+        idOrUrl,
+        teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
+        totalLines: logLines.length,
+        rootCauses: summary.rootCauses,
+        likelyFixes: summary.likelyFixes,
+        sampleLogs: summary.sampleLogs,
+      };
+    } catch (error) {
+      this.logger.error(`Vercel build logs tool error: ${error}`);
+      return {
+        type: 'vercel_build_log_summary',
+        idOrUrl,
+        teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
+        totalLines: 0,
+        rootCauses: [],
+        likelyFixes: [],
+        sampleLogs: [],
+        error: 'Failed to fetch build logs',
+      };
+    }
+  }
+
+  private async executeGetVercelRuntimeLogsTool(
+    userContext: UserContext,
+    input: {
+      projectId: string;
+      teamId?: string;
+      deploymentId?: string;
+      environment?: 'production' | 'preview';
+      level?: Array<'error' | 'warning' | 'info' | 'fatal'>;
+      statusCode?: string;
+      source?: Array<'serverless' | 'edge-function' | 'edge-middleware' | 'static'>;
+      since?: string;
+      until?: string;
+      limit: number;
+      query?: string;
+      requestId?: string;
+    },
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_runtime_incident_summary', 'VERCEL');
+    }
+
+    try {
+      const raw = await this.vercelMcp.getRuntimeLogs(
+        { organizationId: userContext.organizationId },
+        {
+          projectId: input.projectId,
+          teamId: input.teamId ?? connectionStatus.defaultTeamId,
+          deploymentId: input.deploymentId,
+          environment: input.environment,
+          level: input.level,
+          statusCode: input.statusCode,
+          source: input.source,
+          since: input.since,
+          until: input.until,
+          limit: input.limit,
+          query: input.query,
+          requestId: input.requestId,
+        },
+      );
+
+      const entries = this.extractRuntimeLogEntries(raw);
+      const incidents = this.clusterRuntimeIncidents(entries);
+
+      return {
+        type: 'vercel_runtime_incident_summary',
+        projectId: input.projectId,
+        teamId: input.teamId ?? connectionStatus.defaultTeamId ?? null,
+        totalEntries: entries.length,
+        incidentCount: incidents.length,
+        incidents,
+        filters: {
+          deploymentId: input.deploymentId ?? null,
+          environment: input.environment ?? null,
+          level: input.level ?? null,
+          statusCode: input.statusCode ?? null,
+          since: input.since ?? '24h',
+          until: input.until ?? 'now',
+          query: input.query ?? null,
+          requestId: input.requestId ?? null,
+        },
+      };
+    } catch (error) {
+      this.logger.error(`Vercel runtime logs tool error: ${error}`);
+      return {
+        type: 'vercel_runtime_incident_summary',
+        projectId: input.projectId,
+        teamId: input.teamId ?? connectionStatus.defaultTeamId ?? null,
+        totalEntries: 0,
+        incidentCount: 0,
+        incidents: [],
+        filters: {
+          deploymentId: input.deploymentId ?? null,
+          environment: input.environment ?? null,
+          level: input.level ?? null,
+          statusCode: input.statusCode ?? null,
+          since: input.since ?? '24h',
+          until: input.until ?? 'now',
+          query: input.query ?? null,
+          requestId: input.requestId ?? null,
+        },
+        error: 'Failed to fetch runtime logs',
+      };
+    }
+  }
+
+  private async executeGetVercelBillingChargesTool(
+    userContext: UserContext,
+    input: {
+      teamId?: string;
+      from: string;
+      to: string;
+      limit: number;
+      notes?: string[];
+    },
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
+    }
+
+    try {
+      const billing = await this.vercelMcp.getBillingCharges(
+        { organizationId: userContext.organizationId },
+        {
+          teamId: input.teamId,
+          from: input.from,
+          to: input.to,
+          limit: input.limit,
+        },
+      );
+
+      const rows = this.sanitizeBillingRows(billing.rows);
+      if (rows.length === 0) {
+        return {
+          type: 'vercel_billing_summary',
+          from: input.from,
+          to: input.to,
+          teamId: input.teamId ?? null,
+          totalCost: { amount: 0, currency: 'USD' },
+          topServices: [],
+          topProjects: [],
+          dailyTrend: [],
+          optimizationGaps: [],
+          notes: [...(input.notes ?? []), 'No charges in selected range.'],
+        };
+      }
+
+      return this.buildVercelBillingSummaryArtifact({
+        rows,
+        from: input.from,
+        to: input.to,
+        teamId: input.teamId ?? null,
+        notes: input.notes ?? [],
+      });
+    } catch (error) {
+      this.logger.error(`Vercel billing charges tool error: ${error}`);
+      return {
+        type: 'vercel_billing_summary',
+        from: input.from,
+        to: input.to,
+        teamId: input.teamId ?? null,
+        totalCost: { amount: 0, currency: 'USD' },
+        topServices: [],
+        topProjects: [],
+        dailyTrend: [],
+        optimizationGaps: [],
+        notes: input.notes ?? [],
+        error: 'Failed to fetch Vercel billing charges',
+      };
+    }
+  }
+
+  private async executeSummarizeVercelBillingTool(
+    userContext: UserContext,
+    input: {
+      teamId?: string;
+      from: string;
+      to: string;
+      groupBy: 'service' | 'project' | 'day';
+      notes?: string[];
+    },
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
+    }
+
+    try {
+      const billing = await this.vercelMcp.getBillingCharges(
+        { organizationId: userContext.organizationId },
+        {
+          teamId: input.teamId,
+          from: input.from,
+          to: input.to,
+          limit: 5000,
+        },
+      );
+      const rows = this.sanitizeBillingRows(billing.rows);
+
+      if (rows.length === 0) {
+        return {
+          type: 'vercel_billing_summary',
+          from: input.from,
+          to: input.to,
+          teamId: input.teamId ?? null,
+          totalCost: { amount: 0, currency: 'USD' },
+          topServices: [],
+          topProjects: [],
+          dailyTrend: [],
+          optimizationGaps: [],
+          notes: [...(input.notes ?? []), 'No charges in selected range.'],
+        };
+      }
+
+      const extraNotes =
+        input.groupBy === 'project'
+          ? ['Prioritized project-level spend in this summary.']
+          : input.groupBy === 'day'
+            ? ['Prioritized day-level spend trend in this summary.']
+            : ['Prioritized service-level spend in this summary.'];
+
+      return this.buildVercelBillingSummaryArtifact({
+        rows,
+        from: input.from,
+        to: input.to,
+        teamId: input.teamId ?? null,
+        notes: [...(input.notes ?? []), ...extraNotes],
+      });
+    } catch (error) {
+      this.logger.error(`Vercel billing summary tool error: ${error}`);
+      return {
+        type: 'vercel_billing_summary',
+        from: input.from,
+        to: input.to,
+        teamId: input.teamId ?? null,
+        totalCost: { amount: 0, currency: 'USD' },
+        topServices: [],
+        topProjects: [],
+        dailyTrend: [],
+        optimizationGaps: [],
+        notes: input.notes ?? [],
+        error: 'Failed to summarize Vercel billing',
+      };
+    }
+  }
+
+  private async executeFindVercelBillingOptimizationGapsTool(
+    userContext: UserContext,
+    input: {
+      teamId?: string;
+      from: string;
+      to: string;
+      minCostUsd: number;
+      notes?: string[];
+    },
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
+    }
+
+    try {
+      const billing = await this.vercelMcp.getBillingCharges(
+        { organizationId: userContext.organizationId },
+        {
+          teamId: input.teamId,
+          from: input.from,
+          to: input.to,
+          limit: 5000,
+        },
+      );
+
+      const rows = this.sanitizeBillingRows(billing.rows);
+      if (rows.length === 0) {
+        return {
+          type: 'vercel_billing_summary',
+          from: input.from,
+          to: input.to,
+          teamId: input.teamId ?? null,
+          totalCost: { amount: 0, currency: 'USD' },
+          topServices: [],
+          topProjects: [],
+          dailyTrend: [],
+          optimizationGaps: [],
+          notes: [...(input.notes ?? []), 'No charges in selected range.'],
+        };
+      }
+
+      return this.buildVercelBillingSummaryArtifact({
+        rows,
+        from: input.from,
+        to: input.to,
+        teamId: input.teamId ?? null,
+        minCostUsd: input.minCostUsd,
+        notes: input.notes ?? [],
+      });
+    } catch (error) {
+      this.logger.error(`Vercel billing optimization tool error: ${error}`);
+      return {
+        type: 'vercel_billing_summary',
+        from: input.from,
+        to: input.to,
+        teamId: input.teamId ?? null,
+        totalCost: { amount: 0, currency: 'USD' },
+        topServices: [],
+        topProjects: [],
+        dailyTrend: [],
+        optimizationGaps: [],
+        notes: input.notes ?? [],
+        error: 'Failed to analyze Vercel billing optimization gaps',
+      };
+    }
+  }
+
+  private async executeGetVercelAccessLinkTool(
+    userContext: UserContext,
+    url: string,
+  ) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_access_link', 'VERCEL');
+    }
+
+    try {
+      const raw = await this.vercelMcp.getAccessToVercelUrl(
+        { organizationId: userContext.organizationId },
+        { url },
+      );
+
+      const record = this.asRecord(raw) ?? {};
+      const accessUrl =
+        this.safeString(record.url) ??
+        this.safeString(record.accessUrl) ??
+        this.safeString(record.shareableLink) ??
+        null;
+
+      return {
+        type: 'vercel_access_link',
+        url,
+        accessUrl,
+      };
+    } catch (error) {
+      this.logger.error(`Vercel access-link tool error: ${error}`);
+      return {
+        type: 'vercel_access_link',
+        url,
+        accessUrl: null,
+        error: 'Failed to create access link',
+      };
+    }
+  }
+
+  private async executeFetchVercelUrlTool(userContext: UserContext, url: string) {
+    const connectionStatus = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
+    if (!connectionStatus.isConnected) {
+      return this.createNotConnectedResponse('vercel_web_fetch', 'VERCEL');
+    }
+
+    try {
+      const raw = await this.vercelMcp.webFetchVercelUrl(
+        { organizationId: userContext.organizationId },
+        { url },
+      );
+
+      const record = this.asRecord(raw) ?? {};
+      const contentRaw =
+        this.safeString(record.content) ??
+        this.safeString(record.body) ??
+        this.safeString(record.text) ??
+        '';
+
+      const preview = this.sanitizeUntrustedText(contentRaw).slice(0, 1200);
+
+      return {
+        type: 'vercel_web_fetch',
+        url,
+        statusCode:
+          this.safeString(record.statusCode) ??
+          this.safeString(record.status) ??
+          null,
+        preview,
+      };
+    } catch (error) {
+      this.logger.error(`Vercel web fetch tool error: ${error}`);
+      return {
+        type: 'vercel_web_fetch',
+        url,
+        statusCode: null,
+        preview: '',
+        error: 'Failed to fetch Vercel URL content',
+      };
+    }
+  }
+
+  private isVercelBillingChatEnabled(): boolean {
+    const raw = (process.env.VERCEL_BILLING_CHAT_ENABLED ?? '').trim().toLowerCase();
+    if (!raw) {
+      // Default on so billing tools are available unless explicitly disabled.
+      return true;
+    }
+    if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') {
+      return false;
+    }
+    return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+  }
+
+  private normalizeBillingWindow(
+    fromRaw: string,
+    toRaw: string,
+  ): { from: string; to: string; notes: string[] } {
+    const notes: string[] = [];
+    const now = new Date();
+    const defaultFrom = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+
+    let from = new Date(fromRaw);
+    let to = new Date(toRaw);
+    if (Number.isNaN(from.getTime())) {
+      from = defaultFrom;
+      notes.push('Invalid "from" value; defaulted to last 30 days.');
+    }
+    if (Number.isNaN(to.getTime())) {
+      to = now;
+      notes.push('Invalid "to" value; defaulted to now.');
+    }
+
+    if (to.getTime() < from.getTime()) {
+      const temp = from;
+      from = to;
+      to = temp;
+      notes.push('Swapped "from" and "to" because the range was inverted.');
+    }
+
+    const maxWindowMs = 365 * 24 * 60 * 60 * 1000;
+    if (to.getTime() - from.getTime() > maxWindowMs) {
+      from = new Date(to.getTime() - maxWindowMs);
+      notes.push('Billing range trimmed to 1 year to match Vercel API limits.');
+    }
+
+    return { from: from.toISOString(), to: to.toISOString(), notes };
+  }
+
+  private sanitizeBillingRows(input: unknown): VercelBillingChargeNormalized[] {
+    if (!Array.isArray(input)) return [];
+    const rows: VercelBillingChargeNormalized[] = [];
+    for (const row of input) {
+      const record = this.asRecord(row);
+      if (!record) continue;
+
+      const date = this.safeString(record.date);
+      const service = this.sanitizeUntrustedText(this.safeString(record.service) ?? 'Unknown service');
+      const amount = Number(record.amount);
+      const currency = (this.safeString(record.currency) ?? 'USD').toUpperCase();
+
+      if (!date || !Number.isFinite(amount)) continue;
+
+      rows.push({
+        date,
+        service: service || 'Unknown service',
+        projectId: this.safeString(record.projectId) ?? undefined,
+        projectName: this.sanitizeUntrustedText(this.safeString(record.projectName) ?? '') || undefined,
+        teamId: this.safeString(record.teamId) ?? undefined,
+        amount,
+        currency,
+        quantity: Number.isFinite(Number(record.quantity)) ? Number(record.quantity) : undefined,
+        unit: this.safeString(record.unit) ?? undefined,
+        raw: this.asRecord(record.raw) ?? record,
+      });
+    }
+
+    return rows;
+  }
+
+  private buildVercelBillingSummaryArtifact(input: {
+    rows: VercelBillingChargeNormalized[];
+    from: string;
+    to: string;
+    teamId: string | null;
+    minCostUsd?: number;
+    notes: string[];
+  }) {
+    const totalsByCurrency = new Map<string, number>();
+    for (const row of input.rows) {
+      totalsByCurrency.set(
+        row.currency,
+        (totalsByCurrency.get(row.currency) ?? 0) + row.amount,
+      );
+    }
+
+    const dominantCurrency =
+      [...totalsByCurrency.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'USD';
+    const totalAmount = totalsByCurrency.get(dominantCurrency) ?? 0;
+
+    const topServices = this.aggregateBillingByService(input.rows, dominantCurrency);
+    const topProjects = this.aggregateBillingByProject(input.rows, dominantCurrency);
+    const dailyTrend = this.buildDailySpendTrend(input.rows, dominantCurrency);
+    const optimizationGaps = this.detectOptimizationGaps(
+      input.rows,
+      dominantCurrency,
+      input.minCostUsd ?? 10,
+    );
+
+    return {
+      type: 'vercel_billing_summary',
+      from: input.from,
+      to: input.to,
+      teamId: input.teamId,
+      totalCost: {
+        amount: Number(totalAmount.toFixed(2)),
+        currency: dominantCurrency,
+      },
+      topServices,
+      topProjects,
+      dailyTrend,
+      optimizationGaps,
+      notes: input.notes,
+    };
+  }
+
+  private aggregateBillingByService(
+    rows: VercelBillingChargeNormalized[],
+    currency: string,
+  ): Array<{ name: string; amount: number; pct: number }> {
+    const map = new Map<string, number>();
+    let total = 0;
+    for (const row of rows) {
+      if (row.currency !== currency) continue;
+      total += row.amount;
+      map.set(row.service, (map.get(row.service) ?? 0) + row.amount);
+    }
+
+    return [...map.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([name, amount]) => ({
+        name,
+        amount: Number(amount.toFixed(2)),
+        pct: total > 0 ? Number(((amount / total) * 100).toFixed(1)) : 0,
+      }));
+  }
+
+  private aggregateBillingByProject(
+    rows: VercelBillingChargeNormalized[],
+    currency: string,
+  ): Array<{ project: string; amount: number; pct: number }> {
+    const map = new Map<string, number>();
+    let total = 0;
+    for (const row of rows) {
+      if (row.currency !== currency) continue;
+      total += row.amount;
+      const project = row.projectName ?? row.projectId ?? 'Unattributed';
+      map.set(project, (map.get(project) ?? 0) + row.amount);
+    }
+
+    return [...map.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([project, amount]) => ({
+        project,
+        amount: Number(amount.toFixed(2)),
+        pct: total > 0 ? Number(((amount / total) * 100).toFixed(1)) : 0,
+      }));
+  }
+
+  private buildDailySpendTrend(
+    rows: VercelBillingChargeNormalized[],
+    currency: string,
+  ): Array<{ date: string; amount: number }> {
+    const map = new Map<string, number>();
+    for (const row of rows) {
+      if (row.currency !== currency) continue;
+      map.set(row.date, (map.get(row.date) ?? 0) + row.amount);
+    }
+
+    return [...map.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-30)
+      .map(([date, amount]) => ({ date, amount: Number(amount.toFixed(2)) }));
+  }
+
+  private detectOptimizationGaps(
+    rows: VercelBillingChargeNormalized[],
+    currency: string,
+    minCost: number,
+  ): Array<{ title: string; impactUsd: number; suggestion: string }> {
+    const gaps: Array<{ title: string; impactUsd: number; suggestion: string }> = [];
+    const scopedRows = rows.filter((row) => row.currency === currency);
+    if (scopedRows.length === 0) return gaps;
+
+    const serviceTotals = new Map<string, number>();
+    const projectTotals = new Map<string, number>();
+    const daily = this.buildDailySpendTrend(scopedRows, currency);
+
+    let total = 0;
+    let previewTotal = 0;
+    for (const row of scopedRows) {
+      total += row.amount;
+      const serviceKey = row.service.toLowerCase();
+      serviceTotals.set(serviceKey, (serviceTotals.get(serviceKey) ?? 0) + row.amount);
+
+      const project = row.projectName ?? row.projectId ?? 'Unattributed';
+      projectTotals.set(project, (projectTotals.get(project) ?? 0) + row.amount);
+
+      if (/preview|edge|function/i.test(serviceKey)) {
+        previewTotal += row.amount;
+      }
+    }
+
+    if (previewTotal >= minCost && total > 0 && previewTotal / total >= 0.45) {
+      gaps.push({
+        title: 'Preview workload spend is high',
+        impactUsd: Number((previewTotal * 0.25).toFixed(2)),
+        suggestion:
+          'Audit preview retention and concurrency. Reduce unnecessary preview rebuilds and stale preview traffic.',
+      });
+    }
+
+    const [topService, topServiceAmount] =
+      [...serviceTotals.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
+    if (topService && topServiceAmount >= minCost && total > 0 && topServiceAmount / total >= 0.6) {
+      gaps.push({
+        title: `Single service dominates spend (${topService})`,
+        impactUsd: Number((topServiceAmount * 0.2).toFixed(2)),
+        suggestion:
+          'Profile this service for over-provisioning and cache misses; right-size execution and reduce repeated work.',
+      });
+    }
+
+    if (daily.length >= 2) {
+      const latest = daily[daily.length - 1]?.amount ?? 0;
+      const prev = daily[daily.length - 2]?.amount ?? 0;
+      if (prev > 0) {
+        const pct = (latest - prev) / prev;
+        if (pct >= 0.35 && latest >= minCost) {
+          gaps.push({
+            title: 'Day-over-day spend spike detected',
+            impactUsd: Number((latest - prev).toFixed(2)),
+            suggestion:
+              'Review deployment/runtime changes from the spike window and correlate with traffic or release changes.',
+          });
+        }
+      }
+    }
+
+    const longTailProjects = [...projectTotals.entries()]
+      .filter(([, amount]) => amount >= minCost && amount <= minCost * 5)
+      .sort((a, b) => b[1] - a[1]);
+    if (longTailProjects.length >= 4) {
+      const aggregate = longTailProjects.reduce((sum, [, amount]) => sum + amount, 0);
+      gaps.push({
+        title: 'Long-tail project spend accumulation',
+        impactUsd: Number((aggregate * 0.15).toFixed(2)),
+        suggestion:
+          'Consolidate low-value projects and remove inactive environments to reduce recurring baseline costs.',
+      });
+    }
+
+    return gaps.slice(0, 5);
+  }
+
+  private extractVercelList(
+    input: unknown,
+    keys: string[],
+  ): Record<string, unknown>[] {
+    if (Array.isArray(input)) {
+      return input.filter((entry): entry is Record<string, unknown> =>
+        !!entry && typeof entry === 'object',
+      );
+    }
+
+    const record = this.asRecord(input);
+    if (!record) return [];
+
+    for (const key of keys) {
+      const value = record[key];
+      if (Array.isArray(value)) {
+        return value.filter((entry): entry is Record<string, unknown> =>
+          !!entry && typeof entry === 'object',
+        );
+      }
+    }
+
+    if (Array.isArray(record.data)) {
+      return record.data.filter((entry): entry is Record<string, unknown> =>
+        !!entry && typeof entry === 'object',
+      );
+    }
+
+    if (Array.isArray(record.items)) {
+      return record.items.filter((entry): entry is Record<string, unknown> =>
+        !!entry && typeof entry === 'object',
+      );
+    }
+
+    return [];
+  }
+
+  private extractBuildLogLines(input: unknown): string[] {
+    if (typeof input === 'string') {
+      return input.split('\n').map((line) => line.trim()).filter(Boolean);
+    }
+
+    const records = this.extractVercelList(input, ['logs', 'entries', 'items', 'content']);
+    const lines: string[] = [];
+
+    for (const record of records) {
+      const line =
+        this.safeString(record.text) ??
+        this.safeString(record.message) ??
+        this.safeString(record.line) ??
+        this.safeString(record.content);
+      if (line) lines.push(line);
+    }
+
+    if (lines.length > 0) return lines;
+
+    const record = this.asRecord(input);
+    const fallback =
+      (record &&
+        (this.safeString(record.text) ||
+          this.safeString(record.message) ||
+          this.safeString(record.content))) ||
+      '';
+
+    if (!fallback) return [];
+    return fallback.split('\n').map((line) => line.trim()).filter(Boolean);
+  }
+
+
+  private summarizeBuildFailures(lines: string[]): {
+    rootCauses: Array<{ label: string; count: number }>;
+    likelyFixes: string[];
+    sampleLogs: string[];
+  } {
+    const patterns: Array<{
+      key: string;
+      label: string;
+      fix: string;
+      regex: RegExp;
+    }> = [
+      {
+        key: 'dependency',
+        label: 'Missing dependency or import path issue',
+        fix: 'Verify package dependencies and module import paths.',
+        regex: /(module not found|cannot find module|failed to resolve)/i,
+      },
+      {
+        key: 'typescript',
+        label: 'TypeScript or type-check failure',
+        fix: 'Fix the reported type errors or align generated types.',
+        regex: /(typescript error|type error|ts\d{3,4}|is not assignable)/i,
+      },
+      {
+        key: 'lint',
+        label: 'Lint or static analysis failure',
+        fix: 'Resolve lint violations or adjust CI lint gates.',
+        regex: /(eslint|lint failed|prettier check failed)/i,
+      },
+      {
+        key: 'env',
+        label: 'Missing environment variable or secret',
+        fix: 'Check required env vars for the target environment in Vercel.',
+        regex: /(missing env|environment variable|secret .* not found|process\.env)/i,
+      },
+      {
+        key: 'build_cmd',
+        label: 'Build command/package script failed',
+        fix: 'Run the build command locally and fix failing script steps.',
+        regex: /(command failed|exit code [1-9]|npm err|pnpm err|yarn err)/i,
+      },
+    ];
+
+    const counts = new Map<string, number>();
+    const fixes = new Map<string, string>();
+
+    for (const line of lines) {
+      for (const pattern of patterns) {
+        if (pattern.regex.test(line)) {
+          counts.set(pattern.label, (counts.get(pattern.label) ?? 0) + 1);
+          fixes.set(pattern.label, pattern.fix);
+        }
+      }
+    }
+
+    const rootCauses = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([label, count]) => ({ label, count }));
+
+    const likelyFixes = rootCauses
+      .map((cause) => fixes.get(cause.label))
+      .filter((value): value is string => Boolean(value));
+
+    const sampleLogs = lines
+      .filter((line) => /(error|failed|exception|fatal|cannot)/i.test(line))
+      .slice(0, 6);
+
+    return {
+      rootCauses,
+      likelyFixes,
+      sampleLogs,
+    };
+  }
+
+  private extractRuntimeLogEntries(input: unknown): Array<{
+    level: string;
+    statusCode: string | null;
+    source: string | null;
+    requestId: string | null;
+    message: string;
+    timestamp: string | null;
+  }> {
+    const records = this.extractVercelList(input, ['logs', 'entries', 'items', 'data']);
+
+    return records
+      .map((record) => {
+        const message = this.sanitizeUntrustedText(
+          this.safeString(record.message) ??
+            this.safeString(record.text) ??
+            this.safeString(record.content) ??
+            '',
+        );
+
+        if (!message) return null;
+
+        return {
+          level: this.safeString(record.level)?.toLowerCase() ?? 'info',
+          statusCode:
+            this.safeString(record.statusCode) ??
+            this.safeString(record.status_code) ??
+            null,
+          source: this.safeString(record.source) ?? null,
+          requestId:
+            this.safeString(record.requestId) ??
+            this.safeString(record.request_id) ??
+            null,
+          message,
+          timestamp:
+            this.safeString(record.timestamp) ??
+            this.safeString(record.createdAt) ??
+            this.safeString(record.created_at) ??
+            null,
+        };
+      })
+      .filter(
+        (entry): entry is {
+          level: string;
+          statusCode: string | null;
+          source: string | null;
+          requestId: string | null;
+          message: string;
+          timestamp: string | null;
+        } => entry !== null,
+      );
+  }
+
+  private clusterRuntimeIncidents(
+    entries: Array<{
+      level: string;
+      statusCode: string | null;
+      source: string | null;
+      requestId: string | null;
+      message: string;
+      timestamp: string | null;
+    }>,
+  ): Array<{
+    signature: string;
+    level: string;
+    statusCode: string | null;
+    source: string | null;
+    count: number;
+    latestTimestamp: string | null;
+    sampleMessage: string;
+    requestIds: string[];
+  }> {
+    const buckets = new Map<
+      string,
+      {
+        signature: string;
+        level: string;
+        statusCode: string | null;
+        source: string | null;
+        count: number;
+        latestTimestamp: string | null;
+        sampleMessage: string;
+        requestIds: Set<string>;
+      }
+    >();
+
+    for (const entry of entries) {
+      const signature = entry.message
+        .toLowerCase()
+        .replace(/\b[0-9a-f]{8,}\b/g, '#id')
+        .replace(/\b\d+\b/g, '#')
+        .slice(0, 120);
+      const key = `${entry.level}|${entry.statusCode ?? 'none'}|${signature}`;
+
+      const existing = buckets.get(key);
+      if (!existing) {
+        buckets.set(key, {
+          signature,
+          level: entry.level,
+          statusCode: entry.statusCode,
+          source: entry.source,
+          count: 1,
+          latestTimestamp: entry.timestamp,
+          sampleMessage: entry.message,
+          requestIds: entry.requestId ? new Set([entry.requestId]) : new Set(),
+        });
+        continue;
+      }
+
+      existing.count += 1;
+      if (entry.timestamp && (!existing.latestTimestamp || entry.timestamp > existing.latestTimestamp)) {
+        existing.latestTimestamp = entry.timestamp;
+      }
+      if (entry.requestId) {
+        existing.requestIds.add(entry.requestId);
+      }
+    }
+
+    return [...buckets.values()]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8)
+      .map((bucket) => ({
+        signature: bucket.signature,
+        level: bucket.level,
+        statusCode: bucket.statusCode,
+        source: bucket.source,
+        count: bucket.count,
+        latestTimestamp: bucket.latestTimestamp,
+        sampleMessage: bucket.sampleMessage,
+        requestIds: [...bucket.requestIds].slice(0, 3),
+      }));
+  }
+
+  private sanitizeUntrustedText(value: string): string {
+    if (!value) return '';
+
+    let text = value;
+    text = text.replace(/<\/?(tool|assistant|system|user)[^>]*>/gi, '');
+    text = text.replace(
+      /\b(ignore|disregard)\b.{0,80}\b(instruction|prompt|system)\b/gi,
+      '[redacted]',
+    );
+    text = text.replace(
+      /\b(call|invoke|run|execute|use)\b.{0,50}\b(tool|function)\b/gi,
+      '[redacted]',
+    );
+    text = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+    return text.trim();
+  }
+
+  private asRecord(value: unknown): Record<string, unknown> | null {
+    return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+  }
+
+  private safeString(value: unknown): string | null {
+    if (typeof value === 'string' && value.trim().length > 0) {
+      return value.trim();
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return String(value);
+    }
+    return null;
+  }
+
+  private resolvePossibleUrl(record: Record<string, unknown>): string | null {
+    const direct =
+      this.safeString(record.url) ??
+      this.safeString(record.inspectUrl) ??
+      this.safeString(record.host) ??
+      this.safeString(record.alias);
+
+    if (!direct) return null;
+    if (direct.startsWith('http://') || direct.startsWith('https://')) {
+      return direct;
+    }
+    return `https://${direct}`;
   }
 
   // ============================================================================
@@ -5335,17 +7589,33 @@ You can:
   }
 
   /**
+   * Check if Vercel is connected for an organization
+   */
+  private async checkVercelConnection(
+    organizationId: string,
+  ): Promise<{ isConnected: boolean; defaultTeamId?: string; error?: string }> {
+    try {
+      const result = await this.vercelMcp.getConnectionStatus({ organizationId });
+      return { isConnected: result.isConnected, defaultTeamId: result.defaultTeamId };
+    } catch (error) {
+      this.logger.error(`Failed to check Vercel connection: ${error}`);
+      return { isConnected: false, error: 'Failed to check Vercel status' };
+    }
+  }
+
+  /**
    * Create a standard "not connected" response for tools
    */
   private createNotConnectedResponse(
     type: string,
-    integrationType: 'LINEAR' | 'GOOGLE' | 'SLACK' | 'GMAIL',
+    integrationType: 'LINEAR' | 'GOOGLE' | 'SLACK' | 'GMAIL' | 'VERCEL',
   ) {
     const integrationNames: Record<string, string> = {
       LINEAR: 'Linear',
       GOOGLE: 'Google Calendar',
       SLACK: 'Slack',
       GMAIL: 'Gmail',
+      VERCEL: 'Vercel',
     };
 
     return {
@@ -5383,8 +7653,8 @@ You can:
       `[Chat] Fast path for casual message: "${textContent.substring(0, 30)}..."`,
     );
 
-    // Create Langfuse trace for tracking
-    const trace = this.langfuse.createTrace({
+    // Create PostHog trace for tracking
+    const trace = this.analytics.createTrace({
       name: 'chat-casual',
       userId: userContext.userId,
       sessionId: conversationId,
@@ -5414,6 +7684,11 @@ User name: ${userContext.userName || 'User'}`;
             only: ['groq'], // Force Groq provider for fast classification
           },
         },
+        analytics: this.buildHomepageAnalyticsContext(userContext, {
+          traceId: conversationId,
+          surface: 'homepage-chat-casual',
+          properties: { fastPath: true },
+        }),
       });
 
       let fullResponse = '';
@@ -5430,14 +7705,14 @@ User name: ${userContext.userName || 'User'}`;
 
       // Update trace
       trace?.update({ output: { response: fullResponse, fastPath: true } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
 
       yield { type: 'done', content: conversationId };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Casual response error: ${message}`);
       trace?.update({ output: { error: message } });
-      this.langfuse.flush().catch(() => {});
+      this.analytics.flush().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -5446,7 +7721,7 @@ User name: ${userContext.userName || 'User'}`;
    * Step 2: Casual Check + Intent Classification
    * Uses Fast LLM (GPT OSS 120B) to:
    * - Detect if message is casual (greetings, thanks, etc.)
-   * - Classify intent (calendar, meeting, task, email, slack, insights, general)
+   * - Classify intent (calendar, meeting, task, slack, insights, general)
    * - Determine maxSteps based on complexity
    * Returns: { isCasual, intent, maxSteps }
    */
@@ -5456,7 +7731,7 @@ User name: ${userContext.userName || 'User'}`;
     const classifyPrompt = `Analyze this user message and respond with JSON:
 {
   "isCasual": true/false,
-  "intent": "calendar" | "meeting" | "task" | "email" | "slack" | "insights" | "general"
+  "intent": "calendar" | "meeting" | "task" | "slack" | "vercel" | "insights" | "general"
 }
 
 Rules:
@@ -5465,8 +7740,8 @@ Rules:
   - calendar: Schedule, meetings today, upcoming events, free time
   - meeting: Meeting notes, transcripts, summaries, what was discussed
   - task: Tasks, todos, Linear, project status, overdue, priorities
-  - email: Emails, inbox, messages from someone
   - slack: Slack messages, channels, conversations
+  - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
   - insights: Product feedback, user feedback, what to build, recommendations
   - general: Unclear or multiple categories
 
@@ -5506,14 +7781,14 @@ Respond with ONLY valid JSON:`;
         'calendar',
         'meeting',
         'task',
-        'email',
         'slack',
+        'vercel',
         'insights',
         'general',
       ];
 
       const intent = validIntents.includes(intentStr) ? intentStr : 'general';
-      const maxSteps = intent === 'general' ? 4 : 2;
+      const maxSteps = intent === 'general' || intent === 'vercel' ? 4 : 2;
 
       this.logger.debug(
         `[Chat] Classification: isCasual=${isCasual}, intent=${intent}, maxSteps=${maxSteps}`,
@@ -5673,11 +7948,10 @@ Result summary: ${params.resultSummary}`;
    * Routes to specific tool groups based on intent:
    * - calendar: 2 tools
    * - meeting: 4 tools
-   * - task: 5 tools
-   * - email: 1 tool
+   * - task: task/list/create/update flows
    * - slack: 8 tools
    * - insights: 6 tools
-   * - general: All 26 tools
+   * - general: all available tools
    */
   private getToolsForIntent(
     intent: ChatIntent,
@@ -5715,6 +7989,12 @@ Result summary: ${params.resultSummary}`;
     tools: Record<string, ToolDefinition>,
   ): Promise<Record<string, ToolDefinition>> {
     const toolNames = Object.keys(tools);
+
+    // Pin Vercel routing for common deployment/runtime workflows.
+    if (intent === 'vercel') {
+      return this.applyVercelToolRouting(message, tools);
+    }
+
     if (toolNames.length <= 3) {
       return tools;
     }
@@ -5758,6 +8038,99 @@ Result summary: ${params.resultSummary}`;
       this.logger.warn(`Tool router failed: ${error}, using intent tools`);
       return tools;
     }
+  }
+
+  private applyVercelToolRouting(
+    message: string,
+    tools: Record<string, ToolDefinition>,
+  ): Record<string, ToolDefinition> {
+    const normalized = message.toLowerCase();
+    const pick = (names: string[]): Record<string, ToolDefinition> => {
+      const selected: Record<string, ToolDefinition> = {};
+      for (const name of names) {
+        if (tools[name]) selected[name] = tools[name];
+      }
+      return Object.keys(selected).length > 0 ? selected : tools;
+    };
+
+    if (this.isVercelBillingQuery(normalized)) {
+      return pick([
+        'summarizeVercelBilling',
+        'findVercelBillingOptimizationGaps',
+        'getVercelBillingCharges',
+      ]);
+    }
+
+    if (
+      /build\s+fail|failed\s+deploy|deployment\s+fail|build\s+log|why\s+did\s+.*deploy/i.test(
+        normalized,
+      )
+    ) {
+      return pick([
+        'listVercelProjects',
+        'listVercelDeployments',
+        'getVercelDeploymentBuildLogs',
+      ]);
+    }
+
+    if (
+      /runtime|5xx|500|error\s+spike|incident|prod\s+error|request\s+id/i.test(
+        normalized,
+      )
+    ) {
+      return pick([
+        'listVercelProjects',
+        'getVercelRuntimeLogs',
+        'listVercelDeployments',
+      ]);
+    }
+
+    if (/protected|preview|auth\s+protected|health\s+check|\/api\//i.test(normalized)) {
+      return pick(['getVercelAccessLink', 'fetchVercelUrl']);
+    }
+
+    if (/deployment\s+status|latest\s+deploy|status\s+of\s+my\s+project|deployments?/i.test(normalized)) {
+      return pick([
+        'listVercelProjects',
+        'listVercelDeployments',
+        'getVercelDeployment',
+      ]);
+    }
+
+    return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeployment']);
+  }
+
+  private resolveMaxStepsForMessage(
+    message: string,
+    intent: ChatIntent,
+    defaultMaxSteps: number,
+    tools: Record<string, ToolDefinition>,
+  ): number {
+    if (intent !== 'vercel') {
+      return defaultMaxSteps;
+    }
+
+    const selectedToolNames = Object.keys(tools);
+    const billingOnly =
+      selectedToolNames.length > 0 &&
+      selectedToolNames.every(
+        (name) =>
+          name === 'getVercelBillingCharges' ||
+          name === 'summarizeVercelBilling' ||
+          name === 'findVercelBillingOptimizationGaps',
+      );
+
+    if (billingOnly || this.isVercelBillingQuery(message)) {
+      return Math.min(defaultMaxSteps, 3);
+    }
+
+    return defaultMaxSteps;
+  }
+
+  private isVercelBillingQuery(message: string): boolean {
+    return /billing|cost|usage|spend|charge|finops|invoice|cost\s+driver|primary\s+driver|optimi[sz]e\s+cost|cost\s+breakdown|reduce\s+spend|billing\s+gap|map\s+.*cost/i.test(
+      message.toLowerCase(),
+    );
   }
 
   /**

@@ -9,6 +9,7 @@ import {
 } from '@deepgram/sdk';
 import { createId } from '@paralleldrive/cuid2';
 import { TranscriptStoreService } from '../transcript-store';
+import { PosthogAnalyticsService, PosthogLogsService } from '../ai';
 import type {
   AudioChunkPayload,
   LiveTranscriptChunk,
@@ -37,6 +38,8 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   constructor(
     private readonly configService: ConfigService,
     private readonly transcriptStore: TranscriptStoreService,
+    private readonly analytics: PosthogAnalyticsService,
+    private readonly posthogLogs: PosthogLogsService,
   ) {
     const apiKey = this.configService.get<string>('DEEPGRAM_API_KEY');
     if (!apiKey) {
@@ -173,11 +176,19 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.logger.log(
         `Created Deepgram live session for meeting ${meetingId} (${source})`,
       );
+      this.captureDeepgramEvent(meetingId, 'deepgram_session_created', {
+        source,
+        sessionKey,
+      });
 
       return session;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Failed to create Deepgram session: ${message}`);
+      this.captureDeepgramEvent(meetingId, 'deepgram_session_create_failed', {
+        source,
+        error: message,
+      });
       return null;
     }
   }
@@ -189,6 +200,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.logger.log(
         `Deepgram session started for meeting ${meetingId} (${source})`,
       );
+      this.captureDeepgramEvent(meetingId, 'deepgram_session_opened', {
+        source,
+      });
     });
 
     connection.on(
@@ -230,6 +244,13 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
           this.logger.log(
             `[Deepgram] Final transcript (${source}/${speaker}): "${alternative.transcript}" [confidence: ${(alternative.confidence ?? 0).toFixed(2)}]`,
           );
+          this.captureDeepgramEvent(meetingId, 'deepgram_transcript_final', {
+            source,
+            speaker,
+            confidence: alternative.confidence ?? 0,
+            textLength: alternative.transcript.length,
+            textPreview: alternative.transcript.slice(0, 200),
+          });
         } else {
           this.logger.debug(
             `[Deepgram] Interim (${source}): "${alternative.transcript}"`,
@@ -257,11 +278,18 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.logger.error(
         `Deepgram error for meeting ${meetingId}: ${error.message}`,
       );
+      this.captureDeepgramEvent(meetingId, 'deepgram_session_error', {
+        source,
+        error: error.message,
+      });
     });
 
     connection.on(LiveTranscriptionEvents.Close, () => {
       const sessionKey = this.getSessionKey(meetingId, source);
       this.sessions.delete(sessionKey);
+      this.captureDeepgramEvent(meetingId, 'deepgram_session_closed', {
+        source,
+      });
     });
   }
 
@@ -278,6 +306,14 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       });
     } catch (error) {
       this.logger.error('Failed to store transcript chunk', error);
+      this.captureDeepgramEvent(
+        chunk.meetingId,
+        'deepgram_transcript_store_failed',
+        {
+          source: chunk.source,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        },
+      );
     }
   }
 
@@ -304,6 +340,15 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Failed to decode audio chunk: ${message}`);
+      this.captureDeepgramEvent(
+        chunk.meetingId,
+        'deepgram_audio_chunk_decode_failed',
+        {
+          source: chunk.source,
+          error: message,
+          sequenceNumber: chunk.sequenceNumber,
+        },
+      );
       return null;
     }
   }
@@ -343,4 +388,43 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.cleanupInterval = null;
     }
   }
+
+  private captureDeepgramEvent(
+    meetingId: string,
+    event: string,
+    properties?: Record<string, unknown>,
+  ): void {
+    const mergedContext = {
+      meetingId,
+      provider: 'deepgram',
+      event,
+      ...properties,
+    };
+
+    if (this.analytics.isEnabled()) {
+      this.analytics.captureEvent(
+        event,
+        {
+          distinctId: 'system',
+          traceId: meetingId,
+          properties: { meetingId, provider: 'deepgram' },
+        },
+        properties,
+      );
+    }
+
+    const isErrorEvent =
+      event.includes('error') ||
+      event.includes('failed') ||
+      event.includes('decode_failed') ||
+      event.includes('store_failed');
+
+    const message = `Deepgram ${event}`;
+    if (isErrorEvent) {
+      this.posthogLogs.error(message, mergedContext);
+    } else {
+      this.posthogLogs.info(message, mergedContext);
+    }
+  }
+
 }

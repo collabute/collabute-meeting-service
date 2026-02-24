@@ -89,6 +89,8 @@ bun run start:prod
 | ---------------------- | -------- | -------------------------------------------- |
 | `DATABASE_URL`         | Yes      | PostgreSQL connection string                 |
 | `OPENAI_API_KEY`       | Yes      | OpenAI API key for Whisper                   |
+| `POSTHOG_PROJECT_API_KEY` | No    | PostHog project API key for LLM analytics    |
+| `POSTHOG_HOST`         | No       | PostHog host (defaults to `https://us.i.posthog.com`) |
 | `REDIS_URL`            | No       | Redis URL for real-time features             |
 | `DEEPGRAM_API_KEY`     | No       | Deepgram API key for real-time transcription |
 | `S3_*`                 | No       | S3 configuration for audio storage           |

@@ -8,13 +8,13 @@ import {
   type CalendarEvent,
 } from '../database';
 import type {
+  CalendarAttendeeProfile,
   GoogleCalendarEvent,
   GoogleCalendarListResponse,
   SyncResult,
   CreateCalendarEventPayload,
   UpdateCalendarEventPayload,
 } from './calendar.types';
-import { CalendarAvatarService } from './calendar-avatar.service';
 
 @Injectable()
 export class CalendarSyncService {
@@ -23,7 +23,6 @@ export class CalendarSyncService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly configService: ConfigService,
-    private readonly calendarAvatarService: CalendarAvatarService,
   ) {}
 
   /**
@@ -131,7 +130,6 @@ export class CalendarSyncService {
           await this.upsertCalendarEvent(
             userId,
             organizationId,
-            accessToken,
             event,
           );
           result.synced++;
@@ -245,7 +243,6 @@ export class CalendarSyncService {
   private async upsertCalendarEvent(
     userId: string,
     organizationId: string | undefined,
-    accessToken: string,
     event: GoogleCalendarEvent,
   ): Promise<void> {
     // Skip cancelled events
@@ -285,14 +282,8 @@ export class CalendarSyncService {
     // Extract attendee emails
     const attendees = event.attendees?.map((a) => a.email) ?? [];
 
-    // Enrich attendee metadata with best-effort Google avatar lookup
-    const attendeeProfiles = await this.calendarAvatarService.enrichProfiles(
-      userId,
-      accessToken,
-      event.attendees?.filter((a): a is { email: string; displayName?: string } =>
-        Boolean(a.email),
-      ),
-    );
+    // Keep attendee profile shape stable without Contacts/People API scope.
+    const attendeeProfiles = this.buildAttendeeProfiles(event.attendees);
 
     // Check if event already exists
     const existing = await this.drizzle.db
@@ -373,6 +364,20 @@ export class CalendarSyncService {
       error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
 
     return message.includes('attendee_profiles') && message.includes('column');
+  }
+
+  private buildAttendeeProfiles(
+    attendees: GoogleCalendarEvent['attendees'],
+  ): CalendarAttendeeProfile[] {
+    if (!attendees || attendees.length === 0) return [];
+
+    return attendees
+      .map((attendee) => ({
+        email: attendee.email?.trim().toLowerCase() ?? '',
+        displayName: attendee.displayName?.trim() || null,
+        avatarUrl: null,
+      }))
+      .filter((attendee) => attendee.email.length > 0);
   }
 
   /**

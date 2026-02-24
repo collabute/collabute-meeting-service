@@ -34,6 +34,8 @@ export const EnvSchema = z.object({
 
   // AI Gateway (for Q&A streaming) - auto-detected by AI SDK
   AI_GATEWAY_API_KEY: z.string().optional(),
+  POSTHOG_PROJECT_API_KEY: z.string().optional(),
+  POSTHOG_HOST: optionalUrlString,
 
   // Inngest
   INNGEST_EVENT_KEY: z.string().optional(),
@@ -50,6 +52,9 @@ export const EnvSchema = z.object({
   TASK_SERVICE_URL: optionalUrlString,
   COMMUNICATION_SERVICE_URL: optionalUrlString,
   API_GATEWAY_URL: optionalUrlString,
+  VERCEL_REST_BASE_URL: optionalUrlString,
+  VERCEL_MCP_BASE_URL: optionalUrlString,
+  VERCEL_BILLING_CHAT_ENABLED: z.string().optional(),
 
   // Internal service authentication
   INTERNAL_SERVICE_KEY: z.string().min(32).optional(),
