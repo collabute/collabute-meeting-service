@@ -1980,7 +1980,7 @@ export class ChatService {
       // Validate date if provided but invalid
       if (dateStr && !date) {
         return {
-          type: 'calendar_events_for_date',
+          type: 'calendar_events',
           events: [],
           error:
             'Invalid date format. Use YYYY-MM-DD or relative terms (today, tomorrow, yesterday).',
@@ -2020,14 +2020,14 @@ export class ChatService {
         .filter((e): e is NonNullable<typeof e> => e !== null);
 
       return {
-        type: 'calendar_events_for_date',
+        type: 'calendar_events',
         date: targetDate.toISOString().split('T')[0],
         events: serializedEvents,
       };
     } catch (error) {
       this.logger.error(`Calendar date tool error: ${error}`);
       return {
-        type: 'calendar_events_for_date',
+        type: 'calendar_events',
         events: [],
         error: 'Failed to fetch calendar events. Please try again.',
       };
@@ -3627,138 +3627,33 @@ export class ChatService {
     if (!confirmed) {
       return { type: 'task_cancelled', message: 'Action cancelled by user' };
     }
-
-    // Calendar event creation
+    // Calendar event creation/update are intentionally disabled (read-only integration).
     if (pending.action === 'create_calendar_event') {
-      const p = pending.payload;
-      const title = (modifications.title as string) ?? p.title;
-      const startTime = (modifications.startTime as string) ?? p.startTime;
-      const endTime = (modifications.endTime as string) ?? p.endTime;
-      const attendees = (modifications.attendees as string[]) ?? p.attendees;
-      const description =
-        (modifications.description as string) ?? p.description;
-      const location = (modifications.location as string) ?? p.location;
-
-      const created = await this.calendarService.createEvent(pending.userId, {
-        title,
-        startTime,
-        endTime,
-        attendees,
-        description,
-        location,
-      });
-
-      if (!created) {
-        return {
-          type: 'calendar_executed',
-          error: 'Failed to create calendar event',
-        };
-      }
-
       return {
         type: 'calendar_executed',
         action: 'create',
-        event: {
-          id: created.id,
-          htmlLink: created.htmlLink,
-          summary: created.summary,
-          start: created.start,
-          end: created.end,
-        },
+        disabled: true,
+        error:
+          'Calendar write actions are disabled. Google integration is calendar read-only.',
       };
     }
-
     if (pending.action === 'update_calendar_event') {
-      const p = pending.payload;
-      const title =
-        (modifications.title as string) ?? (p.proposedChanges.title as string);
-      const startTime =
-        (modifications.startTime as string) ??
-        (p.proposedChanges.startTime as string);
-      const endTime =
-        (modifications.endTime as string) ??
-        (p.proposedChanges.endTime as string);
-      const description =
-        (modifications.description as string) ??
-        (p.proposedChanges.description as string);
-      const location =
-        (modifications.location as string) ??
-        (p.proposedChanges.location as string);
-      const attendees =
-        (modifications.attendees as string[]) ??
-        (p.proposedChanges.attendees as string[]);
-
-      const updatePayload: Record<string, unknown> = {};
-      if (title !== undefined) updatePayload.title = title;
-      if (startTime !== undefined) updatePayload.startTime = startTime;
-      if (endTime !== undefined) updatePayload.endTime = endTime;
-      if (description !== undefined) updatePayload.description = description;
-      if (location !== undefined) updatePayload.location = location;
-      if (attendees !== undefined) updatePayload.attendees = attendees;
-
-      const updated = await this.calendarService.updateEvent(
-        pending.userId,
-        p.googleEventId,
-        updatePayload as {
-          title?: string;
-          startTime?: string;
-          endTime?: string;
-          description?: string;
-          location?: string;
-          attendees?: string[];
-        },
-      );
-
-      if (!updated) {
-        return {
-          type: 'calendar_executed',
-          error: 'Failed to update calendar event',
-        };
-      }
-
       return {
         type: 'calendar_executed',
         action: 'update',
-        event: {
-          id: updated.id,
-          htmlLink: updated.htmlLink,
-          summary: updated.summary,
-          start: updated.start,
-          end: updated.end,
-        },
+        disabled: true,
+        error:
+          'Calendar write actions are disabled. Google integration is calendar read-only.',
       };
     }
-
-    // Email creation
+    // Email creation is intentionally disabled (read-only Google integration).
     if (pending.action === 'create_email') {
-      const p = pending.payload;
-      const to = (modifications.to as string[]) ?? p.to;
-      const subject = (modifications.subject as string) ?? p.subject;
-      const body = (modifications.body as string) ?? p.body;
-      const cc = (modifications.cc as string[]) ?? p.cc;
-      const bcc = (modifications.bcc as string[]) ?? p.bcc;
-
-      const sent = await this.gmailService.sendEmail(pending.userId, {
-        fromEmail: userContext.userEmail,
-        to,
-        subject,
-        body,
-        cc,
-        bcc,
-      });
-
-      if (!sent) {
-        return {
-          type: 'email_executed',
-          error: 'Failed to send email',
-        };
-      }
-
       return {
         type: 'email_executed',
         action: 'send',
-        messageId: sent.id,
-        threadId: sent.threadId,
+        disabled: true,
+        error:
+          'Gmail actions are disabled. Google integration supports calendar read-only access only.',
       };
     }
 

@@ -1,0 +1,115 @@
+import { ChatService } from './chat.service';
+import type { UserContext } from './chat.types';
+
+describe('ChatService read-only Google actions', () => {
+  let service: any;
+
+  const userContext: UserContext = {
+    userId: 'user_1',
+    userName: 'User',
+    userEmail: 'user@example.com',
+    organizationId: 'org_1',
+    organizationName: 'Org',
+  };
+
+  beforeEach(() => {
+    service = Object.create(ChatService.prototype) as any;
+    service.redis = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      getJSON: jest.fn(),
+      del: jest.fn().mockResolvedValue(undefined),
+    };
+    service.calendarService = {
+      createEvent: jest.fn(),
+      updateEvent: jest.fn(),
+      getEventsForDate: jest.fn().mockResolvedValue([]),
+    };
+    service.gmailService = {
+      sendEmail: jest.fn(),
+    };
+    service.logger = {
+      error: jest.fn(),
+      warn: jest.fn(),
+      debug: jest.fn(),
+      log: jest.fn(),
+    };
+  });
+
+  it('blocks confirmAction for create_calendar_event without calling calendar APIs', async () => {
+    service.redis.getJSON.mockResolvedValue({
+      action: 'create_calendar_event',
+      userId: 'user_1',
+      organizationId: 'org_1',
+      createdAt: new Date().toISOString(),
+      payload: {
+        title: 'Kickoff',
+        startTime: new Date().toISOString(),
+        endTime: new Date(Date.now() + 3600000).toISOString(),
+      },
+    });
+
+    const result = await service.confirmAction(userContext, 'pending-1', true);
+
+    expect(result).toMatchObject({
+      type: 'calendar_executed',
+      action: 'create',
+      disabled: true,
+    });
+    expect(service.calendarService.createEvent).not.toHaveBeenCalled();
+  });
+
+  it('blocks confirmAction for update_calendar_event without calling calendar APIs', async () => {
+    service.redis.getJSON.mockResolvedValue({
+      action: 'update_calendar_event',
+      userId: 'user_1',
+      organizationId: 'org_1',
+      createdAt: new Date().toISOString(),
+      payload: {
+        googleEventId: 'evt_1',
+        currentValues: {},
+        proposedChanges: { title: 'Updated title' },
+      },
+    });
+
+    const result = await service.confirmAction(userContext, 'pending-2', true);
+
+    expect(result).toMatchObject({
+      type: 'calendar_executed',
+      action: 'update',
+      disabled: true,
+    });
+    expect(service.calendarService.updateEvent).not.toHaveBeenCalled();
+  });
+
+  it('blocks confirmAction for create_email without calling gmail APIs', async () => {
+    service.redis.getJSON.mockResolvedValue({
+      action: 'create_email',
+      userId: 'user_1',
+      organizationId: 'org_1',
+      createdAt: new Date().toISOString(),
+      payload: {
+        to: ['x@example.com'],
+        subject: 'Subject',
+        body: 'Body',
+      },
+    });
+
+    const result = await service.confirmAction(userContext, 'pending-3', true);
+
+    expect(result).toMatchObject({
+      type: 'email_executed',
+      action: 'send',
+      disabled: true,
+    });
+    expect(service.gmailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('returns calendar_events type for date-based calendar reads', async () => {
+    service.calendarService.getEventsForDate.mockResolvedValue([]);
+
+    const result = await service.executeCalendarDateTool(userContext, 'today');
+
+    expect(result.type).toBe('calendar_events');
+    expect(result.events).toEqual([]);
+  });
+});
