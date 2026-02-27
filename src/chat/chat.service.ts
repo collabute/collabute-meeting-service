@@ -186,7 +186,7 @@ export class ChatService {
       conversationId,
     );
 
-    // Step 2: Casual Check + Intent Classification (Fast LLM - GPT OSS 120B)
+    // Step 2: Casual Check + Intent Classification (Fast LLM - Claude Haiku 4.5)
     // Single call that returns: { isCasual, intent, maxSteps }
     const { isCasual, intent, maxSteps } =
       await this.classifyMessage(textContent);
@@ -7567,7 +7567,7 @@ User name: ${userContext.userName || 'User'}`;
 
     try {
       // Use fast model for casual responses to reduce latency
-      // Force Groq routing for gpt-oss-120b via providerOptions
+      // Force Anthropic routing for Claude Haiku 4.5 via providerOptions
       const stream = this.aiService.streamChatText({
         model: FAST_CLASSIFY_MODEL,
         messages: [
@@ -7576,7 +7576,7 @@ User name: ${userContext.userName || 'User'}`;
         ],
         providerOptions: {
           gateway: {
-            only: ['groq'], // Force Groq provider for fast classification
+            only: ['anthropic'], // Force Anthropic provider for fast classification
           },
         },
         analytics: this.buildHomepageAnalyticsContext(userContext, {
@@ -7614,7 +7614,7 @@ User name: ${userContext.userName || 'User'}`;
 
   /**
    * Step 2: Casual Check + Intent Classification
-   * Uses Fast LLM (GPT OSS 120B) to:
+   * Uses Fast LLM (Claude Haiku 4.5) to:
    * - Detect if message is casual (greetings, thanks, etc.)
    * - Classify intent (calendar, meeting, task, slack, insights, general)
    * - Determine maxSteps based on complexity
@@ -7650,7 +7650,7 @@ Respond with ONLY valid JSON:`;
         messages: [{ role: 'user', content: classifyPrompt }],
         providerOptions: {
           gateway: {
-            only: ['groq'], // Force Groq provider for fast classification
+            only: ['anthropic'], // Force Anthropic provider for fast classification
           },
         },
       });
@@ -7818,7 +7818,7 @@ Result summary: ${params.resultSummary}`;
         messages: [{ role: 'user', content: prompt }],
         providerOptions: {
           gateway: {
-            only: ['groq'],
+            only: ['anthropic'],
           },
         },
       });
@@ -7903,7 +7903,7 @@ Result summary: ${params.resultSummary}`;
         messages: [{ role: 'user', content: prompt }],
         providerOptions: {
           gateway: {
-            only: ['groq'], // Force Groq provider for fast classification
+            only: ['anthropic'], // Force Anthropic provider for fast classification
           },
         },
       });

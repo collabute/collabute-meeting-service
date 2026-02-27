@@ -45,7 +45,7 @@ flowchart TD
 - Validates message exists
 
 ### Step 2: Casual Check (Fast LLM)
-- **Model**: `groq/gpt-oss-120b` (FAST_CLASSIFY_MODEL - fast classification only)
+- **Model**: `anthropic/claude-haiku-4.5` (FAST_CLASSIFY_MODEL - fast classification only)
 - **Single call** that returns: `{ isCasual, intent, maxSteps }`
 - **If casual**: Routes to Fast Response path (no tools, quick reply)
 - **If not casual**: Proceeds to Intent Classification
@@ -108,7 +108,7 @@ flowchart TD
    - Otherwise: filters tools → executes → streams
 
 2. **`classifyMessage()`**: Fast LLM classification
-   - Uses GPT OSS 120B for speed
+   - Uses Claude Haiku 4.5 for speed
    - Returns `{ isCasual, intent, maxSteps }`
 
 3. **`getToolsForIntent()`**: Tool filtering
