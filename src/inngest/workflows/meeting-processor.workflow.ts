@@ -11,6 +11,57 @@ import type { InngestDependencies } from '../inngest.functions';
 import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
 import type { BriefResult, EnrichmentResult } from '../../ai';
 
+function detectBlockerSignal(input: {
+  summary?: string | null;
+  decisions?: string[];
+  actionItems?: string[];
+}): { severity: 'low' | 'med' | 'high'; evidenceSnippet: string } | null {
+  const chunks = [
+    input.summary ?? '',
+    ...(input.decisions ?? []),
+    ...(input.actionItems ?? []),
+  ]
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (chunks.length === 0) return null;
+
+  const combined = chunks.join('\n');
+  const normalized = combined.toLowerCase();
+  const keywords = [
+    'blocked',
+    'blocker',
+    'stuck',
+    'cannot',
+    "can't",
+    'dependency',
+    'waiting on',
+    'escalat',
+    'risk',
+  ];
+
+  let score = 0;
+  for (const keyword of keywords) {
+    if (normalized.includes(keyword)) {
+      score += 0.11;
+    }
+  }
+  if (/\b(urgent|critical|asap)\b/.test(normalized)) score += 0.18;
+  if (/\b(release|deploy|deadline|ship)\b/.test(normalized)) score += 0.14;
+  score = Math.min(score, 1);
+  if (score < 0.75) return null;
+
+  const evidence =
+    chunks.find((chunk) =>
+      keywords.some((keyword) => chunk.toLowerCase().includes(keyword)),
+    ) ?? chunks[0];
+  const severity = score >= 0.9 ? 'high' : score >= 0.82 ? 'med' : 'low';
+
+  return {
+    severity,
+    evidenceSnippet: evidence.replace(/\s+/g, ' ').trim().slice(0, 220),
+  };
+}
+
 export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
   return inngest.createFunction(
     {
@@ -635,6 +686,69 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 if (notification) {
                   deps.websocket.emitInboxNotification(userId, notification);
                 }
+              }
+
+              const shouldCreatePostMeetingDraft =
+                qualityResult?.score !== 'needs-attention';
+              if (shouldCreatePostMeetingDraft) {
+                await inngest.send({
+                  name: 'slack/proactive.trigger',
+                  data: {
+                    organizationId,
+                    userId,
+                    proactiveType: 'post_meeting_auto_draft',
+                    meetingId,
+                    contextId: meetingId,
+                  },
+                });
+              }
+
+              if (
+                shouldCreatePostMeetingDraft &&
+                Array.isArray(shareContent.decisions) &&
+                shareContent.decisions.length > 0
+              ) {
+                await inngest.send({
+                  name: 'slack/proactive.trigger',
+                  data: {
+                    organizationId,
+                    userId,
+                    proactiveType: 'decision_broadcast_suggestion',
+                    meetingId,
+                    contextId: meetingId,
+                  },
+                });
+              }
+
+              const blockerSignal = detectBlockerSignal({
+                summary: briefResult.summary,
+                decisions: Array.isArray(shareContent.decisions)
+                  ? shareContent.decisions
+                  : [],
+                actionItems: Array.isArray(shareContent.actionItems)
+                  ? shareContent.actionItems.map((item) =>
+                      typeof item === 'string'
+                        ? item
+                        : item && typeof item === 'object' && 'text' in item
+                          ? String((item as { text?: unknown }).text ?? '')
+                          : '',
+                    )
+                  : [],
+              });
+
+              if (blockerSignal) {
+                await inngest.send({
+                  name: 'slack/proactive.trigger',
+                  data: {
+                    organizationId,
+                    userId,
+                    proactiveType: 'blocker_escalation_alert',
+                    meetingId,
+                    contextId: meetingId,
+                    severity: blockerSignal.severity,
+                    evidenceSnippet: blockerSignal.evidenceSnippet,
+                  },
+                });
               }
 
               console.log(`Share content ready for meeting ${meetingId}`);
