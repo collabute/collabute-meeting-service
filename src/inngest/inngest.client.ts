@@ -38,6 +38,27 @@ type Events = {
       };
     };
   };
+
+  'slack/proactive.trigger': {
+    data: {
+      organizationId: string;
+      userId: string;
+      proactiveType:
+        | 'post_meeting_auto_draft'
+        | 'owner_nudge_reminder'
+        | 'blocker_escalation_alert'
+        | 'decision_broadcast_suggestion'
+        | 'no_response_follow_up';
+      meetingId?: string;
+      taskId?: string;
+      contextId?: string;
+      recipientId?: string;
+      recipientType?: 'user' | 'channel';
+      severity?: 'low' | 'med' | 'high';
+      evidenceSnippet?: string;
+      dryRun?: boolean;
+    };
+  };
 };
 
 const isDev = process.env.INNGEST_DEV === '1';
