@@ -111,8 +111,7 @@ export class ShareLinkService {
       createdBy: userId,
     });
 
-    const baseUrl =
-      process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
+    const baseUrl = process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
     const shareUrl = `${baseUrl}/${token}`;
 
     return {
@@ -142,8 +141,7 @@ export class ShareLinkService {
 
     if (!share) return null;
 
-    const baseUrl =
-      process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
+    const baseUrl = process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
 
     return {
       token: share.token,
@@ -157,7 +155,7 @@ export class ShareLinkService {
     meetingId: string,
     organizationId: string,
   ): Promise<void> {
-    const result = await this.drizzle.db
+    await this.drizzle.db
       .update(meetingShares)
       .set({ revokedAt: new Date() })
       .where(
@@ -248,6 +246,8 @@ export class ShareLinkService {
     if (minutes < 60) return `${minutes}m`;
     const hours = Math.floor(minutes / 60);
     const remainingMinutes = minutes % 60;
-    return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`;
+    return remainingMinutes > 0
+      ? `${hours}h ${remainingMinutes}m`
+      : `${hours}h`;
   }
 }

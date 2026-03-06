@@ -7,6 +7,7 @@ import { DatabaseModule } from '../database';
 import { GatewayMemoryClient } from '../common';
 import { FileProcessingModule } from '../file-processing/file-processing.module';
 import { ChatModule } from '../chat/chat.module';
+import { MeetingsModule } from '../meetings';
 
 @Module({
   imports: [
@@ -15,6 +16,7 @@ import { ChatModule } from '../chat/chat.module';
     DatabaseModule,
     FileProcessingModule,
     ChatModule,
+    MeetingsModule,
   ],
   controllers: [QaController],
   providers: [QaService, GatewayMemoryClient],

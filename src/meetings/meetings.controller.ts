@@ -16,24 +16,32 @@ import {
   QuickStartMeetingSchema,
   UpdateMeetingSchema,
   AddParticipantSchema,
+  CreateMeetingInternalSharesSchema,
   MeetingQuerySchema,
+  RevokeMeetingInternalShareSchema,
   type CreateMeetingInput,
   type QuickStartMeetingInput,
   type UpdateMeetingInput,
   type AddParticipantInput,
+  type CreateMeetingInternalSharesInput,
   type MeetingQueryInput,
+  type RevokeMeetingInternalShareInput,
 } from './meetings.types';
 import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
 import {
   RequirePermissions,
   Permission,
 } from '../common/guards/permissions.guard';
+import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
+import { MeetingAccessService } from './services/meeting-access.service';
 
 @Controller('meetings')
 export class MeetingsController {
   constructor(
     private readonly meetingsService: MeetingsService,
     private readonly transcriptionService: TranscriptionService,
+    private readonly internalSharesService: MeetingInternalSharesService,
+    private readonly accessService: MeetingAccessService,
   ) {}
 
   @Post()
@@ -61,7 +69,15 @@ export class MeetingsController {
     @CurrentUser() user: RequestUser,
     @Query(new ZodValidationPipe(MeetingQuerySchema)) query: MeetingQueryInput,
   ) {
-    return this.meetingsService.findAll(user.organizationId, query);
+    return this.meetingsService.findAll(
+      {
+        userId: user.id,
+        organizationId: user.organizationId,
+        email: user.email,
+        role: user.role,
+      },
+      query,
+    );
   }
 
   @Get(':id/transcript')
@@ -70,6 +86,13 @@ export class MeetingsController {
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
   ) {
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+
     const transcript = await this.transcriptionService.getTranscription(
       meetingId,
       user.organizationId,
@@ -88,7 +111,43 @@ export class MeetingsController {
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
   ) {
-    return this.meetingsService.findById(meetingId, user.organizationId);
+    return this.meetingsService.findById(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+  }
+
+  @Get(':id/internal-shares')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async getInternalShares(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+  ) {
+    return this.internalSharesService.listShares(meetingId, user);
+  }
+
+  @Post(':id/internal-shares')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async createInternalShares(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+    @Body(new ZodValidationPipe(CreateMeetingInternalSharesSchema))
+    input: CreateMeetingInternalSharesInput,
+  ) {
+    return this.internalSharesService.createShares(meetingId, user, input);
+  }
+
+  @Post(':id/internal-shares/revoke')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async revokeInternalShare(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+    @Body(new ZodValidationPipe(RevokeMeetingInternalShareSchema))
+    input: RevokeMeetingInternalShareInput,
+  ) {
+    return this.internalSharesService.revokeShare(meetingId, user, input);
   }
 
   @Patch(':id')

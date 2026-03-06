@@ -9,6 +9,7 @@ import {
 import { CalendarSyncService } from '../calendar';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
+import type { MeetingViewerContext } from '../meetings/services/meeting-access.service';
 import { RedisService } from '../redis';
 import {
   CommunicationServiceClient,
@@ -120,6 +121,17 @@ export class ChatService {
     };
   }
 
+  private toMeetingViewerContext(
+    userContext: UserContext,
+  ): MeetingViewerContext {
+    return {
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      email: userContext.userEmail,
+      role: null,
+    };
+  }
+
   /**
    * Stream chat response with AI-driven tool calling
    * Flow matches the diagram:
@@ -182,9 +194,8 @@ export class ChatService {
       return;
     }
 
-    const conversationScope = await this.getConversationScopeMemory(
-      conversationId,
-    );
+    const conversationScope =
+      await this.getConversationScopeMemory(conversationId);
 
     // Step 2: Casual Check + Intent Classification (Fast LLM - Claude Haiku 4.5)
     // Single call that returns: { isCasual, intent, maxSteps }
@@ -209,16 +220,18 @@ export class ChatService {
         !!conversationScope.vercel?.logType);
 
     if (shouldRunVercelDisambiguation) {
-      const logTypePrompt = await this.maybeBuildVercelLogTypeDisambiguationPrompt(
-        textContent,
-        userContext,
-        conversationId,
-        conversationScope,
-      );
+      const logTypePrompt =
+        await this.maybeBuildVercelLogTypeDisambiguationPrompt(
+          textContent,
+          userContext,
+          conversationId,
+          conversationScope,
+        );
       if (logTypePrompt) {
         const toolId = createId();
         const assistantPrompt =
-          logTypePrompt.description ?? 'I need your selection before I can continue.';
+          logTypePrompt.description ??
+          'I need your selection before I can continue.';
         history.push({ role: 'user', content: textContent });
         history.push({ role: 'assistant', content: assistantPrompt });
         await this.saveConversationHistory(conversationId, history);
@@ -1228,7 +1241,9 @@ export class ChatService {
           teamId: z
             .string()
             .optional()
-            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+            .describe(
+              'Vercel team ID or slug. Optional when default team is linked.',
+            ),
         }),
         execute: wrapWithSpan('listVercelProjects', async (args: unknown) => {
           const { teamId } = args as { teamId?: string };
@@ -1247,7 +1262,9 @@ export class ChatService {
           teamId: z
             .string()
             .optional()
-            .describe('Vercel team ID (team_...) or slug. Optional when default team is linked.'),
+            .describe(
+              'Vercel team ID (team_...) or slug. Optional when default team is linked.',
+            ),
         }),
         execute: wrapWithSpan('getVercelProject', async (args: unknown) => {
           const { projectId, teamId } = args as {
@@ -1269,7 +1286,9 @@ export class ChatService {
           teamId: z
             .string()
             .optional()
-            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+            .describe(
+              'Vercel team ID or slug. Optional when default team is linked.',
+            ),
           since: z
             .number()
             .optional()
@@ -1279,35 +1298,42 @@ export class ChatService {
             .optional()
             .describe('Optional unix timestamp (ms) upper bound'),
         }),
-        execute: wrapWithSpan('listVercelDeployments', async (args: unknown) => {
-          const { projectId, teamId, since, until } = args as {
-            projectId: string;
-            teamId?: string;
-            since?: number;
-            until?: number;
-          };
-          const cacheKey = `tool:vercel:deployments:${userContext.organizationId}:${teamId ?? 'default'}:${projectId}:${since ?? 'none'}:${until ?? 'none'}`;
-          return this.getCachedOrExecute(cacheKey, 60, () =>
-            this.executeListVercelDeploymentsTool(
-              userContext,
-              projectId,
-              teamId,
-              since,
-              until,
-            ),
-          );
-        }),
+        execute: wrapWithSpan(
+          'listVercelDeployments',
+          async (args: unknown) => {
+            const { projectId, teamId, since, until } = args as {
+              projectId: string;
+              teamId?: string;
+              since?: number;
+              until?: number;
+            };
+            const cacheKey = `tool:vercel:deployments:${userContext.organizationId}:${teamId ?? 'default'}:${projectId}:${since ?? 'none'}:${until ?? 'none'}`;
+            return this.getCachedOrExecute(cacheKey, 60, () =>
+              this.executeListVercelDeploymentsTool(
+                userContext,
+                projectId,
+                teamId,
+                since,
+                until,
+              ),
+            );
+          },
+        ),
       },
 
       getVercelDeployment: {
         description:
           'Get details for a specific deployment by deployment ID or URL hostname.',
         inputSchema: z.object({
-          idOrUrl: z.string().describe('Deployment ID or deployment URL hostname'),
+          idOrUrl: z
+            .string()
+            .describe('Deployment ID or deployment URL hostname'),
           teamId: z
             .string()
             .optional()
-            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+            .describe(
+              'Vercel team ID or slug. Optional when default team is linked.',
+            ),
         }),
         execute: wrapWithSpan('getVercelDeployment', async (args: unknown) => {
           const { idOrUrl, teamId } = args as {
@@ -1325,11 +1351,15 @@ export class ChatService {
         description:
           'Get deployment build logs and summarize likely root causes and fixes when builds fail.',
         inputSchema: z.object({
-          idOrUrl: z.string().describe('Deployment ID or deployment URL hostname'),
+          idOrUrl: z
+            .string()
+            .describe('Deployment ID or deployment URL hostname'),
           teamId: z
             .string()
             .optional()
-            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+            .describe(
+              'Vercel team ID or slug. Optional when default team is linked.',
+            ),
           limit: z
             .number()
             .min(1)
@@ -1366,7 +1396,9 @@ export class ChatService {
           teamId: z
             .string()
             .optional()
-            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+            .describe(
+              'Vercel team ID or slug. Optional when default team is linked.',
+            ),
           deploymentId: z
             .string()
             .optional()
@@ -1385,7 +1417,12 @@ export class ChatService {
             .describe('HTTP status code filter, e.g. 500, 4xx'),
           source: z
             .array(
-              z.enum(['serverless', 'edge-function', 'edge-middleware', 'static']),
+              z.enum([
+                'serverless',
+                'edge-function',
+                'edge-middleware',
+                'static',
+              ]),
             )
             .optional()
             .describe('Runtime source filter'),
@@ -1393,10 +1430,7 @@ export class ChatService {
             .string()
             .optional()
             .describe('Start time (ISO or relative like 1h/30m/7d)'),
-          until: z
-            .string()
-            .optional()
-            .describe('End time (ISO or relative)'),
+          until: z.string().optional().describe('End time (ISO or relative)'),
           limit: z
             .number()
             .min(1)
@@ -1414,7 +1448,9 @@ export class ChatService {
             environment?: 'production' | 'preview';
             level?: Array<'error' | 'warning' | 'info' | 'fatal'>;
             statusCode?: string;
-            source?: Array<'serverless' | 'edge-function' | 'edge-middleware' | 'static'>;
+            source?: Array<
+              'serverless' | 'edge-function' | 'edge-middleware' | 'static'
+            >;
             since?: string;
             until?: string;
             limit: number;
@@ -1452,27 +1488,33 @@ export class ChatService {
                   .default(5000)
                   .describe('Max normalized billing rows to return'),
               }),
-              execute: wrapWithSpan('getVercelBillingCharges', async (args: unknown) => {
-                const input = args as {
-                  teamId?: string;
-                  from: string;
-                  to: string;
-                  limit: number;
-                };
-                const window = this.normalizeBillingWindow(input.from, input.to);
-                const cacheKey =
-                  `tool:vercel:billing:charges:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
-                  `${window.from}:${window.to}:${input.limit}`;
-                return this.getCachedOrExecute(cacheKey, 30, () =>
-                  this.executeGetVercelBillingChargesTool(userContext, {
-                    teamId: input.teamId,
-                    from: window.from,
-                    to: window.to,
-                    limit: input.limit,
-                    notes: window.notes,
-                  }),
-                );
-              }),
+              execute: wrapWithSpan(
+                'getVercelBillingCharges',
+                async (args: unknown) => {
+                  const input = args as {
+                    teamId?: string;
+                    from: string;
+                    to: string;
+                    limit: number;
+                  };
+                  const window = this.normalizeBillingWindow(
+                    input.from,
+                    input.to,
+                  );
+                  const cacheKey =
+                    `tool:vercel:billing:charges:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
+                    `${window.from}:${window.to}:${input.limit}`;
+                  return this.getCachedOrExecute(cacheKey, 30, () =>
+                    this.executeGetVercelBillingChargesTool(userContext, {
+                      teamId: input.teamId,
+                      from: window.from,
+                      to: window.to,
+                      limit: input.limit,
+                      notes: window.notes,
+                    }),
+                  );
+                },
+              ),
             },
 
             summarizeVercelBilling: {
@@ -1491,27 +1533,33 @@ export class ChatService {
                   .default('service')
                   .describe('Primary summarization grouping'),
               }),
-              execute: wrapWithSpan('summarizeVercelBilling', async (args: unknown) => {
-                const input = args as {
-                  teamId?: string;
-                  from: string;
-                  to: string;
-                  groupBy?: 'service' | 'project' | 'day';
-                };
-                const window = this.normalizeBillingWindow(input.from, input.to);
-                const cacheKey =
-                  `tool:vercel:billing:summary:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
-                  `${window.from}:${window.to}:${input.groupBy ?? 'service'}`;
-                return this.getCachedOrExecute(cacheKey, 60, () =>
-                  this.executeSummarizeVercelBillingTool(userContext, {
-                    teamId: input.teamId,
-                    from: window.from,
-                    to: window.to,
-                    groupBy: input.groupBy ?? 'service',
-                    notes: window.notes,
-                  }),
-                );
-              }),
+              execute: wrapWithSpan(
+                'summarizeVercelBilling',
+                async (args: unknown) => {
+                  const input = args as {
+                    teamId?: string;
+                    from: string;
+                    to: string;
+                    groupBy?: 'service' | 'project' | 'day';
+                  };
+                  const window = this.normalizeBillingWindow(
+                    input.from,
+                    input.to,
+                  );
+                  const cacheKey =
+                    `tool:vercel:billing:summary:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
+                    `${window.from}:${window.to}:${input.groupBy ?? 'service'}`;
+                  return this.getCachedOrExecute(cacheKey, 60, () =>
+                    this.executeSummarizeVercelBillingTool(userContext, {
+                      teamId: input.teamId,
+                      from: window.from,
+                      to: window.to,
+                      groupBy: input.groupBy ?? 'service',
+                      notes: window.notes,
+                    }),
+                  );
+                },
+              ),
             },
 
             findVercelBillingOptimizationGaps: {
@@ -1529,7 +1577,9 @@ export class ChatService {
                   .min(0)
                   .max(100000)
                   .default(10)
-                  .describe('Minimum cost threshold for optimization candidates'),
+                  .describe(
+                    'Minimum cost threshold for optimization candidates',
+                  ),
               }),
               execute: wrapWithSpan(
                 'findVercelBillingOptimizationGaps',
@@ -1540,18 +1590,24 @@ export class ChatService {
                     to: string;
                     minCostUsd: number;
                   };
-                  const window = this.normalizeBillingWindow(input.from, input.to);
+                  const window = this.normalizeBillingWindow(
+                    input.from,
+                    input.to,
+                  );
                   const cacheKey =
                     `tool:vercel:billing:gaps:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
                     `${window.from}:${window.to}:${input.minCostUsd}`;
                   return this.getCachedOrExecute(cacheKey, 60, () =>
-                    this.executeFindVercelBillingOptimizationGapsTool(userContext, {
-                      teamId: input.teamId,
-                      from: window.from,
-                      to: window.to,
-                      minCostUsd: input.minCostUsd,
-                      notes: window.notes,
-                    }),
+                    this.executeFindVercelBillingOptimizationGapsTool(
+                      userContext,
+                      {
+                        teamId: input.teamId,
+                        from: window.from,
+                        to: window.to,
+                        minCostUsd: input.minCostUsd,
+                        notes: window.notes,
+                      },
+                    ),
                   );
                 },
               ),
@@ -1575,7 +1631,10 @@ export class ChatService {
         description:
           'Fetch content from a Vercel deployment URL and return a safe preview for verification.',
         inputSchema: z.object({
-          url: z.string().url().describe('Vercel deployment URL including path'),
+          url: z
+            .string()
+            .url()
+            .describe('Vercel deployment URL including path'),
         }),
         execute: wrapWithSpan('fetchVercelUrl', async (args: unknown) => {
           const { url } = args as { url: string };
@@ -2040,7 +2099,7 @@ export class ChatService {
   private async executeMeetingsTool(userContext: UserContext, limit: number) {
     try {
       const result = await this.meetingsService.findAll(
-        userContext.organizationId,
+        this.toMeetingViewerContext(userContext),
         { page: 1, limit },
       );
 
@@ -2096,7 +2155,7 @@ export class ChatService {
       // If no meeting ID provided, get the most recent meeting
       if (!targetMeetingId) {
         const result = await this.meetingsService.findAll(
-          userContext.organizationId,
+          this.toMeetingViewerContext(userContext),
           { page: 1, limit: 1 },
         );
 
@@ -2113,7 +2172,7 @@ export class ChatService {
 
       const meeting = await this.meetingsService.findById(
         targetMeetingId,
-        userContext.organizationId,
+        this.toMeetingViewerContext(userContext),
       );
 
       return {
@@ -2152,7 +2211,7 @@ export class ChatService {
     try {
       // Fetch a larger set and filter by title keyword
       const result = await this.meetingsService.findAll(
-        userContext.organizationId,
+        this.toMeetingViewerContext(userContext),
         { page: 1, limit: 20 },
       );
 
@@ -2351,7 +2410,7 @@ export class ChatService {
         try {
           const meeting = await this.meetingsService.findById(
             meetingId,
-            userContext.organizationId,
+            this.toMeetingViewerContext(userContext),
           );
           meetingTitle = meeting.title || null;
         } catch {
@@ -3673,7 +3732,7 @@ export class ChatService {
     try {
       if (pending.action === 'create') {
         const p = pending.payload;
-        let title = (modifications.title as string) ?? p.title;
+        const title = (modifications.title as string) ?? p.title;
         const description =
           (modifications.description as string) ?? p.description;
         const priority = (modifications.priority as string) ?? p.priority;
@@ -4469,7 +4528,9 @@ You can:
   ): Promise<ConversationScopeMemory> {
     if (!this.redis.isAvailable()) return {};
     try {
-      const data = await this.redis.get(this.getConversationScopeKey(conversationId));
+      const data = await this.redis.get(
+        this.getConversationScopeKey(conversationId),
+      );
       if (!data) return {};
       const parsed = JSON.parse(data) as ConversationScopeMemory;
       return parsed ?? {};
@@ -4490,7 +4551,9 @@ You can:
         86400,
       );
     } catch (error) {
-      this.logger.warn(`Failed to save conversation scope memory: ${String(error)}`);
+      this.logger.warn(
+        `Failed to save conversation scope memory: ${String(error)}`,
+      );
     }
   }
 
@@ -4627,7 +4690,8 @@ You can:
     const option = pending.options.find((o) => o.id === selection.optionId);
     if (!option) {
       return {
-        errorMessage: 'Invalid selection option. Please pick one of the listed options.',
+        errorMessage:
+          'Invalid selection option. Please pick one of the listed options.',
         errorEvent: {
           type: 'disambiguation_prompt',
           pendingId: selection.pendingId,
@@ -4643,12 +4707,17 @@ You can:
       };
     }
 
-    await this.redis.del(`${PENDING_DISAMBIGUATION_KEY_PREFIX}${selection.pendingId}`);
+    await this.redis.del(
+      `${PENDING_DISAMBIGUATION_KEY_PREFIX}${selection.pendingId}`,
+    );
 
     if (pending.scope === 'vercel.project') {
-      const currentScope = await this.getConversationScopeMemory(conversationId);
+      const currentScope =
+        await this.getConversationScopeMemory(conversationId);
       currentScope.vercel = {
-        teamId: (option.metadata?.teamId as string | undefined) ?? currentScope.vercel?.teamId,
+        teamId:
+          (option.metadata?.teamId as string | undefined) ??
+          currentScope.vercel?.teamId,
         projectId:
           (option.metadata?.projectId as string | undefined) ??
           option.id ??
@@ -4667,10 +4736,12 @@ You can:
 
     if (pending.scope === 'vercel.logType') {
       const selectedLogType =
-        ((option.metadata?.logType as string | undefined) ?? option.id) === 'build'
+        ((option.metadata?.logType as string | undefined) ?? option.id) ===
+        'build'
           ? 'build'
           : 'runtime';
-      const currentScope = await this.getConversationScopeMemory(conversationId);
+      const currentScope =
+        await this.getConversationScopeMemory(conversationId);
       currentScope.vercel = {
         ...currentScope.vercel,
         logType: selectedLogType,
@@ -4701,7 +4772,9 @@ You can:
     return /\blog\b|\blogs\b|runtime|build\s+log/i.test(message);
   }
 
-  private extractExplicitVercelLogType(message: string): 'runtime' | 'build' | null {
+  private extractExplicitVercelLogType(
+    message: string,
+  ): 'runtime' | 'build' | null {
     if (/\bruntime\b|incident|5xx|500|prod(uction)?\s+error/i.test(message)) {
       return 'runtime';
     }
@@ -4797,7 +4870,9 @@ You can:
       return null;
     }
 
-    const connection = await this.checkVercelConnection(userContext.organizationId);
+    const connection = await this.checkVercelConnection(
+      userContext.organizationId,
+    );
     if (!connection.isConnected) {
       return null;
     }
@@ -4806,8 +4881,11 @@ You can:
       userContext,
       connection.defaultTeamId,
     );
-    const projects = Array.isArray((projectsResult as { projects?: unknown[] }).projects)
-      ? ((projectsResult as { projects: Array<Record<string, unknown>> }).projects ?? [])
+    const projects = Array.isArray(
+      (projectsResult as { projects?: unknown[] }).projects,
+    )
+      ? ((projectsResult as { projects: Array<Record<string, unknown>> })
+          .projects ?? [])
       : [];
 
     if (projects.length <= 1) {
@@ -4816,7 +4894,8 @@ You can:
         const nextScope = await this.getConversationScopeMemory(conversationId);
         nextScope.vercel = {
           teamId:
-            (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
+            (projectsResult as { teamId?: string | null }).teamId ??
+            connection.defaultTeamId,
           projectId: this.safeString(only.id) ?? undefined,
           projectName: this.safeString(only.name) ?? undefined,
         };
@@ -4834,7 +4913,8 @@ You can:
       const nextScope = await this.getConversationScopeMemory(conversationId);
       nextScope.vercel = {
         teamId:
-          (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
+          (projectsResult as { teamId?: string | null }).teamId ??
+          connection.defaultTeamId,
         projectId: this.safeString(directMatch.id) ?? undefined,
         projectName: this.safeString(directMatch.name) ?? undefined,
       };
@@ -5512,7 +5592,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_project_selection',
+        'VERCEL',
+      );
     }
 
     try {
@@ -5520,11 +5603,19 @@ You can:
         organizationId: userContext.organizationId,
       });
 
-      const teams = this.extractVercelList(raw, ['teams', 'items', 'data']).map((team) => ({
-        id: this.safeString(team.id) ?? this.safeString(team.teamId) ?? this.safeString(team.slug),
-        name: this.safeString(team.name) ?? this.safeString(team.slug) ?? 'Unnamed team',
-        slug: this.safeString(team.slug) ?? null,
-      }));
+      const teams = this.extractVercelList(raw, ['teams', 'items', 'data']).map(
+        (team) => ({
+          id:
+            this.safeString(team.id) ??
+            this.safeString(team.teamId) ??
+            this.safeString(team.slug),
+          name:
+            this.safeString(team.name) ??
+            this.safeString(team.slug) ??
+            'Unnamed team',
+          slug: this.safeString(team.slug) ?? null,
+        }),
+      );
 
       return {
         type: 'vercel_project_selection',
@@ -5551,7 +5642,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_project_selection',
+        'VERCEL',
+      );
     }
 
     try {
@@ -5560,12 +5654,19 @@ You can:
         { teamId: teamId ?? connectionStatus.defaultTeamId },
       );
 
-      const projects = this.extractVercelList(raw, ['projects', 'items', 'data']).map((project) => ({
+      const projects = this.extractVercelList(raw, [
+        'projects',
+        'items',
+        'data',
+      ]).map((project) => ({
         id:
           this.safeString(project.id) ??
           this.safeString(project.projectId) ??
           this.safeString(project.name),
-        name: this.safeString(project.name) ?? this.safeString(project.slug) ?? 'Untitled project',
+        name:
+          this.safeString(project.name) ??
+          this.safeString(project.slug) ??
+          'Untitled project',
         slug: this.safeString(project.slug) ?? null,
         framework: this.safeString(project.framework) ?? null,
         latestDeploymentUrl:
@@ -5603,7 +5704,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_project_selection',
+        'VERCEL',
+      );
     }
 
     try {
@@ -5630,9 +5734,12 @@ You can:
             projectId,
           slug: this.safeString(project.slug) ?? null,
           framework: this.safeString(project.framework) ?? null,
-          domains: this.extractVercelList(project.domains, ['items']).map((domain) =>
-            this.safeString(domain.name) ?? this.safeString(domain.domain),
-          ).filter((domain): domain is string => Boolean(domain)),
+          domains: this.extractVercelList(project.domains, ['items'])
+            .map(
+              (domain) =>
+                this.safeString(domain.name) ?? this.safeString(domain.domain),
+            )
+            .filter((domain): domain is string => Boolean(domain)),
           latestDeploymentUrl:
             this.safeString(project.latestDeploymentUrl) ??
             this.safeString(project.url) ??
@@ -5662,7 +5769,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_deployment_status',
+        'VERCEL',
+      );
     }
 
     try {
@@ -5681,7 +5791,10 @@ You can:
         'items',
         'data',
       ]).map((deployment) => ({
-        id: this.safeString(deployment.id) ?? this.safeString(deployment.uid) ?? null,
+        id:
+          this.safeString(deployment.id) ??
+          this.safeString(deployment.uid) ??
+          null,
         url: this.resolvePossibleUrl(deployment),
         state:
           this.safeString(deployment.state) ??
@@ -5730,7 +5843,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_deployment_status',
+        'VERCEL',
+      );
     }
 
     try {
@@ -5795,7 +5911,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_build_log_summary', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_build_log_summary',
+        'VERCEL',
+      );
     }
 
     try {
@@ -5844,7 +5963,9 @@ You can:
       environment?: 'production' | 'preview';
       level?: Array<'error' | 'warning' | 'info' | 'fatal'>;
       statusCode?: string;
-      source?: Array<'serverless' | 'edge-function' | 'edge-middleware' | 'static'>;
+      source?: Array<
+        'serverless' | 'edge-function' | 'edge-middleware' | 'static'
+      >;
       since?: string;
       until?: string;
       limit: number;
@@ -5856,7 +5977,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_runtime_incident_summary', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_runtime_incident_summary',
+        'VERCEL',
+      );
     }
 
     try {
@@ -5937,7 +6061,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_billing_summary',
+        'VERCEL',
+      );
     }
 
     try {
@@ -6006,7 +6133,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_billing_summary',
+        'VERCEL',
+      );
     }
 
     try {
@@ -6082,7 +6212,10 @@ You can:
       userContext.organizationId,
     );
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
+      return this.createNotConnectedResponse(
+        'vercel_billing_summary',
+        'VERCEL',
+      );
     }
 
     try {
@@ -6178,7 +6311,10 @@ You can:
     }
   }
 
-  private async executeFetchVercelUrlTool(userContext: UserContext, url: string) {
+  private async executeFetchVercelUrlTool(
+    userContext: UserContext,
+    url: string,
+  ) {
     const connectionStatus = await this.checkVercelConnection(
       userContext.organizationId,
     );
@@ -6223,7 +6359,9 @@ You can:
   }
 
   private isVercelBillingChatEnabled(): boolean {
-    const raw = (process.env.VERCEL_BILLING_CHAT_ENABLED ?? '').trim().toLowerCase();
+    const raw = (process.env.VERCEL_BILLING_CHAT_ENABLED ?? '')
+      .trim()
+      .toLowerCase();
     if (!raw) {
       // Default on so billing tools are available unless explicitly disabled.
       return true;
@@ -6277,9 +6415,13 @@ You can:
       if (!record) continue;
 
       const date = this.safeString(record.date);
-      const service = this.sanitizeUntrustedText(this.safeString(record.service) ?? 'Unknown service');
+      const service = this.sanitizeUntrustedText(
+        this.safeString(record.service) ?? 'Unknown service',
+      );
       const amount = Number(record.amount);
-      const currency = (this.safeString(record.currency) ?? 'USD').toUpperCase();
+      const currency = (
+        this.safeString(record.currency) ?? 'USD'
+      ).toUpperCase();
 
       if (!date || !Number.isFinite(amount)) continue;
 
@@ -6287,11 +6429,16 @@ You can:
         date,
         service: service || 'Unknown service',
         projectId: this.safeString(record.projectId) ?? undefined,
-        projectName: this.sanitizeUntrustedText(this.safeString(record.projectName) ?? '') || undefined,
+        projectName:
+          this.sanitizeUntrustedText(
+            this.safeString(record.projectName) ?? '',
+          ) || undefined,
         teamId: this.safeString(record.teamId) ?? undefined,
         amount,
         currency,
-        quantity: Number.isFinite(Number(record.quantity)) ? Number(record.quantity) : undefined,
+        quantity: Number.isFinite(Number(record.quantity))
+          ? Number(record.quantity)
+          : undefined,
         unit: this.safeString(record.unit) ?? undefined,
         raw: this.asRecord(record.raw) ?? record,
       });
@@ -6317,11 +6464,18 @@ You can:
     }
 
     const dominantCurrency =
-      [...totalsByCurrency.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'USD';
+      [...totalsByCurrency.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ??
+      'USD';
     const totalAmount = totalsByCurrency.get(dominantCurrency) ?? 0;
 
-    const topServices = this.aggregateBillingByService(input.rows, dominantCurrency);
-    const topProjects = this.aggregateBillingByProject(input.rows, dominantCurrency);
+    const topServices = this.aggregateBillingByService(
+      input.rows,
+      dominantCurrency,
+    );
+    const topProjects = this.aggregateBillingByProject(
+      input.rows,
+      dominantCurrency,
+    );
     const dailyTrend = this.buildDailySpendTrend(input.rows, dominantCurrency);
     const optimizationGaps = this.detectOptimizationGaps(
       input.rows,
@@ -6412,7 +6566,11 @@ You can:
     currency: string,
     minCost: number,
   ): Array<{ title: string; impactUsd: number; suggestion: string }> {
-    const gaps: Array<{ title: string; impactUsd: number; suggestion: string }> = [];
+    const gaps: Array<{
+      title: string;
+      impactUsd: number;
+      suggestion: string;
+    }> = [];
     const scopedRows = rows.filter((row) => row.currency === currency);
     if (scopedRows.length === 0) return gaps;
 
@@ -6425,10 +6583,16 @@ You can:
     for (const row of scopedRows) {
       total += row.amount;
       const serviceKey = row.service.toLowerCase();
-      serviceTotals.set(serviceKey, (serviceTotals.get(serviceKey) ?? 0) + row.amount);
+      serviceTotals.set(
+        serviceKey,
+        (serviceTotals.get(serviceKey) ?? 0) + row.amount,
+      );
 
       const project = row.projectName ?? row.projectId ?? 'Unattributed';
-      projectTotals.set(project, (projectTotals.get(project) ?? 0) + row.amount);
+      projectTotals.set(
+        project,
+        (projectTotals.get(project) ?? 0) + row.amount,
+      );
 
       if (/preview|edge|function/i.test(serviceKey)) {
         previewTotal += row.amount;
@@ -6446,7 +6610,12 @@ You can:
 
     const [topService, topServiceAmount] =
       [...serviceTotals.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
-    if (topService && topServiceAmount >= minCost && total > 0 && topServiceAmount / total >= 0.6) {
+    if (
+      topService &&
+      topServiceAmount >= minCost &&
+      total > 0 &&
+      topServiceAmount / total >= 0.6
+    ) {
       gaps.push({
         title: `Single service dominates spend (${topService})`,
         impactUsd: Number((topServiceAmount * 0.2).toFixed(2)),
@@ -6475,7 +6644,10 @@ You can:
       .filter(([, amount]) => amount >= minCost && amount <= minCost * 5)
       .sort((a, b) => b[1] - a[1]);
     if (longTailProjects.length >= 4) {
-      const aggregate = longTailProjects.reduce((sum, [, amount]) => sum + amount, 0);
+      const aggregate = longTailProjects.reduce(
+        (sum, [, amount]) => sum + amount,
+        0,
+      );
       gaps.push({
         title: 'Long-tail project spend accumulation',
         impactUsd: Number((aggregate * 0.15).toFixed(2)),
@@ -6492,8 +6664,9 @@ You can:
     keys: string[],
   ): Record<string, unknown>[] {
     if (Array.isArray(input)) {
-      return input.filter((entry): entry is Record<string, unknown> =>
-        !!entry && typeof entry === 'object',
+      return input.filter(
+        (entry): entry is Record<string, unknown> =>
+          !!entry && typeof entry === 'object',
       );
     }
 
@@ -6503,21 +6676,24 @@ You can:
     for (const key of keys) {
       const value = record[key];
       if (Array.isArray(value)) {
-        return value.filter((entry): entry is Record<string, unknown> =>
-          !!entry && typeof entry === 'object',
+        return value.filter(
+          (entry): entry is Record<string, unknown> =>
+            !!entry && typeof entry === 'object',
         );
       }
     }
 
     if (Array.isArray(record.data)) {
-      return record.data.filter((entry): entry is Record<string, unknown> =>
-        !!entry && typeof entry === 'object',
+      return record.data.filter(
+        (entry): entry is Record<string, unknown> =>
+          !!entry && typeof entry === 'object',
       );
     }
 
     if (Array.isArray(record.items)) {
-      return record.items.filter((entry): entry is Record<string, unknown> =>
-        !!entry && typeof entry === 'object',
+      return record.items.filter(
+        (entry): entry is Record<string, unknown> =>
+          !!entry && typeof entry === 'object',
       );
     }
 
@@ -6526,10 +6702,18 @@ You can:
 
   private extractBuildLogLines(input: unknown): string[] {
     if (typeof input === 'string') {
-      return input.split('\n').map((line) => line.trim()).filter(Boolean);
+      return input
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
     }
 
-    const records = this.extractVercelList(input, ['logs', 'entries', 'items', 'content']);
+    const records = this.extractVercelList(input, [
+      'logs',
+      'entries',
+      'items',
+      'content',
+    ]);
     const lines: string[] = [];
 
     for (const record of records) {
@@ -6552,9 +6736,11 @@ You can:
       '';
 
     if (!fallback) return [];
-    return fallback.split('\n').map((line) => line.trim()).filter(Boolean);
+    return fallback
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
   }
-
 
   private summarizeBuildFailures(lines: string[]): {
     rootCauses: Array<{ label: string; count: number }>;
@@ -6589,7 +6775,8 @@ You can:
         key: 'env',
         label: 'Missing environment variable or secret',
         fix: 'Check required env vars for the target environment in Vercel.',
-        regex: /(missing env|environment variable|secret .* not found|process\.env)/i,
+        regex:
+          /(missing env|environment variable|secret .* not found|process\.env)/i,
       },
       {
         key: 'build_cmd',
@@ -6639,7 +6826,12 @@ You can:
     message: string;
     timestamp: string | null;
   }> {
-    const records = this.extractVercelList(input, ['logs', 'entries', 'items', 'data']);
+    const records = this.extractVercelList(input, [
+      'logs',
+      'entries',
+      'items',
+      'data',
+    ]);
 
     return records
       .map((record) => {
@@ -6672,7 +6864,9 @@ You can:
         };
       })
       .filter(
-        (entry): entry is {
+        (
+          entry,
+        ): entry is {
           level: string;
           statusCode: string | null;
           source: string | null;
@@ -6740,7 +6934,11 @@ You can:
       }
 
       existing.count += 1;
-      if (entry.timestamp && (!existing.latestTimestamp || entry.timestamp > existing.latestTimestamp)) {
+      if (
+        entry.timestamp &&
+        (!existing.latestTimestamp ||
+          entry.timestamp > existing.latestTimestamp)
+      ) {
         existing.latestTimestamp = entry.timestamp;
       }
       if (entry.requestId) {
@@ -6776,12 +6974,15 @@ You can:
       /\b(call|invoke|run|execute|use)\b.{0,50}\b(tool|function)\b/gi,
       '[redacted]',
     );
+    // eslint-disable-next-line no-control-regex
     text = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
     return text.trim();
   }
 
   private asRecord(value: unknown): Record<string, unknown> | null {
-    return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+    return value && typeof value === 'object'
+      ? (value as Record<string, unknown>)
+      : null;
   }
 
   private safeString(value: unknown): string | null {
@@ -7257,7 +7458,7 @@ You can:
     try {
       // Search meetings using the existing search functionality
       const meetings = await this.meetingsService.search(
-        userContext.organizationId,
+        this.toMeetingViewerContext(userContext),
         query,
         limit,
       );
@@ -7490,8 +7691,13 @@ You can:
     organizationId: string,
   ): Promise<{ isConnected: boolean; defaultTeamId?: string; error?: string }> {
     try {
-      const result = await this.vercelMcp.getConnectionStatus({ organizationId });
-      return { isConnected: result.isConnected, defaultTeamId: result.defaultTeamId };
+      const result = await this.vercelMcp.getConnectionStatus({
+        organizationId,
+      });
+      return {
+        isConnected: result.isConnected,
+        defaultTeamId: result.defaultTeamId,
+      };
     } catch (error) {
       this.logger.error(`Failed to check Vercel connection: ${error}`);
       return { isConnected: false, error: 'Failed to check Vercel status' };
@@ -7980,11 +8186,19 @@ Result summary: ${params.resultSummary}`;
       ]);
     }
 
-    if (/protected|preview|auth\s+protected|health\s+check|\/api\//i.test(normalized)) {
+    if (
+      /protected|preview|auth\s+protected|health\s+check|\/api\//i.test(
+        normalized,
+      )
+    ) {
       return pick(['getVercelAccessLink', 'fetchVercelUrl']);
     }
 
-    if (/deployment\s+status|latest\s+deploy|status\s+of\s+my\s+project|deployments?/i.test(normalized)) {
+    if (
+      /deployment\s+status|latest\s+deploy|status\s+of\s+my\s+project|deployments?/i.test(
+        normalized,
+      )
+    ) {
       return pick([
         'listVercelProjects',
         'listVercelDeployments',
@@ -7992,7 +8206,11 @@ Result summary: ${params.resultSummary}`;
       ]);
     }
 
-    return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeployment']);
+    return pick([
+      'listVercelProjects',
+      'listVercelDeployments',
+      'getVercelDeployment',
+    ]);
   }
 
   private resolveMaxStepsForMessage(
