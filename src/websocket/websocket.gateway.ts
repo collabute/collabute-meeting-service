@@ -10,6 +10,7 @@ import {
 import { Logger, Inject, forwardRef } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { eq } from 'drizzle-orm';
+import { createId } from '@paralleldrive/cuid2';
 import { DrizzleService, meetings } from '../database';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -19,8 +20,12 @@ import {
   AuthenticateSchema,
   AudioChunkSchema,
   AudioEndSchema,
+  SpeechInputStartSchema,
+  SpeechInputChunkSchema,
+  SpeechInputStopSchema,
 } from './websocket.types';
 import { RealtimeTranscriptionService } from '../transcription/realtime-transcription.service';
+import { SpeechInputTranscriptionService } from '../transcription/speech-input-transcription.service';
 import { WebSocketService } from './websocket.service';
 
 interface AuthenticatedSocket extends Socket {
@@ -101,6 +106,7 @@ export class AppWebSocketGateway
   implements OnGatewayConnection, OnGatewayDisconnect
 {
   private readonly logger = new Logger(AppWebSocketGateway.name);
+  private readonly clientSpeechSessions = new Map<string, Set<string>>();
 
   @WebSocketServer()
   private _server?: Server;
@@ -117,6 +123,7 @@ export class AppWebSocketGateway
     @Inject(forwardRef(() => WebSocketService))
     private readonly wsService: WebSocketService,
     private readonly realtimeTranscription: RealtimeTranscriptionService,
+    private readonly speechInputTranscription: SpeechInputTranscriptionService,
     private readonly configService: ConfigService,
   ) {}
 
@@ -132,6 +139,14 @@ export class AppWebSocketGateway
       if (room.startsWith('meeting:')) {
         void client.leave(room);
       }
+    }
+
+    const speechSessions = this.clientSpeechSessions.get(client.id);
+    if (speechSessions) {
+      for (const sessionId of speechSessions) {
+        this.speechInputTranscription.stopSession(sessionId);
+      }
+      this.clientSpeechSessions.delete(client.id);
     }
   }
 
@@ -289,6 +304,116 @@ export class AppWebSocketGateway
       const message = error instanceof Error ? error.message : 'Invalid data';
       this.logger.error(`Failed to handle audio end: ${message}`);
       return { success: false, error: 'Invalid data' };
+    }
+  }
+
+  @SubscribeMessage(ClientEvents.SPEECH_INPUT_START)
+  async handleSpeechInputStart(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean; sessionId?: string; error?: string }> {
+    if (!client.data.authenticated) {
+      return { success: false, error: 'Not authenticated' };
+    }
+
+    if (!this.speechInputTranscription.isAvailable()) {
+      return { success: false, error: 'Speech input transcription not available' };
+    }
+
+    try {
+      SpeechInputStartSchema.parse(data);
+
+      const sessionId = createId();
+      const room = `speech-input:${sessionId}`;
+      await client.join(room);
+
+      this.speechInputTranscription.registerCallback(sessionId, (payload) => {
+        this.wsService.emitSpeechInputTranscript(sessionId, payload);
+      });
+
+      const started = this.speechInputTranscription.startSession(sessionId);
+      if (!started) {
+        this.speechInputTranscription.unregisterCallback(sessionId);
+        await client.leave(room);
+        return {
+          success: false,
+          error: 'Speech input transcription not available',
+        };
+      }
+
+      const sessions = this.clientSpeechSessions.get(client.id) ?? new Set<string>();
+      sessions.add(sessionId);
+      this.clientSpeechSessions.set(client.id, sessions);
+
+      this.wsService.emitSpeechInputStarted(sessionId, { sessionId });
+      return { success: true, sessionId };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Invalid data';
+      this.logger.error(`Failed to start speech input: ${message}`);
+      return { success: false, error: 'Invalid speech input start payload' };
+    }
+  }
+
+  @SubscribeMessage(ClientEvents.SPEECH_INPUT_CHUNK)
+  async handleSpeechInputChunk(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!client.data.authenticated) {
+      return { success: false, error: 'Not authenticated' };
+    }
+
+    try {
+      const chunk = SpeechInputChunkSchema.parse(data);
+      const sessions = this.clientSpeechSessions.get(client.id);
+
+      if (!sessions?.has(chunk.sessionId)) {
+        return { success: false, error: 'Speech input session not found' };
+      }
+
+      if (!this.speechInputTranscription.hasSession(chunk.sessionId)) {
+        return { success: false, error: 'Speech input session inactive' };
+      }
+
+      this.speechInputTranscription.processAudioChunk(chunk);
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Invalid data';
+      this.logger.error(`Failed to process speech input chunk: ${message}`);
+      return { success: false, error: 'Invalid speech input chunk data' };
+    }
+  }
+
+  @SubscribeMessage(ClientEvents.SPEECH_INPUT_STOP)
+  async handleSpeechInputStop(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!client.data.authenticated) {
+      return { success: false, error: 'Not authenticated' };
+    }
+
+    try {
+      const { sessionId } = SpeechInputStopSchema.parse(data);
+      const sessions = this.clientSpeechSessions.get(client.id);
+
+      if (!sessions?.has(sessionId)) {
+        return { success: false, error: 'Speech input session not found' };
+      }
+
+      this.speechInputTranscription.stopSession(sessionId);
+      sessions.delete(sessionId);
+      if (sessions.size === 0) {
+        this.clientSpeechSessions.delete(client.id);
+      }
+
+      this.wsService.emitSpeechInputStopped(sessionId, { sessionId });
+      await client.leave(`speech-input:${sessionId}`);
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Invalid data';
+      this.logger.error(`Failed to stop speech input: ${message}`);
+      return { success: false, error: 'Invalid speech input stop payload' };
     }
   }
 

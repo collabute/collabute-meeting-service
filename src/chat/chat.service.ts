@@ -31,6 +31,7 @@ import {
   type MessagePart,
   type DisambiguationSelection,
   type ChatIntent,
+  type StreamStepInfo,
   TOOL_GROUPS,
 } from './chat.types';
 import {
@@ -48,7 +49,10 @@ import {
   isGenericResponse,
 } from './response-guard';
 import { buildToolPickerPrompt, parseToolPickerResponse } from './tool-router';
-import { shouldUseCasualRouting } from './casual-guard';
+import {
+  getInstantCasualResponse,
+  shouldUseCasualRouting,
+} from './casual-guard';
 import {
   type PendingTaskAction,
   type PendingAction,
@@ -79,6 +83,33 @@ interface VercelBillingChargeNormalized {
   unit?: string;
   raw: Record<string, unknown>;
 }
+
+interface RoutedMessagePlan {
+  intent: ChatIntent;
+  maxSteps: number;
+  tools: Record<string, ToolDefinition>;
+  detail: string;
+}
+
+const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
+  'task_preview',
+  'bulk_task_preview',
+  'calendar_event_preview',
+  'email_preview',
+  'disambiguation_prompt',
+]);
+
+const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
+  'prepareCreateTask',
+  'prepareBulkCreateTasks',
+  'prepareUpdateTask',
+  'prepareAssignTask',
+  'prepareCreateCalendarEvent',
+  'prepareUpdateCalendarEvent',
+  'prepareCreateEmail',
+  'requestDisambiguation',
+  'resolveDisambiguationSelection',
+]);
 
 @Injectable()
 export class ChatService {
@@ -132,6 +163,145 @@ export class ChatService {
     };
   }
 
+  private buildStepEvent(step: StreamStepInfo): ChatStreamEvent {
+    return { type: 'step', step };
+  }
+
+  private createProgressStep(
+    id: string,
+    key: string,
+    label: string,
+    status: StreamStepInfo['status'],
+    source: StreamStepInfo['source'],
+    detail?: string,
+    toolCallId?: string,
+  ): ChatStreamEvent {
+    return this.buildStepEvent({
+      id,
+      key,
+      label,
+      status,
+      source,
+      detail,
+      toolCallId,
+    });
+  }
+
+  private getToolProgressLabel(toolName: string): string {
+    const labels: Record<string, string> = {
+      fetchWorkspaceContext: 'Loading workspace context',
+      getUpcomingCalendarEvents: 'Checking your calendar',
+      getCalendarEventsForDate: 'Checking calendar events',
+      getRecentMeetings: 'Finding your meetings',
+      getMeetingSummary: 'Loading meeting summary',
+      searchMeetings: 'Searching meetings',
+      getTaskSuggestions: 'Finding action items',
+      getTaskCreationContext: 'Preparing task context',
+      getProjectStatus: 'Checking project status',
+      getMyTasks: 'Fetching your tasks',
+      getOverdueTasks: 'Finding overdue tasks',
+      searchTasks: 'Searching tasks',
+      getRecentActivity: 'Getting recent activity',
+      getSlackConversations: 'Fetching Slack messages',
+      searchSlackMessages: 'Searching Slack',
+      getProductInsights: 'Loading product insights',
+      getBuildRecommendations: 'Generating build recommendations',
+      requestDisambiguation: 'Waiting for your selection',
+      resolveDisambiguationSelection: 'Applying your selection',
+    };
+
+    return labels[toolName] ?? `Running ${toolName}`;
+  }
+
+  private inferIntentFromMessage(
+    message: string,
+    conversationScope: ConversationScopeMemory,
+  ): { intent: ChatIntent; maxSteps: number; detail: string } {
+    const normalized = message.toLowerCase();
+    const has = (pattern: RegExp) => pattern.test(normalized);
+
+    let intent: ChatIntent = 'general';
+
+    if (
+      conversationScope.vercel?.projectId ||
+      conversationScope.vercel?.teamId ||
+      conversationScope.vercel?.logType ||
+      has(/\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/)
+    ) {
+      intent = 'vercel';
+    } else if (
+      has(/\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/)
+    ) {
+      intent = 'calendar';
+    } else if (
+      has(/\bslack\b|\bchannel\b|\bthread\b|\bmessage\b|\bdm\b/)
+    ) {
+      intent = 'slack';
+    } else if (
+      has(/\bfeedback\b|\binsights?\b|\busers?\b|\bcustomers?\b|\brecommend(?:ation|ations)?\b|\bwhat should we build\b/)
+    ) {
+      intent = 'insights';
+    } else if (
+      has(/\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\boverdue\b|\bpriority\b|\bassignee\b|\bproject status\b/)
+    ) {
+      intent = 'task';
+    } else if (
+      has(/\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b/)
+    ) {
+      intent = 'meeting';
+    }
+
+    const maxSteps = intent === 'general' || intent === 'vercel' ? 4 : 2;
+    return {
+      intent,
+      maxSteps,
+      detail: `intent=${intent}, maxSteps=${maxSteps}`,
+    };
+  }
+
+  private planToolsForMessage(
+    message: string,
+    conversationScope: ConversationScopeMemory,
+    allTools: Record<string, ToolDefinition>,
+  ): RoutedMessagePlan {
+    const { intent, maxSteps, detail } = this.inferIntentFromMessage(
+      message,
+      conversationScope,
+    );
+    const intentTools = this.getToolsForIntent(intent, allTools);
+    const tools =
+      intent === 'vercel'
+        ? this.applyVercelToolRouting(message, intentTools)
+        : intentTools;
+
+    return {
+      intent,
+      maxSteps,
+      tools,
+      detail: `${detail}, toolCount=${Object.keys(tools).length}`,
+    };
+  }
+
+  public buildUiToolResult(
+    toolName: string,
+    result: unknown,
+  ): Record<string, unknown> {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+      return { type: 'unknown', value: result };
+    }
+
+    const record = result as Record<string, unknown>;
+    const resultType =
+      typeof record.type === 'string' ? record.type : 'unknown';
+    return {
+      ...record,
+      type: resultType,
+      openByDefault:
+        AUTO_EXPAND_TOOL_NAMES.has(toolName) ||
+        AUTO_EXPAND_RESULT_TYPES.has(resultType),
+    };
+  }
+
   /**
    * Stream chat response with AI-driven tool calling
    * Flow matches the diagram:
@@ -144,6 +314,8 @@ export class ChatService {
     input: ChatMessageInput,
     userContext: UserContext,
   ): AsyncGenerator<ChatStreamEvent> {
+    const requestStartedAt = Date.now();
+
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
       return;
@@ -156,15 +328,46 @@ export class ChatService {
       input.conversationId ||
       `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
-    // Get conversation history (used for routing decisions and context)
+    yield this.createProgressStep(
+      'load_history',
+      'load_history',
+      'Loading conversation history',
+      'started',
+      'system',
+    );
     const history = await this.getConversationHistory(conversationId);
+    yield this.createProgressStep(
+      'load_history',
+      'load_history',
+      'Loading conversation history',
+      'complete',
+      'system',
+      `${history.length} messages loaded`,
+    );
 
+    if (input.selection) {
+      yield this.createProgressStep(
+        'resolve_selection',
+        'resolve_selection',
+        'Applying your selection',
+        'started',
+        'system',
+      );
+    }
     const selectionResolution = await this.resolveDisambiguationSelectionInput(
       input.selection,
       userContext,
       conversationId,
     );
     if (selectionResolution.errorEvent) {
+      yield this.createProgressStep(
+        'resolve_selection',
+        'resolve_selection',
+        'Applying your selection',
+        'error',
+        'system',
+        selectionResolution.errorMessage,
+      );
       const toolId = createId();
       yield {
         type: 'tool_call',
@@ -178,12 +381,22 @@ export class ChatService {
         type: 'tool_result',
         toolResult: {
           id: toolId,
+          name: 'resolveDisambiguationSelection',
           result: selectionResolution.errorEvent,
         },
       };
       yield { type: 'chunk', content: selectionResolution.errorMessage };
       yield { type: 'done', content: conversationId };
       return;
+    }
+    if (input.selection) {
+      yield this.createProgressStep(
+        'resolve_selection',
+        'resolve_selection',
+        'Applying your selection',
+        'complete',
+        'system',
+      );
     }
     if (selectionResolution.resolvedMessage) {
       textContent = selectionResolution.resolvedMessage;
@@ -194,103 +407,86 @@ export class ChatService {
       return;
     }
 
-    const conversationScope =
-      await this.getConversationScopeMemory(conversationId);
+    const instantCasualResponse =
+      history.length === 0
+        ? getInstantCasualResponse(textContent, userContext.userName)
+        : null;
+    if (instantCasualResponse) {
+      const trace = this.analytics.createTrace({
+        name: 'chat-casual-instant',
+        userId: userContext.userId,
+        sessionId: conversationId,
+        input: { message: textContent },
+        metadata: {
+          organizationId: userContext.organizationId,
+          userName: userContext.userName,
+          fastPath: true,
+          instantResponse: true,
+        },
+      });
 
-    // Step 2: Casual Check + Intent Classification (Fast LLM - Claude Haiku 4.5)
-    // Single call that returns: { isCasual, intent, maxSteps }
-    const { isCasual, intent, maxSteps } =
-      await this.classifyMessage(textContent);
+      history.push({ role: 'user', content: textContent });
+      history.push({ role: 'assistant', content: instantCasualResponse });
+      await this.saveConversationHistory(conversationId, history);
 
-    // Step 2a: Fast Path - Casual Response (skip tool calls)
-    if (shouldUseCasualRouting(isCasual, history.length)) {
-      this.logger.debug(
-        `[Chat] Fast path: casual message detected: "${textContent.substring(0, 30)}"`,
-      );
-      yield* this.streamCasualResponse(input, userContext);
+      trace?.update({
+        output: {
+          response: instantCasualResponse,
+          fastPath: true,
+          instantResponse: true,
+          totalDurationMs: Date.now() - requestStartedAt,
+          llmStartDelayMs: 0,
+          timeToFirstChunkMs: 0,
+        },
+      });
+      trace?.end();
+      this.analytics.flush().catch(() => {});
+
+      yield { type: 'chunk', content: instantCasualResponse };
+      yield { type: 'done', content: conversationId };
       return;
     }
 
-    const shouldRunVercelDisambiguation =
-      this.isDisambiguationEnabled() &&
-      (intent === 'vercel' ||
-        /\bvercel\b/i.test(textContent) ||
-        !!conversationScope.vercel?.projectId ||
-        !!conversationScope.vercel?.teamId ||
-        !!conversationScope.vercel?.logType);
+    yield this.createProgressStep(
+      'load_scope',
+      'load_scope',
+      'Loading conversation scope',
+      'started',
+      'system',
+    );
+    const conversationScope =
+      await this.getConversationScopeMemory(conversationId);
+    yield this.createProgressStep(
+      'load_scope',
+      'load_scope',
+      'Loading conversation scope',
+      'complete',
+      'system',
+    );
 
-    if (shouldRunVercelDisambiguation) {
-      const logTypePrompt =
-        await this.maybeBuildVercelLogTypeDisambiguationPrompt(
-          textContent,
-          userContext,
-          conversationId,
-          conversationScope,
-        );
-      if (logTypePrompt) {
-        const toolId = createId();
-        const assistantPrompt =
-          logTypePrompt.description ??
-          'I need your selection before I can continue.';
-        history.push({ role: 'user', content: textContent });
-        history.push({ role: 'assistant', content: assistantPrompt });
-        await this.saveConversationHistory(conversationId, history);
-        yield {
-          type: 'tool_call',
-          toolCall: {
-            id: toolId,
-            name: 'requestDisambiguation',
-            arguments: {
-              scope: logTypePrompt.scope,
-              optionCount: logTypePrompt.options.length,
-            },
-          },
-        };
-        yield {
-          type: 'tool_result',
-          toolResult: { id: toolId, result: logTypePrompt },
-        };
-        yield { type: 'chunk', content: assistantPrompt };
-        yield { type: 'done', content: conversationId };
-        return;
-      }
-
-      const prompt = await this.maybeBuildVercelProjectDisambiguationPrompt(
-        textContent,
-        userContext,
-        conversationId,
-        conversationScope,
-      );
-      if (prompt) {
-        const toolId = createId();
-        const assistantPrompt =
-          prompt.description ??
-          'I need your project selection before I can continue.';
-        history.push({ role: 'user', content: textContent });
-        history.push({ role: 'assistant', content: assistantPrompt });
-        await this.saveConversationHistory(conversationId, history);
-        yield {
-          type: 'tool_call',
-          toolCall: {
-            id: toolId,
-            name: 'requestDisambiguation',
-            arguments: {
-              scope: prompt.scope,
-              optionCount: prompt.options.length,
-            },
-          },
-        };
-        yield {
-          type: 'tool_result',
-          toolResult: { id: toolId, result: prompt },
-        };
-        yield { type: 'chunk', content: assistantPrompt };
-        yield { type: 'done', content: conversationId };
-        return;
-      }
-    }
-
-    // Step 3: Not casual - proceed with tool-based response
+    yield this.createProgressStep(
+      'classify_or_route',
+      'classify_or_route',
+      'Routing your request',
+      'started',
+      'system',
+    );
+    const allToolsForRouting = this.buildTools(userContext, undefined, {
+      meetingId: input.meetingId,
+    });
+    const routedPlan = this.planToolsForMessage(
+      textContent,
+      conversationScope,
+      allToolsForRouting,
+    );
+    yield this.createProgressStep(
+      'classify_or_route',
+      'classify_or_route',
+      'Routing your request',
+      'complete',
+      'system',
+      routedPlan.detail,
+    );
 
     // Create PostHog trace for this conversation
     const trace = this.analytics.createTrace({
@@ -301,8 +497,8 @@ export class ChatService {
       metadata: {
         organizationId: userContext.organizationId,
         userName: userContext.userName,
-        intent,
-        maxSteps,
+        intent: routedPlan.intent,
+        maxSteps: routedPlan.maxSteps,
       },
     });
 
@@ -310,22 +506,10 @@ export class ChatService {
     const isExistingConversation = !!input.conversationId;
     this.logger.log(
       `[Chat] ${isExistingConversation ? 'Continuing' : 'Starting'} conversation ${conversationId}, ` +
-        `history: ${history.length} messages, intent: ${intent}, maxSteps: ${maxSteps}`,
+        `history: ${history.length} messages, intent: ${routedPlan.intent}, maxSteps: ${routedPlan.maxSteps}`,
     );
 
-    // Fetch memory-enriched context (non-blocking, falls back gracefully)
-    const memory = await this.gatewayMemory.getMemory({
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      intentType: 'chat',
-      query: textContent,
-    });
-
-    // Build system prompt with user context and memory
-    const systemPromptBase = this.buildSystemPrompt(
-      userContext,
-      memory.systemPromptAddendum || null,
-    );
+    const systemPromptBase = this.buildSystemPrompt(userContext, null);
     const systemPrompt = this.appendScopeContextToSystemPrompt(
       systemPromptBase,
       conversationScope,
@@ -352,27 +536,23 @@ export class ChatService {
     );
 
     // Step 3: Build all tools (26 total), then filter by intent
-    // Intent-based tool filtering reduces from 26 to 3-8 tools
     const allTools = this.buildTools(userContext, trace, {
       meetingId: input.meetingId,
     });
-    const intentTools = this.getToolsForIntent(intent, allTools);
-
-    this.logger.debug(
-      `[Chat] Tool filtering: ${Object.keys(intentTools).length} tools selected for intent "${intent}" (from ${Object.keys(allTools).length} total)`,
+    const { tools } = this.planToolsForMessage(
+      textContent,
+      conversationScope,
+      allTools,
     );
 
-    // Step 3b: Tool router - pick the most relevant tools within the intent group
-    const tools = await this.selectToolsForMessage(
-      textContent,
-      intent,
-      intentTools,
+    this.logger.debug(
+      `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${routedPlan.intent}" (from ${Object.keys(allTools).length} total)`,
     );
 
     const effectiveMaxSteps = this.resolveMaxStepsForMessage(
       textContent,
-      intent,
-      maxSteps,
+      routedPlan.intent,
+      routedPlan.maxSteps,
       tools,
     );
 
@@ -404,7 +584,7 @@ export class ChatService {
         metadata: {
           toolCount: Object.keys(tools).length,
           totalToolCount: Object.keys(allTools).length,
-          intent,
+          intent: routedPlan.intent,
           maxSteps: effectiveMaxSteps,
         },
       });
@@ -423,7 +603,7 @@ export class ChatService {
           traceId: conversationId,
           surface: 'homepage-chat',
           properties: {
-            intent,
+            intent: routedPlan.intent,
             meetingId: input.meetingId,
             toolCount: Object.keys(tools).length,
           },
@@ -435,6 +615,16 @@ export class ChatService {
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
       const startTime = Date.now();
+      let timeToFirstChunkMs: number | null = null;
+      const llmStartedAt = Date.now();
+
+      yield this.createProgressStep(
+        'generate_answer',
+        'generate_answer',
+        'Generating answer',
+        'started',
+        'model',
+      );
 
       for await (const event of stream) {
         switch (event.type) {
@@ -444,6 +634,17 @@ export class ChatService {
               pendingToolArgs.set(
                 event.toolCall.id,
                 (event.toolCall.arguments ?? {}) as Record<string, unknown>,
+              );
+              yield this.createProgressStep(
+                `tool-${event.toolCall.id}`,
+                event.toolCall.name,
+                this.getToolProgressLabel(event.toolCall.name),
+                'started',
+                event.toolCall.name === 'fetchWorkspaceContext'
+                  ? 'context'
+                  : 'tool',
+                undefined,
+                event.toolCall.id,
               );
             }
             yield {
@@ -455,17 +656,11 @@ export class ChatService {
           case 'tool_result': {
             if (!event.toolResult) break;
             const result = event.toolResult.result as Record<string, unknown>;
-            const resultSummary =
-              this.summarizeToolResultForOpenDecision(result);
-            const openByDefault = await this.decideOpenByDefault({
-              message: textContent,
-              toolName: event.toolResult.name || 'unknown',
-              resultSummary,
-            });
-            const uiResult = { ...result, openByDefault };
+            const toolName = event.toolResult.name || 'unknown';
+            const uiResult = this.buildUiToolResult(toolName, result);
             toolCalls.push({
               id: event.toolResult.id,
-              toolName: event.toolResult.name || 'unknown',
+              toolName,
               arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
               result,
               success: true,
@@ -473,10 +668,20 @@ export class ChatService {
             pendingToolArgs.delete(event.toolResult.id);
             // Extract context sources from tool results
             this.extractContextSources(result, contextSources);
+            yield this.createProgressStep(
+              `tool-${event.toolResult.id}`,
+              toolName,
+              this.getToolProgressLabel(toolName),
+              result.error ? 'error' : 'complete',
+              toolName === 'fetchWorkspaceContext' ? 'context' : 'tool',
+              typeof result.error === 'string' ? result.error : undefined,
+              event.toolResult.id,
+            );
             yield {
               type: 'tool_result',
               toolResult: {
                 id: event.toolResult.id,
+                name: toolName,
                 result: uiResult,
               },
             };
@@ -485,6 +690,9 @@ export class ChatService {
 
           case 'chunk':
             if (event.content) {
+              if (timeToFirstChunkMs === null) {
+                timeToFirstChunkMs = Date.now() - requestStartedAt;
+              }
               fullResponse += event.content;
               yield { type: 'chunk', content: event.content };
             }
@@ -492,7 +700,25 @@ export class ChatService {
 
           case 'error':
             generation?.end({ output: null, statusMessage: event.error });
-            trace?.update({ output: { error: event.error } });
+            yield this.createProgressStep(
+              'generate_answer',
+              'generate_answer',
+              'Generating answer',
+              'error',
+              'model',
+              event.error,
+            );
+            trace?.update({
+              output: {
+                error: event.error,
+                totalDurationMs: Date.now() - requestStartedAt,
+                llmStartDelayMs: llmStartedAt - requestStartedAt,
+                timeToFirstChunkMs,
+              },
+            });
+            trace?.end(event.error);
+            this.analytics.flush().catch(() => {});
+            this.aiService.flushLlmAnalytics().catch(() => {});
             yield { type: 'error', error: event.error };
             break;
 
@@ -526,9 +752,24 @@ export class ChatService {
             });
 
             // Update trace with final output
+            const totalDurationMs = Date.now() - requestStartedAt;
+            yield this.createProgressStep(
+              'generate_answer',
+              'generate_answer',
+              'Generating answer',
+              'complete',
+              'model',
+            );
             trace?.update({
-              output: { response: fullResponse, toolCalls },
+              output: {
+                response: fullResponse,
+                toolCalls,
+                totalDurationMs,
+                llmStartDelayMs: llmStartedAt - requestStartedAt,
+                timeToFirstChunkMs,
+              },
             });
+            trace?.end();
 
             // Save conversation history
             if (fullResponse) {
@@ -559,6 +800,7 @@ export class ChatService {
 
             // Flush PostHog events
             this.analytics.flush().catch(() => {});
+            this.aiService.flushLlmAnalytics().catch(() => {});
 
             yield { type: 'done', content: conversationId };
             break;
@@ -567,8 +809,15 @@ export class ChatService {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Chat streaming error: ${message}`);
-      trace?.update({ output: { error: message } });
+      trace?.update({
+        output: {
+          error: message,
+          totalDurationMs: Date.now() - requestStartedAt,
+        },
+      });
+      trace?.end(message);
       this.analytics.flush().catch(() => {});
+      this.aiService.flushLlmAnalytics().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -578,9 +827,11 @@ export class ChatService {
    */
   getTaskMutationTools(
     userContext: UserContext,
+    sessionContext?: { meetingId?: string },
   ): Record<string, ToolDefinition> {
-    const all = this.buildTools(userContext);
+    const all = this.buildTools(userContext, undefined, sessionContext);
     const keys = [
+      'fetchWorkspaceContext',
       'prepareCreateTask',
       'prepareBulkCreateTasks',
       'prepareUpdateTask',
@@ -625,6 +876,66 @@ export class ChatService {
     };
 
     return {
+      fetchWorkspaceContext: {
+        description:
+          'Load workspace-specific memory and organizational context for this request. Use this early when you need personalized context before answering or using other tools.',
+        inputSchema: z.object({
+          query: z
+            .string()
+            .min(1)
+            .describe('The current user request or the specific context to load'),
+          meetingId: z
+            .string()
+            .optional()
+            .describe(
+              'Meeting ID when the request is tied to a specific meeting conversation',
+            ),
+        }),
+        execute: wrapWithSpan(
+          'fetchWorkspaceContext',
+          async (args: unknown) => {
+            const { query, meetingId: argMeetingId } = args as {
+              query: string;
+              meetingId?: string;
+            };
+
+            if (!userContext.organizationId) {
+              return {
+                type: 'workspace_context',
+                contextAvailable: false,
+                summary: 'Workspace context is unavailable for this request.',
+                sources: [],
+                confidence: 0,
+              };
+            }
+
+            const meetingId =
+              argMeetingId ?? sessionContext?.meetingId ?? undefined;
+            const cacheKey = `tool:workspace-context:${userContext.userId}:${userContext.organizationId}:${meetingId ?? 'none'}:${query.trim().toLowerCase()}`;
+            return this.getCachedOrExecute(cacheKey, 90, async () => {
+              const memory = await this.gatewayMemory.getMemory({
+                userId: userContext.userId,
+                organizationId: userContext.organizationId,
+                intentType: meetingId ? 'qa' : 'chat',
+                query,
+                meetingId,
+              });
+
+              return {
+                type: 'workspace_context',
+                contextAvailable: true,
+                summary:
+                  memory.systemPromptAddendum ||
+                  'No extra workspace context was found for this request.',
+                structuredContext: memory.structuredContext,
+                sources: memory.sources,
+                confidence: memory.confidence,
+              };
+            });
+          },
+        ),
+      },
+
       getUpcomingCalendarEvents: {
         description:
           'Get upcoming calendar events (titles, times, attendees, links). Use when the user asks about upcoming schedule or next events.',
@@ -4123,14 +4434,10 @@ export class ChatService {
           case 'tool_result': {
             if (!event.toolResult) break;
             const result = event.toolResult.result as Record<string, unknown>;
-            const resultSummary =
-              this.summarizeToolResultForOpenDecision(result);
-            const openByDefault = await this.decideOpenByDefault({
-              message,
-              toolName: event.toolResult.name || 'unknown',
-              resultSummary,
-            });
-            const uiResult = { ...result, openByDefault };
+            const uiResult = this.buildUiToolResult(
+              event.toolResult.name || 'unknown',
+              result,
+            );
             toolCalls.push({
               id: event.toolResult.id,
               toolName: event.toolResult.name || 'unknown',
@@ -4145,6 +4452,7 @@ export class ChatService {
               type: 'tool_result',
               toolResult: {
                 id: event.toolResult.id,
+                name: event.toolResult.name || 'unknown',
                 result: uiResult,
               },
             };
@@ -4223,6 +4531,7 @@ export class ChatService {
               );
 
             this.analytics.flush().catch(() => {});
+            this.aiService.flushLlmAnalytics().catch(() => {});
 
             // Return conversation ID in done event for client to store
             yield { type: 'done', content: conversationId };
@@ -4235,6 +4544,7 @@ export class ChatService {
       this.logger.error(`Agent chat streaming error: ${errorMessage}`);
       trace?.update({ output: { error: errorMessage } });
       this.analytics.flush().catch(() => {});
+      this.aiService.flushLlmAnalytics().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -7739,6 +8049,7 @@ You can:
     input: ChatMessageInput,
     userContext: UserContext,
   ): AsyncGenerator<ChatStreamEvent> {
+    const requestStartedAt = Date.now();
     const conversationId =
       input.conversationId ||
       `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
@@ -7793,7 +8104,12 @@ User name: ${userContext.userName || 'User'}`;
       });
 
       let fullResponse = '';
+      let timeToFirstChunkMs: number | null = null;
+      const llmStartedAt = Date.now();
       for await (const chunk of stream) {
+        if (timeToFirstChunkMs === null) {
+          timeToFirstChunkMs = Date.now() - requestStartedAt;
+        }
         fullResponse += chunk;
         yield { type: 'chunk', content: chunk };
       }
@@ -7805,15 +8121,33 @@ User name: ${userContext.userName || 'User'}`;
       await this.saveConversationHistory(conversationId, history);
 
       // Update trace
-      trace?.update({ output: { response: fullResponse, fastPath: true } });
+      trace?.update({
+        output: {
+          response: fullResponse,
+          fastPath: true,
+          totalDurationMs: Date.now() - requestStartedAt,
+          llmStartDelayMs: llmStartedAt - requestStartedAt,
+          timeToFirstChunkMs,
+        },
+      });
+      trace?.end();
       this.analytics.flush().catch(() => {});
+      this.aiService.flushLlmAnalytics().catch(() => {});
 
       yield { type: 'done', content: conversationId };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Casual response error: ${message}`);
-      trace?.update({ output: { error: message } });
+      trace?.update({
+        output: {
+          error: message,
+          fastPath: true,
+          totalDurationMs: Date.now() - requestStartedAt,
+        },
+      });
+      trace?.end(message);
       this.analytics.flush().catch(() => {});
+      this.aiService.flushLlmAnalytics().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -8073,6 +8407,9 @@ Result summary: ${params.resultSummary}`;
       if (allTools[name]) {
         filtered[name] = allTools[name];
       }
+    }
+    if (allTools.fetchWorkspaceContext) {
+      filtered.fetchWorkspaceContext = allTools.fetchWorkspaceContext;
     }
 
     this.logger.log(

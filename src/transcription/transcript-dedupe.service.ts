@@ -126,11 +126,8 @@ export class TranscriptDedupeService {
     windowSeconds = 1.5,
     similarityThreshold = 0.85,
   ): boolean {
-    return this.evaluateSystemEcho(
-      segment,
-      windowSeconds,
-      similarityThreshold,
-    ).matched;
+    return this.evaluateSystemEcho(segment, windowSeconds, similarityThreshold)
+      .matched;
   }
 
   evaluateSystemEcho(
@@ -290,7 +287,9 @@ export class TranscriptDedupeService {
     if (aTokens.length === 0 || bTokens.length === 0) return 0;
 
     const [shorter, longer] =
-      aTokens.length <= bTokens.length ? [aTokens, bTokens] : [bTokens, aTokens];
+      aTokens.length <= bTokens.length
+        ? [aTokens, bTokens]
+        : [bTokens, aTokens];
 
     const freq = new Map<string, number>();
     for (const token of longer) {
