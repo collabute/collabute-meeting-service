@@ -1,0 +1,294 @@
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import {
+  DrizzleService,
+  meetingInternalShares,
+  meetingParticipants,
+  meetings,
+  members,
+  users,
+} from '../../database';
+import type {
+  MeetingUserSummary,
+  MeetingViewerAccess,
+} from '../meetings.types';
+
+export interface MeetingViewerContext {
+  userId: string;
+  organizationId: string;
+  email?: string | null;
+  role?: string | null;
+}
+
+interface ShareRow {
+  meetingId: string;
+  scope: 'direct' | 'organization';
+  sharedByUserId: string;
+  sharedByName: string | null;
+  sharedByEmail: string | null;
+  sharedByImage: string | null;
+  createdAt: Date;
+}
+
+@Injectable()
+export class MeetingAccessService {
+  constructor(private readonly drizzle: DrizzleService) {}
+
+  normalizeEmail(email?: string | null): string | null {
+    const normalized = email?.trim().toLowerCase();
+    return normalized ? normalized : null;
+  }
+
+  buildAccessibleMeetingWhere(viewer: MeetingViewerContext) {
+    const normalizedEmail = this.normalizeEmail(viewer.email);
+    const participantByUser = sql<boolean>`exists (
+      select 1
+      from meeting_participants mp
+      where mp.meeting_id = ${meetings.id}
+        and mp.matched_user_id = ${viewer.userId}
+    )`;
+    const participantByEmail = normalizedEmail
+      ? sql<boolean>`exists (
+          select 1
+          from meeting_participants mp
+          where mp.meeting_id = ${meetings.id}
+            and lower(mp.email) = ${normalizedEmail}
+        )`
+      : sql<boolean>`false`;
+    const sharedAccess = sql<boolean>`exists (
+      select 1
+      from meeting_internal_shares mis
+      where mis.meeting_id = ${meetings.id}
+        and mis.organization_id = ${viewer.organizationId}
+        and mis.recipient_user_id = ${viewer.userId}
+        and mis.revoked_at is null
+    )`;
+
+    return sql<boolean>`
+      ${meetings.organizationId} = ${viewer.organizationId}
+      and (
+        ${meetings.createdBy} = ${viewer.userId}
+        or ${participantByUser}
+        or ${participantByEmail}
+        or ${sharedAccess}
+      )
+    `;
+  }
+
+  async getViewerAccessForMeetings(
+    meetingIds: string[],
+    viewer: MeetingViewerContext,
+  ): Promise<Map<string, MeetingViewerAccess>> {
+    const accessMap = new Map<string, MeetingViewerAccess>();
+    if (meetingIds.length === 0) return accessMap;
+
+    const participantMeetingIds = await this.getParticipantMeetingIds(
+      meetingIds,
+      viewer,
+    );
+    for (const meetingId of participantMeetingIds) {
+      accessMap.set(meetingId, {
+        kind: 'participant',
+        sharedBy: null,
+        canShare: true,
+        canRegenerateSummary: true,
+      });
+    }
+
+    const sharedAccessRows = await this.getEarliestShareRows(
+      meetingIds,
+      viewer,
+    );
+    for (const row of sharedAccessRows) {
+      if (accessMap.has(row.meetingId)) continue;
+      accessMap.set(row.meetingId, {
+        kind: row.scope === 'organization' ? 'shared_org' : 'shared_direct',
+        sharedBy: this.mapUserSummary({
+          userId: row.sharedByUserId,
+          name: row.sharedByName,
+          email: row.sharedByEmail,
+          image: row.sharedByImage,
+        }),
+        canShare: false,
+        canRegenerateSummary: false,
+      });
+    }
+
+    return accessMap;
+  }
+
+  async getViewerAccessForMeeting(
+    meetingId: string,
+    viewer: MeetingViewerContext,
+  ): Promise<MeetingViewerAccess | null> {
+    const accessMap = await this.getViewerAccessForMeetings(
+      [meetingId],
+      viewer,
+    );
+    return accessMap.get(meetingId) ?? null;
+  }
+
+  async assertViewerCanAccessMeeting(
+    meetingId: string,
+    viewer: MeetingViewerContext,
+  ): Promise<MeetingViewerAccess> {
+    const access = await this.getViewerAccessForMeeting(meetingId, viewer);
+    if (!access) {
+      throw new NotFoundException('Meeting not found');
+    }
+    return access;
+  }
+
+  async assertViewerIsParticipant(
+    meetingId: string,
+    viewer: MeetingViewerContext,
+  ): Promise<void> {
+    const participantMeetingIds = await this.getParticipantMeetingIds(
+      [meetingId],
+      viewer,
+    );
+    if (!participantMeetingIds.has(meetingId)) {
+      throw new ForbiddenException(
+        'Only meeting participants can share this meeting',
+      );
+    }
+  }
+
+  isAdminOrOwner(role?: string | null): boolean {
+    return role === 'admin' || role === 'owner';
+  }
+
+  async listEligibleOrganizationRecipients(
+    meetingId: string,
+    viewer: MeetingViewerContext,
+  ): Promise<
+    Array<{
+      userId: string;
+      name: string | null;
+      email: string | null;
+      image: string | null;
+    }>
+  > {
+    const participantRows = await this.drizzle.db
+      .select({
+        matchedUserId: meetingParticipants.matchedUserId,
+        email: meetingParticipants.email,
+      })
+      .from(meetingParticipants)
+      .where(eq(meetingParticipants.meetingId, meetingId));
+
+    const participantUserIds = new Set<string>();
+    const participantEmails = new Set<string>();
+    for (const row of participantRows) {
+      if (row.matchedUserId) participantUserIds.add(row.matchedUserId);
+      const normalizedEmail = this.normalizeEmail(row.email);
+      if (normalizedEmail) participantEmails.add(normalizedEmail);
+    }
+
+    const organizationMembers = await this.drizzle.db
+      .select({
+        userId: users.id,
+        name: users.name,
+        email: users.email,
+        image: users.image,
+      })
+      .from(members)
+      .innerJoin(users, eq(users.id, members.userId))
+      .where(eq(members.organizationId, viewer.organizationId));
+
+    return organizationMembers.filter((member) => {
+      if (member.userId === viewer.userId) return false;
+      if (participantUserIds.has(member.userId)) return false;
+      const normalizedEmail = this.normalizeEmail(member.email);
+      if (normalizedEmail && participantEmails.has(normalizedEmail))
+        return false;
+      return true;
+    });
+  }
+
+  private async getParticipantMeetingIds(
+    meetingIds: string[],
+    viewer: MeetingViewerContext,
+  ): Promise<Set<string>> {
+    const normalizedEmail = this.normalizeEmail(viewer.email);
+    const participantRows = await this.drizzle.db
+      .select({ id: meetings.id })
+      .from(meetings)
+      .where(
+        and(
+          inArray(meetings.id, meetingIds),
+          eq(meetings.organizationId, viewer.organizationId),
+          sql<boolean>`(
+            ${meetings.createdBy} = ${viewer.userId}
+            or exists (
+              select 1
+              from meeting_participants mp
+              where mp.meeting_id = ${meetings.id}
+                and (
+                  mp.matched_user_id = ${viewer.userId}
+                  ${normalizedEmail ? sql`or lower(mp.email) = ${normalizedEmail}` : sql``}
+                )
+            )
+          )`,
+        ),
+      );
+
+    return new Set(participantRows.map((row) => row.id));
+  }
+
+  private async getEarliestShareRows(
+    meetingIds: string[],
+    viewer: MeetingViewerContext,
+  ): Promise<ShareRow[]> {
+    const rows = await this.drizzle.db
+      .select({
+        meetingId: meetingInternalShares.meetingId,
+        scope: meetingInternalShares.scope,
+        sharedByUserId: meetingInternalShares.sharedByUserId,
+        sharedByName: users.name,
+        sharedByEmail: users.email,
+        sharedByImage: users.image,
+        createdAt: meetingInternalShares.createdAt,
+      })
+      .from(meetingInternalShares)
+      .innerJoin(users, eq(users.id, meetingInternalShares.sharedByUserId))
+      .where(
+        and(
+          inArray(meetingInternalShares.meetingId, meetingIds),
+          eq(meetingInternalShares.organizationId, viewer.organizationId),
+          eq(meetingInternalShares.recipientUserId, viewer.userId),
+          isNull(meetingInternalShares.revokedAt),
+        ),
+      )
+      .orderBy(
+        asc(meetingInternalShares.meetingId),
+        asc(meetingInternalShares.createdAt),
+      );
+
+    const byMeetingId = new Map<string, ShareRow>();
+    for (const row of rows) {
+      if (!byMeetingId.has(row.meetingId)) {
+        byMeetingId.set(row.meetingId, row);
+      }
+    }
+    return Array.from(byMeetingId.values());
+  }
+
+  private mapUserSummary(user: {
+    userId: string;
+    name: string | null;
+    email: string | null;
+    image?: string | null;
+  }): MeetingUserSummary {
+    return {
+      userId: user.userId,
+      name: user.name,
+      email: user.email,
+      image: user.image ?? null,
+    };
+  }
+}

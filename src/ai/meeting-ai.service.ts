@@ -76,7 +76,7 @@ export class MeetingAiService {
       distinctId: userId,
       traceId: meetingId ? `meeting_${meetingId}_${flow}` : `meeting_${flow}`,
       groups: organizationId ? { organization: organizationId } : undefined,
-      privacyMode: true,
+      privacyMode: false,
       properties: {
         aiSurface: 'meeting-processing',
         flow,
@@ -671,7 +671,10 @@ ${rawTranscript.slice(0, 15000)}`;
       const topics = await Promise.all(
         validTopics.map(async (topic) => {
           const embeddingText = `${topic.name}: ${topic.description}`;
-          const embedding = await this.generateEmbedding(embeddingText, analytics);
+          const embedding = await this.generateEmbedding(
+            embeddingText,
+            analytics,
+          );
           return {
             id: createId(),
             name: topic.name.trim(),

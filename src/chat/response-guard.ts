@@ -134,7 +134,10 @@ const buildVercelBillingSummary = (
     ? (result.topProjects as Array<{ project?: unknown; amount?: unknown }>)
     : [];
   const gaps = Array.isArray(result.optimizationGaps)
-    ? (result.optimizationGaps as Array<{ title?: unknown; impactUsd?: unknown }>)
+    ? (result.optimizationGaps as Array<{
+        title?: unknown;
+        impactUsd?: unknown;
+      }>)
     : [];
   const notes = Array.isArray(result.notes)
     ? result.notes.filter((n): n is string => typeof n === 'string')
@@ -150,7 +153,9 @@ const buildVercelBillingSummary = (
   const service = topServices[0];
   const project = topProjects[0];
   const serviceText =
-    service && typeof service.name === 'string' && Number.isFinite(Number(service.amount))
+    service &&
+    typeof service.name === 'string' &&
+    Number.isFinite(Number(service.amount))
       ? `${service.name} (${formatCurrency(Number(service.amount), currency)})`
       : null;
   const projectText =
@@ -169,7 +174,10 @@ const buildVercelBillingSummary = (
       Number.isFinite(Number(topGap.impactUsd)) && Number(topGap.impactUsd) > 0
         ? ` (~${formatCurrency(Number(topGap.impactUsd), 'USD')} potential impact)`
         : '';
-    const title = typeof topGap.title === 'string' ? topGap.title : 'Optimization gap identified';
+    const title =
+      typeof topGap.title === 'string'
+        ? topGap.title
+        : 'Optimization gap identified';
     summary += ` ${title}${impact}.`;
   }
   return summary;
@@ -178,10 +186,7 @@ const buildVercelBillingSummary = (
 export const isGenericResponse = (response: string): boolean => {
   const trimmed = response.trim();
   if (!trimmed) return true;
-  if (
-    /^(let me|i(?:'|’)ll|i will)\b/i.test(trimmed) &&
-    trimmed.length < 220
-  ) {
+  if (/^(let me|i(?:'|’)ll|i will)\b/i.test(trimmed) && trimmed.length < 220) {
     return true;
   }
 

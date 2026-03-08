@@ -55,11 +55,13 @@ export class VercelMcpClient {
     // to REST API base, since this client now talks to Vercel REST endpoints.
     this.apiBaseUrl = this.normalizeBaseUrl(
       this.configService.get<string>('VERCEL_REST_BASE_URL') ??
-      this.configService.get<string>('VERCEL_MCP_BASE_URL') ??
-      DEFAULT_VERCEL_API_BASE,
+        this.configService.get<string>('VERCEL_MCP_BASE_URL') ??
+        DEFAULT_VERCEL_API_BASE,
     );
     this.gatewayUrl = this.configService.get<string>('API_GATEWAY_URL');
-    this.internalServiceKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
+    this.internalServiceKey = this.configService.get<string>(
+      'INTERNAL_SERVICE_KEY',
+    );
   }
 
   async getConnectionStatus(
@@ -70,14 +72,17 @@ export class VercelMcpClient {
     }
 
     try {
-      const response = await fetch(`${this.gatewayUrl}/internal/vercel/status`, {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-internal-key': this.internalServiceKey,
-          'x-organization-id': ctx.organizationId,
+      const response = await fetch(
+        `${this.gatewayUrl}/internal/vercel/status`,
+        {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-key': this.internalServiceKey,
+            'x-organization-id': ctx.organizationId,
+          },
         },
-      });
+      );
 
       if (!response.ok) return { isConnected: false };
       const data = (await response.json()) as {
@@ -89,7 +94,10 @@ export class VercelMcpClient {
       if (defaultTeamId) {
         this.defaultTeamByOrg.set(ctx.organizationId, defaultTeamId);
       }
-      return { isConnected: data.isConnected === true, defaultTeamId: defaultTeamId ?? undefined };
+      return {
+        isConnected: data.isConnected === true,
+        defaultTeamId: defaultTeamId ?? undefined,
+      };
     } catch {
       return { isConnected: false };
     }
@@ -101,13 +109,16 @@ export class VercelMcpClient {
     }
 
     try {
-      const response = await fetch(`${this.gatewayUrl}/internal/vercel/connections`, {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-internal-key': this.internalServiceKey,
+      const response = await fetch(
+        `${this.gatewayUrl}/internal/vercel/connections`,
+        {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-key': this.internalServiceKey,
+          },
         },
-      });
+      );
 
       if (!response.ok) {
         return [];
@@ -132,7 +143,9 @@ export class VercelMcpClient {
         accountName: org.accountName,
       }));
     } catch (error) {
-      this.logger.warn(`Failed to list connected Vercel orgs: ${String(error)}`);
+      this.logger.warn(
+        `Failed to list connected Vercel orgs: ${String(error)}`,
+      );
       return [];
     }
   }
@@ -143,7 +156,9 @@ export class VercelMcpClient {
     const token = await this.getAccessToken(ctx.organizationId);
     if (!token) throw new Error('Vercel is not connected');
 
-    const userPayload = await this.requestJson(token, '/v2/user').catch(() => ({}));
+    const userPayload = await this.requestJson(token, '/v2/user').catch(
+      () => ({}),
+    );
     let teamsPayload: unknown = { teams: [] };
     try {
       teamsPayload = await this.requestJson(token, '/v2/teams');
@@ -158,9 +173,16 @@ export class VercelMcpClient {
       }
     }
 
-    const teams = this.extractList(teamsPayload, ['teams', 'data', 'items']).map((team) => ({
+    const teams = this.extractList(teamsPayload, [
+      'teams',
+      'data',
+      'items',
+    ]).map((team) => ({
       id: this.safeString(team.id) ?? this.safeString(team.slug) ?? '',
-      name: this.safeString(team.name) ?? this.safeString(team.slug) ?? 'Unnamed team',
+      name:
+        this.safeString(team.name) ??
+        this.safeString(team.slug) ??
+        'Unnamed team',
       slug: this.safeString(team.slug) ?? null,
     }));
 
@@ -183,14 +205,20 @@ export class VercelMcpClient {
     };
   }
 
-  async listProjects(ctx: VercelToolContext, input: { teamId?: string }): Promise<unknown> {
+  async listProjects(
+    ctx: VercelToolContext,
+    input: { teamId?: string },
+  ): Promise<unknown> {
     this.assertToolAllowed('list_projects');
 
     const token = await this.getAccessToken(ctx.organizationId);
     if (!token) throw new Error('Vercel is not connected');
 
     const query = new URLSearchParams();
-    const resolvedTeamId = await this.resolveTeamId(ctx.organizationId, input.teamId);
+    const resolvedTeamId = await this.resolveTeamId(
+      ctx.organizationId,
+      input.teamId,
+    );
     this.appendTeamScope(query, resolvedTeamId);
 
     const payload = await this.requestJson(token, '/v10/projects', query);
@@ -207,7 +235,10 @@ export class VercelMcpClient {
     if (!token) throw new Error('Vercel is not connected');
 
     const query = new URLSearchParams();
-    const resolvedTeamId = await this.resolveTeamId(ctx.organizationId, input.teamId);
+    const resolvedTeamId = await this.resolveTeamId(
+      ctx.organizationId,
+      input.teamId,
+    );
     this.appendTeamScope(query, resolvedTeamId);
 
     const project = await this.requestJson(
@@ -256,7 +287,10 @@ export class VercelMcpClient {
     if (typeof input.until === 'number' && Number.isFinite(input.until)) {
       query.set('until', String(Math.floor(input.until)));
     }
-    const resolvedTeamId = await this.resolveTeamId(ctx.organizationId, input.teamId);
+    const resolvedTeamId = await this.resolveTeamId(
+      ctx.organizationId,
+      input.teamId,
+    );
     this.appendTeamScope(query, resolvedTeamId);
 
     const payload = await this.requestJson(token, '/v6/deployments', query);
@@ -273,7 +307,10 @@ export class VercelMcpClient {
     if (!token) throw new Error('Vercel is not connected');
 
     const query = new URLSearchParams();
-    const resolvedTeamId = await this.resolveTeamId(ctx.organizationId, input.teamId);
+    const resolvedTeamId = await this.resolveTeamId(
+      ctx.organizationId,
+      input.teamId,
+    );
     this.appendTeamScope(query, resolvedTeamId);
 
     const payload = await this.requestJson(
@@ -298,7 +335,10 @@ export class VercelMcpClient {
     query.set('builds', '1');
     query.set('direction', 'backward');
     query.set('limit', String(input.limit ?? 150));
-    const resolvedTeamId = await this.resolveTeamId(ctx.organizationId, input.teamId);
+    const resolvedTeamId = await this.resolveTeamId(
+      ctx.organizationId,
+      input.teamId,
+    );
     this.appendTeamScope(query, resolvedTeamId);
 
     const payload = await this.requestJson(
@@ -336,7 +376,10 @@ export class VercelMcpClient {
     if (!token) throw new Error('Vercel is not connected');
 
     const limit = Math.min(Math.max(input.limit ?? 200, 1), 1000);
-    const resolvedTeamId = await this.resolveTeamId(ctx.organizationId, input.teamId);
+    const resolvedTeamId = await this.resolveTeamId(
+      ctx.organizationId,
+      input.teamId,
+    );
     const deploymentIds = await this.resolveDeploymentIds(
       token,
       { ...input, teamId: resolvedTeamId },
@@ -355,7 +398,9 @@ export class VercelMcpClient {
           maxRows: Math.max(50, limit),
         });
 
-        const normalized = entries.map((entry) => this.normalizeRuntimeEntry(entry, deploymentId));
+        const normalized = entries.map((entry) =>
+          this.normalizeRuntimeEntry(entry, deploymentId),
+        );
         collected = collected.concat(normalized);
       } catch (error) {
         this.logger.warn(
@@ -364,7 +409,10 @@ export class VercelMcpClient {
       }
     }
 
-    const filtered = this.filterRuntimeEntries(collected, input).slice(0, limit);
+    const filtered = this.filterRuntimeEntries(collected, input).slice(
+      0,
+      limit,
+    );
     return { entries: filtered };
   }
 
@@ -391,7 +439,10 @@ export class VercelMcpClient {
     if (!token) throw new Error('Vercel is not connected');
 
     const explicitTeamId = input.teamId?.trim();
-    const resolvedTeamId = await this.resolveTeamId(ctx.organizationId, explicitTeamId);
+    const resolvedTeamId = await this.resolveTeamId(
+      ctx.organizationId,
+      explicitTeamId,
+    );
     const buildBillingQuery = (teamId?: string): URLSearchParams => {
       const query = new URLSearchParams();
       query.set('from', input.from);
@@ -425,11 +476,16 @@ export class VercelMcpClient {
 
     let response: Response;
     try {
-      response = await this.request(token, '/v1/billing/charges', buildBillingQuery(resolvedTeamId), {
-        headers: {
-          'Accept-Encoding': 'gzip',
+      response = await this.request(
+        token,
+        '/v1/billing/charges',
+        buildBillingQuery(resolvedTeamId),
+        {
+          headers: {
+            'Accept-Encoding': 'gzip',
+          },
         },
-      });
+      );
     } catch (error) {
       const message = String(error);
       const isUsageNotFound404 =
@@ -438,13 +494,22 @@ export class VercelMcpClient {
 
       if (isUsageNotFound404) {
         // If team was implicitly inferred, retry in personal scope before returning empty.
-        if (!explicitTeamId && resolvedTeamId && resolvedTeamId !== 'personal') {
+        if (
+          !explicitTeamId &&
+          resolvedTeamId &&
+          resolvedTeamId !== 'personal'
+        ) {
           try {
-            response = await this.request(token, '/v1/billing/charges', buildBillingQuery(undefined), {
-              headers: {
-                'Accept-Encoding': 'gzip',
+            response = await this.request(
+              token,
+              '/v1/billing/charges',
+              buildBillingQuery(undefined),
+              {
+                headers: {
+                  'Accept-Encoding': 'gzip',
+                },
               },
-            });
+            );
             return parseBillingResponse(response);
           } catch (retryError) {
             const retryMessage = String(retryError);
@@ -479,7 +544,10 @@ export class VercelMcpClient {
         };
       }
 
-      if (message.includes('Vercel REST 401') || message.includes('Vercel REST 403')) {
+      if (
+        message.includes('Vercel REST 401') ||
+        message.includes('Vercel REST 403')
+      ) {
         throw new Error(
           'Vercel billing scope missing or token invalid; reconnect the Vercel integration with billing read access.',
         );
@@ -516,7 +584,10 @@ export class VercelMcpClient {
     if (!token) throw new Error('Vercel is not connected');
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), PREVIEW_FETCH_TIMEOUT);
+    const timeoutId = setTimeout(
+      () => controller.abort(),
+      PREVIEW_FETCH_TIMEOUT,
+    );
     try {
       const response = await fetch(input.url, {
         method: 'GET',
@@ -544,15 +615,18 @@ export class VercelMcpClient {
     }
 
     try {
-      const response = await fetch(`${this.gatewayUrl}/internal/vercel/access-token`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-internal-key': this.internalServiceKey,
-          'x-organization-id': organizationId,
+      const response = await fetch(
+        `${this.gatewayUrl}/internal/vercel/access-token`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-key': this.internalServiceKey,
+            'x-organization-id': organizationId,
+          },
+          body: JSON.stringify({ organizationId }),
         },
-        body: JSON.stringify({ organizationId }),
-      });
+      );
 
       if (!response.ok) {
         return null;
@@ -597,7 +671,8 @@ export class VercelMcpClient {
         ...options,
         headers: {
           Authorization: `Bearer ${token}`,
-          Accept: 'application/json, application/stream+json, text/event-stream',
+          Accept:
+            'application/json, application/stream+json, text/event-stream',
           'Content-Type': 'application/json',
           ...(options?.headers ?? {}),
         },
@@ -606,7 +681,9 @@ export class VercelMcpClient {
       });
 
       if (!response.ok) {
-        const bodyText = await response.text().catch(() => 'Unknown Vercel API error');
+        const bodyText = await response
+          .text()
+          .catch(() => 'Unknown Vercel API error');
         throw new Error(`Vercel REST ${response.status}: ${bodyText}`);
       }
 
@@ -721,11 +798,22 @@ export class VercelMcpClient {
     }
     this.appendTeamScope(query, input.teamId);
 
-    const deploymentsPayload = await this.requestJson(token, '/v6/deployments', query);
-    const deployments = this.extractList(deploymentsPayload, ['deployments', 'data', 'items']);
+    const deploymentsPayload = await this.requestJson(
+      token,
+      '/v6/deployments',
+      query,
+    );
+    const deployments = this.extractList(deploymentsPayload, [
+      'deployments',
+      'data',
+      'items',
+    ]);
 
     return deployments
-      .map((deployment) => this.safeString(deployment.uid) ?? this.safeString(deployment.id))
+      .map(
+        (deployment) =>
+          this.safeString(deployment.uid) ?? this.safeString(deployment.id),
+      )
       .filter((value): value is string => Boolean(value));
   }
 
@@ -842,8 +930,12 @@ export class VercelMcpClient {
       requestId?: string;
     },
   ): Array<Record<string, unknown>> {
-    const levelSet = new Set((input.level ?? []).map((value) => value.toLowerCase()));
-    const sourceSet = new Set((input.source ?? []).map((value) => value.toLowerCase()));
+    const levelSet = new Set(
+      (input.level ?? []).map((value) => value.toLowerCase()),
+    );
+    const sourceSet = new Set(
+      (input.source ?? []).map((value) => value.toLowerCase()),
+    );
     const since = this.parseTimeBoundary(input.since);
     const until = this.parseTimeBoundary(input.until);
     const query = input.query?.toLowerCase().trim();
@@ -855,16 +947,23 @@ export class VercelMcpClient {
         const level = this.safeString(entry.level)?.toLowerCase() ?? 'info';
         const source = this.safeString(entry.source)?.toLowerCase() ?? '';
         const statusCode = this.safeString(entry.statusCode);
-        const entryRequestId = this.safeString(entry.requestId)?.toLowerCase() ?? '';
+        const entryRequestId =
+          this.safeString(entry.requestId)?.toLowerCase() ?? '';
         const timestamp = this.parseTimestamp(this.safeString(entry.timestamp));
 
         if (levelSet.size > 0 && !levelSet.has(level)) return false;
         if (sourceSet.size > 0 && !sourceSet.has(source)) return false;
-        if (input.statusCode && !this.matchesStatusCode(statusCode, input.statusCode)) return false;
+        if (
+          input.statusCode &&
+          !this.matchesStatusCode(statusCode, input.statusCode)
+        )
+          return false;
         if (query && !message.includes(query)) return false;
         if (requestId && !entryRequestId.includes(requestId)) return false;
-        if (since !== null && timestamp !== null && timestamp < since) return false;
-        if (until !== null && timestamp !== null && timestamp > until) return false;
+        if (since !== null && timestamp !== null && timestamp < since)
+          return false;
+        if (until !== null && timestamp !== null && timestamp > until)
+          return false;
         return Boolean(message);
       })
       .sort((a, b) => {
@@ -875,7 +974,13 @@ export class VercelMcpClient {
   }
 
   private extractBuildEventLines(input: unknown): string[] {
-    const events = this.extractList(input, ['events', 'logs', 'entries', 'items', 'data']);
+    const events = this.extractList(input, [
+      'events',
+      'logs',
+      'entries',
+      'items',
+      'data',
+    ]);
     const lines: string[] = [];
 
     for (const event of events) {
@@ -1011,9 +1116,15 @@ export class VercelMcpClient {
       .sort((a, b) => b.amount - a.amount);
   }
 
-  private extractList(input: unknown, keys: string[]): Array<Record<string, unknown>> {
+  private extractList(
+    input: unknown,
+    keys: string[],
+  ): Array<Record<string, unknown>> {
     if (Array.isArray(input)) {
-      return input.filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object');
+      return input.filter(
+        (entry): entry is Record<string, unknown> =>
+          !!entry && typeof entry === 'object',
+      );
     }
 
     const record = this.asRecord(input);
@@ -1023,7 +1134,8 @@ export class VercelMcpClient {
       const value = record[key];
       if (Array.isArray(value)) {
         return value.filter(
-          (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object',
+          (entry): entry is Record<string, unknown> =>
+            !!entry && typeof entry === 'object',
         );
       }
     }
@@ -1081,7 +1193,10 @@ export class VercelMcpClient {
     return null;
   }
 
-  private matchesStatusCode(statusCode: string | null, filter: string): boolean {
+  private matchesStatusCode(
+    statusCode: string | null,
+    filter: string,
+  ): boolean {
     if (!statusCode) return false;
     const normalizedStatus = statusCode.trim();
     if (normalizedStatus.length === 0) return false;
@@ -1135,12 +1250,16 @@ export class VercelMcpClient {
   }
 
   private asRecord(value: unknown): Record<string, unknown> | null {
-    return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+    return value && typeof value === 'object'
+      ? (value as Record<string, unknown>)
+      : null;
   }
 
   private safeString(value: unknown): string | null {
-    if (typeof value === 'string' && value.trim().length > 0) return value.trim();
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    if (typeof value === 'string' && value.trim().length > 0)
+      return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value))
+      return String(value);
     return null;
   }
 

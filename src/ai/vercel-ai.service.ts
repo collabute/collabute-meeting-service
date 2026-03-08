@@ -125,7 +125,14 @@ export class VercelAiService implements OnModuleDestroy {
     }
   }
 
-  private extractUserEmail(analytics?: LlmAnalyticsContext): string | undefined {
+  async flushLlmAnalytics(): Promise<void> {
+    if (!this.posthogClient) return;
+    await this.posthogClient.flush();
+  }
+
+  private extractUserEmail(
+    analytics?: LlmAnalyticsContext,
+  ): string | undefined {
     const properties = analytics?.properties;
     const candidate =
       (typeof properties?.userEmail === 'string' && properties.userEmail) ||
@@ -161,7 +168,7 @@ export class VercelAiService implements OnModuleDestroy {
       posthogTraceId: analytics?.traceId,
       posthogProperties: analytics?.properties,
       posthogGroups: analytics?.groups,
-      posthogPrivacyMode: analytics?.privacyMode ?? true,
+      posthogPrivacyMode: analytics?.privacyMode ?? false,
     }) as TModel;
   }
 
@@ -208,7 +215,9 @@ export class VercelAiService implements OnModuleDestroy {
   private sanitizeMessages(
     messages: ChatCompletionRequest['messages'],
   ): ChatCompletionRequest['messages'] {
-    const sanitized = messages.filter((m) => !this.isMessageContentEmpty(m.content));
+    const sanitized = messages.filter(
+      (m) => !this.isMessageContentEmpty(m.content),
+    );
     const removed = messages.length - sanitized.length;
     if (removed > 0) {
       this.logger.warn(`Dropped ${removed} empty message(s) before LLM call`);

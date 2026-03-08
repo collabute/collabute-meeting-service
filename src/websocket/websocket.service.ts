@@ -8,6 +8,9 @@ import {
   type TranscriptionProgressPayload,
   type TranscriptionCompletePayload,
   type RealtimeTranscriptPayload,
+  type SpeechInputStartedPayload,
+  type SpeechInputStoppedPayload,
+  type SpeechInputTranscriptPayload,
   type TaskExtractedPayload,
   type TaskUpdatedPayload,
   type NotificationSentPayload,
@@ -79,6 +82,31 @@ export class WebSocketService {
     this.emitToMeeting(meetingId, ServerEvents.REALTIME_TRANSCRIPT, payload);
   }
 
+  emitSpeechInputStarted(
+    sessionId: string,
+    payload: SpeechInputStartedPayload,
+  ): void {
+    this.emitToRoom(`speech-input:${sessionId}`, ServerEvents.SPEECH_INPUT_STARTED, payload);
+  }
+
+  emitSpeechInputTranscript(
+    sessionId: string,
+    payload: SpeechInputTranscriptPayload,
+  ): void {
+    this.emitToRoom(
+      `speech-input:${sessionId}`,
+      ServerEvents.SPEECH_INPUT_TRANSCRIPT,
+      payload,
+    );
+  }
+
+  emitSpeechInputStopped(
+    sessionId: string,
+    payload: SpeechInputStoppedPayload,
+  ): void {
+    this.emitToRoom(`speech-input:${sessionId}`, ServerEvents.SPEECH_INPUT_STOPPED, payload);
+  }
+
   // Task events
   emitTaskExtracted(meetingId: string, payload: TaskExtractedPayload): void {
     this.emitToMeeting(meetingId, ServerEvents.TASK_EXTRACTED, payload);
@@ -124,14 +152,15 @@ export class WebSocketService {
 
   // Low-level emit methods
   private emitToMeeting<T>(meetingId: string, event: string, payload: T): void {
+    this.emitToRoom(`meeting:${meetingId}`, event, payload);
+  }
+
+  private emitToRoom<T>(room: string, event: string, payload: T): void {
     try {
-      this.gateway.server.to(`meeting:${meetingId}`).emit(event, payload);
-      this.logger.debug(`Emitted ${event} to meeting:${meetingId}`);
+      this.gateway.server.to(room).emit(event, payload);
+      this.logger.debug(`Emitted ${event} to ${room}`);
     } catch (error) {
-      this.logger.error(
-        `Failed to emit ${event} to meeting:${meetingId}`,
-        error,
-      );
+      this.logger.error(`Failed to emit ${event} to ${room}`, error);
     }
   }
 
