@@ -57,20 +57,59 @@ export class MeetingsService {
     userId: string,
     input: CreateMeetingInput,
   ): Promise<MeetingResponse> {
+    const legacyInput = input as CreateMeetingInput & {
+      externalMeetingId?: string;
+      scheduledStartAt?: Date;
+    };
+    const externalId = input.externalId ?? legacyInput.externalMeetingId;
+    const scheduledStart = input.scheduledStart ?? legacyInput.scheduledStartAt;
+
     try {
-      const [meeting] = await this.drizzle.db
-        .insert(meetings)
-        .values({
-          title: input.title,
-          source: input.source,
-          externalId: input.externalId,
-          meetingUrl: input.meetingUrl,
-          scheduledStart: input.scheduledStart,
-          scheduledEnd: input.scheduledEnd,
-          organizationId,
-          createdBy: userId,
-        })
-        .returning();
+      const baseValues = {
+        title: input.title,
+        source: input.source,
+        externalId,
+        meetingUrl: input.meetingUrl,
+        scheduledStart,
+        scheduledEnd: input.scheduledEnd,
+        organizationId,
+        createdBy: userId,
+      };
+
+      let meeting: (typeof meetings.$inferSelect) | undefined;
+
+      if (externalId) {
+        [meeting] = await this.drizzle.db
+          .insert(meetings)
+          .values(baseValues)
+          .onConflictDoNothing({
+            target: [meetings.organizationId, meetings.externalId],
+          })
+          .returning();
+
+        if (!meeting) {
+          [meeting] = await this.drizzle.db
+            .select()
+            .from(meetings)
+            .where(
+              and(
+                eq(meetings.organizationId, organizationId),
+                eq(meetings.externalId, externalId),
+              ),
+            )
+            .orderBy(desc(meetings.createdAt))
+            .limit(1);
+        }
+      } else {
+        [meeting] = await this.drizzle.db
+          .insert(meetings)
+          .values(baseValues)
+          .returning();
+      }
+
+      if (!meeting) {
+        throw new Error('Meeting creation succeeded but no meeting was returned');
+      }
 
       return this.mapToMeetingResponse({
         ...meeting,

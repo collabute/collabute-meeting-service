@@ -13,8 +13,12 @@ export const CreateMeetingSchema = z.object({
   title: sanitizedStr(1, 200).optional(),
   source: z.enum(meetingSourceEnum.enumValues).default('MANUAL'),
   externalId: z.string().optional(),
+  // Backward compatibility alias from older desktop clients.
+  externalMeetingId: z.string().optional(),
   meetingUrl: z.string().url().optional(),
   scheduledStart: z.coerce.date().optional(),
+  // Backward compatibility alias from older desktop clients.
+  scheduledStartAt: z.coerce.date().optional(),
   scheduledEnd: z.coerce.date().optional(),
 });
 
