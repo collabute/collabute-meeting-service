@@ -144,7 +144,7 @@ export class AppWebSocketGateway
     const speechSessions = this.clientSpeechSessions.get(client.id);
     if (speechSessions) {
       for (const sessionId of speechSessions) {
-        this.speechInputTranscription.stopSession(sessionId);
+        void this.speechInputTranscription.stopSession(sessionId);
       }
       this.clientSpeechSessions.delete(client.id);
     }
@@ -330,6 +330,9 @@ export class AppWebSocketGateway
       this.speechInputTranscription.registerCallback(sessionId, (payload) => {
         this.wsService.emitSpeechInputTranscript(sessionId, payload);
       });
+      this.speechInputTranscription.registerErrorCallback(sessionId, (payload) => {
+        this.wsService.emitSpeechInputError(sessionId, payload);
+      });
 
       const started = this.speechInputTranscription.startSession(sessionId);
       if (!started) {
@@ -368,10 +371,16 @@ export class AppWebSocketGateway
       const sessions = this.clientSpeechSessions.get(client.id);
 
       if (!sessions?.has(chunk.sessionId)) {
+        this.logger.warn(
+          `Speech input chunk rejected for client ${client.id}: unknown session ${chunk.sessionId}`,
+        );
         return { success: false, error: 'Speech input session not found' };
       }
 
       if (!this.speechInputTranscription.hasSession(chunk.sessionId)) {
+        this.logger.warn(
+          `Speech input chunk rejected for client ${client.id}: inactive session ${chunk.sessionId}`,
+        );
         return { success: false, error: 'Speech input session inactive' };
       }
 
@@ -401,7 +410,7 @@ export class AppWebSocketGateway
         return { success: false, error: 'Speech input session not found' };
       }
 
-      this.speechInputTranscription.stopSession(sessionId);
+      await this.speechInputTranscription.stopSession(sessionId);
       sessions.delete(sessionId);
       if (sessions.size === 0) {
         this.clientSpeechSessions.delete(client.id);

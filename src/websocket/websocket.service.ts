@@ -9,6 +9,7 @@ import {
   type TranscriptionCompletePayload,
   type RealtimeTranscriptPayload,
   type SpeechInputStartedPayload,
+  type SpeechInputErrorPayload,
   type SpeechInputStoppedPayload,
   type SpeechInputTranscriptPayload,
   type TaskExtractedPayload,
@@ -105,6 +106,13 @@ export class WebSocketService {
     payload: SpeechInputStoppedPayload,
   ): void {
     this.emitToRoom(`speech-input:${sessionId}`, ServerEvents.SPEECH_INPUT_STOPPED, payload);
+  }
+
+  emitSpeechInputError(
+    sessionId: string,
+    payload: SpeechInputErrorPayload,
+  ): void {
+    this.emitToRoom(`speech-input:${sessionId}`, ServerEvents.SPEECH_INPUT_ERROR, payload);
   }
 
   // Task events

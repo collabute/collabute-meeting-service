@@ -36,6 +36,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       startSession: jest.fn().mockReturnValue(true),
       stopSession: jest.fn(),
       registerCallback: jest.fn(),
+      registerErrorCallback: jest.fn(),
       unregisterCallback: jest.fn(),
       processAudioChunk: jest.fn(),
     };
@@ -95,6 +96,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       emitSpeechInputStarted: jest.fn(),
       emitSpeechInputStopped: jest.fn(),
       emitSpeechInputTranscript: jest.fn(),
+      emitSpeechInputError: jest.fn(),
     };
     const realtimeTranscription = {
       isAvailable: jest.fn().mockReturnValue(true),
@@ -110,6 +112,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       startSession: jest.fn().mockReturnValue(true),
       stopSession: jest.fn(),
       registerCallback: jest.fn(),
+      registerErrorCallback: jest.fn(),
       unregisterCallback: jest.fn(),
       processAudioChunk: jest.fn(),
     };
@@ -157,6 +160,10 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       `speech-input:${started.sessionId as string}`,
     );
     expect(speechInputTranscription.registerCallback).toHaveBeenCalledWith(
+      started.sessionId,
+      expect.any(Function),
+    );
+    expect(speechInputTranscription.registerErrorCallback).toHaveBeenCalledWith(
       started.sessionId,
       expect.any(Function),
     );

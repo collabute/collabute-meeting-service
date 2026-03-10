@@ -12,6 +12,7 @@ export const ServerEvents = {
   REALTIME_TRANSCRIPT: 'transcript:realtime',
   SPEECH_INPUT_STARTED: 'speech-input:started',
   SPEECH_INPUT_TRANSCRIPT: 'speech-input:transcript',
+  SPEECH_INPUT_ERROR: 'speech-input:error',
   SPEECH_INPUT_STOPPED: 'speech-input:stopped',
   TASK_EXTRACTED: 'task:extracted',
   TASK_UPDATED: 'task:updated',
@@ -56,9 +57,9 @@ export const AudioChunkSchema = z.object({
   source: z.enum(['system', 'microphone']),
   timestamp: z.number(),
   duration: z.number(),
-  sampleRate: z.number().default(16000),
-  channels: z.number().default(1),
-  samples: z.number(),
+  sampleRate: z.number().int().min(8000).max(96000).default(16000),
+  channels: z.number().int().min(1).max(2).default(1),
+  samples: z.number().int().positive().max(96000),
   data: z.string(), // base64 encoded Float32Array
   mimeType: z.string().default('audio/wav'),
 });
@@ -78,9 +79,9 @@ export const SpeechInputChunkSchema = z.object({
   sessionId: z.string(),
   timestamp: z.number(),
   duration: z.number(),
-  sampleRate: z.number().default(16000),
-  channels: z.number().default(1),
-  samples: z.number(),
+  sampleRate: z.number().int().min(8000).max(96000).default(16000),
+  channels: z.number().int().min(1).max(2).default(1),
+  samples: z.number().int().positive().max(96000),
   data: z.string(),
 });
 
@@ -151,6 +152,17 @@ export interface SpeechInputTranscriptPayload {
 
 export interface SpeechInputStoppedPayload {
   sessionId: string;
+}
+
+export interface SpeechInputErrorPayload {
+  sessionId: string;
+  utteranceIndex: number;
+  code: string;
+  message: string;
+  status?: number;
+  providerCode?: string;
+  requestId?: string;
+  retryable: boolean;
 }
 
 export interface TaskExtractedPayload {
