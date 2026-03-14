@@ -22,6 +22,7 @@ import {
 import { meetingConversations } from '../database/schema/conversations';
 import { GatewayMemoryClient } from '../common';
 import { ChatService } from '../chat/chat.service';
+import type { StreamStepInfo } from '../chat/chat.types';
 import {
   QA_SYSTEM_PROMPT,
   type AskQuestionInput,
@@ -70,6 +71,21 @@ export class QaService {
     };
   }
 
+  private createProgressStep(
+    id: string,
+    key: string,
+    label: string,
+    status: StreamStepInfo['status'],
+    source: StreamStepInfo['source'],
+    detail?: string,
+    toolCallId?: string,
+  ): QaStreamEvent {
+    return {
+      type: 'step',
+      step: { id, key, label, status, source, detail, toolCallId },
+    };
+  }
+
   /**
    * Stream answer to a question with meeting transcript context
    */
@@ -80,6 +96,8 @@ export class QaService {
     organizationId?: string,
     userEmail?: string,
   ): AsyncGenerator<QaStreamEvent> {
+    const requestStartedAt = Date.now();
+
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
       return;
@@ -112,14 +130,16 @@ export class QaService {
         },
         userContext,
       )) {
-        if (event.type === 'tool_call' && event.toolCall) {
+        if (event.type === 'step' && event.step) {
+          yield { type: 'step', step: event.step };
+        } else if (event.type === 'tool_call' && event.toolCall) {
           yield { type: 'tool_call', toolCall: event.toolCall };
         } else if (event.type === 'tool_result' && event.toolResult) {
           yield {
             type: 'tool_result',
             toolResult: {
               id: event.toolResult.id,
-              name: 'unknown',
+              name: event.toolResult.name ?? 'unknown',
               result: event.toolResult.result,
             },
           };
@@ -143,54 +163,90 @@ export class QaService {
       metadata: { meetingId },
     });
 
+    yield this.createProgressStep(
+      'load_transcript',
+      'load_transcript',
+      'Loading meeting transcript',
+      'started',
+      'system',
+    );
     const transcript = await this.transcriptStore.getTranscriptForAi(meetingId);
 
     if (!transcript) {
       trace?.update({ output: { error: 'No transcript available' } });
+      yield this.createProgressStep(
+        'load_transcript',
+        'load_transcript',
+        'Loading meeting transcript',
+        'error',
+        'system',
+        'No transcript available for this meeting',
+      );
       yield {
         type: 'error',
         error: 'No transcript available for this meeting',
       };
       return;
     }
+    yield this.createProgressStep(
+      'load_transcript',
+      'load_transcript',
+      'Loading meeting transcript',
+      'complete',
+      'system',
+    );
 
     this.logger.debug(
       `Q&A request for meeting ${meetingId}: ${transcript.length} chars`,
     );
 
-    // Fetch memory context for cross-meeting intelligence
-    let memoryAddendum = '';
-    if (organizationId) {
-      const memory = await this.gatewayMemory.getMemory({
-        userId,
-        organizationId,
-        intentType: 'qa',
-        query: questionText,
-        meetingId,
-      });
-      memoryAddendum = memory.systemPromptAddendum;
-    }
-
-    // Get conversation history
+    yield this.createProgressStep(
+      'load_history',
+      'load_history',
+      'Loading conversation history',
+      'started',
+      'system',
+    );
     const history = await this.getConversationHistory(meetingId, userId);
+    yield this.createProgressStep(
+      'load_history',
+      'load_history',
+      'Loading conversation history',
+      'complete',
+      'system',
+      `${history.length} messages loaded`,
+    );
 
+    if (input.parts?.length) {
+      yield this.createProgressStep(
+        'process_attachments',
+        'process_attachments',
+        'Reading attachments',
+        'started',
+        'system',
+      );
+    }
     const fileContext = await this.buildFileContext(input.parts);
+    if (input.parts?.length) {
+      yield this.createProgressStep(
+        'process_attachments',
+        'process_attachments',
+        'Reading attachments',
+        'complete',
+        'system',
+      );
+    }
 
     // Build system prompt with transcript context
     const systemPrompt = this.buildSystemPromptWithContext(
       transcript,
       input.context,
-      memoryAddendum,
+      undefined,
       fileContext,
     );
 
     // Save user message to DB
-    await this.saveConversationMessage(
-      meetingId,
-      userId,
-      'user',
-      questionText,
-    );
+    await this.saveConversationMessage(meetingId, userId, 'user', questionText);
 
     // Build messages array with history
     const messages: Array<{
@@ -210,6 +266,8 @@ export class QaService {
     });
 
     let fullResponse = '';
+    let timeToFirstChunkMs: number | null = null;
+    const llmStartedAt = Date.now();
 
     try {
       const userContext = {
@@ -222,10 +280,18 @@ export class QaService {
 
       const tools =
         organizationId && userContext.organizationId
-          ? this.chatService.getTaskMutationTools(userContext)
+          ? this.chatService.getTaskMutationTools(userContext, { meetingId })
           : {};
 
       const hasTools = Object.keys(tools).length > 0;
+
+      yield this.createProgressStep(
+        'generate_answer',
+        'generate_answer',
+        'Generating answer',
+        'started',
+        'model',
+      );
 
       if (hasTools) {
         const generator = this.aiService.streamChatWithTools({
@@ -250,21 +316,79 @@ export class QaService {
 
         for await (const event of generator) {
           if (event.type === 'chunk' && event.content) {
+            if (timeToFirstChunkMs === null) {
+              timeToFirstChunkMs = Date.now() - requestStartedAt;
+            }
             fullResponse += event.content;
             yield { type: 'chunk', content: event.content };
           } else if (event.type === 'tool_call' && event.toolCall) {
+            yield this.createProgressStep(
+              `tool-${event.toolCall.id}`,
+              event.toolCall.name,
+              event.toolCall.name === 'fetchWorkspaceContext'
+                ? 'Loading workspace context'
+                : `Running ${event.toolCall.name}`,
+              'started',
+              event.toolCall.name === 'fetchWorkspaceContext'
+                ? 'context'
+                : 'tool',
+              undefined,
+              event.toolCall.id,
+            );
             yield {
               type: 'tool_call',
               toolCall: event.toolCall,
             };
           } else if (event.type === 'tool_result' && event.toolResult) {
+            const resultRecord = event.toolResult.result as Record<string, unknown>;
+            yield this.createProgressStep(
+              `tool-${event.toolResult.id}`,
+              event.toolResult.name,
+              event.toolResult.name === 'fetchWorkspaceContext'
+                ? 'Loading workspace context'
+                : `Running ${event.toolResult.name}`,
+              resultRecord?.error ? 'error' : 'complete',
+              event.toolResult.name === 'fetchWorkspaceContext'
+                ? 'context'
+                : 'tool',
+              typeof resultRecord?.error === 'string'
+                ? resultRecord.error
+                : undefined,
+              event.toolResult.id,
+            );
             yield {
               type: 'tool_result',
-              toolResult: event.toolResult,
+              toolResult: {
+                ...event.toolResult,
+                result: this.chatService.buildUiToolResult(
+                  event.toolResult.name,
+                  event.toolResult.result,
+                ),
+              },
             };
           } else if (event.type === 'done') {
             break;
           } else if (event.type === 'error') {
+            generation?.end({ output: null, statusMessage: event.error });
+            yield this.createProgressStep(
+              'generate_answer',
+              'generate_answer',
+              'Generating answer',
+              'error',
+              'model',
+              event.error,
+            );
+            trace?.update({
+              output: {
+                error: event.error,
+                totalDurationMs: Date.now() - requestStartedAt,
+                llmStartDelayMs: llmStartedAt - requestStartedAt,
+                timeToFirstChunkMs,
+              },
+            });
+            trace?.end(event.error);
+            this.analytics.flush().catch(() => {});
+            this.aiService.flushLlmAnalytics().catch(() => {});
             yield { type: 'error', error: event.error };
             return;
           }
@@ -288,6 +412,9 @@ export class QaService {
         });
 
         for await (const chunk of generator) {
+          if (timeToFirstChunkMs === null) {
+            timeToFirstChunkMs = Date.now() - requestStartedAt;
+          }
           fullResponse += chunk;
           yield { type: 'chunk', content: chunk };
         }
@@ -303,17 +430,51 @@ export class QaService {
         );
       }
 
+      const totalDurationMs = Date.now() - requestStartedAt;
       generation?.end({ output: fullResponse });
-      trace?.update({ output: { response: fullResponse } });
+      yield this.createProgressStep(
+        'generate_answer',
+        'generate_answer',
+        'Generating answer',
+        'complete',
+        'model',
+      );
+      trace?.update({
+        output: {
+          response: fullResponse,
+          totalDurationMs,
+          llmStartDelayMs: llmStartedAt - requestStartedAt,
+          timeToFirstChunkMs,
+        },
+      });
+      trace?.end();
       this.analytics.flush().catch(() => {});
+      this.aiService.flushLlmAnalytics().catch(() => {});
 
       yield { type: 'done' };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`AI streaming error: ${message}`);
       generation?.end({ output: null, statusMessage: message });
-      trace?.update({ output: { error: message } });
+      yield this.createProgressStep(
+        'generate_answer',
+        'generate_answer',
+        'Generating answer',
+        'error',
+        'model',
+        message,
+      );
+      trace?.update({
+        output: {
+          error: message,
+          totalDurationMs: Date.now() - requestStartedAt,
+          llmStartDelayMs: llmStartedAt - requestStartedAt,
+          timeToFirstChunkMs,
+        },
+      });
+      trace?.end(message);
       this.analytics.flush().catch(() => {});
+      this.aiService.flushLlmAnalytics().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
     }
   }
@@ -367,12 +528,7 @@ export class QaService {
     );
 
     // Save user message to DB
-    await this.saveConversationMessage(
-      meetingId,
-      userId,
-      'user',
-      questionText,
-    );
+    await this.saveConversationMessage(meetingId, userId, 'user', questionText);
 
     // Build messages array with history
     const messages: Array<{
@@ -455,7 +611,9 @@ export class QaService {
   async getMessages(
     meetingId: string,
     userId: string,
-  ): Promise<Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }>> {
+  ): Promise<
+    Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }>
+  > {
     const rows = await this.drizzle.db
       .select({
         role: meetingConversations.role,
@@ -570,7 +728,9 @@ export class QaService {
           : 'Transcript snippet ranked by lexical overlap',
     }));
 
-    const maxScore = merged.length ? Math.max(...merged.map((i) => i.score)) : 0;
+    const maxScore = merged.length
+      ? Math.max(...merged.map((i) => i.score))
+      : 0;
 
     return {
       mode: 'memory_first',
@@ -716,7 +876,9 @@ export class QaService {
       return 0;
     }
     const haystack = text.toLowerCase();
-    const matches = queryTokens.filter((token) => haystack.includes(token)).length;
+    const matches = queryTokens.filter((token) =>
+      haystack.includes(token),
+    ).length;
     return Number((matches / queryTokens.length).toFixed(4));
   }
 

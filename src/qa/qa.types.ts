@@ -1,27 +1,29 @@
 import { z } from 'zod';
-import { MessagePartSchema } from '../chat/chat.types';
+import { MessagePartSchema, type StreamStepInfo } from '../chat/chat.types';
 
 // Request validation schema
-export const AskQuestionSchema = z.object({
-  question: z
-    .string()
-    .min(1, 'Question cannot be empty')
-    .max(1000, 'Question too long (max 1000 characters)')
-    .optional(),
-  context: z.string().max(5000).optional(), // Additional context like meeting brief
-  parts: z.array(MessagePartSchema).optional(),
-  selection: z
-    .object({
-      pendingId: z.string().min(1),
-      optionId: z.string().min(1),
-    })
-    .optional(),
-}).refine(
-  (data) =>
-    Boolean(data.selection) ||
-    (typeof data.question === 'string' && data.question.trim().length > 0),
-  { message: 'Either question or selection must be provided' },
-);
+export const AskQuestionSchema = z
+  .object({
+    question: z
+      .string()
+      .min(1, 'Question cannot be empty')
+      .max(1000, 'Question too long (max 1000 characters)')
+      .optional(),
+    context: z.string().max(5000).optional(), // Additional context like meeting brief
+    parts: z.array(MessagePartSchema).optional(),
+    selection: z
+      .object({
+        pendingId: z.string().min(1),
+        optionId: z.string().min(1),
+      })
+      .optional(),
+  })
+  .refine(
+    (data) =>
+      Boolean(data.selection) ||
+      (typeof data.question === 'string' && data.question.trim().length > 0),
+    { message: 'Either question or selection must be provided' },
+  );
 
 export type AskQuestionInput = z.infer<typeof AskQuestionSchema>;
 
@@ -39,9 +41,14 @@ export type QaStreamEvent =
   | { type: 'chunk'; content?: string }
   | { type: 'done' }
   | { type: 'error'; error?: string }
+  | { type: 'step'; step: StreamStepInfo }
   | {
       type: 'tool_call';
-      toolCall: { id: string; name: string; arguments: Record<string, unknown> };
+      toolCall: {
+        id: string;
+        name: string;
+        arguments: Record<string, unknown>;
+      };
     }
   | {
       type: 'tool_result';
@@ -115,6 +122,10 @@ SPEAKER FORMAT:
 - "Speaker 1", "Speaker 2" = other participants
 
 ANSWER GUIDELINES:
+- If you need tools or extra context, start with one short framing sentence about what you're checking.
+- Keep that opening sentence provisional and avoid unverified factual claims in it.
+- Use fetchWorkspaceContext early when organizational context beyond the transcript would materially help.
+- After tool results arrive, continue the same answer naturally instead of restarting.
 - Lead with the direct answer, then supporting context
 - Quote transcript excerpts using ">" when they add clarity
 - If multiple speakers discussed the topic, note who said what

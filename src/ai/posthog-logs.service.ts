@@ -46,7 +46,10 @@ export class PosthogLogsService implements OnModuleDestroy {
   private readonly maxBatchSize = 20;
 
   constructor(private readonly configService: ConfigService) {
-    const apiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
+    const apiKey = this.configService.get<string>(
+      'POSTHOG_PROJECT_API_KEY',
+      '',
+    );
     this.host = this.configService.get<string>(
       'POSTHOG_HOST',
       'https://us.i.posthog.com',
@@ -54,7 +57,9 @@ export class PosthogLogsService implements OnModuleDestroy {
 
     if (!apiKey) {
       this.apiKey = null;
-      this.logger.warn('POSTHOG_PROJECT_API_KEY not configured - PostHog logs disabled');
+      this.logger.warn(
+        'POSTHOG_PROJECT_API_KEY not configured - PostHog logs disabled',
+      );
       return;
     }
 
@@ -101,7 +106,10 @@ export class PosthogLogsService implements OnModuleDestroy {
 
     const attributes: Array<{ key: string; value: OTLPAttributeValue }> = [
       this.toAttr('service.name', 'collabute-meeting-service'),
-      this.toAttr('deployment.environment', process.env.NODE_ENV ?? 'development'),
+      this.toAttr(
+        'deployment.environment',
+        process.env.NODE_ENV ?? 'development',
+      ),
     ];
 
     if (context) {
@@ -129,7 +137,10 @@ export class PosthogLogsService implements OnModuleDestroy {
     }
   }
 
-  private toAttr(key: string, value: unknown): {
+  private toAttr(
+    key: string,
+    value: unknown,
+  ): {
     key: string;
     value: OTLPAttributeValue;
   } {

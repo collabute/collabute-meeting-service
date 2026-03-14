@@ -39,17 +39,44 @@ export const QuickStartMeetingSchema = z.object({
   source: z.enum(meetingSourceEnum.enumValues).default('MANUAL'),
 });
 
+export const CreateMeetingInternalSharesSchema = z.union([
+  z.object({
+    scope: z.literal('direct'),
+    recipientUserIds: z.array(z.string().min(1)).min(1),
+  }),
+  z.object({
+    scope: z.literal('organization'),
+  }),
+]);
+
+export const RevokeMeetingInternalShareSchema = z.union([
+  z.object({
+    kind: z.literal('direct'),
+    shareId: z.string().min(1),
+  }),
+  z.object({
+    kind: z.literal('organization'),
+    sharedByUserId: z.string().min(1),
+  }),
+]);
+
 export type CreateMeetingInput = z.infer<typeof CreateMeetingSchema>;
 export type QuickStartMeetingInput = z.infer<typeof QuickStartMeetingSchema>;
 export type UpdateMeetingInput = z.infer<typeof UpdateMeetingSchema>;
 export type AddParticipantInput = z.infer<typeof AddParticipantSchema>;
 export type MeetingQueryInput = z.infer<typeof MeetingQuerySchema>;
+export type CreateMeetingInternalSharesInput = z.infer<
+  typeof CreateMeetingInternalSharesSchema
+>;
+export type RevokeMeetingInternalShareInput = z.infer<
+  typeof RevokeMeetingInternalShareSchema
+>;
 
 export interface MeetingParticipantPreview {
   email: string | null;
   displayName: string | null;
   avatarUrl: string | null;
-  avatarSource: "google" | "fallback";
+  avatarSource: 'google' | 'fallback';
 }
 
 export interface ParticipantResponse {
@@ -61,7 +88,26 @@ export interface ParticipantResponse {
   joinedAt: Date | null;
   leftAt: Date | null;
   avatarUrl?: string | null;
-  avatarSource?: "google" | "fallback";
+  avatarSource?: 'google' | 'fallback';
+}
+
+export interface MeetingUserSummary {
+  userId: string;
+  name: string | null;
+  email: string | null;
+  image?: string | null;
+}
+
+export type MeetingViewerAccessKind =
+  | 'participant'
+  | 'shared_direct'
+  | 'shared_org';
+
+export interface MeetingViewerAccess {
+  kind: MeetingViewerAccessKind;
+  sharedBy: MeetingUserSummary | null;
+  canShare: boolean;
+  canRegenerateSummary: boolean;
 }
 
 export interface MeetingResponse {
@@ -80,6 +126,7 @@ export interface MeetingResponse {
   taskCount: number;
   hasTranscription: boolean;
   participantsPreview?: MeetingParticipantPreview[];
+  viewerAccess: MeetingViewerAccess;
 }
 
 export interface MeetingTopic {
@@ -92,6 +139,34 @@ export interface MeetingDetailResponse extends MeetingResponse {
   participants: ParticipantResponse[];
   brief: string | null;
   topics: MeetingTopic[];
+}
+
+export interface MeetingInternalDirectShareEntry {
+  id: string;
+  scope: 'direct';
+  recipient: MeetingUserSummary;
+  sharedBy: MeetingUserSummary;
+  createdAt: string;
+  canRevoke: boolean;
+}
+
+export interface MeetingInternalOrganizationShareEntry {
+  id: string;
+  scope: 'organization';
+  sharedBy: MeetingUserSummary;
+  createdAt: string;
+  recipientCount: number;
+  canRevoke: boolean;
+}
+
+export type MeetingInternalShareEntry =
+  | MeetingInternalDirectShareEntry
+  | MeetingInternalOrganizationShareEntry;
+
+export interface CreateMeetingInternalShareResult {
+  created: number;
+  skipped: number;
+  shares: MeetingInternalShareEntry[];
 }
 
 export interface PaginatedMeetingsResponse {

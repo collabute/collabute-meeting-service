@@ -94,10 +94,25 @@ export const AgentStreamRequestSchema = z.object({
 export type AgentStreamRequest = z.infer<typeof AgentStreamRequestSchema>;
 
 // Response types
+export type StreamStepStatus = 'started' | 'complete' | 'error';
+
+export type StreamStepSource = 'system' | 'context' | 'tool' | 'model';
+
+export interface StreamStepInfo {
+  id: string;
+  key: string;
+  label: string;
+  status: StreamStepStatus;
+  source: StreamStepSource;
+  toolCallId?: string;
+  detail?: string;
+}
+
 export interface ChatStreamEvent {
-  type: 'chunk' | 'done' | 'error' | 'tool_call' | 'tool_result';
+  type: 'chunk' | 'done' | 'error' | 'tool_call' | 'tool_result' | 'step';
   content?: string;
   error?: string;
+  step?: StreamStepInfo;
   toolCall?: {
     id: string;
     name: string;
@@ -105,6 +120,7 @@ export interface ChatStreamEvent {
   };
   toolResult?: {
     id: string;
+    name?: string;
     result: unknown;
   };
 }
@@ -259,6 +275,10 @@ Your primary role is to help with product management:
 
 ## Tools Available
 You have access to plenty of tools to help with the user's request. Use them strategically:
+- Start non-casual, tool-using answers with one short framing sentence about what you're checking.
+- Keep that opening sentence provisional and never state unverified facts in it.
+- If personalized workspace context could help, call fetchWorkspaceContext early before other tools.
+- After tool results arrive, continue the same answer naturally. Do not restart from scratch.
 - For product questions: Use feedback/product insights tools
 - For meeting context: Use meeting tools
 - For task management: Use task tools

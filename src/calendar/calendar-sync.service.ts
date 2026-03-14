@@ -127,11 +127,7 @@ export class CalendarSyncService {
       // Process each event
       for (const event of events.items) {
         try {
-          await this.upsertCalendarEvent(
-            userId,
-            organizationId,
-            event,
-          );
+          await this.upsertCalendarEvent(userId, organizationId, event);
           result.synced++;
         } catch (error) {
           const message =
@@ -361,7 +357,9 @@ export class CalendarSyncService {
 
   private isMissingAttendeeProfilesColumn(error: unknown): boolean {
     const message =
-      error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      error instanceof Error
+        ? error.message.toLowerCase()
+        : String(error).toLowerCase();
 
     return message.includes('attendee_profiles') && message.includes('column');
   }
@@ -552,7 +550,9 @@ export class CalendarSyncService {
   ): Promise<GoogleCalendarEvent | null> {
     const accessToken = await this.getAccessToken(userId);
     if (!accessToken) {
-      this.logger.warn(`No access token for user ${userId}, cannot create event`);
+      this.logger.warn(
+        `No access token for user ${userId}, cannot create event`,
+      );
       return null;
     }
 
@@ -578,7 +578,9 @@ export class CalendarSyncService {
       },
       attendees:
         payload.attendees?.length && payload.attendees.length > 0
-          ? payload.attendees.map((email) => ({ email: email.trim() })).filter((a) => a.email)
+          ? payload.attendees
+              .map((email) => ({ email: email.trim() }))
+              .filter((a) => a.email)
           : undefined,
     };
 
@@ -604,7 +606,9 @@ export class CalendarSyncService {
       }
 
       const created = (await response.json()) as GoogleCalendarEvent;
-      this.logger.log(`Created calendar event ${created.id} for user ${userId}`);
+      this.logger.log(
+        `Created calendar event ${created.id} for user ${userId}`,
+      );
       return created;
     } catch (error) {
       this.logger.error(`Failed to create calendar event: ${error}`);
@@ -622,13 +626,16 @@ export class CalendarSyncService {
   ): Promise<GoogleCalendarEvent | null> {
     const accessToken = await this.getAccessToken(userId);
     if (!accessToken) {
-      this.logger.warn(`No access token for user ${userId}, cannot update event`);
+      this.logger.warn(
+        `No access token for user ${userId}, cannot update event`,
+      );
       return null;
     }
 
     const body: Record<string, unknown> = {};
     if (payload.title !== undefined) body.summary = payload.title;
-    if (payload.description !== undefined) body.description = payload.description;
+    if (payload.description !== undefined)
+      body.description = payload.description;
     if (payload.location !== undefined) body.location = payload.location;
     if (payload.startTime !== undefined) {
       const startDate = new Date(payload.startTime);
@@ -699,10 +706,7 @@ export class CalendarSyncService {
       .select()
       .from(calendarEvents)
       .where(
-        and(
-          eq(calendarEvents.id, eventId),
-          eq(calendarEvents.userId, userId),
-        ),
+        and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)),
       )
       .limit(1);
 

@@ -26,8 +26,11 @@ export const EnvSchema = z.object({
   // Redis (for live session state)
   REDIS_URL: z.string().optional(),
 
-  // OpenAI (for Whisper transcription)
-  OPENAI_API_KEY: z.string().startsWith('sk-'),
+  // OpenAI (used elsewhere in the service)
+  OPENAI_API_KEY: z.string().startsWith('sk-').optional(),
+
+  // Fireworks (for speech input transcription)
+  FIREWORKS_API_KEY: z.string().min(1).optional(),
 
   // Deepgram (for real-time transcription)
   DEEPGRAM_API_KEY: z.string().optional(),

@@ -10,6 +10,10 @@ export const ServerEvents = {
   TRANSCRIPTION_PROGRESS: 'transcription:progress',
   TRANSCRIPTION_COMPLETE: 'transcription:complete',
   REALTIME_TRANSCRIPT: 'transcript:realtime',
+  SPEECH_INPUT_STARTED: 'speech-input:started',
+  SPEECH_INPUT_TRANSCRIPT: 'speech-input:transcript',
+  SPEECH_INPUT_ERROR: 'speech-input:error',
+  SPEECH_INPUT_STOPPED: 'speech-input:stopped',
   TASK_EXTRACTED: 'task:extracted',
   TASK_UPDATED: 'task:updated',
   NOTIFICATION_SENT: 'notification:sent',
@@ -28,6 +32,9 @@ export const ClientEvents = {
   AUTHENTICATE: 'authenticate',
   AUDIO_CHUNK: 'audio:chunk',
   AUDIO_END: 'audio:end',
+  SPEECH_INPUT_START: 'speech-input:start',
+  SPEECH_INPUT_CHUNK: 'speech-input:chunk',
+  SPEECH_INPUT_STOP: 'speech-input:stop',
 } as const;
 
 // Event payload schemas
@@ -50,9 +57,9 @@ export const AudioChunkSchema = z.object({
   source: z.enum(['system', 'microphone']),
   timestamp: z.number(),
   duration: z.number(),
-  sampleRate: z.number().default(16000),
-  channels: z.number().default(1),
-  samples: z.number(),
+  sampleRate: z.number().int().min(8000).max(96000).default(16000),
+  channels: z.number().int().min(1).max(2).default(1),
+  samples: z.number().int().positive().max(96000),
   data: z.string(), // base64 encoded Float32Array
   mimeType: z.string().default('audio/wav'),
 });
@@ -65,6 +72,26 @@ export const AudioEndSchema = z.object({
 });
 
 export type AudioEndPayload = z.infer<typeof AudioEndSchema>;
+
+export const SpeechInputStartSchema = z.object({}).passthrough();
+
+export const SpeechInputChunkSchema = z.object({
+  sessionId: z.string(),
+  timestamp: z.number(),
+  duration: z.number(),
+  sampleRate: z.number().int().min(8000).max(96000).default(16000),
+  channels: z.number().int().min(1).max(2).default(1),
+  samples: z.number().int().positive().max(96000),
+  data: z.string(),
+});
+
+export type SpeechInputChunkPayload = z.infer<typeof SpeechInputChunkSchema>;
+
+export const SpeechInputStopSchema = z.object({
+  sessionId: z.string(),
+});
+
+export type SpeechInputStopPayload = z.infer<typeof SpeechInputStopSchema>;
 
 // Payload types
 export interface MeetingStartedPayload {
@@ -109,6 +136,33 @@ export interface TranscriptionCompletePayload {
   meetingId: string;
   wordCount: number;
   durationSeconds: number;
+}
+
+export interface SpeechInputStartedPayload {
+  sessionId: string;
+}
+
+export interface SpeechInputTranscriptPayload {
+  id: string;
+  sessionId: string;
+  text: string;
+  isFinal: boolean;
+  createdAt: number;
+}
+
+export interface SpeechInputStoppedPayload {
+  sessionId: string;
+}
+
+export interface SpeechInputErrorPayload {
+  sessionId: string;
+  utteranceIndex: number;
+  code: string;
+  message: string;
+  status?: number;
+  providerCode?: string;
+  requestId?: string;
+  retryable: boolean;
 }
 
 export interface TaskExtractedPayload {

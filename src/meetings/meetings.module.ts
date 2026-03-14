@@ -3,6 +3,8 @@ import { MeetingsController } from './meetings.controller';
 import { ShareLinkController } from './share-link.controller';
 import { MeetingsService } from './meetings.service';
 import { QualityAnalyzerService } from './services/quality-analyzer.service';
+import { MeetingAccessService } from './services/meeting-access.service';
+import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
 import { ShareGeneratorService } from './services/share-generator.service';
 import { ShareLinkService } from './services/share-link.service';
 import { InngestModule } from '../inngest';
@@ -20,12 +22,16 @@ import { WebSocketModule } from '../websocket/websocket.module';
   controllers: [MeetingsController, ShareLinkController],
   providers: [
     MeetingsService,
+    MeetingAccessService,
+    MeetingInternalSharesService,
     QualityAnalyzerService,
     ShareGeneratorService,
     ShareLinkService,
   ],
   exports: [
     MeetingsService,
+    MeetingAccessService,
+    MeetingInternalSharesService,
     QualityAnalyzerService,
     ShareGeneratorService,
     ShareLinkService,

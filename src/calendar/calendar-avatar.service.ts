@@ -29,7 +29,10 @@ export class CalendarAvatarService {
   ): Promise<CalendarAttendeeProfile[]> {
     if (!attendees || attendees.length === 0) return [];
 
-    const unique = new Map<string, { email: string; displayName: string | null }>();
+    const unique = new Map<
+      string,
+      { email: string; displayName: string | null }
+    >();
 
     for (const attendee of attendees) {
       const email = attendee.email?.trim().toLowerCase();
@@ -44,7 +47,11 @@ export class CalendarAvatarService {
 
     const profiles = await Promise.all(
       Array.from(unique.values()).map(async ({ email, displayName }) => {
-        const avatarUrl = await this.resolveAvatarUrl(userId, accessToken, email);
+        const avatarUrl = await this.resolveAvatarUrl(
+          userId,
+          accessToken,
+          email,
+        );
         return {
           email,
           displayName,
@@ -70,7 +77,9 @@ export class CalendarAvatarService {
     }
 
     try {
-      const url = new URL('https://people.googleapis.com/v1/people:searchContacts');
+      const url = new URL(
+        'https://people.googleapis.com/v1/people:searchContacts',
+      );
       url.searchParams.set('query', email);
       url.searchParams.set('readMask', 'emailAddresses,photos');
       url.searchParams.set('pageSize', '10');
@@ -127,7 +136,9 @@ export class CalendarAvatarService {
       if (!matchedEmail) continue;
 
       const photos = person.photos ?? [];
-      const primary = photos.find((photo) => photo.metadata?.primary && photo.url);
+      const primary = photos.find(
+        (photo) => photo.metadata?.primary && photo.url,
+      );
       if (primary?.url) return primary.url;
 
       const fallback = photos.find((photo) => photo.url);

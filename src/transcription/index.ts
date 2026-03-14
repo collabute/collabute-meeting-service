@@ -4,3 +4,4 @@ export * from './transcription.types';
 export * from './whisper.service';
 export * from './deepgram.service';
 export * from './realtime-transcription.service';
+export * from './speech-input-transcription.service';

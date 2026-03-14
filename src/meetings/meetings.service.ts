@@ -30,9 +30,14 @@ import type {
   MeetingResponse,
   PaginatedMeetingsResponse,
   ParticipantResponse,
+  MeetingViewerAccess,
   QuickStartMeetingInput,
   UpdateMeetingInput,
 } from './meetings.types';
+import {
+  type MeetingViewerContext,
+  MeetingAccessService,
+} from './services/meeting-access.service';
 
 @Injectable()
 export class MeetingsService {
@@ -44,6 +49,7 @@ export class MeetingsService {
     private readonly inngest: InngestService,
     private readonly meetingAi: MeetingAiService,
     private readonly wsService: WebSocketService,
+    private readonly accessService: MeetingAccessService,
   ) {}
 
   async create(
@@ -71,6 +77,12 @@ export class MeetingsService {
         participantCount: 0,
         taskCount: 0,
         hasTranscription: false,
+        viewerAccess: {
+          kind: 'participant',
+          sharedBy: null,
+          canShare: true,
+          canRegenerateSummary: true,
+        },
       });
     } catch (error) {
       // Extract full error details - Drizzle wraps PostgreSQL errors
@@ -241,6 +253,12 @@ export class MeetingsService {
         participantCount: 0,
         taskCount: 0,
         hasTranscription: false,
+        viewerAccess: {
+          kind: 'participant',
+          sharedBy: null,
+          canShare: true,
+          canRegenerateSummary: true,
+        },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -271,13 +289,14 @@ export class MeetingsService {
   }
 
   async findAll(
-    organizationId: string,
+    viewer: MeetingViewerContext,
     query: MeetingQueryInput,
   ): Promise<PaginatedMeetingsResponse> {
     const { page, limit, status } = query;
     const offset = (page - 1) * limit;
 
-    const baseCondition = eq(meetings.organizationId, organizationId);
+    const baseCondition =
+      this.accessService.buildAccessibleMeetingWhere(viewer);
     const whereCondition = status
       ? and(baseCondition, eq(meetings.status, status))
       : baseCondition;
@@ -349,7 +368,7 @@ export class MeetingsService {
           .from(calendarEvents)
           .where(
             and(
-              eq(calendarEvents.organizationId, organizationId),
+              eq(calendarEvents.organizationId, viewer.organizationId),
               inArray(calendarEvents.googleEventId, externalIds),
             ),
           );
@@ -364,7 +383,10 @@ export class MeetingsService {
     }
 
     const participantCountMap = new Map(
-      participantCounts.map((participant) => [participant.meetingId, participant.count]),
+      participantCounts.map((participant) => [
+        participant.meetingId,
+        participant.count,
+      ]),
     );
     const transcriptionSet = new Set(
       meetingsWithTranscription.map((transcription) => transcription.meetingId),
@@ -372,7 +394,12 @@ export class MeetingsService {
 
     const participantsByMeeting = new Map<
       string,
-      Array<{ displayName: string | null; email: string | null; joinedAt: Date | null; id: string }>
+      Array<{
+        displayName: string | null;
+        email: string | null;
+        joinedAt: Date | null;
+        id: string;
+      }>
     >();
     for (const participant of listParticipants) {
       const current = participantsByMeeting.get(participant.meetingId) ?? [];
@@ -390,7 +417,10 @@ export class MeetingsService {
       participantsByMeeting.set(meetingId, participants);
     }
 
-    const attendeeProfilesByEventId = new Map<string, MeetingParticipantPreview[]>();
+    const attendeeProfilesByEventId = new Map<
+      string,
+      MeetingParticipantPreview[]
+    >();
     for (const row of calendarProfileRows) {
       attendeeProfilesByEventId.set(
         row.googleEventId,
@@ -398,10 +428,13 @@ export class MeetingsService {
       );
     }
 
+    const viewerAccessByMeeting =
+      await this.accessService.getViewerAccessForMeetings(meetingIds, viewer);
+
     const meetingsWithCounts = meetingsList.map((meeting) => {
       const participants = participantsByMeeting.get(meeting.id) ?? [];
       const attendeeProfiles = meeting.externalId
-        ? attendeeProfilesByEventId.get(meeting.externalId) ?? []
+        ? (attendeeProfilesByEventId.get(meeting.externalId) ?? [])
         : [];
 
       return this.mapToMeetingResponse({
@@ -414,6 +447,8 @@ export class MeetingsService {
           attendeeProfiles,
           max: 5,
         }),
+        viewerAccess:
+          viewerAccessByMeeting.get(meeting.id) ?? this.defaultViewerAccess(),
       });
     });
 
@@ -428,8 +463,13 @@ export class MeetingsService {
 
   async findById(
     meetingId: string,
-    organizationId: string,
+    viewer: MeetingViewerContext,
   ): Promise<MeetingDetailResponse> {
+    const viewerAccess = await this.accessService.assertViewerCanAccessMeeting(
+      meetingId,
+      viewer,
+    );
+
     const [meeting] = await this.drizzle.db
       .select()
       .from(meetings)
@@ -440,38 +480,42 @@ export class MeetingsService {
       throw new NotFoundException('Meeting not found');
     }
 
-    if (meeting.organizationId !== organizationId) {
+    if (meeting.organizationId !== viewer.organizationId) {
       throw new ForbiddenException('Cannot access this meeting');
     }
 
-    const [participants, [{ participantCount }], [transcription], [summaryRecord]] =
-      await Promise.all([
-        this.drizzle.db
-          .select()
-          .from(meetingParticipants)
-          .where(eq(meetingParticipants.meetingId, meetingId)),
-        this.drizzle.db
-          .select({ participantCount: count() })
-          .from(meetingParticipants)
-          .where(eq(meetingParticipants.meetingId, meetingId)),
-        this.drizzle.db
-          .select({ id: transcriptions.id })
-          .from(transcriptions)
-          .where(eq(transcriptions.meetingId, meetingId))
-          .limit(1),
-        this.drizzle.db
-          .select({
-            summary: meetingSummaries.summary,
-            topics: meetingSummaries.topics,
-          })
-          .from(meetingSummaries)
-          .innerJoin(
-            transcriptions,
-            eq(meetingSummaries.transcriptionId, transcriptions.id),
-          )
-          .where(eq(transcriptions.meetingId, meetingId))
-          .limit(1),
-      ]);
+    const [
+      participants,
+      [{ participantCount }],
+      [transcription],
+      [summaryRecord],
+    ] = await Promise.all([
+      this.drizzle.db
+        .select()
+        .from(meetingParticipants)
+        .where(eq(meetingParticipants.meetingId, meetingId)),
+      this.drizzle.db
+        .select({ participantCount: count() })
+        .from(meetingParticipants)
+        .where(eq(meetingParticipants.meetingId, meetingId)),
+      this.drizzle.db
+        .select({ id: transcriptions.id })
+        .from(transcriptions)
+        .where(eq(transcriptions.meetingId, meetingId))
+        .limit(1),
+      this.drizzle.db
+        .select({
+          summary: meetingSummaries.summary,
+          topics: meetingSummaries.topics,
+        })
+        .from(meetingSummaries)
+        .innerJoin(
+          transcriptions,
+          eq(meetingSummaries.transcriptionId, transcriptions.id),
+        )
+        .where(eq(transcriptions.meetingId, meetingId))
+        .limit(1),
+    ]);
 
     let calendarProfileRows: Array<{ attendeeProfiles: unknown }> = [];
     if (meeting.externalId) {
@@ -481,7 +525,7 @@ export class MeetingsService {
           .from(calendarEvents)
           .where(
             and(
-              eq(calendarEvents.organizationId, organizationId),
+              eq(calendarEvents.organizationId, viewer.organizationId),
               eq(calendarEvents.googleEventId, meeting.externalId),
             ),
           );
@@ -522,6 +566,7 @@ export class MeetingsService {
           attendeeProfiles,
           max: 5,
         }),
+        viewerAccess,
       }),
       participants: participantsWithAvatars,
       brief: summaryRecord?.summary ?? null,
@@ -533,7 +578,7 @@ export class MeetingsService {
    * Search meetings by title
    */
   async search(
-    organizationId: string,
+    viewer: MeetingViewerContext,
     query: string,
     limit = 10,
   ): Promise<
@@ -557,7 +602,7 @@ export class MeetingsService {
       .from(meetings)
       .where(
         and(
-          eq(meetings.organizationId, organizationId),
+          this.accessService.buildAccessibleMeetingWhere(viewer),
           ilike(meetings.title, searchPattern),
         ),
       )
@@ -640,6 +685,7 @@ export class MeetingsService {
       participantCount,
       taskCount: 0,
       hasTranscription: Boolean(transcription),
+      viewerAccess: this.defaultViewerAccess(),
     });
   }
 
@@ -716,6 +762,7 @@ export class MeetingsService {
       participantCount,
       taskCount: 0,
       hasTranscription: Boolean(transcription),
+      viewerAccess: this.defaultViewerAccess(),
     });
   }
 
@@ -773,6 +820,7 @@ export class MeetingsService {
       participantCount,
       taskCount: 0,
       hasTranscription: Boolean(transcription),
+      viewerAccess: this.defaultViewerAccess(),
     });
   }
 
@@ -913,6 +961,7 @@ export class MeetingsService {
     taskCount?: number;
     hasTranscription?: boolean;
     participantsPreview?: MeetingParticipantPreview[];
+    viewerAccess?: MeetingViewerAccess;
   }): MeetingResponse {
     return {
       id: meeting.id,
@@ -930,6 +979,16 @@ export class MeetingsService {
       taskCount: meeting.taskCount ?? 0,
       hasTranscription: meeting.hasTranscription ?? false,
       participantsPreview: meeting.participantsPreview ?? [],
+      viewerAccess: meeting.viewerAccess ?? this.defaultViewerAccess(),
+    };
+  }
+
+  private defaultViewerAccess(): MeetingViewerAccess {
+    return {
+      kind: 'participant',
+      sharedBy: null,
+      canShare: true,
+      canRegenerateSummary: true,
     };
   }
 
@@ -960,7 +1019,9 @@ export class MeetingsService {
 
   private isMissingAttendeeProfilesColumn(error: unknown): boolean {
     const message =
-      error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      error instanceof Error
+        ? error.message.toLowerCase()
+        : String(error).toLowerCase();
 
     return message.includes('attendee_profiles') && message.includes('column');
   }
@@ -1024,7 +1085,8 @@ export class MeetingsService {
     const addProfile = (profile: MeetingParticipantPreview) => {
       const normalizedEmail = this.normalizeEmail(profile.email);
       const normalizedName = profile.displayName?.trim().toLowerCase() ?? '';
-      const dedupeKey = normalizedEmail ?? (normalizedName ? `name:${normalizedName}` : null);
+      const dedupeKey =
+        normalizedEmail ?? (normalizedName ? `name:${normalizedName}` : null);
       if (!dedupeKey) return;
 
       const existing = merged.get(dedupeKey);

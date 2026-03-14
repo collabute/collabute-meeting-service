@@ -426,5 +426,4 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.posthogLogs.info(message, mergedContext);
     }
   }
-
 }

@@ -8,3 +8,4 @@ export * from './summaries';
 export * from './calendar';
 export * from './conversations';
 export * from './meeting-shares';
+export * from './meeting-internal-shares';

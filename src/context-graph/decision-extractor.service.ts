@@ -88,7 +88,7 @@ export class DecisionExtractorService {
       distinctId: userId,
       traceId: `meeting_${meetingId}_decision_extraction`,
       groups: { organization: organizationId },
-      privacyMode: true,
+      privacyMode: false,
       properties: {
         aiSurface: 'meeting-decision-extraction',
         meetingId,

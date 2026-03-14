@@ -14,7 +14,7 @@ import {
 import type { Response } from 'express';
 import { CurrentUser, type RequestUser, InternalAuthGuard } from '../common';
 import { DrizzleService, meetings } from '../database';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { QaService } from './qa.service';
 import {
   AskQuestionSchema,
@@ -24,6 +24,7 @@ import {
   type MeetingRetrievalEvidenceResponse,
   type QaResponse,
 } from './qa.types';
+import { MeetingAccessService } from '../meetings/services/meeting-access.service';
 
 @Controller('meetings')
 @UseGuards(InternalAuthGuard)
@@ -33,6 +34,7 @@ export class QaController {
   constructor(
     private readonly qaService: QaService,
     private readonly drizzle: DrizzleService,
+    private readonly accessService: MeetingAccessService,
   ) {}
 
   /**
@@ -55,7 +57,7 @@ export class QaController {
     const validated = AskQuestionSchema.parse(input);
 
     // Verify meeting exists and belongs to organization
-    await this.verifyMeetingAccess(meetingId, user.organizationId);
+    await this.verifyMeetingAccess(meetingId, user);
 
     this.logger.log(
       `Q&A stream request for meeting ${meetingId} from user ${user.id}`,
@@ -123,7 +125,7 @@ export class QaController {
     const validated = AskQuestionSchema.parse(input);
 
     // Verify meeting exists and belongs to organization
-    await this.verifyMeetingAccess(meetingId, user.organizationId);
+    await this.verifyMeetingAccess(meetingId, user);
 
     this.logger.log(
       `Q&A request for meeting ${meetingId} from user ${user.id}`,
@@ -148,12 +150,18 @@ export class QaController {
   async getMessages(
     @Param('id') meetingId: string,
     @CurrentUser() user: RequestUser,
-  ): Promise<{ messages: Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }> }> {
+  ): Promise<{
+    messages: Array<{
+      role: 'user' | 'assistant';
+      content: string;
+      createdAt: string;
+    }>;
+  }> {
     if (!user.organizationId) {
       throw new BadRequestException('User must be part of an organization');
     }
 
-    await this.verifyMeetingAccess(meetingId, user.organizationId);
+    await this.verifyMeetingAccess(meetingId, user);
 
     const messages = await this.qaService.getMessages(meetingId, user.id);
     return { messages };
@@ -176,7 +184,7 @@ export class QaController {
       throw new BadRequestException('User must be part of an organization');
     }
 
-    await this.verifyMeetingAccess(meetingId, user.organizationId);
+    await this.verifyMeetingAccess(meetingId, user);
 
     const transcriptAvailable = await this.qaService.hasTranscript(meetingId);
 
@@ -202,24 +210,26 @@ export class QaController {
     }
 
     const validated = MeetingRetrievalEvidenceSchema.parse(input);
-    await this.verifyMeetingAccess(meetingId, user.organizationId);
+    await this.verifyMeetingAccess(meetingId, user);
 
     return this.qaService.getMeetingRetrievalEvidence(meetingId, validated);
   }
 
   private async verifyMeetingAccess(
     meetingId: string,
-    organizationId: string,
+    user: RequestUser,
   ): Promise<void> {
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+
     const [meeting] = await this.drizzle.db
       .select({ id: meetings.id, status: meetings.status })
       .from(meetings)
-      .where(
-        and(
-          eq(meetings.id, meetingId),
-          eq(meetings.organizationId, organizationId),
-        ),
-      )
+      .where(eq(meetings.id, meetingId))
       .limit(1);
 
     if (!meeting) {
