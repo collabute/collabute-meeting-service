@@ -22,9 +22,7 @@ const TOKEN_PATTERN = /"[^"]+"|\S+/g;
 const isFilterToken = (token: string): boolean => {
   const normalized = token.toLowerCase();
   return FILTER_PREFIXES.some(
-    (prefix) =>
-      normalized.startsWith(`${prefix}:`) ||
-      normalized.startsWith(`-${prefix}:`),
+    (prefix) => normalized.startsWith(`${prefix}:`) || normalized.startsWith(`-${prefix}:`),
   );
 };
 

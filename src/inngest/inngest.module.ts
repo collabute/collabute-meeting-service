@@ -5,10 +5,7 @@ import { MeetingsModule } from '../meetings';
 import { TranscriptionModule } from '../transcription';
 
 @Module({
-  imports: [
-    forwardRef(() => MeetingsModule),
-    forwardRef(() => TranscriptionModule),
-  ],
+  imports: [forwardRef(() => MeetingsModule), forwardRef(() => TranscriptionModule)],
   providers: [InngestService, InboxClient],
   exports: [InngestService, InboxClient],
 })

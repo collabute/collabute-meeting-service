@@ -1,9 +1,5 @@
 import type { ToolCallData } from '../context-graph';
-import {
-  buildFallbackResponse,
-  buildToolSummary,
-  isGenericResponse,
-} from './response-guard';
+import { buildFallbackResponse, buildToolSummary, isGenericResponse } from './response-guard';
 
 const meetingSummaryToolCall: ToolCallData = {
   id: 'tool-1',
@@ -70,9 +66,7 @@ describe('isGenericResponse', () => {
   });
 
   it('returns false for a meaningful response', () => {
-    expect(
-      isGenericResponse("Here's a quick recap of your recent meetings:"),
-    ).toBe(false);
+    expect(isGenericResponse("Here's a quick recap of your recent meetings:")).toBe(false);
   });
 
   it('treats provisional planner text as generic', () => {

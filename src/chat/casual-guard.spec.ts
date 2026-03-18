@@ -1,7 +1,4 @@
-import {
-  getInstantCasualResponse,
-  shouldUseCasualRouting,
-} from './casual-guard';
+import { getInstantCasualResponse, shouldUseCasualRouting } from './casual-guard';
 
 describe('shouldUseCasualRouting', () => {
   it('allows casual routing only when history is empty', () => {
@@ -24,13 +21,11 @@ describe('getInstantCasualResponse', () => {
 
   it('returns an instant thanks response', () => {
     expect(getInstantCasualResponse('thanks', 'Behrooz Evans')).toBe(
-      "Anytime, Behrooz. Let me know what you want to tackle next.",
+      'Anytime, Behrooz. Let me know what you want to tackle next.',
     );
   });
 
   it('returns null for non-casual work requests', () => {
-    expect(
-      getInstantCasualResponse('show me my recent meetings', 'Behrooz Evans'),
-    ).toBeNull();
+    expect(getInstantCasualResponse('show me my recent meetings', 'Behrooz Evans')).toBeNull();
   });
 });

@@ -36,16 +36,13 @@ export class QualityAnalyzerService {
   analyze(input: QualityInput): MeetingQualityResult {
     const signals: QualitySignal[] = [];
     const decisionsPerHour =
-      input.durationMinutes > 0
-        ? (input.decisionCount / input.durationMinutes) * 60
-        : 0;
+      input.durationMinutes > 0 ? (input.decisionCount / input.durationMinutes) * 60 : 0;
 
     // Decision density
     if (input.decisionCount === 0 && input.durationMinutes > 15) {
       signals.push({
         type: 'no-decisions',
-        message:
-          'No decisions recorded — consider a follow-up with a clear agenda',
+        message: 'No decisions recorded — consider a follow-up with a clear agenda',
         severity: 'attention',
       });
     } else if (decisionsPerHour >= 3) {
@@ -57,15 +54,10 @@ export class QualityAnalyzerService {
     }
 
     // Duration vs output
-    if (
-      input.durationMinutes > 45 &&
-      input.decisionCount <= 1 &&
-      input.actionItemCount <= 1
-    ) {
+    if (input.durationMinutes > 45 && input.decisionCount <= 1 && input.actionItemCount <= 1) {
       signals.push({
         type: 'long-low-output',
-        message:
-          'Long meeting with few outcomes — consider timeboxing or splitting topics',
+        message: 'Long meeting with few outcomes — consider timeboxing or splitting topics',
         severity: 'attention',
       });
     }
@@ -80,8 +72,7 @@ export class QualityAnalyzerService {
     } else if (input.decisionCount > 0) {
       signals.push({
         type: 'decisions-no-actions',
-        message:
-          'Decisions made but no action items — consider assigning follow-ups',
+        message: 'Decisions made but no action items — consider assigning follow-ups',
         severity: 'attention',
       });
     }
@@ -90,8 +81,7 @@ export class QualityAnalyzerService {
     if (input.hasRecurringUnresolved) {
       signals.push({
         type: 'recurring-unresolved',
-        message:
-          'Topics from previous meetings remain unresolved — consider a dedicated session',
+        message: 'Topics from previous meetings remain unresolved — consider a dedicated session',
         severity: 'attention',
       });
     }
@@ -106,20 +96,13 @@ export class QualityAnalyzerService {
     }
 
     // Determine overall score
-    const attentionCount = signals.filter(
-      (s) => s.severity === 'attention',
-    ).length;
-    const positiveCount = signals.filter(
-      (s) => s.severity === 'positive',
-    ).length;
+    const attentionCount = signals.filter((s) => s.severity === 'attention').length;
+    const positiveCount = signals.filter((s) => s.severity === 'positive').length;
 
     let score: MeetingQualityResult['score'];
     if (attentionCount >= 2) {
       score = 'needs-attention';
-    } else if (
-      positiveCount >= 2 ||
-      (positiveCount >= 1 && attentionCount === 0)
-    ) {
+    } else if (positiveCount >= 2 || (positiveCount >= 1 && attentionCount === 0)) {
       score = 'productive';
     } else {
       score = 'moderate';

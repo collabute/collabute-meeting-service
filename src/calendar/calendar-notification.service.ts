@@ -1,10 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq, and, gte, lte, isNull } from 'drizzle-orm';
-import {
-  DrizzleService,
-  calendarEvents,
-  type CalendarEvent,
-} from '../database';
+import { DrizzleService, calendarEvents, type CalendarEvent } from '../database';
 import { WebSocketService } from '../websocket/websocket.service';
 import { GatewayMemoryClient, InboxClient } from '../common';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
@@ -58,8 +54,7 @@ export class CalendarNotificationService {
         await this.sendReminder(event, '10min');
         result.sent10min++;
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : 'Unknown error';
+        const message = error instanceof Error ? error.message : 'Unknown error';
         result.errors.push(`10min reminder for ${event.id}: ${message}`);
       }
     }
@@ -85,16 +80,13 @@ export class CalendarNotificationService {
         await this.sendReminder(event, '1min');
         result.sent1min++;
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : 'Unknown error';
+        const message = error instanceof Error ? error.message : 'Unknown error';
         result.errors.push(`1min reminder for ${event.id}: ${message}`);
       }
     }
 
     if (result.sent10min > 0 || result.sent1min > 0) {
-      this.logger.log(
-        `Sent reminders: ${result.sent10min} (10min), ${result.sent1min} (1min)`,
-      );
+      this.logger.log(`Sent reminders: ${result.sent10min} (10min), ${result.sent1min} (1min)`);
     }
 
     return result;
@@ -103,14 +95,9 @@ export class CalendarNotificationService {
   /**
    * Sends a reminder for a calendar event
    */
-  private async sendReminder(
-    event: CalendarEvent,
-    reminderType: '10min' | '1min',
-  ): Promise<void> {
+  private async sendReminder(event: CalendarEvent, reminderType: '10min' | '1min'): Promise<void> {
     const now = new Date();
-    const minutesUntil = Math.round(
-      (event.startTime.getTime() - now.getTime()) / (60 * 1000),
-    );
+    const minutesUntil = Math.round((event.startTime.getTime() - now.getTime()) / (60 * 1000));
 
     // Fetch memory context for 10-minute reminders (prep notes)
     let contextNotes: string | undefined;
@@ -157,8 +144,7 @@ export class CalendarNotificationService {
     }
 
     // Mark reminder as sent
-    const updateField =
-      reminderType === '10min' ? 'reminder10minSentAt' : 'reminder1minSentAt';
+    const updateField = reminderType === '10min' ? 'reminder10minSentAt' : 'reminder1minSentAt';
 
     await this.drizzle.db
       .update(calendarEvents)

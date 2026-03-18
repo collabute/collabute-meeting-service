@@ -1,11 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
-import { embed, gateway, generateText, Output } from 'ai';
+import { embed, generateText, Output } from 'ai';
 import { z } from 'zod';
-import {
-  VercelAiService,
-  type LlmAnalyticsContext,
-} from '../ai/vercel-ai.service';
+import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
 import { ContextGraphPublisherService } from './context-graph-publisher.service';
 import {
   DEFAULT_CHAT_MODEL,
@@ -206,12 +203,9 @@ ${transcriptText.slice(0, 15000)}`;
       const { output } = await generateText({
         model: this.vercelAi.getLanguageModel(
           this.model,
-          this.buildDecisionAnalyticsContext(
-            meetingId,
-            organizationId,
-            userId,
-            { phase: 'extract_decisions' },
-          ),
+          this.buildDecisionAnalyticsContext(meetingId, organizationId, userId, {
+            phase: 'extract_decisions',
+          }),
         ),
         messages: [{ role: 'user', content: prompt }],
         output: Output.object({ schema: DecisionsResponseSchema }),
@@ -229,12 +223,9 @@ ${transcriptText.slice(0, 15000)}`;
         validDecisions.map((d) =>
           this.generateEmbedding(
             `${d.title}: ${d.description}`,
-            this.buildDecisionAnalyticsContext(
-              meetingId,
-              organizationId,
-              userId,
-              { phase: 'decision_embedding' },
-            ),
+            this.buildDecisionAnalyticsContext(meetingId, organizationId, userId, {
+              phase: 'decision_embedding',
+            }),
           ),
         ),
       );
@@ -246,10 +237,7 @@ ${transcriptText.slice(0, 15000)}`;
         const decisionId = createId();
 
         // Map speaker labels to user IDs if available
-        const madeByUserId = this.mapSpeakerToUser(
-          decision.madeByLabel,
-          participantMapping,
-        );
+        const madeByUserId = this.mapSpeakerToUser(decision.madeByLabel, participantMapping);
         const agreedByUserIds = (decision.agreedByLabels || [])
           .map((label) => this.mapSpeakerToUser(label, participantMapping))
           .filter((id): id is string => id !== undefined);
@@ -265,8 +253,7 @@ ${transcriptText.slice(0, 15000)}`;
           sourceType: 'meeting',
           sourceId: meetingId,
           madeByUserId,
-          agreedByUserIds:
-            agreedByUserIds.length > 0 ? agreedByUserIds : undefined,
+          agreedByUserIds: agreedByUserIds.length > 0 ? agreedByUserIds : undefined,
         });
 
         this.logger.log(
@@ -299,48 +286,37 @@ ${transcriptText.slice(0, 15000)}`;
     return participant?.userId;
   }
 
-  private async fetchExistingDecisions(
-    organizationId: string,
-  ): Promise<ExistingDecision[]> {
+  private async fetchExistingDecisions(organizationId: string): Promise<ExistingDecision[]> {
     const gatewayUrl = process.env.API_GATEWAY_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!gatewayUrl || !serviceKey) {
-      this.logger.debug(
-        'Gateway URL or service key not configured, skipping dedup check',
-      );
+      this.logger.debug('Gateway URL or service key not configured, skipping dedup check');
       return [];
     }
 
     try {
-      const response = await fetch(
-        `${gatewayUrl}/internal/context/existing-decisions`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-internal-key': serviceKey,
-          },
-          body: JSON.stringify({
-            organizationId,
-            timeWindowDays: 30,
-            limit: 20,
-          }),
-          signal: AbortSignal.timeout(5000),
+      const response = await fetch(`${gatewayUrl}/internal/context/existing-decisions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': serviceKey,
         },
-      );
+        body: JSON.stringify({
+          organizationId,
+          timeWindowDays: 30,
+          limit: 20,
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
 
       if (!response.ok) {
-        this.logger.warn(
-          `Failed to fetch existing decisions: ${response.status}`,
-        );
+        this.logger.warn(`Failed to fetch existing decisions: ${response.status}`);
         return [];
       }
 
       const data = (await response.json()) as { decisions: ExistingDecision[] };
-      this.logger.debug(
-        `Fetched ${data.decisions.length} existing decisions for deduplication`,
-      );
+      this.logger.debug(`Fetched ${data.decisions.length} existing decisions for deduplication`);
 
       return data.decisions;
     } catch (error) {
@@ -359,10 +335,7 @@ ${transcriptText.slice(0, 15000)}`;
       const truncatedText = text.slice(0, 8000);
 
       const { embedding } = await embed({
-        model: this.vercelAi.getEmbeddingModel(
-          `openai/${this.embeddingModel}`,
-          analytics,
-        ),
+        model: this.vercelAi.getEmbeddingModel(`openai/${this.embeddingModel}`, analytics),
         value: truncatedText,
         providerOptions: { openai: { dimensions: EMBEDDING_DIMENSIONS } },
       });

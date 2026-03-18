@@ -7,15 +7,7 @@ import { GatewayMemoryClient } from '../common';
 @Global()
 @Module({
   imports: [AiModule],
-  providers: [
-    ContextGraphPublisherService,
-    DecisionExtractorService,
-    GatewayMemoryClient,
-  ],
-  exports: [
-    ContextGraphPublisherService,
-    DecisionExtractorService,
-    GatewayMemoryClient,
-  ],
+  providers: [ContextGraphPublisherService, DecisionExtractorService, GatewayMemoryClient],
+  exports: [ContextGraphPublisherService, DecisionExtractorService, GatewayMemoryClient],
 })
 export class ContextGraphModule {}

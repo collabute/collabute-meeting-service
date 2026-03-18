@@ -1,11 +1,7 @@
 import { pgEnum } from 'drizzle-orm/pg-core';
 
 // Meeting Service owned enums
-export const meetingSourceEnum = pgEnum('MeetingSource', [
-  'MANUAL',
-  'GOOGLE_MEET',
-  'ZOOM',
-]);
+export const meetingSourceEnum = pgEnum('MeetingSource', ['MANUAL', 'GOOGLE_MEET', 'ZOOM']);
 
 export const meetingStatusEnum = pgEnum('MeetingStatus', [
   'SCHEDULED',

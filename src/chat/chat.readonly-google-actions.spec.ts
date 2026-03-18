@@ -1,8 +1,30 @@
 import { ChatService } from './chat.service';
 import type { UserContext } from './chat.types';
 
+type ReadonlyGoogleActionsTestService = Pick<ChatService, 'confirmAction'> & {
+  calendarService: {
+    createEvent: jest.Mock;
+    getEventsForDate: jest.Mock;
+    updateEvent: jest.Mock;
+  };
+  gmailService: {
+    sendEmail: jest.Mock;
+  };
+  logger: {
+    debug: jest.Mock;
+    error: jest.Mock;
+    log: jest.Mock;
+    warn: jest.Mock;
+  };
+  redis: {
+    del: jest.Mock;
+    getJSON: jest.Mock;
+    isAvailable: jest.Mock;
+  };
+};
+
 describe('ChatService read-only Google actions', () => {
-  let service: any;
+  let service: ReadonlyGoogleActionsTestService;
 
   const userContext: UserContext = {
     userId: 'user_1',
@@ -13,7 +35,7 @@ describe('ChatService read-only Google actions', () => {
   };
 
   beforeEach(() => {
-    service = Object.create(ChatService.prototype) as any;
+    service = Object.create(ChatService.prototype) as ReadonlyGoogleActionsTestService;
     service.redis = {
       isAvailable: jest.fn().mockReturnValue(true),
       getJSON: jest.fn(),

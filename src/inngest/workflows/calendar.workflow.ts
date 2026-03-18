@@ -73,11 +73,8 @@ export function createCalendarSyncWorkflow(deps: CalendarDependencies) {
               errors: result.errors.length,
             });
           } catch (error) {
-            const message =
-              error instanceof Error ? error.message : 'Unknown error';
-            logger.error(
-              `Failed to sync calendar for user ${user.userId}: ${message}`,
-            );
+            const message = error instanceof Error ? error.message : 'Unknown error';
+            logger.error(`Failed to sync calendar for user ${user.userId}: ${message}`);
             syncResults.push({
               userId: user.userId,
               synced: 0,

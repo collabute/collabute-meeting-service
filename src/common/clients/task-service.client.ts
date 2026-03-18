@@ -86,9 +86,7 @@ export class TaskServiceClient {
   private readonly serviceKey: string | undefined;
 
   constructor(private readonly configService: ConfigService) {
-    this.baseUrl =
-      this.configService.get<string>('TASK_SERVICE_URL') ??
-      'http://localhost:3004';
+    this.baseUrl = this.configService.get<string>('TASK_SERVICE_URL') ?? 'http://localhost:3004';
     this.serviceKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
   }
 
@@ -112,20 +110,16 @@ export class TaskServiceClient {
     ctx: ServiceCallContext,
     request: UpdateIssueRequest,
   ): Promise<UpdateIssueResponse> {
-    return this.call<UpdateIssueResponse>(
-      ctx,
-      `/internal/linear/issues/${request.issueId}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({
-          title: request.title,
-          description: request.description,
-          stateId: request.stateId,
-          priority: request.priority,
-          addComment: request.addComment,
-        }),
-      },
-    );
+    return this.call<UpdateIssueResponse>(ctx, `/internal/linear/issues/${request.issueId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: request.title,
+        description: request.description,
+        stateId: request.stateId,
+        priority: request.priority,
+        addComment: request.addComment,
+      }),
+    });
   }
 
   /**
@@ -135,10 +129,7 @@ export class TaskServiceClient {
     ctx: ServiceCallContext,
     issueId: string,
   ): Promise<GetIssueContextResponse> {
-    return this.call<GetIssueContextResponse>(
-      ctx,
-      `/internal/linear/issues/${issueId}/context`,
-    );
+    return this.call<GetIssueContextResponse>(ctx, `/internal/linear/issues/${issueId}/context`);
   }
 
   /**
@@ -206,9 +197,7 @@ export class TaskServiceClient {
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => 'Unknown error');
-        this.logger.error(
-          `Task service error: ${response.status} - ${errorBody}`,
-        );
+        this.logger.error(`Task service error: ${response.status} - ${errorBody}`);
 
         return {
           success: false,

@@ -122,11 +122,7 @@ export class RedisService implements OnModuleDestroy {
     return this.ensureClient().append(key, value);
   }
 
-  async hincrby(
-    key: string,
-    field: string,
-    increment: number,
-  ): Promise<number> {
+  async hincrby(key: string, field: string, increment: number): Promise<number> {
     return this.ensureClient().hincrby(key, field, increment);
   }
 
@@ -134,10 +130,7 @@ export class RedisService implements OnModuleDestroy {
     return this.ensureClient().publish(channel, message);
   }
 
-  async subscribe(
-    channel: string,
-    callback: (message: string) => void,
-  ): Promise<void> {
+  async subscribe(channel: string, callback: (message: string) => void): Promise<void> {
     const subscriber = this.ensureClient().duplicate();
     await subscriber.subscribe(channel);
     subscriber.on('message', (_, message) => {

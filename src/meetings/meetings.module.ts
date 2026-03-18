@@ -13,12 +13,7 @@ import { AiModule } from '../ai';
 import { WebSocketModule } from '../websocket/websocket.module';
 
 @Module({
-  imports: [
-    forwardRef(() => InngestModule),
-    TranscriptionModule,
-    AiModule,
-    WebSocketModule,
-  ],
+  imports: [forwardRef(() => InngestModule), TranscriptionModule, AiModule, WebSocketModule],
   controllers: [MeetingsController, ShareLinkController],
   providers: [
     MeetingsService,

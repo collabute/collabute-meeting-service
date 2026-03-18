@@ -5,8 +5,7 @@ import { join } from 'node:path';
 import { createId } from '@paralleldrive/cuid2';
 import type { SpeechInputChunkPayload } from '../websocket/websocket.types';
 
-const FIREWORKS_TRANSCRIPTION_URL =
-  'https://audio-prod.api.fireworks.ai/v1/audio/transcriptions';
+const FIREWORKS_TRANSCRIPTION_URL = 'https://audio-prod.api.fireworks.ai/v1/audio/transcriptions';
 const FIREWORKS_TRANSCRIPTION_MODEL = 'accounts/fireworks/models/whisper-v3';
 const LANGUAGE_HINT = 'en';
 const FIREWORKS_VAD_MODEL = 'silero';
@@ -154,19 +153,14 @@ function resampleFloat32(
     const lowerIndex = Math.floor(sourceIndex);
     const upperIndex = Math.min(input.length - 1, lowerIndex + 1);
     const interpolation = sourceIndex - lowerIndex;
-    output[i] =
-      input[lowerIndex] + (input[upperIndex] - input[lowerIndex]) * interpolation;
+    output[i] = input[lowerIndex] + (input[upperIndex] - input[lowerIndex]) * interpolation;
   }
 
   return output;
 }
 
 function calculateRmsLevel(buffer: Buffer): number {
-  const floatArray = new Float32Array(
-    buffer.buffer,
-    buffer.byteOffset,
-    buffer.length / 4,
-  );
+  const floatArray = new Float32Array(buffer.buffer, buffer.byteOffset, buffer.length / 4);
   if (floatArray.length === 0) {
     return 0;
   }
@@ -195,11 +189,7 @@ function float32ToPcm16Buffer(float32Buffer: Buffer): Buffer {
   return Buffer.from(int16Array.buffer);
 }
 
-function createWavBuffer(
-  pcm16Buffer: Buffer,
-  sampleRate: number,
-  channels: number,
-): Buffer {
+function createWavBuffer(pcm16Buffer: Buffer, sampleRate: number, channels: number): Buffer {
   const header = Buffer.alloc(44);
   const byteRate = sampleRate * channels * 2;
   const blockAlign = channels * 2;
@@ -237,9 +227,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
   constructor(private readonly configService: ConfigService) {
     const apiKey = this.configService.get<string>('FIREWORKS_API_KEY');
     if (!apiKey) {
-      this.logger.warn(
-        'FIREWORKS_API_KEY not configured - speech input transcription disabled',
-      );
+      this.logger.warn('FIREWORKS_API_KEY not configured - speech input transcription disabled');
       this.apiKey = null;
       return;
     }
@@ -271,12 +259,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
     const captureFixtures = this.configService.get<string>('SPEECH_INPUT_CAPTURE_FIXTURES');
     const fixtureDir =
       captureFixtures === '1'
-        ? join(
-            process.cwd(),
-            'output',
-            'transcribe',
-            `speech-input-${sessionId}`,
-          )
+        ? join(process.cwd(), 'output', 'transcribe', `speech-input-${sessionId}`)
         : null;
 
     const session: SpeechInputSession = {
@@ -318,9 +301,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
       await session.transcriptionQueue;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.warn(
-        `Speech input transcription queue failed for ${sessionId}: ${message}`,
-      );
+      this.logger.warn(`Speech input transcription queue failed for ${sessionId}: ${message}`);
     }
 
     this.sessions.delete(sessionId);
@@ -337,10 +318,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
     this.callbacks.set(sessionId, callback);
   }
 
-  registerErrorCallback(
-    sessionId: string,
-    callback: SpeechInputErrorCallback,
-  ): void {
+  registerErrorCallback(sessionId: string, callback: SpeechInputErrorCallback): void {
     this.errorCallbacks.set(sessionId, callback);
   }
 
@@ -362,10 +340,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
       return;
     }
 
-    if (
-      chunk.sampleRate < MIN_SOURCE_SAMPLE_RATE ||
-      chunk.sampleRate > MAX_SOURCE_SAMPLE_RATE
-    ) {
+    if (chunk.sampleRate < MIN_SOURCE_SAMPLE_RATE || chunk.sampleRate > MAX_SOURCE_SAMPLE_RATE) {
       this.logger.warn(
         `Ignoring speech input chunk for ${chunk.sessionId}: unsupported sample rate ${chunk.sampleRate}`,
       );
@@ -373,9 +348,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
     }
 
     if (decoded.length === 0) {
-      this.logger.warn(
-        `Ignoring speech input chunk for ${chunk.sessionId}: empty audio payload`,
-      );
+      this.logger.warn(`Ignoring speech input chunk for ${chunk.sessionId}: empty audio payload`);
       return;
     }
 
@@ -421,9 +394,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
 
   private startUtterance(session: SpeechInputSession): void {
     session.utteranceActive = true;
-    session.utteranceBuffers = session.preRollBuffers.map((buffer) =>
-      Buffer.from(buffer),
-    );
+    session.utteranceBuffers = session.preRollBuffers.map((buffer) => Buffer.from(buffer));
     session.preRollBuffers = [];
   }
 
@@ -490,11 +461,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
         });
       })
       .catch((error) => {
-        const providerError = this.toProviderErrorPayload(
-          session.sessionId,
-          utteranceIndex,
-          error,
-        );
+        const providerError = this.toProviderErrorPayload(session.sessionId, utteranceIndex, error);
         this.logger.error(
           `Fireworks speech transcription failed for ${session.sessionId} utterance ${utteranceIndex}: ${providerError.message} code=${providerError.code} status=${providerError.status ?? 'n/a'} providerCode=${providerError.providerCode ?? 'n/a'} requestId=${providerError.requestId ?? 'n/a'}`,
         );
@@ -529,10 +496,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
     formData.append('language', LANGUAGE_HINT);
 
     const abortController = new AbortController();
-    const timeout = setTimeout(
-      () => abortController.abort(),
-      TRANSCRIPTION_TIMEOUT_MS,
-    );
+    const timeout = setTimeout(() => abortController.abort(), TRANSCRIPTION_TIMEOUT_MS);
 
     let response: Response;
     try {
@@ -558,13 +522,10 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
           },
         );
       }
-      throw new FireworksTranscriptionError(
-        `Fireworks transcription network failure: ${message}`,
-        {
-          code: 'FIREWORKS_NETWORK_ERROR',
-          retryable: true,
-        },
-      );
+      throw new FireworksTranscriptionError(`Fireworks transcription network failure: ${message}`, {
+        code: 'FIREWORKS_NETWORK_ERROR',
+        retryable: true,
+      });
     } finally {
       clearTimeout(timeout);
     }
@@ -685,9 +646,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
     this.clearFinalizeTimer(session);
     session.finalizeTimer = setTimeout(() => {
       const elapsedSinceSpeech =
-        session.lastSpeechAt == null
-          ? UTTERANCE_SILENCE_MS
-          : Date.now() - session.lastSpeechAt;
+        session.lastSpeechAt == null ? UTTERANCE_SILENCE_MS : Date.now() - session.lastSpeechAt;
 
       if (elapsedSinceSpeech < UTTERANCE_SILENCE_MS) {
         this.scheduleFinalize(session);

@@ -43,16 +43,9 @@ import {
   type DisambiguationOption,
   type PendingDisambiguation,
 } from './pending-disambiguation.types';
-import {
-  buildFallbackResponse,
-  buildToolSummary,
-  isGenericResponse,
-} from './response-guard';
+import { buildFallbackResponse, buildToolSummary, isGenericResponse } from './response-guard';
 import { buildToolPickerPrompt, parseToolPickerResponse } from './tool-router';
-import {
-  getInstantCasualResponse,
-  shouldUseCasualRouting,
-} from './casual-guard';
+import { getInstantCasualResponse } from './casual-guard';
 import {
   type PendingTaskAction,
   type PendingAction,
@@ -152,9 +145,7 @@ export class ChatService {
     };
   }
 
-  private toMeetingViewerContext(
-    userContext: UserContext,
-  ): MeetingViewerContext {
+  private toMeetingViewerContext(userContext: UserContext): MeetingViewerContext {
     return {
       userId: userContext.userId,
       organizationId: userContext.organizationId,
@@ -226,27 +217,35 @@ export class ChatService {
       conversationScope.vercel?.projectId ||
       conversationScope.vercel?.teamId ||
       conversationScope.vercel?.logType ||
-      has(/\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/)
+      has(
+        /\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/,
+      )
     ) {
       intent = 'vercel';
     } else if (
-      has(/\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/)
+      has(
+        /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/,
+      )
     ) {
       intent = 'calendar';
-    } else if (
-      has(/\bslack\b|\bchannel\b|\bthread\b|\bmessage\b|\bdm\b/)
-    ) {
+    } else if (has(/\bslack\b|\bchannel\b|\bthread\b|\bmessage\b|\bdm\b/)) {
       intent = 'slack';
     } else if (
-      has(/\bfeedback\b|\binsights?\b|\busers?\b|\bcustomers?\b|\brecommend(?:ation|ations)?\b|\bwhat should we build\b/)
+      has(
+        /\bfeedback\b|\binsights?\b|\busers?\b|\bcustomers?\b|\brecommend(?:ation|ations)?\b|\bwhat should we build\b/,
+      )
     ) {
       intent = 'insights';
     } else if (
-      has(/\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\boverdue\b|\bpriority\b|\bassignee\b|\bproject status\b/)
+      has(
+        /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\boverdue\b|\bpriority\b|\bassignee\b|\bproject status\b/,
+      )
     ) {
       intent = 'task';
     } else if (
-      has(/\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b/)
+      has(
+        /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b/,
+      )
     ) {
       intent = 'meeting';
     }
@@ -264,15 +263,10 @@ export class ChatService {
     conversationScope: ConversationScopeMemory,
     allTools: Record<string, ToolDefinition>,
   ): RoutedMessagePlan {
-    const { intent, maxSteps, detail } = this.inferIntentFromMessage(
-      message,
-      conversationScope,
-    );
+    const { intent, maxSteps, detail } = this.inferIntentFromMessage(message, conversationScope);
     const intentTools = this.getToolsForIntent(intent, allTools);
     const tools =
-      intent === 'vercel'
-        ? this.applyVercelToolRouting(message, intentTools)
-        : intentTools;
+      intent === 'vercel' ? this.applyVercelToolRouting(message, intentTools) : intentTools;
 
     return {
       intent,
@@ -282,23 +276,18 @@ export class ChatService {
     };
   }
 
-  public buildUiToolResult(
-    toolName: string,
-    result: unknown,
-  ): Record<string, unknown> {
+  public buildUiToolResult(toolName: string, result: unknown): Record<string, unknown> {
     if (!result || typeof result !== 'object' || Array.isArray(result)) {
       return { type: 'unknown', value: result };
     }
 
     const record = result as Record<string, unknown>;
-    const resultType =
-      typeof record.type === 'string' ? record.type : 'unknown';
+    const resultType = typeof record.type === 'string' ? record.type : 'unknown';
     return {
       ...record,
       type: resultType,
       openByDefault:
-        AUTO_EXPAND_TOOL_NAMES.has(toolName) ||
-        AUTO_EXPAND_RESULT_TYPES.has(resultType),
+        AUTO_EXPAND_TOOL_NAMES.has(toolName) || AUTO_EXPAND_RESULT_TYPES.has(resultType),
     };
   }
 
@@ -325,8 +314,7 @@ export class ChatService {
     let textContent = this.extractTextFromInput(input);
 
     const conversationId =
-      input.conversationId ||
-      `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      input.conversationId || `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
     yield this.createProgressStep(
       'load_history',
@@ -408,9 +396,7 @@ export class ChatService {
     }
 
     const instantCasualResponse =
-      history.length === 0
-        ? getInstantCasualResponse(textContent, userContext.userName)
-        : null;
+      history.length === 0 ? getInstantCasualResponse(textContent, userContext.userName) : null;
     if (instantCasualResponse) {
       const trace = this.analytics.createTrace({
         name: 'chat-casual-instant',
@@ -454,8 +440,7 @@ export class ChatService {
       'started',
       'system',
     );
-    const conversationScope =
-      await this.getConversationScopeMemory(conversationId);
+    const conversationScope = await this.getConversationScopeMemory(conversationId);
     yield this.createProgressStep(
       'load_scope',
       'load_scope',
@@ -474,11 +459,7 @@ export class ChatService {
     const allToolsForRouting = this.buildTools(userContext, undefined, {
       meetingId: input.meetingId,
     });
-    const routedPlan = this.planToolsForMessage(
-      textContent,
-      conversationScope,
-      allToolsForRouting,
-    );
+    const routedPlan = this.planToolsForMessage(textContent, conversationScope, allToolsForRouting);
     yield this.createProgressStep(
       'classify_or_route',
       'classify_or_route',
@@ -510,15 +491,9 @@ export class ChatService {
     );
 
     const systemPromptBase = this.buildSystemPrompt(userContext, null);
-    const systemPrompt = this.appendScopeContextToSystemPrompt(
-      systemPromptBase,
-      conversationScope,
-    );
+    const systemPrompt = this.appendScopeContextToSystemPrompt(systemPromptBase, conversationScope);
 
-    const userMessageContent = this.buildFinalUserMessageContent(
-      input,
-      textContent,
-    );
+    const userMessageContent = this.buildFinalUserMessageContent(input, textContent);
     if (!userMessageContent) {
       yield {
         type: 'error',
@@ -539,11 +514,7 @@ export class ChatService {
     const allTools = this.buildTools(userContext, trace, {
       meetingId: input.meetingId,
     });
-    const { tools } = this.planToolsForMessage(
-      textContent,
-      conversationScope,
-      allTools,
-    );
+    const { tools } = this.planToolsForMessage(textContent, conversationScope, allTools);
 
     this.logger.debug(
       `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${routedPlan.intent}" (from ${Object.keys(allTools).length} total)`,
@@ -640,9 +611,7 @@ export class ChatService {
                 event.toolCall.name,
                 this.getToolProgressLabel(event.toolCall.name),
                 'started',
-                event.toolCall.name === 'fetchWorkspaceContext'
-                  ? 'context'
-                  : 'tool',
+                event.toolCall.name === 'fetchWorkspaceContext' ? 'context' : 'tool',
                 undefined,
                 event.toolCall.id,
               );
@@ -722,20 +691,15 @@ export class ChatService {
             yield { type: 'error', error: event.error };
             break;
 
-          case 'done':
+          case 'done': {
             // Fallback: if tools ran but response is empty/generic, synthesize a summary
             if (toolCalls.length > 0) {
-              const failedTools = toolCalls.filter(
-                (t) => t.result && 'error' in t.result,
-              );
+              const failedTools = toolCalls.filter((t) => t.result && 'error' in t.result);
               const allToolsFailed = failedTools.length === toolCalls.length;
               const summary = buildToolSummary(toolCalls);
 
               if (!fullResponse) {
-                const fallback = buildFallbackResponse(
-                  toolCalls,
-                  allToolsFailed,
-                );
+                const fallback = buildFallbackResponse(toolCalls, allToolsFailed);
                 yield { type: 'chunk', content: fallback };
                 fullResponse = fallback;
               } else if (summary && isGenericResponse(fullResponse)) {
@@ -791,12 +755,7 @@ export class ChatService {
                 toolCalls,
                 contextSources,
               })
-              .catch((err) =>
-                this.logger.error(
-                  'Failed to publish chat.completed event',
-                  err,
-                ),
-              );
+              .catch((err) => this.logger.error('Failed to publish chat.completed event', err));
 
             // Flush PostHog events
             this.analytics.flush().catch(() => {});
@@ -804,6 +763,7 @@ export class ChatService {
 
             yield { type: 'done', content: conversationId };
             break;
+          }
         }
       }
     } catch (error) {
@@ -855,10 +815,7 @@ export class ChatService {
     sessionContext?: { meetingId?: string },
   ): Record<string, ToolDefinition> {
     // Helper to wrap tool execution with PostHog span
-    const wrapWithSpan = <T>(
-      toolName: string,
-      fn: (args: unknown) => Promise<T>,
-    ) => {
+    const wrapWithSpan = <T>(toolName: string, fn: (args: unknown) => Promise<T>) => {
       return async (args: unknown): Promise<T> => {
         const span = trace?.span({
           name: `tool:${toolName}`,
@@ -887,53 +844,47 @@ export class ChatService {
           meetingId: z
             .string()
             .optional()
-            .describe(
-              'Meeting ID when the request is tied to a specific meeting conversation',
-            ),
+            .describe('Meeting ID when the request is tied to a specific meeting conversation'),
         }),
-        execute: wrapWithSpan(
-          'fetchWorkspaceContext',
-          async (args: unknown) => {
-            const { query, meetingId: argMeetingId } = args as {
-              query: string;
-              meetingId?: string;
+        execute: wrapWithSpan('fetchWorkspaceContext', async (args: unknown) => {
+          const { query, meetingId: argMeetingId } = args as {
+            query: string;
+            meetingId?: string;
+          };
+
+          if (!userContext.organizationId) {
+            return {
+              type: 'workspace_context',
+              contextAvailable: false,
+              summary: 'Workspace context is unavailable for this request.',
+              sources: [],
+              confidence: 0,
             };
+          }
 
-            if (!userContext.organizationId) {
-              return {
-                type: 'workspace_context',
-                contextAvailable: false,
-                summary: 'Workspace context is unavailable for this request.',
-                sources: [],
-                confidence: 0,
-              };
-            }
-
-            const meetingId =
-              argMeetingId ?? sessionContext?.meetingId ?? undefined;
-            const cacheKey = `tool:workspace-context:${userContext.userId}:${userContext.organizationId}:${meetingId ?? 'none'}:${query.trim().toLowerCase()}`;
-            return this.getCachedOrExecute(cacheKey, 90, async () => {
-              const memory = await this.gatewayMemory.getMemory({
-                userId: userContext.userId,
-                organizationId: userContext.organizationId,
-                intentType: meetingId ? 'qa' : 'chat',
-                query,
-                meetingId,
-              });
-
-              return {
-                type: 'workspace_context',
-                contextAvailable: true,
-                summary:
-                  memory.systemPromptAddendum ||
-                  'No extra workspace context was found for this request.',
-                structuredContext: memory.structuredContext,
-                sources: memory.sources,
-                confidence: memory.confidence,
-              };
+          const meetingId = argMeetingId ?? sessionContext?.meetingId ?? undefined;
+          const cacheKey = `tool:workspace-context:${userContext.userId}:${userContext.organizationId}:${meetingId ?? 'none'}:${query.trim().toLowerCase()}`;
+          return this.getCachedOrExecute(cacheKey, 90, async () => {
+            const memory = await this.gatewayMemory.getMemory({
+              userId: userContext.userId,
+              organizationId: userContext.organizationId,
+              intentType: meetingId ? 'qa' : 'chat',
+              query,
+              meetingId,
             });
-          },
-        ),
+
+            return {
+              type: 'workspace_context',
+              contextAvailable: true,
+              summary:
+                memory.systemPromptAddendum ||
+                'No extra workspace context was found for this request.',
+              structuredContext: memory.structuredContext,
+              sources: memory.sources,
+              confidence: memory.confidence,
+            };
+          });
+        }),
       },
 
       getUpcomingCalendarEvents: {
@@ -947,49 +898,35 @@ export class ChatService {
             .default(48)
             .describe('Time window in hours to fetch events for'),
         }),
-        execute: wrapWithSpan(
-          'getUpcomingCalendarEvents',
-          async (args: unknown) => {
-            const { hoursAhead } = args as { hoursAhead: number };
-            const cacheKey = `tool:calendar:upcoming:${userContext.userId}:${hoursAhead}`;
-            return this.getCachedOrExecute(cacheKey, 60, () =>
-              this.executeCalendarTool(userContext, hoursAhead),
-            );
-          },
-        ),
+        execute: wrapWithSpan('getUpcomingCalendarEvents', async (args: unknown) => {
+          const { hoursAhead } = args as { hoursAhead: number };
+          const cacheKey = `tool:calendar:upcoming:${userContext.userId}:${hoursAhead}`;
+          return this.getCachedOrExecute(cacheKey, 60, () =>
+            this.executeCalendarTool(userContext, hoursAhead),
+          );
+        }),
       },
 
       getCalendarEventsForDate: {
         description:
           'Get calendar events for a specific date (today, tomorrow, yesterday, or YYYY-MM-DD). Use when the user asks about a specific day.',
         inputSchema: z.object({
-          date: z
-            .string()
-            .optional()
-            .describe('ISO date (YYYY-MM-DD). Defaults to today.'),
+          date: z.string().optional().describe('ISO date (YYYY-MM-DD). Defaults to today.'),
         }),
-        execute: wrapWithSpan(
-          'getCalendarEventsForDate',
-          async (args: unknown) => {
-            const { date } = args as { date?: string };
-            const cacheKey = `tool:calendar:${userContext.userId}:${date || 'today'}`;
-            return this.getCachedOrExecute(cacheKey, 60, () =>
-              this.executeCalendarDateTool(userContext, date),
-            );
-          },
-        ),
+        execute: wrapWithSpan('getCalendarEventsForDate', async (args: unknown) => {
+          const { date } = args as { date?: string };
+          const cacheKey = `tool:calendar:${userContext.userId}:${date || 'today'}`;
+          return this.getCachedOrExecute(cacheKey, 60, () =>
+            this.executeCalendarDateTool(userContext, date),
+          );
+        }),
       },
 
       getRecentMeetings: {
         description:
           'Get recent Collabute-recorded meetings (titles, dates, participants). Use when the user wants a recap or list of recent meetings.',
         inputSchema: z.object({
-          limit: z
-            .number()
-            .min(1)
-            .max(10)
-            .default(5)
-            .describe('Number of meetings to return'),
+          limit: z.number().min(1).max(10).default(5).describe('Number of meetings to return'),
         }),
         execute: wrapWithSpan('getRecentMeetings', async (args: unknown) => {
           const { limit } = args as { limit: number };
@@ -1022,16 +959,8 @@ export class ChatService {
         description:
           'Search recorded meetings by keyword. Use when the user references a topic/name and needs the matching meeting.',
         inputSchema: z.object({
-          query: z
-            .string()
-            .min(1)
-            .describe('Keyword to search in meeting titles'),
-          limit: z
-            .number()
-            .min(1)
-            .max(10)
-            .default(5)
-            .describe('Maximum meetings to return'),
+          query: z.string().min(1).describe('Keyword to search in meeting titles'),
+          limit: z.number().min(1).max(10).default(5).describe('Maximum meetings to return'),
         }),
         execute: wrapWithSpan('searchMeetings', async (args: unknown) => {
           const { query, limit } = args as { query: string; limit: number };
@@ -1079,18 +1008,14 @@ export class ChatService {
               'Meeting ID when in meeting view or when task relates to a specific meeting. Omit for general task creation.',
             ),
         }),
-        execute: wrapWithSpan(
-          'getTaskCreationContext',
-          async (args: unknown) => {
-            const { meetingId: argMeetingId } = args as { meetingId?: string };
-            const meetingId =
-              argMeetingId ?? sessionContext?.meetingId ?? undefined;
-            const cacheKey = `tool:task:creation:ctx:${userContext.userId}:${userContext.organizationId}:${meetingId ?? 'none'}`;
-            return this.getCachedOrExecute(cacheKey, 30, () =>
-              this.executeTaskCreationContextTool(userContext, meetingId),
-            );
-          },
-        ),
+        execute: wrapWithSpan('getTaskCreationContext', async (args: unknown) => {
+          const { meetingId: argMeetingId } = args as { meetingId?: string };
+          const meetingId = argMeetingId ?? sessionContext?.meetingId ?? undefined;
+          const cacheKey = `tool:task:creation:ctx:${userContext.userId}:${userContext.organizationId}:${meetingId ?? 'none'}`;
+          return this.getCachedOrExecute(cacheKey, 30, () =>
+            this.executeTaskCreationContextTool(userContext, meetingId),
+          );
+        }),
       },
 
       getMyTasks: {
@@ -1101,12 +1026,7 @@ export class ChatService {
             .boolean()
             .default(false)
             .describe('Include completed/cancelled tasks'),
-          limit: z
-            .number()
-            .min(1)
-            .max(20)
-            .default(10)
-            .describe('Maximum tasks to return'),
+          limit: z.number().min(1).max(20).default(10).describe('Maximum tasks to return'),
         }),
         execute: wrapWithSpan('getMyTasks', async (args: unknown) => {
           const { includeCompleted, limit } = args as {
@@ -1124,18 +1044,8 @@ export class ChatService {
         description:
           'Get recently updated tasks from Linear. Use when the user asks what changed recently or recent task updates.',
         inputSchema: z.object({
-          hoursAgo: z
-            .number()
-            .min(1)
-            .max(168)
-            .default(24)
-            .describe('Look back period in hours'),
-          limit: z
-            .number()
-            .min(1)
-            .max(20)
-            .default(10)
-            .describe('Maximum tasks to return'),
+          hoursAgo: z.number().min(1).max(168).default(24).describe('Look back period in hours'),
+          limit: z.number().min(1).max(20).default(10).describe('Maximum tasks to return'),
         }),
         execute: wrapWithSpan('getRecentActivity', async (args: unknown) => {
           const { hoursAgo, limit } = args as {
@@ -1150,12 +1060,7 @@ export class ChatService {
         description:
           'Get overdue tasks from Linear (past due, not completed). Use when the user asks about overdue or late tasks.',
         inputSchema: z.object({
-          limit: z
-            .number()
-            .min(1)
-            .max(50)
-            .default(20)
-            .describe('Maximum tasks to return'),
+          limit: z.number().min(1).max(50).default(20).describe('Maximum tasks to return'),
         }),
         execute: wrapWithSpan('getOverdueTasks', async (args: unknown) => {
           const { limit } = args as { limit: number };
@@ -1171,26 +1076,14 @@ export class ChatService {
           'Search and filter tasks from Linear by status and/or priority. Use when the user wants specific tasks by criteria.',
         inputSchema: z.object({
           status: z
-            .enum([
-              'BACKLOG',
-              'TODO',
-              'IN_PROGRESS',
-              'IN_REVIEW',
-              'DONE',
-              'CANCELLED',
-            ])
+            .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
             .optional()
             .describe('Filter by task status'),
           priority: z
             .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
             .optional()
             .describe('Filter by priority level'),
-          limit: z
-            .number()
-            .min(1)
-            .max(50)
-            .default(20)
-            .describe('Maximum tasks to return'),
+          limit: z.number().min(1).max(50).default(20).describe('Maximum tasks to return'),
         }),
         execute: wrapWithSpan('searchTasks', async (args: unknown) => {
           const { status, priority, limit } = args as {
@@ -1215,19 +1108,12 @@ export class ChatService {
           'Prepare a new Linear task for creation. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Do NOT execute — user must confirm in UI.',
         inputSchema: z.object({
           title: z.string().min(1).max(200).describe('Task title'),
-          description: z
-            .string()
-            .optional()
-            .describe('Task description (markdown supported)'),
+          description: z.string().optional().describe('Task description (markdown supported)'),
           priority: z
             .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
             .optional()
             .describe('Task priority'),
-          assigneeEmail: z
-            .string()
-            .email()
-            .optional()
-            .describe('Email of user to assign'),
+          assigneeEmail: z.string().email().optional().describe('Email of user to assign'),
           dueDate: z
             .string()
             .optional()
@@ -1235,10 +1121,7 @@ export class ChatService {
           projectId: z.string().optional().describe('Linear team/project ID'),
         }),
         execute: wrapWithSpan('prepareCreateTask', (args: unknown) =>
-          this.executePrepareCreateTask(
-            userContext,
-            args as Record<string, unknown>,
-          ),
+          this.executePrepareCreateTask(userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -1251,9 +1134,7 @@ export class ChatService {
               z.object({
                 title: z.string().min(1).max(200),
                 description: z.string().optional(),
-                priority: z
-                  .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
-                  .optional(),
+                priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
                 assigneeEmail: z.string().email().optional(),
                 dueDate: z.string().optional(),
                 projectId: z.string().optional(),
@@ -1264,10 +1145,7 @@ export class ChatService {
             .describe('Array of tasks to create'),
         }),
         execute: wrapWithSpan('prepareBulkCreateTasks', (args: unknown) =>
-          this.executePrepareBulkCreateTasks(
-            userContext,
-            args as Record<string, unknown>,
-          ),
+          this.executePrepareBulkCreateTasks(userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -1275,31 +1153,17 @@ export class ChatService {
         description:
           'Prepare changes to an existing Linear task. Returns a preview for user confirmation. Use when user asks to update task fields (priority, status, due date, etc.).',
         inputSchema: z.object({
-          taskIdentifier: z
-            .string()
-            .describe('Task ID or key (e.g., ENG-123 or internal task ID)'),
+          taskIdentifier: z.string().describe('Task ID or key (e.g., ENG-123 or internal task ID)'),
           title: z.string().optional(),
           description: z.string().optional(),
-          priority: z
-            .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
-            .optional(),
+          priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
           status: z
-            .enum([
-              'BACKLOG',
-              'TODO',
-              'IN_PROGRESS',
-              'IN_REVIEW',
-              'DONE',
-              'CANCELLED',
-            ])
+            .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
             .optional(),
           dueDate: z.string().optional(),
         }),
         execute: wrapWithSpan('prepareUpdateTask', (args: unknown) =>
-          this.executePrepareUpdateTask(
-            userContext,
-            args as Record<string, unknown>,
-          ),
+          this.executePrepareUpdateTask(userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -1311,10 +1175,7 @@ export class ChatService {
           assigneeEmail: z.string().email().describe('Email of user to assign'),
         }),
         execute: wrapWithSpan('prepareAssignTask', (args: unknown) =>
-          this.executePrepareAssignTask(
-            userContext,
-            args as Record<string, unknown>,
-          ),
+          this.executePrepareAssignTask(userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -1323,19 +1184,14 @@ export class ChatService {
           'Execute a previously prepared task or calendar event action after user confirmation. ONLY call when user explicitly confirms (e.g., "yes", "confirm", "create it"). Never call without user saying they want to proceed.',
         inputSchema: z.object({
           pendingId: z.string().describe('The pendingId from the prepare step'),
-          confirmed: z
-            .boolean()
-            .describe('True if user confirmed, false if cancelled'),
+          confirmed: z.boolean().describe('True if user confirmed, false if cancelled'),
           modifications: z
             .record(z.string(), z.unknown())
             .optional()
             .describe('User edits to apply before execution'),
         }),
         execute: wrapWithSpan('confirmAction', (args: unknown) =>
-          this.executeConfirmAction(
-            userContext,
-            args as Record<string, unknown>,
-          ),
+          this.executeConfirmAction(userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -1349,50 +1205,25 @@ export class ChatService {
         inputSchema: z.object({
           channelId: z
             .string()
-            .describe(
-              'Slack channel ID (e.g., C01234567). Get from listSlackChannels if unknown.',
-            ),
-          limit: z
-            .number()
-            .min(1)
-            .max(50)
-            .default(20)
-            .describe('Number of messages to fetch'),
+            .describe('Slack channel ID (e.g., C01234567). Get from listSlackChannels if unknown.'),
+          limit: z.number().min(1).max(50).default(20).describe('Number of messages to fetch'),
         }),
-        execute: wrapWithSpan(
-          'getSlackConversations',
-          async (args: unknown) => {
-            const { channelId, limit } = args as {
-              channelId: string;
-              limit: number;
-            };
-            return this.executeSlackConversationsTool(
-              userContext,
-              channelId,
-              limit,
-            );
-          },
-        ),
+        execute: wrapWithSpan('getSlackConversations', async (args: unknown) => {
+          const { channelId, limit } = args as {
+            channelId: string;
+            limit: number;
+          };
+          return this.executeSlackConversationsTool(userContext, channelId, limit);
+        }),
       },
 
       searchSlackMessages: {
         description:
           'Search Slack messages across the workspace by keyword. Use when the user asks to find messages by topic.',
         inputSchema: z.object({
-          query: z
-            .string()
-            .min(1)
-            .describe('Search query - keywords or phrase to search for'),
-          channelId: z
-            .string()
-            .optional()
-            .describe('Optional: limit search to specific channel'),
-          limit: z
-            .number()
-            .min(1)
-            .max(50)
-            .default(20)
-            .describe('Maximum results to return'),
+          query: z.string().min(1).describe('Search query - keywords or phrase to search for'),
+          channelId: z.string().optional().describe('Optional: limit search to specific channel'),
+          limit: z.number().min(1).max(50).default(20).describe('Maximum results to return'),
         }),
         execute: wrapWithSpan('searchSlackMessages', async (args: unknown) => {
           const { query, channelId, limit } = args as {
@@ -1400,12 +1231,7 @@ export class ChatService {
             channelId?: string;
             limit: number;
           };
-          return this.executeSlackSearchTool(
-            userContext,
-            query,
-            channelId,
-            limit,
-          );
+          return this.executeSlackSearchTool(userContext, query, channelId, limit);
         }),
       },
 
@@ -1413,10 +1239,7 @@ export class ChatService {
         description:
           'List Slack channels the user has access to (names and IDs). Use when the user asks which channels exist.',
         inputSchema: z.object({
-          includePrivate: z
-            .boolean()
-            .default(true)
-            .describe('Include private channels'),
+          includePrivate: z.boolean().default(true).describe('Include private channels'),
         }),
         execute: wrapWithSpan('listSlackChannels', async (args: unknown) => {
           const { includePrivate } = args as { includePrivate: boolean };
@@ -1443,12 +1266,7 @@ export class ChatService {
         description:
           'List Slack workspace members (names, emails, IDs). Use when the user asks about Slack members.',
         inputSchema: z.object({
-          limit: z
-            .number()
-            .min(1)
-            .max(200)
-            .default(100)
-            .describe('Maximum users to return'),
+          limit: z.number().min(1).max(200).default(100).describe('Maximum users to return'),
         }),
         execute: wrapWithSpan('listSlackUsers', async (args: unknown) => {
           const { limit } = args as { limit: number };
@@ -1472,35 +1290,18 @@ export class ChatService {
         description:
           'Get replies in a Slack thread. Use when the user asks to see a thread conversation.',
         inputSchema: z.object({
-          channelId: z
-            .string()
-            .describe('Slack channel ID where the thread is'),
-          threadTs: z
-            .string()
-            .describe('Thread timestamp (ts) of the parent message'),
-          limit: z
-            .number()
-            .min(1)
-            .max(100)
-            .default(50)
-            .describe('Maximum replies to return'),
+          channelId: z.string().describe('Slack channel ID where the thread is'),
+          threadTs: z.string().describe('Thread timestamp (ts) of the parent message'),
+          limit: z.number().min(1).max(100).default(50).describe('Maximum replies to return'),
         }),
-        execute: wrapWithSpan(
-          'getSlackThreadReplies',
-          async (args: unknown) => {
-            const { channelId, threadTs, limit } = args as {
-              channelId: string;
-              threadTs: string;
-              limit: number;
-            };
-            return this.executeSlackThreadRepliesTool(
-              userContext,
-              channelId,
-              threadTs,
-              limit,
-            );
-          },
-        ),
+        execute: wrapWithSpan('getSlackThreadReplies', async (args: unknown) => {
+          const { channelId, threadTs, limit } = args as {
+            channelId: string;
+            threadTs: string;
+            limit: number;
+          };
+          return this.executeSlackThreadRepliesTool(userContext, channelId, threadTs, limit);
+        }),
       },
 
       sendSlackMessage: {
@@ -1509,10 +1310,7 @@ export class ChatService {
         inputSchema: z.object({
           channelId: z.string().describe('Slack channel ID to send to'),
           text: z.string().min(1).max(4000).describe('Message text to send'),
-          threadTs: z
-            .string()
-            .optional()
-            .describe('Optional: thread timestamp to reply to'),
+          threadTs: z.string().optional().describe('Optional: thread timestamp to reply to'),
         }),
         execute: wrapWithSpan('sendSlackMessage', async (args: unknown) => {
           const { channelId, text, threadTs } = args as {
@@ -1520,12 +1318,7 @@ export class ChatService {
             text: string;
             threadTs?: string;
           };
-          return this.executeSlackSendMessageTool(
-            userContext,
-            channelId,
-            text,
-            threadTs,
-          );
+          return this.executeSlackSendMessageTool(userContext, channelId, text, threadTs);
         }),
       },
 
@@ -1552,9 +1345,7 @@ export class ChatService {
           teamId: z
             .string()
             .optional()
-            .describe(
-              'Vercel team ID or slug. Optional when default team is linked.',
-            ),
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
         }),
         execute: wrapWithSpan('listVercelProjects', async (args: unknown) => {
           const { teamId } = args as { teamId?: string };
@@ -1573,9 +1364,7 @@ export class ChatService {
           teamId: z
             .string()
             .optional()
-            .describe(
-              'Vercel team ID (team_...) or slug. Optional when default team is linked.',
-            ),
+            .describe('Vercel team ID (team_...) or slug. Optional when default team is linked.'),
         }),
         execute: wrapWithSpan('getVercelProject', async (args: unknown) => {
           const { projectId, teamId } = args as {
@@ -1597,54 +1386,32 @@ export class ChatService {
           teamId: z
             .string()
             .optional()
-            .describe(
-              'Vercel team ID or slug. Optional when default team is linked.',
-            ),
-          since: z
-            .number()
-            .optional()
-            .describe('Optional unix timestamp (ms) lower bound'),
-          until: z
-            .number()
-            .optional()
-            .describe('Optional unix timestamp (ms) upper bound'),
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
+          since: z.number().optional().describe('Optional unix timestamp (ms) lower bound'),
+          until: z.number().optional().describe('Optional unix timestamp (ms) upper bound'),
         }),
-        execute: wrapWithSpan(
-          'listVercelDeployments',
-          async (args: unknown) => {
-            const { projectId, teamId, since, until } = args as {
-              projectId: string;
-              teamId?: string;
-              since?: number;
-              until?: number;
-            };
-            const cacheKey = `tool:vercel:deployments:${userContext.organizationId}:${teamId ?? 'default'}:${projectId}:${since ?? 'none'}:${until ?? 'none'}`;
-            return this.getCachedOrExecute(cacheKey, 60, () =>
-              this.executeListVercelDeploymentsTool(
-                userContext,
-                projectId,
-                teamId,
-                since,
-                until,
-              ),
-            );
-          },
-        ),
+        execute: wrapWithSpan('listVercelDeployments', async (args: unknown) => {
+          const { projectId, teamId, since, until } = args as {
+            projectId: string;
+            teamId?: string;
+            since?: number;
+            until?: number;
+          };
+          const cacheKey = `tool:vercel:deployments:${userContext.organizationId}:${teamId ?? 'default'}:${projectId}:${since ?? 'none'}:${until ?? 'none'}`;
+          return this.getCachedOrExecute(cacheKey, 60, () =>
+            this.executeListVercelDeploymentsTool(userContext, projectId, teamId, since, until),
+          );
+        }),
       },
 
       getVercelDeployment: {
-        description:
-          'Get details for a specific deployment by deployment ID or URL hostname.',
+        description: 'Get details for a specific deployment by deployment ID or URL hostname.',
         inputSchema: z.object({
-          idOrUrl: z
-            .string()
-            .describe('Deployment ID or deployment URL hostname'),
+          idOrUrl: z.string().describe('Deployment ID or deployment URL hostname'),
           teamId: z
             .string()
             .optional()
-            .describe(
-              'Vercel team ID or slug. Optional when default team is linked.',
-            ),
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
         }),
         execute: wrapWithSpan('getVercelDeployment', async (args: unknown) => {
           const { idOrUrl, teamId } = args as {
@@ -1662,15 +1429,11 @@ export class ChatService {
         description:
           'Get deployment build logs and summarize likely root causes and fixes when builds fail.',
         inputSchema: z.object({
-          idOrUrl: z
-            .string()
-            .describe('Deployment ID or deployment URL hostname'),
+          idOrUrl: z.string().describe('Deployment ID or deployment URL hostname'),
           teamId: z
             .string()
             .optional()
-            .describe(
-              'Vercel team ID or slug. Optional when default team is linked.',
-            ),
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
           limit: z
             .number()
             .min(1)
@@ -1678,25 +1441,17 @@ export class ChatService {
             .default(150)
             .describe('Maximum number of build log lines'),
         }),
-        execute: wrapWithSpan(
-          'getVercelDeploymentBuildLogs',
-          async (args: unknown) => {
-            const { idOrUrl, teamId, limit } = args as {
-              idOrUrl: string;
-              teamId?: string;
-              limit: number;
-            };
-            const cacheKey = `tool:vercel:build-logs:${userContext.organizationId}:${teamId ?? 'default'}:${idOrUrl}:${limit}`;
-            return this.getCachedOrExecute(cacheKey, 20, () =>
-              this.executeGetVercelDeploymentBuildLogsTool(
-                userContext,
-                idOrUrl,
-                teamId,
-                limit,
-              ),
-            );
-          },
-        ),
+        execute: wrapWithSpan('getVercelDeploymentBuildLogs', async (args: unknown) => {
+          const { idOrUrl, teamId, limit } = args as {
+            idOrUrl: string;
+            teamId?: string;
+            limit: number;
+          };
+          const cacheKey = `tool:vercel:build-logs:${userContext.organizationId}:${teamId ?? 'default'}:${idOrUrl}:${limit}`;
+          return this.getCachedOrExecute(cacheKey, 20, () =>
+            this.executeGetVercelDeploymentBuildLogsTool(userContext, idOrUrl, teamId, limit),
+          );
+        }),
       },
 
       getVercelRuntimeLogs: {
@@ -1707,9 +1462,7 @@ export class ChatService {
           teamId: z
             .string()
             .optional()
-            .describe(
-              'Vercel team ID or slug. Optional when default team is linked.',
-            ),
+            .describe('Vercel team ID or slug. Optional when default team is linked.'),
           deploymentId: z
             .string()
             .optional()
@@ -1722,25 +1475,12 @@ export class ChatService {
             .array(z.enum(['error', 'warning', 'info', 'fatal']))
             .optional()
             .describe('Log levels to include'),
-          statusCode: z
-            .string()
-            .optional()
-            .describe('HTTP status code filter, e.g. 500, 4xx'),
+          statusCode: z.string().optional().describe('HTTP status code filter, e.g. 500, 4xx'),
           source: z
-            .array(
-              z.enum([
-                'serverless',
-                'edge-function',
-                'edge-middleware',
-                'static',
-              ]),
-            )
+            .array(z.enum(['serverless', 'edge-function', 'edge-middleware', 'static']))
             .optional()
             .describe('Runtime source filter'),
-          since: z
-            .string()
-            .optional()
-            .describe('Start time (ISO or relative like 1h/30m/7d)'),
+          since: z.string().optional().describe('Start time (ISO or relative like 1h/30m/7d)'),
           until: z.string().optional().describe('End time (ISO or relative)'),
           limit: z
             .number()
@@ -1759,9 +1499,7 @@ export class ChatService {
             environment?: 'production' | 'preview';
             level?: Array<'error' | 'warning' | 'info' | 'fatal'>;
             statusCode?: string;
-            source?: Array<
-              'serverless' | 'edge-function' | 'edge-middleware' | 'static'
-            >;
+            source?: Array<'serverless' | 'edge-function' | 'edge-middleware' | 'static'>;
             since?: string;
             until?: string;
             limit: number;
@@ -1783,8 +1521,7 @@ export class ChatService {
       ...(this.isVercelBillingChatEnabled()
         ? {
             getVercelBillingCharges: {
-              description:
-                'Fetch raw Vercel billing charges (daily granularity) for a date range.',
+              description: 'Fetch raw Vercel billing charges (daily granularity) for a date range.',
               inputSchema: z.object({
                 teamId: z
                   .string()
@@ -1799,33 +1536,27 @@ export class ChatService {
                   .default(5000)
                   .describe('Max normalized billing rows to return'),
               }),
-              execute: wrapWithSpan(
-                'getVercelBillingCharges',
-                async (args: unknown) => {
-                  const input = args as {
-                    teamId?: string;
-                    from: string;
-                    to: string;
-                    limit: number;
-                  };
-                  const window = this.normalizeBillingWindow(
-                    input.from,
-                    input.to,
-                  );
-                  const cacheKey =
-                    `tool:vercel:billing:charges:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
-                    `${window.from}:${window.to}:${input.limit}`;
-                  return this.getCachedOrExecute(cacheKey, 30, () =>
-                    this.executeGetVercelBillingChargesTool(userContext, {
-                      teamId: input.teamId,
-                      from: window.from,
-                      to: window.to,
-                      limit: input.limit,
-                      notes: window.notes,
-                    }),
-                  );
-                },
-              ),
+              execute: wrapWithSpan('getVercelBillingCharges', async (args: unknown) => {
+                const input = args as {
+                  teamId?: string;
+                  from: string;
+                  to: string;
+                  limit: number;
+                };
+                const window = this.normalizeBillingWindow(input.from, input.to);
+                const cacheKey =
+                  `tool:vercel:billing:charges:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
+                  `${window.from}:${window.to}:${input.limit}`;
+                return this.getCachedOrExecute(cacheKey, 30, () =>
+                  this.executeGetVercelBillingChargesTool(userContext, {
+                    teamId: input.teamId,
+                    from: window.from,
+                    to: window.to,
+                    limit: input.limit,
+                    notes: window.notes,
+                  }),
+                );
+              }),
             },
 
             summarizeVercelBilling: {
@@ -1844,33 +1575,27 @@ export class ChatService {
                   .default('service')
                   .describe('Primary summarization grouping'),
               }),
-              execute: wrapWithSpan(
-                'summarizeVercelBilling',
-                async (args: unknown) => {
-                  const input = args as {
-                    teamId?: string;
-                    from: string;
-                    to: string;
-                    groupBy?: 'service' | 'project' | 'day';
-                  };
-                  const window = this.normalizeBillingWindow(
-                    input.from,
-                    input.to,
-                  );
-                  const cacheKey =
-                    `tool:vercel:billing:summary:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
-                    `${window.from}:${window.to}:${input.groupBy ?? 'service'}`;
-                  return this.getCachedOrExecute(cacheKey, 60, () =>
-                    this.executeSummarizeVercelBillingTool(userContext, {
-                      teamId: input.teamId,
-                      from: window.from,
-                      to: window.to,
-                      groupBy: input.groupBy ?? 'service',
-                      notes: window.notes,
-                    }),
-                  );
-                },
-              ),
+              execute: wrapWithSpan('summarizeVercelBilling', async (args: unknown) => {
+                const input = args as {
+                  teamId?: string;
+                  from: string;
+                  to: string;
+                  groupBy?: 'service' | 'project' | 'day';
+                };
+                const window = this.normalizeBillingWindow(input.from, input.to);
+                const cacheKey =
+                  `tool:vercel:billing:summary:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
+                  `${window.from}:${window.to}:${input.groupBy ?? 'service'}`;
+                return this.getCachedOrExecute(cacheKey, 60, () =>
+                  this.executeSummarizeVercelBillingTool(userContext, {
+                    teamId: input.teamId,
+                    from: window.from,
+                    to: window.to,
+                    groupBy: input.groupBy ?? 'service',
+                    notes: window.notes,
+                  }),
+                );
+              }),
             },
 
             findVercelBillingOptimizationGaps: {
@@ -1888,47 +1613,35 @@ export class ChatService {
                   .min(0)
                   .max(100000)
                   .default(10)
-                  .describe(
-                    'Minimum cost threshold for optimization candidates',
-                  ),
+                  .describe('Minimum cost threshold for optimization candidates'),
               }),
-              execute: wrapWithSpan(
-                'findVercelBillingOptimizationGaps',
-                async (args: unknown) => {
-                  const input = args as {
-                    teamId?: string;
-                    from: string;
-                    to: string;
-                    minCostUsd: number;
-                  };
-                  const window = this.normalizeBillingWindow(
-                    input.from,
-                    input.to,
-                  );
-                  const cacheKey =
-                    `tool:vercel:billing:gaps:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
-                    `${window.from}:${window.to}:${input.minCostUsd}`;
-                  return this.getCachedOrExecute(cacheKey, 60, () =>
-                    this.executeFindVercelBillingOptimizationGapsTool(
-                      userContext,
-                      {
-                        teamId: input.teamId,
-                        from: window.from,
-                        to: window.to,
-                        minCostUsd: input.minCostUsd,
-                        notes: window.notes,
-                      },
-                    ),
-                  );
-                },
-              ),
+              execute: wrapWithSpan('findVercelBillingOptimizationGaps', async (args: unknown) => {
+                const input = args as {
+                  teamId?: string;
+                  from: string;
+                  to: string;
+                  minCostUsd: number;
+                };
+                const window = this.normalizeBillingWindow(input.from, input.to);
+                const cacheKey =
+                  `tool:vercel:billing:gaps:${userContext.organizationId}:${input.teamId ?? 'personal'}:` +
+                  `${window.from}:${window.to}:${input.minCostUsd}`;
+                return this.getCachedOrExecute(cacheKey, 60, () =>
+                  this.executeFindVercelBillingOptimizationGapsTool(userContext, {
+                    teamId: input.teamId,
+                    from: window.from,
+                    to: window.to,
+                    minCostUsd: input.minCostUsd,
+                    notes: window.notes,
+                  }),
+                );
+              }),
             },
           }
         : {}),
 
       getVercelAccessLink: {
-        description:
-          'Create a temporary access link for a protected Vercel deployment URL.',
+        description: 'Create a temporary access link for a protected Vercel deployment URL.',
         inputSchema: z.object({
           url: z.string().url().describe('Protected Vercel deployment URL'),
         }),
@@ -1942,10 +1655,7 @@ export class ChatService {
         description:
           'Fetch content from a Vercel deployment URL and return a safe preview for verification.',
         inputSchema: z.object({
-          url: z
-            .string()
-            .url()
-            .describe('Vercel deployment URL including path'),
+          url: z.string().url().describe('Vercel deployment URL including path'),
         }),
         execute: wrapWithSpan('fetchVercelUrl', async (args: unknown) => {
           const { url } = args as { url: string };
@@ -1975,11 +1685,7 @@ export class ChatService {
           };
           const cacheKey = `tool:insights:${userContext.organizationId}:${insightType || 'all'}:${timeRange || 'month'}`;
           return this.getCachedOrExecute(cacheKey, 300, () =>
-            this.executeProductInsightsTool(
-              userContext,
-              insightType,
-              timeRange,
-            ),
+            this.executeProductInsightsTool(userContext, insightType, timeRange),
           );
         }),
       },
@@ -1999,40 +1705,25 @@ export class ChatService {
             .optional()
             .describe('Filter by priority level'),
         }),
-        execute: wrapWithSpan(
-          'getBuildRecommendations',
-          async (args: unknown) => {
-            const { limit, priority } = args as {
-              limit: number;
-              priority?: string;
-            };
-            return this.executeBuildRecommendationsTool(
-              userContext,
-              limit,
-              priority,
-            );
-          },
-        ),
+        execute: wrapWithSpan('getBuildRecommendations', async (args: unknown) => {
+          const { limit, priority } = args as {
+            limit: number;
+            priority?: string;
+          };
+          return this.executeBuildRecommendationsTool(userContext, limit, priority);
+        }),
       },
 
       searchFeedback: {
         description:
           'Search user feedback, interviews, and support conversations by keyword or theme. Use when the user asks to find feedback by topic.',
         inputSchema: z.object({
-          query: z
-            .string()
-            .min(1)
-            .describe('Search query - keywords, themes, or topics'),
+          query: z.string().min(1).describe('Search query - keywords, themes, or topics'),
           sourceType: z
             .enum(['interview', 'survey', 'support_ticket', 'canny', 'all'])
             .optional()
             .describe('Filter by feedback source'),
-          limit: z
-            .number()
-            .min(1)
-            .max(50)
-            .default(20)
-            .describe('Maximum results to return'),
+          limit: z.number().min(1).max(50).default(20).describe('Maximum results to return'),
         }),
         execute: wrapWithSpan('searchFeedback', async (args: unknown) => {
           const { query, sourceType, limit } = args as {
@@ -2040,12 +1731,7 @@ export class ChatService {
             sourceType?: string;
             limit: number;
           };
-          return this.executeSearchFeedbackTool(
-            userContext,
-            query,
-            sourceType,
-            limit,
-          );
+          return this.executeSearchFeedbackTool(userContext, query, sourceType, limit);
         }),
       },
 
@@ -2065,9 +1751,7 @@ export class ChatService {
         description:
           'Get detailed information about a specific pain point (frequency, trends, related feedback). Use when the user asks about a pain point.',
         inputSchema: z.object({
-          insightId: z
-            .string()
-            .describe('Product insight ID for the pain point'),
+          insightId: z.string().describe('Product insight ID for the pain point'),
         }),
         execute: wrapWithSpan('getPainPointDetails', async (args: unknown) => {
           const { insightId } = args as { insightId: string };
@@ -2079,17 +1763,12 @@ export class ChatService {
         description:
           'Get detailed information about a feature request (demand signals, quotes, related feedback). Use when the user asks about a feature request.',
         inputSchema: z.object({
-          insightId: z
-            .string()
-            .describe('Product insight ID for the feature request'),
+          insightId: z.string().describe('Product insight ID for the feature request'),
         }),
-        execute: wrapWithSpan(
-          'getFeatureRequestDetails',
-          async (args: unknown) => {
-            const { insightId } = args as { insightId: string };
-            return this.executeFeatureRequestTool(userContext, insightId);
-          },
-        ),
+        execute: wrapWithSpan('getFeatureRequestDetails', async (args: unknown) => {
+          const { insightId } = args as { insightId: string };
+          return this.executeFeatureRequestTool(userContext, insightId);
+        }),
       },
 
       // Linear Agent Tools - for issue management from Linear
@@ -2097,22 +1776,15 @@ export class ChatService {
         description:
           'Create a sub-issue under a Linear issue. Use when the user asks to break down an issue or create child tasks.',
         inputSchema: z.object({
-          parentIssueId: z
-            .string()
-            .describe('Parent issue ID to create sub-issue under'),
+          parentIssueId: z.string().describe('Parent issue ID to create sub-issue under'),
           title: z.string().describe('Title for the new sub-issue'),
-          description: z
-            .string()
-            .optional()
-            .describe('Description for the sub-issue'),
+          description: z.string().optional().describe('Description for the sub-issue'),
           priority: z
             .number()
             .min(0)
             .max(4)
             .optional()
-            .describe(
-              'Priority (0=no priority, 1=urgent, 2=high, 3=medium, 4=low)',
-            ),
+            .describe('Priority (0=no priority, 1=urgent, 2=high, 3=medium, 4=low)'),
         }),
         execute: wrapWithSpan('createLinearSubIssue', async (args: unknown) => {
           const { parentIssueId, title, description, priority } = args as {
@@ -2138,26 +1810,17 @@ export class ChatService {
           issueId: z.string().describe('Issue ID to update'),
           title: z.string().optional().describe('New title for the issue'),
           description: z.string().optional().describe('New description'),
-          priority: z
-            .number()
-            .min(0)
-            .max(4)
-            .optional()
-            .describe('New priority'),
-          addComment: z
-            .string()
-            .optional()
-            .describe('Comment to add to the issue'),
+          priority: z.number().min(0).max(4).optional().describe('New priority'),
+          addComment: z.string().optional().describe('Comment to add to the issue'),
         }),
         execute: wrapWithSpan('updateLinearIssue', async (args: unknown) => {
-          const { issueId, title, description, priority, addComment } =
-            args as {
-              issueId: string;
-              title?: string;
-              description?: string;
-              priority?: number;
-              addComment?: string;
-            };
+          const { issueId, title, description, priority, addComment } = args as {
+            issueId: string;
+            title?: string;
+            description?: string;
+            priority?: number;
+            addComment?: string;
+          };
           return this.executeUpdateIssueTool(
             userContext,
             issueId,
@@ -2173,15 +1836,8 @@ export class ChatService {
         description:
           'Find meetings related to a topic, issue, or keyword. Use when looking for meeting context for an issue.',
         inputSchema: z.object({
-          query: z
-            .string()
-            .describe('Search query (issue title, topic, or keywords)'),
-          limit: z
-            .number()
-            .min(1)
-            .max(10)
-            .default(5)
-            .describe('Maximum meetings to return'),
+          query: z.string().describe('Search query (issue title, topic, or keywords)'),
+          limit: z.number().min(1).max(10).default(5).describe('Maximum meetings to return'),
         }),
         execute: wrapWithSpan('findRelatedMeetings', async (args: unknown) => {
           const { query, limit } = args as { query: string; limit: number };
@@ -2206,10 +1862,7 @@ export class ChatService {
   /**
    * Execute calendar tool - fetches upcoming events
    */
-  private async executeCalendarTool(
-    userContext: UserContext,
-    hoursAhead: unknown,
-  ) {
+  private async executeCalendarTool(userContext: UserContext, hoursAhead: unknown) {
     // Defensive validation - ensure hoursAhead is a valid positive number
     const validHours =
       typeof hoursAhead === 'number' && !isNaN(hoursAhead) && hoursAhead > 0
@@ -2237,14 +1890,8 @@ export class ChatService {
 
       // If sync failed due to no connection, return helpful message
       if (syncError) {
-        const notConnectedErrors = [
-          'No valid access token',
-          'not_installed',
-          'not_connected',
-        ];
-        const isNotConnected = notConnectedErrors.some((e) =>
-          syncError!.includes(e),
-        );
+        const notConnectedErrors = ['No valid access token', 'not_installed', 'not_connected'];
+        const isNotConnected = notConnectedErrors.some((e) => syncError!.includes(e));
 
         if (isNotConnected) {
           this.logger.debug('Calendar not connected, returning early');
@@ -2267,14 +1914,8 @@ export class ChatService {
       if (events.length === 0) {
         this.logger.debug('No events found, forcing full sync');
         await this.calendarService.forceFullSync(userContext.userId);
-        await this.calendarService.syncUserCalendar(
-          userContext.userId,
-          userContext.organizationId,
-        );
-        events = await this.calendarService.getUpcomingEvents(
-          userContext.userId,
-          validHours * 60,
-        );
+        await this.calendarService.syncUserCalendar(userContext.userId, userContext.organizationId);
+        events = await this.calendarService.getUpcomingEvents(userContext.userId, validHours * 60);
       }
 
       const toValidDate = this.toValidDate;
@@ -2340,10 +1981,7 @@ export class ChatService {
   /**
    * Execute calendar date tool - fetches events for a specific date (past + future)
    */
-  private async executeCalendarDateTool(
-    userContext: UserContext,
-    dateStr?: string,
-  ) {
+  private async executeCalendarDateTool(userContext: UserContext, dateStr?: string) {
     try {
       const date = this.parseRelativeDate(dateStr);
 
@@ -2357,10 +1995,7 @@ export class ChatService {
         };
       }
 
-      const events = await this.calendarService.getEventsForDate(
-        userContext.userId,
-        date,
-      );
+      const events = await this.calendarService.getEventsForDate(userContext.userId, date);
 
       // Helper to safely parse and validate dates
       const toValidDate = (value: unknown): Date | null => {
@@ -2409,10 +2044,10 @@ export class ChatService {
    */
   private async executeMeetingsTool(userContext: UserContext, limit: number) {
     try {
-      const result = await this.meetingsService.findAll(
-        this.toMeetingViewerContext(userContext),
-        { page: 1, limit },
-      );
+      const result = await this.meetingsService.findAll(this.toMeetingViewerContext(userContext), {
+        page: 1,
+        limit,
+      });
 
       // Helper to safely serialize dates
       const safeISOString = (date: Date | null | undefined): string | null => {
@@ -2448,10 +2083,7 @@ export class ChatService {
   /**
    * Execute meeting summary tool - fetches meeting details with summary
    */
-  private async executeMeetingSummaryTool(
-    userContext: UserContext,
-    meetingId?: string,
-  ) {
+  private async executeMeetingSummaryTool(userContext: UserContext, meetingId?: string) {
     // Helper to safely serialize dates
     const safeISOString = (date: Date | null | undefined): string | null => {
       if (!date || !(date instanceof Date) || isNaN(date.getTime())) {
@@ -2494,8 +2126,7 @@ export class ChatService {
           status: meeting.status,
           actualStart: safeISOString(meeting.actualStart),
           scheduledStart: safeISOString(meeting.scheduledStart),
-          createdAt:
-            safeISOString(meeting.createdAt) || new Date().toISOString(),
+          createdAt: safeISOString(meeting.createdAt) || new Date().toISOString(),
           participantCount: meeting.participants.length,
           hasTranscription: meeting.hasTranscription,
           brief: meeting.brief,
@@ -2514,17 +2145,13 @@ export class ChatService {
   /**
    * Execute search meetings tool - searches meetings by title keyword
    */
-  private async executeSearchMeetingsTool(
-    userContext: UserContext,
-    query: string,
-    limit: number,
-  ) {
+  private async executeSearchMeetingsTool(userContext: UserContext, query: string, limit: number) {
     try {
       // Fetch a larger set and filter by title keyword
-      const result = await this.meetingsService.findAll(
-        this.toMeetingViewerContext(userContext),
-        { page: 1, limit: 20 },
-      );
+      const result = await this.meetingsService.findAll(this.toMeetingViewerContext(userContext), {
+        page: 1,
+        limit: 20,
+      });
 
       const queryLower = query.toLowerCase();
       const matched = result.meetings
@@ -2532,8 +2159,7 @@ export class ChatService {
         .slice(0, limit);
 
       const safeISOString = (date: Date | null | undefined): string | null => {
-        if (!date || !(date instanceof Date) || isNaN(date.getTime()))
-          return null;
+        if (!date || !(date instanceof Date) || isNaN(date.getTime())) return null;
         return date.toISOString();
       };
 
@@ -2566,25 +2192,15 @@ export class ChatService {
   /**
    * Execute Gmail tool - searches emails
    */
-  private async executeGmailTool(
-    userContext: UserContext,
-    query: string,
-    maxResults: number,
-  ) {
+  private async executeGmailTool(userContext: UserContext, query: string, maxResults: number) {
     // Check if Gmail is connected first
-    const connectionStatus = await this.checkGmailConnection(
-      userContext.userId,
-    );
+    const connectionStatus = await this.checkGmailConnection(userContext.userId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('emails', 'GMAIL');
     }
 
     try {
-      const result = await this.gmailService.searchEmails(
-        userContext.userId,
-        query,
-        maxResults,
-      );
+      const result = await this.gmailService.searchEmails(userContext.userId, query, maxResults);
 
       if (result.messages.length === 0) {
         return {
@@ -2619,10 +2235,7 @@ export class ChatService {
    * Execute getTaskCreationContext - aggregates user context, meeting summary,
    * task suggestions, project status, and my tasks for intelligent task creation.
    */
-  private async executeTaskCreationContextTool(
-    userContext: UserContext,
-    meetingId?: string,
-  ) {
+  private async executeTaskCreationContextTool(userContext: UserContext, meetingId?: string) {
     const [
       userContextResult,
       meetingSummaryResult,
@@ -2630,16 +2243,9 @@ export class ChatService {
       projectStatusResult,
       myTasksResult,
     ] = await Promise.all([
-      this.gatewayMemory.getUserContext(
-        userContext.userId,
-        userContext.organizationId,
-      ),
-      meetingId
-        ? this.executeMeetingSummaryTool(userContext, meetingId)
-        : Promise.resolve(null),
-      meetingId
-        ? this.executeTaskSuggestionsTool(userContext, meetingId)
-        : Promise.resolve(null),
+      this.gatewayMemory.getUserContext(userContext.userId, userContext.organizationId),
+      meetingId ? this.executeMeetingSummaryTool(userContext, meetingId) : Promise.resolve(null),
+      meetingId ? this.executeTaskSuggestionsTool(userContext, meetingId) : Promise.resolve(null),
       this.executeProjectStatusTool(userContext),
       this.executeMyTasksTool(userContext, false, 10),
     ]);
@@ -2656,21 +2262,15 @@ export class ChatService {
           ? taskSuggestionsResult.suggestions
           : null,
       projectStatus:
-        projectStatusResult && 'stats' in projectStatusResult
-          ? projectStatusResult.stats
-          : null,
-      myTasks:
-        myTasksResult && 'tasks' in myTasksResult ? myTasksResult.tasks : [],
+        projectStatusResult && 'stats' in projectStatusResult ? projectStatusResult.stats : null,
+      myTasks: myTasksResult && 'tasks' in myTasksResult ? myTasksResult.tasks : [],
     };
   }
 
   /**
    * Execute task suggestions tool - fetches pending suggestions from task service
    */
-  private async executeTaskSuggestionsTool(
-    userContext: UserContext,
-    meetingId?: string,
-  ) {
+  private async executeTaskSuggestionsTool(userContext: UserContext, meetingId?: string) {
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
@@ -2752,9 +2352,7 @@ export class ChatService {
    */
   private async executeProjectStatusTool(userContext: UserContext) {
     // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('project_status', 'LINEAR');
     }
@@ -2813,9 +2411,7 @@ export class ChatService {
     limit: number,
   ) {
     // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('my_tasks', 'LINEAR');
     }
@@ -2838,17 +2434,14 @@ export class ChatService {
         limit: String(limit),
       });
 
-      const response = await fetch(
-        `${taskServiceUrl}/external-tasks/my-tasks?${params}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-          },
+      const response = await fetch(`${taskServiceUrl}/external-tasks/my-tasks?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         this.logger.error(`Task service my-tasks error: ${response.status}`);
@@ -2894,9 +2487,7 @@ export class ChatService {
     limit: number,
   ) {
     // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('recent_activity', 'LINEAR');
     }
@@ -2918,17 +2509,14 @@ export class ChatService {
         limit: String(limit),
       });
 
-      const response = await fetch(
-        `${taskServiceUrl}/external-tasks/activity?${params}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-          },
+      const response = await fetch(`${taskServiceUrl}/external-tasks/activity?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         this.logger.error(`Task service activity error: ${response.status}`);
@@ -2966,14 +2554,9 @@ export class ChatService {
   /**
    * Execute overdue tasks tool - fetches tasks past their due date
    */
-  private async executeOverdueTasksTool(
-    userContext: UserContext,
-    limit: number,
-  ) {
+  private async executeOverdueTasksTool(userContext: UserContext, limit: number) {
     // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('overdue_tasks', 'LINEAR');
     }
@@ -2995,17 +2578,14 @@ export class ChatService {
         limit: String(limit),
       });
 
-      const response = await fetch(
-        `${taskServiceUrl}/external-tasks/overdue?${params}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-          },
+      const response = await fetch(`${taskServiceUrl}/external-tasks/overdue?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         this.logger.error(`Task service overdue error: ${response.status}`);
@@ -3025,9 +2605,7 @@ export class ChatService {
         tasks: data.tasks.map((t: Record<string, unknown>) => {
           const dueDate = t.dueDate ? new Date(t.dueDate as string) : null;
           const daysOverdue = dueDate
-            ? Math.floor(
-                (now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24),
-              )
+            ? Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24))
             : null;
 
           return {
@@ -3062,9 +2640,7 @@ export class ChatService {
     options: { status?: string; priority?: string; limit: number },
   ) {
     // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('task_search', 'LINEAR');
     }
@@ -3091,17 +2667,14 @@ export class ChatService {
         params.append('status', options.status.toUpperCase());
       }
 
-      const response = await fetch(
-        `${taskServiceUrl}/external-tasks?${params}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-          },
+      const response = await fetch(`${taskServiceUrl}/external-tasks?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         this.logger.error(`Task service search error: ${response.status}`);
@@ -3185,12 +2758,8 @@ export class ChatService {
         }>;
       };
       const normalized = assigneeEmail.toLowerCase().trim();
-      const member = data.members?.find(
-        (m) => m.email?.toLowerCase().trim() === normalized,
-      );
-      return member
-        ? { externalId: member.externalId, displayName: member.displayName }
-        : null;
+      const member = data.members?.find((m) => m.email?.toLowerCase().trim() === normalized);
+      return member ? { externalId: member.externalId, displayName: member.displayName } : null;
     } catch {
       return null;
     }
@@ -3211,21 +2780,17 @@ export class ChatService {
     if (!trimmed) return null;
 
     // If it looks like internal UUID (no hyphen in typical format or CUID)
-    const isLikelyInternalId =
-      /^[a-z0-9]{20,}$/i.test(trimmed) || /^[0-9a-f-]{36}$/i.test(trimmed);
+    const isLikelyInternalId = /^[a-z0-9]{20,}$/i.test(trimmed) || /^[0-9a-f-]{36}$/i.test(trimmed);
     if (isLikelyInternalId) {
       try {
-        const res = await fetch(
-          `${taskServiceUrl}/external-tasks/${encodeURIComponent(trimmed)}`,
-          {
-            headers: {
-              'Content-Type': 'application/json',
-              'x-user-id': userContext.userId,
-              'x-organization-id': userContext.organizationId,
-              ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-            },
+        const res = await fetch(`${taskServiceUrl}/external-tasks/${encodeURIComponent(trimmed)}`, {
+          headers: {
+            'Content-Type': 'application/json',
+            'x-user-id': userContext.userId,
+            'x-organization-id': userContext.organizationId,
+            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
           },
-        );
+        });
         if (res.ok) {
           const data = (await res.json()) as {
             task?: { id: string; externalKey?: string };
@@ -3270,9 +2835,7 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkLinearConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('task_preview', 'LINEAR');
     }
@@ -3297,13 +2860,7 @@ export class ChatService {
       }
     }
 
-    const priority = args.priority as
-      | 'NONE'
-      | 'LOW'
-      | 'MEDIUM'
-      | 'HIGH'
-      | 'URGENT'
-      | undefined;
+    const priority = args.priority as 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT' | undefined;
 
     const pendingId = createId();
     const payload: PendingCreateTask['payload'] = {
@@ -3353,14 +2910,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkGoogleCalendarConnection(
-      userContext.userId,
-    );
+    const connectionStatus = await this.checkGoogleCalendarConnection(userContext.userId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'calendar_event_preview',
-        'GOOGLE',
-      );
+      return this.createNotConnectedResponse('calendar_event_preview', 'GOOGLE');
     }
 
     const title = String(args.title ?? '').trim();
@@ -3448,14 +3000,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkGoogleCalendarConnection(
-      userContext.userId,
-    );
+    const connectionStatus = await this.checkGoogleCalendarConnection(userContext.userId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'calendar_event_preview',
-        'GOOGLE',
-      );
+      return this.createNotConnectedResponse('calendar_event_preview', 'GOOGLE');
     }
 
     const eventId = String(args.eventId ?? '').trim();
@@ -3466,10 +3013,7 @@ export class ChatService {
       };
     }
 
-    const event = await this.calendarService.getEventById(
-      userContext.userId,
-      eventId,
-    );
+    const event = await this.calendarService.getEventById(userContext.userId, eventId);
     if (!event) {
       return {
         type: 'calendar_event_preview',
@@ -3479,14 +3023,11 @@ export class ChatService {
 
     const proposedChanges: Record<string, unknown> = {};
     if (args.title !== undefined) proposedChanges.title = args.title;
-    if (args.startTime !== undefined)
-      proposedChanges.startTime = args.startTime;
+    if (args.startTime !== undefined) proposedChanges.startTime = args.startTime;
     if (args.endTime !== undefined) proposedChanges.endTime = args.endTime;
-    if (args.description !== undefined)
-      proposedChanges.description = args.description;
+    if (args.description !== undefined) proposedChanges.description = args.description;
     if (args.location !== undefined) proposedChanges.location = args.location;
-    if (args.attendees !== undefined)
-      proposedChanges.attendees = args.attendees;
+    if (args.attendees !== undefined) proposedChanges.attendees = args.attendees;
 
     if (Object.keys(proposedChanges).length === 0) {
       return {
@@ -3528,14 +3069,10 @@ export class ChatService {
     const merged = { ...currentValues, ...proposedChanges };
     const startTime =
       (merged.startTime as string) ??
-      (event.startTime instanceof Date
-        ? event.startTime.toISOString()
-        : String(event.startTime));
+      (event.startTime instanceof Date ? event.startTime.toISOString() : String(event.startTime));
     const endTime =
       (merged.endTime as string) ??
-      (event.endTime instanceof Date
-        ? event.endTime.toISOString()
-        : String(event.endTime));
+      (event.endTime instanceof Date ? event.endTime.toISOString() : String(event.endTime));
 
     return {
       type: 'calendar_event_preview',
@@ -3545,11 +3082,9 @@ export class ChatService {
         title: (merged.title as string) ?? event.title,
         startTime,
         endTime,
-        description:
-          (merged.description as string) ?? event.description ?? undefined,
+        description: (merged.description as string) ?? event.description ?? undefined,
         location: (merged.location as string) ?? event.location ?? undefined,
-        attendees:
-          (merged.attendees as string[]) ?? event.attendees ?? undefined,
+        attendees: (merged.attendees as string[]) ?? event.attendees ?? undefined,
       },
       currentValues,
       proposedChanges,
@@ -3561,9 +3096,7 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkGmailConnection(
-      userContext.userId,
-    );
+    const connectionStatus = await this.checkGmailConnection(userContext.userId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('email_preview', 'GMAIL');
     }
@@ -3647,9 +3180,7 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkLinearConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('bulk_task_preview', 'LINEAR');
     }
@@ -3684,13 +3215,7 @@ export class ChatService {
         }
       }
 
-      const priority = t.priority as
-        | 'NONE'
-        | 'LOW'
-        | 'MEDIUM'
-        | 'HIGH'
-        | 'URGENT'
-        | undefined;
+      const priority = t.priority as 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT' | undefined;
 
       tasks.push({
         title,
@@ -3746,9 +3271,7 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkLinearConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('task_preview', 'LINEAR');
     }
@@ -3772,17 +3295,14 @@ export class ChatService {
       return { type: 'task_preview', error: 'Task service not available' };
     }
 
-    const res = await fetch(
-      `${taskServiceUrl}/external-tasks/${resolved.taskId}`,
-      {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': userContext.userId,
-          'x-organization-id': userContext.organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-        },
+    const res = await fetch(`${taskServiceUrl}/external-tasks/${resolved.taskId}`, {
+      headers: {
+        'Content-Type': 'application/json',
+        'x-user-id': userContext.userId,
+        'x-organization-id': userContext.organizationId,
+        ...(serviceKey && { 'x-internal-service-key': serviceKey }),
       },
-    );
+    });
     if (!res.ok) {
       return { type: 'task_preview', error: 'Failed to fetch task' };
     }
@@ -3791,8 +3311,7 @@ export class ChatService {
     const current = data.task ?? {};
     const proposedChanges: Record<string, unknown> = {};
     if (args.title !== undefined) proposedChanges.title = args.title;
-    if (args.description !== undefined)
-      proposedChanges.description = args.description;
+    if (args.description !== undefined) proposedChanges.description = args.description;
     if (args.priority !== undefined) proposedChanges.priority = args.priority;
     if (args.status !== undefined) proposedChanges.status = args.status;
     if (args.dueDate !== undefined) proposedChanges.dueDate = args.dueDate;
@@ -3838,9 +3357,7 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkLinearConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('task_preview', 'LINEAR');
     }
@@ -3880,17 +3397,14 @@ export class ChatService {
       return { type: 'task_preview', error: 'Task service not available' };
     }
 
-    const taskRes = await fetch(
-      `${taskServiceUrl}/external-tasks/${resolved.taskId}`,
-      {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': userContext.userId,
-          'x-organization-id': userContext.organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-        },
+    const taskRes = await fetch(`${taskServiceUrl}/external-tasks/${resolved.taskId}`, {
+      headers: {
+        'Content-Type': 'application/json',
+        'x-user-id': userContext.userId,
+        'x-organization-id': userContext.organizationId,
+        ...(serviceKey && { 'x-internal-service-key': serviceKey }),
       },
-    );
+    });
     if (!taskRes.ok) {
       return { type: 'task_preview', error: 'Failed to fetch task' };
     }
@@ -4003,8 +3517,7 @@ export class ChatService {
         type: 'calendar_executed',
         action: 'create',
         disabled: true,
-        error:
-          'Calendar write actions are disabled. Google integration is calendar read-only.',
+        error: 'Calendar write actions are disabled. Google integration is calendar read-only.',
       };
     }
     if (pending.action === 'update_calendar_event') {
@@ -4012,8 +3525,7 @@ export class ChatService {
         type: 'calendar_executed',
         action: 'update',
         disabled: true,
-        error:
-          'Calendar write actions are disabled. Google integration is calendar read-only.',
+        error: 'Calendar write actions are disabled. Google integration is calendar read-only.',
       };
     }
     // Email creation is intentionally disabled (read-only Google integration).
@@ -4044,13 +3556,11 @@ export class ChatService {
       if (pending.action === 'create') {
         const p = pending.payload;
         const title = (modifications.title as string) ?? p.title;
-        const description =
-          (modifications.description as string) ?? p.description;
+        const description = (modifications.description as string) ?? p.description;
         const priority = (modifications.priority as string) ?? p.priority;
         let assigneeExternalId =
           (modifications.assigneeExternalId as string) ?? p.assigneeExternalId;
-        const assigneeEmail =
-          (modifications.assigneeEmail as string) ?? p.assigneeEmail;
+        const assigneeEmail = (modifications.assigneeEmail as string) ?? p.assigneeEmail;
         if (assigneeEmail && !assigneeExternalId) {
           const resolved = await this.resolveAssigneeExternalId(
             pending.organizationId,
@@ -4112,8 +3622,7 @@ export class ChatService {
             title: (m?.title as string) ?? t.title,
             description: (m?.description as string) ?? t.description,
             priority: (m?.priority as string) ?? t.priority,
-            assigneeExternalId:
-              (m?.assigneeExternalId as string) ?? t.assigneeExternalId,
+            assigneeExternalId: (m?.assigneeExternalId as string) ?? t.assigneeExternalId,
             dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
             projectId: (m?.projectId as string) ?? t.projectId,
           };
@@ -4146,8 +3655,7 @@ export class ChatService {
 
         const data = (await res.json()) as {
           tasks: Array<
-            | { success: true; task?: Record<string, unknown> }
-            | { success: false; error?: string }
+            { success: true; task?: Record<string, unknown> } | { success: false; error?: string }
           >;
         };
         const apiResults = data.tasks ?? [];
@@ -4195,8 +3703,7 @@ export class ChatService {
         const changes = { ...p.proposedChanges, ...modifications };
         const body: Record<string, unknown> = {};
         if (changes.title !== undefined) body.title = changes.title;
-        if (changes.description !== undefined)
-          body.description = changes.description;
+        if (changes.description !== undefined) body.description = changes.description;
         if (changes.priority !== undefined) body.priority = changes.priority;
         if (changes.status !== undefined) body.status = changes.status;
         if (changes.dueDate !== undefined) {
@@ -4207,14 +3714,11 @@ export class ChatService {
           return { type: 'task_executed', error: 'No changes to apply' };
         }
 
-        const res = await fetch(
-          `${taskServiceUrl}/external-tasks/${p.taskId}`,
-          {
-            method: 'PATCH',
-            headers,
-            body: JSON.stringify(body),
-          },
-        );
+        const res = await fetch(`${taskServiceUrl}/external-tasks/${p.taskId}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify(body),
+        });
 
         if (!res.ok) {
           const errText = await res.text();
@@ -4246,18 +3750,14 @@ export class ChatService {
         const p = pending.payload;
         const body = {
           assigneeExternalId:
-            (modifications.assigneeExternalId as string) ??
-            p.newAssigneeExternalId,
+            (modifications.assigneeExternalId as string) ?? p.newAssigneeExternalId,
         };
 
-        const res = await fetch(
-          `${taskServiceUrl}/external-tasks/${p.taskId}`,
-          {
-            method: 'PATCH',
-            headers,
-            body: JSON.stringify(body),
-          },
-        );
+        const res = await fetch(`${taskServiceUrl}/external-tasks/${p.taskId}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify(body),
+        });
 
         if (!res.ok) {
           const errText = await res.text();
@@ -4321,8 +3821,7 @@ export class ChatService {
     }
 
     // Generate or use existing conversation ID
-    const conversationId =
-      existingConversationId || `conv_${crypto.randomUUID()}`;
+    const conversationId = existingConversationId || `conv_${crypto.randomUUID()}`;
 
     // Determine source and intent based on context
     const isLinearAgent = Boolean(linearContext);
@@ -4350,10 +3849,7 @@ export class ChatService {
     });
 
     // Build system prompt with user context, memory, and optional Linear context
-    let systemPrompt = this.buildSystemPrompt(
-      userContext,
-      memory.systemPromptAddendum || null,
-    );
+    let systemPrompt = this.buildSystemPrompt(userContext, memory.systemPromptAddendum || null);
 
     // Add Linear context to system prompt if available
     if (linearContext) {
@@ -4365,10 +3861,7 @@ export class ChatService {
     }
 
     // Use provided history + new message
-    const fullHistory = [
-      ...history,
-      { role: 'user' as const, content: message },
-    ];
+    const fullHistory = [...history, { role: 'user' as const, content: message }];
 
     this.logger.debug(
       `Agent chat from user ${userContext.userId} (${source}): ${message.substring(0, 50)}...`,
@@ -4376,9 +3869,7 @@ export class ChatService {
 
     // Build tools - filter to Linear-specific tools if Linear context present
     const allTools = this.buildTools(userContext, trace);
-    const tools = isLinearAgent
-      ? this.getToolsForIntent('linearAgent', allTools)
-      : allTools;
+    const tools = isLinearAgent ? this.getToolsForIntent('linearAgent', allTools) : allTools;
 
     try {
       const messages = [
@@ -4434,10 +3925,7 @@ export class ChatService {
           case 'tool_result': {
             if (!event.toolResult) break;
             const result = event.toolResult.result as Record<string, unknown>;
-            const uiResult = this.buildUiToolResult(
-              event.toolResult.name || 'unknown',
-              result,
-            );
+            const uiResult = this.buildUiToolResult(event.toolResult.name || 'unknown', result);
             toolCalls.push({
               id: event.toolResult.id,
               toolName: event.toolResult.name || 'unknown',
@@ -4476,9 +3964,7 @@ export class ChatService {
             // Fallback: if tools ran but model returned no text, yield a fallback message
             if (!fullResponse && toolCalls.length > 0) {
               // Check if all tools failed (have error in result)
-              const failedTools = toolCalls.filter(
-                (t) => t.result && 'error' in t.result,
-              );
+              const failedTools = toolCalls.filter((t) => t.result && 'error' in t.result);
               const allToolsFailed = failedTools.length === toolCalls.length;
 
               const fallback = allToolsFailed
@@ -4503,10 +3989,7 @@ export class ChatService {
                 ...fullHistory,
                 { role: 'assistant' as const, content: fullResponse },
               ];
-              await this.saveConversationHistory(
-                conversationId,
-                updatedHistory,
-              );
+              await this.saveConversationHistory(conversationId, updatedHistory);
             }
 
             // Publish to context graph
@@ -4523,12 +4006,7 @@ export class ChatService {
                 toolCalls,
                 contextSources,
               })
-              .catch((err) =>
-                this.logger.error(
-                  'Failed to publish chat.completed event',
-                  err,
-                ),
-              );
+              .catch((err) => this.logger.error('Failed to publish chat.completed event', err));
 
             this.analytics.flush().catch(() => {});
             this.aiService.flushLlmAnalytics().catch(() => {});
@@ -4539,8 +4017,7 @@ export class ChatService {
         }
       }
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : 'Unknown error';
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Agent chat streaming error: ${errorMessage}`);
       trace?.update({ output: { error: errorMessage } });
       this.analytics.flush().catch(() => {});
@@ -4572,10 +4049,7 @@ export class ChatService {
     return { message: fullMessage, conversationId };
   }
 
-  private buildSystemPrompt(
-    userContext: UserContext,
-    memoryAddendum?: string | null,
-  ): string {
+  private buildSystemPrompt(userContext: UserContext, memoryAddendum?: string | null): string {
     const now = new Date();
     const dateTimeStr = now.toLocaleString('en-US', {
       weekday: 'long',
@@ -4587,15 +4061,9 @@ export class ChatService {
       timeZoneName: 'short',
     });
 
-    let basePrompt = CHAT_SYSTEM_PROMPT.replace(
-      '{{userName}}',
-      userContext.userName || 'User',
-    )
+    let basePrompt = CHAT_SYSTEM_PROMPT.replace('{{userName}}', userContext.userName || 'User')
       .replace('{{userEmail}}', userContext.userEmail)
-      .replace(
-        '{{organizationName}}',
-        userContext.organizationName || 'Unknown',
-      )
+      .replace('{{organizationName}}', userContext.organizationName || 'Unknown')
       .replace('{{currentDateTime}}', dateTimeStr);
 
     // Append memory-enriched context
@@ -4685,11 +4153,7 @@ You can:
   ): void {
     // Track meeting IDs from various tool results
     if (result.meetingId && typeof result.meetingId === 'string') {
-      if (
-        !contextSources.some(
-          (s) => s.type === 'meeting' && s.id === result.meetingId,
-        )
-      ) {
+      if (!contextSources.some((s) => s.type === 'meeting' && s.id === result.meetingId)) {
         contextSources.push({ type: 'meeting', id: result.meetingId });
       }
     }
@@ -4699,9 +4163,7 @@ You can:
       for (const meeting of result.meetings) {
         if (meeting && typeof meeting === 'object' && 'id' in meeting) {
           const id = (meeting as { id: string }).id;
-          if (
-            !contextSources.some((s) => s.type === 'meeting' && s.id === id)
-          ) {
+          if (!contextSources.some((s) => s.type === 'meeting' && s.id === id)) {
             contextSources.push({ type: 'meeting', id });
           }
         }
@@ -4711,11 +4173,7 @@ You can:
     // Track task IDs from suggestions
     if (Array.isArray(result.suggestions)) {
       for (const suggestion of result.suggestions) {
-        if (
-          suggestion &&
-          typeof suggestion === 'object' &&
-          'id' in suggestion
-        ) {
+        if (suggestion && typeof suggestion === 'object' && 'id' in suggestion) {
           const id = (suggestion as { id: string }).id;
           if (!contextSources.some((s) => s.type === 'task' && s.id === id)) {
             contextSources.push({ type: 'task', id });
@@ -4731,9 +4189,7 @@ You can:
           const meetingId = (event as { meetingId: string }).meetingId;
           if (
             meetingId &&
-            !contextSources.some(
-              (s) => s.type === 'meeting' && s.id === meetingId,
-            )
+            !contextSources.some((s) => s.type === 'meeting' && s.id === meetingId)
           ) {
             contextSources.push({ type: 'meeting', id: meetingId });
           }
@@ -4743,11 +4199,7 @@ You can:
 
     // Track feedback IDs from product tools
     if (result.feedbackId && typeof result.feedbackId === 'string') {
-      if (
-        !contextSources.some(
-          (s) => s.type === 'feedback' && s.id === result.feedbackId,
-        )
-      ) {
+      if (!contextSources.some((s) => s.type === 'feedback' && s.id === result.feedbackId)) {
         contextSources.push({ type: 'feedback', id: result.feedbackId });
       }
     }
@@ -4759,9 +4211,7 @@ You can:
           const id = (item as { id: string }).id;
           // Check if it's a feedback item (has sourceType)
           if ('sourceType' in item) {
-            if (
-              !contextSources.some((s) => s.type === 'feedback' && s.id === id)
-            ) {
+            if (!contextSources.some((s) => s.type === 'feedback' && s.id === id)) {
               contextSources.push({ type: 'feedback', id });
             }
           }
@@ -4774,9 +4224,7 @@ You can:
       for (const fb of result.feedback) {
         if (fb && typeof fb === 'object' && 'id' in fb) {
           const id = (fb as { id: string }).id;
-          if (
-            !contextSources.some((s) => s.type === 'feedback' && s.id === id)
-          ) {
+          if (!contextSources.some((s) => s.type === 'feedback' && s.id === id)) {
             contextSources.push({ type: 'feedback', id });
           }
         }
@@ -4785,11 +4233,7 @@ You can:
 
     // Track product insights
     if (result.insightId && typeof result.insightId === 'string') {
-      if (
-        !contextSources.some(
-          (s) => s.type === 'insight' && s.id === result.insightId,
-        )
-      ) {
+      if (!contextSources.some((s) => s.type === 'insight' && s.id === result.insightId)) {
         contextSources.push({ type: 'insight', id: result.insightId });
       }
     }
@@ -4797,10 +4241,7 @@ You can:
     // Track insight from detail responses
     if (result.insight && typeof result.insight === 'object') {
       const insight = result.insight as { id?: string };
-      if (
-        insight.id &&
-        !contextSources.some((s) => s.type === 'insight' && s.id === insight.id)
-      ) {
+      if (insight.id && !contextSources.some((s) => s.type === 'insight' && s.id === insight.id)) {
         contextSources.push({ type: 'insight', id: insight.id });
       }
     }
@@ -4810,11 +4251,7 @@ You can:
       for (const rec of result.recommendations) {
         if (rec && typeof rec === 'object' && 'id' in rec) {
           const id = (rec as { id: string }).id;
-          if (
-            !contextSources.some(
-              (s) => s.type === 'recommendation' && s.id === id,
-            )
-          ) {
+          if (!contextSources.some((s) => s.type === 'recommendation' && s.id === id)) {
             contextSources.push({ type: 'recommendation', id });
           }
         }
@@ -4823,9 +4260,7 @@ You can:
   }
 
   private isDisambiguationEnabled(): boolean {
-    const raw = (process.env.AI_DISAMBIGUATION_ENABLED ?? 'true')
-      .trim()
-      .toLowerCase();
+    const raw = (process.env.AI_DISAMBIGUATION_ENABLED ?? 'true').trim().toLowerCase();
     return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
   }
 
@@ -4838,9 +4273,7 @@ You can:
   ): Promise<ConversationScopeMemory> {
     if (!this.redis.isAvailable()) return {};
     try {
-      const data = await this.redis.get(
-        this.getConversationScopeKey(conversationId),
-      );
+      const data = await this.redis.get(this.getConversationScopeKey(conversationId));
       if (!data) return {};
       const parsed = JSON.parse(data) as ConversationScopeMemory;
       return parsed ?? {};
@@ -4861,9 +4294,7 @@ You can:
         86400,
       );
     } catch (error) {
-      this.logger.warn(
-        `Failed to save conversation scope memory: ${String(error)}`,
-      );
+      this.logger.warn(`Failed to save conversation scope memory: ${String(error)}`);
     }
   }
 
@@ -4917,8 +4348,7 @@ You can:
           pendingId: selection.pendingId,
           scope: 'unknown',
           title: 'Selection unavailable',
-          description:
-            'Disambiguation state is currently unavailable. Please retry your request.',
+          description: 'Disambiguation state is currently unavailable. Please retry your request.',
           required: true,
           options: [],
           expiresAt: new Date().toISOString(),
@@ -4928,20 +4358,16 @@ You can:
       };
     }
 
-    const raw = await this.redis.get(
-      `${PENDING_DISAMBIGUATION_KEY_PREFIX}${selection.pendingId}`,
-    );
+    const raw = await this.redis.get(`${PENDING_DISAMBIGUATION_KEY_PREFIX}${selection.pendingId}`);
     if (!raw) {
       return {
-        errorMessage:
-          'That selection has expired. Please ask again and choose from a fresh list.',
+        errorMessage: 'That selection has expired. Please ask again and choose from a fresh list.',
         errorEvent: {
           type: 'disambiguation_prompt',
           pendingId: selection.pendingId,
           scope: 'unknown',
           title: 'Selection expired',
-          description:
-            'This selection is no longer valid. Ask again to get a fresh option list.',
+          description: 'This selection is no longer valid. Ask again to get a fresh option list.',
           required: true,
           options: [],
           expiresAt: new Date().toISOString(),
@@ -4956,15 +4382,13 @@ You can:
       pending = JSON.parse(raw) as PendingDisambiguation;
     } catch {
       return {
-        errorMessage:
-          'That selection is invalid. Please ask again and choose from a fresh list.',
+        errorMessage: 'That selection is invalid. Please ask again and choose from a fresh list.',
         errorEvent: {
           type: 'disambiguation_prompt',
           pendingId: selection.pendingId,
           scope: 'unknown',
           title: 'Selection invalid',
-          description:
-            'Stored selection payload was invalid. Ask again to continue.',
+          description: 'Stored selection payload was invalid. Ask again to continue.',
           required: true,
           options: [],
           expiresAt: new Date().toISOString(),
@@ -5000,8 +4424,7 @@ You can:
     const option = pending.options.find((o) => o.id === selection.optionId);
     if (!option) {
       return {
-        errorMessage:
-          'Invalid selection option. Please pick one of the listed options.',
+        errorMessage: 'Invalid selection option. Please pick one of the listed options.',
         errorEvent: {
           type: 'disambiguation_prompt',
           pendingId: selection.pendingId,
@@ -5017,17 +4440,12 @@ You can:
       };
     }
 
-    await this.redis.del(
-      `${PENDING_DISAMBIGUATION_KEY_PREFIX}${selection.pendingId}`,
-    );
+    await this.redis.del(`${PENDING_DISAMBIGUATION_KEY_PREFIX}${selection.pendingId}`);
 
     if (pending.scope === 'vercel.project') {
-      const currentScope =
-        await this.getConversationScopeMemory(conversationId);
+      const currentScope = await this.getConversationScopeMemory(conversationId);
       currentScope.vercel = {
-        teamId:
-          (option.metadata?.teamId as string | undefined) ??
-          currentScope.vercel?.teamId,
+        teamId: (option.metadata?.teamId as string | undefined) ?? currentScope.vercel?.teamId,
         projectId:
           (option.metadata?.projectId as string | undefined) ??
           option.id ??
@@ -5046,12 +4464,10 @@ You can:
 
     if (pending.scope === 'vercel.logType') {
       const selectedLogType =
-        ((option.metadata?.logType as string | undefined) ?? option.id) ===
-        'build'
+        ((option.metadata?.logType as string | undefined) ?? option.id) === 'build'
           ? 'build'
           : 'runtime';
-      const currentScope =
-        await this.getConversationScopeMemory(conversationId);
+      const currentScope = await this.getConversationScopeMemory(conversationId);
       currentScope.vercel = {
         ...currentScope.vercel,
         logType: selectedLogType,
@@ -5082,9 +4498,7 @@ You can:
     return /\blog\b|\blogs\b|runtime|build\s+log/i.test(message);
   }
 
-  private extractExplicitVercelLogType(
-    message: string,
-  ): 'runtime' | 'build' | null {
+  private extractExplicitVercelLogType(message: string): 'runtime' | 'build' | null {
     if (/\bruntime\b|incident|5xx|500|prod(uction)?\s+error/i.test(message)) {
       return 'runtime';
     }
@@ -5180,9 +4594,7 @@ You can:
       return null;
     }
 
-    const connection = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connection = await this.checkVercelConnection(userContext.organizationId);
     if (!connection.isConnected) {
       return null;
     }
@@ -5191,11 +4603,8 @@ You can:
       userContext,
       connection.defaultTeamId,
     );
-    const projects = Array.isArray(
-      (projectsResult as { projects?: unknown[] }).projects,
-    )
-      ? ((projectsResult as { projects: Array<Record<string, unknown>> })
-          .projects ?? [])
+    const projects = Array.isArray((projectsResult as { projects?: unknown[] }).projects)
+      ? ((projectsResult as { projects: Array<Record<string, unknown>> }).projects ?? [])
       : [];
 
     if (projects.length <= 1) {
@@ -5203,9 +4612,7 @@ You can:
         const only = projects[0];
         const nextScope = await this.getConversationScopeMemory(conversationId);
         nextScope.vercel = {
-          teamId:
-            (projectsResult as { teamId?: string | null }).teamId ??
-            connection.defaultTeamId,
+          teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
           projectId: this.safeString(only.id) ?? undefined,
           projectName: this.safeString(only.name) ?? undefined,
         };
@@ -5222,9 +4629,7 @@ You can:
     if (directMatch) {
       const nextScope = await this.getConversationScopeMemory(conversationId);
       nextScope.vercel = {
-        teamId:
-          (projectsResult as { teamId?: string | null }).teamId ??
-          connection.defaultTeamId,
+        teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
         projectId: this.safeString(directMatch.id) ?? undefined,
         projectName: this.safeString(directMatch.name) ?? undefined,
       };
@@ -5240,9 +4645,7 @@ You can:
         metadata: {
           projectId: this.safeString(project.id) ?? undefined,
           projectName: this.safeString(project.name) ?? undefined,
-          teamId:
-            (projectsResult as { teamId?: string | null }).teamId ??
-            connection.defaultTeamId,
+          teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
         },
       }))
       .filter((option) => option.id)
@@ -5290,9 +4693,7 @@ You can:
     };
   }
 
-  private async getConversationHistory(
-    conversationId: string,
-  ): Promise<ConversationMessage[]> {
+  private async getConversationHistory(conversationId: string): Promise<ConversationMessage[]> {
     // Check if Redis is available before attempting to retrieve history
     if (!this.redis.isAvailable()) {
       this.logger.warn(
@@ -5493,9 +4894,7 @@ You can:
     channelId: string,
     limit: number,
   ) {
-    const connectionStatus = await this.checkSlackConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('slack_conversations', 'SLACK');
     }
@@ -5534,8 +4933,7 @@ You can:
       return {
         type: 'slack_conversations',
         messages: [],
-        error:
-          'Failed to fetch Slack conversations. Slack may not be connected.',
+        error: 'Failed to fetch Slack conversations. Slack may not be connected.',
       };
     }
   }
@@ -5549,9 +4947,7 @@ You can:
     channelId: string | undefined,
     limit: number,
   ) {
-    const connectionStatus = await this.checkSlackConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('slack_search', 'SLACK');
     }
@@ -5598,13 +4994,8 @@ You can:
   /**
    * Execute Slack list channels tool
    */
-  private async executeSlackListChannelsTool(
-    userContext: UserContext,
-    includePrivate: boolean,
-  ) {
-    const connectionStatus = await this.checkSlackConnection(
-      userContext.organizationId,
-    );
+  private async executeSlackListChannelsTool(userContext: UserContext, includePrivate: boolean) {
+    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('slack_channels', 'SLACK');
     }
@@ -5645,13 +5036,8 @@ You can:
   /**
    * Execute Slack channel info tool
    */
-  private async executeSlackChannelInfoTool(
-    userContext: UserContext,
-    channelId: string,
-  ) {
-    const connectionStatus = await this.checkSlackConnection(
-      userContext.organizationId,
-    );
+  private async executeSlackChannelInfoTool(userContext: UserContext, channelId: string) {
+    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('slack_channel_info', 'SLACK');
     }
@@ -5694,13 +5080,8 @@ You can:
   /**
    * Execute Slack list users tool
    */
-  private async executeSlackListUsersTool(
-    userContext: UserContext,
-    limit: number,
-  ) {
-    const connectionStatus = await this.checkSlackConnection(
-      userContext.organizationId,
-    );
+  private async executeSlackListUsersTool(userContext: UserContext, limit: number) {
+    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('slack_users', 'SLACK');
     }
@@ -5745,13 +5126,8 @@ You can:
   /**
    * Execute Slack user info tool
    */
-  private async executeSlackUserInfoTool(
-    userContext: UserContext,
-    userId: string,
-  ) {
-    const connectionStatus = await this.checkSlackConnection(
-      userContext.organizationId,
-    );
+  private async executeSlackUserInfoTool(userContext: UserContext, userId: string) {
+    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('slack_user_info', 'SLACK');
     }
@@ -5800,9 +5176,7 @@ You can:
     threadTs: string,
     limit: number,
   ) {
-    const connectionStatus = await this.checkSlackConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('slack_thread_replies', 'SLACK');
     }
@@ -5853,9 +5227,7 @@ You can:
     text: string,
     threadTs?: string,
   ) {
-    const connectionStatus = await this.checkSlackConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('slack_send_message', 'SLACK');
     }
@@ -5898,14 +5270,9 @@ You can:
   // ============================================================================
 
   private async executeListVercelTeamsTool(userContext: UserContext) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_project_selection',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
     }
 
     try {
@@ -5913,19 +5280,11 @@ You can:
         organizationId: userContext.organizationId,
       });
 
-      const teams = this.extractVercelList(raw, ['teams', 'items', 'data']).map(
-        (team) => ({
-          id:
-            this.safeString(team.id) ??
-            this.safeString(team.teamId) ??
-            this.safeString(team.slug),
-          name:
-            this.safeString(team.name) ??
-            this.safeString(team.slug) ??
-            'Unnamed team',
-          slug: this.safeString(team.slug) ?? null,
-        }),
-      );
+      const teams = this.extractVercelList(raw, ['teams', 'items', 'data']).map((team) => ({
+        id: this.safeString(team.id) ?? this.safeString(team.teamId) ?? this.safeString(team.slug),
+        name: this.safeString(team.name) ?? this.safeString(team.slug) ?? 'Unnamed team',
+        slug: this.safeString(team.slug) ?? null,
+      }));
 
       return {
         type: 'vercel_project_selection',
@@ -5944,18 +5303,10 @@ You can:
     }
   }
 
-  private async executeListVercelProjectsTool(
-    userContext: UserContext,
-    teamId?: string,
-  ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+  private async executeListVercelProjectsTool(userContext: UserContext, teamId?: string) {
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_project_selection',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
     }
 
     try {
@@ -5964,27 +5315,23 @@ You can:
         { teamId: teamId ?? connectionStatus.defaultTeamId },
       );
 
-      const projects = this.extractVercelList(raw, [
-        'projects',
-        'items',
-        'data',
-      ]).map((project) => ({
-        id:
-          this.safeString(project.id) ??
-          this.safeString(project.projectId) ??
-          this.safeString(project.name),
-        name:
-          this.safeString(project.name) ??
-          this.safeString(project.slug) ??
-          'Untitled project',
-        slug: this.safeString(project.slug) ?? null,
-        framework: this.safeString(project.framework) ?? null,
-        latestDeploymentUrl:
-          this.safeString(project.latestDeploymentUrl) ??
-          this.safeString(project.url) ??
-          this.safeString(project.link) ??
-          null,
-      }));
+      const projects = this.extractVercelList(raw, ['projects', 'items', 'data']).map(
+        (project) => ({
+          id:
+            this.safeString(project.id) ??
+            this.safeString(project.projectId) ??
+            this.safeString(project.name),
+          name:
+            this.safeString(project.name) ?? this.safeString(project.slug) ?? 'Untitled project',
+          slug: this.safeString(project.slug) ?? null,
+          framework: this.safeString(project.framework) ?? null,
+          latestDeploymentUrl:
+            this.safeString(project.latestDeploymentUrl) ??
+            this.safeString(project.url) ??
+            this.safeString(project.link) ??
+            null,
+        }),
+      );
 
       return {
         type: 'vercel_project_selection',
@@ -6010,14 +5357,9 @@ You can:
     projectId: string,
     teamId?: string,
   ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_project_selection',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
     }
 
     try {
@@ -6034,26 +5376,15 @@ You can:
         selectionKind: 'project_detail',
         teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
         project: {
-          id:
-            this.safeString(project.id) ??
-            this.safeString(project.projectId) ??
-            projectId,
-          name:
-            this.safeString(project.name) ??
-            this.safeString(project.slug) ??
-            projectId,
+          id: this.safeString(project.id) ?? this.safeString(project.projectId) ?? projectId,
+          name: this.safeString(project.name) ?? this.safeString(project.slug) ?? projectId,
           slug: this.safeString(project.slug) ?? null,
           framework: this.safeString(project.framework) ?? null,
           domains: this.extractVercelList(project.domains, ['items'])
-            .map(
-              (domain) =>
-                this.safeString(domain.name) ?? this.safeString(domain.domain),
-            )
+            .map((domain) => this.safeString(domain.name) ?? this.safeString(domain.domain))
             .filter((domain): domain is string => Boolean(domain)),
           latestDeploymentUrl:
-            this.safeString(project.latestDeploymentUrl) ??
-            this.safeString(project.url) ??
-            null,
+            this.safeString(project.latestDeploymentUrl) ?? this.safeString(project.url) ?? null,
         },
       };
     } catch (error) {
@@ -6075,14 +5406,9 @@ You can:
     since?: number,
     until?: number,
   ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_deployment_status',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
     }
 
     try {
@@ -6096,31 +5422,24 @@ You can:
         },
       );
 
-      const deployments = this.extractVercelList(raw, [
-        'deployments',
-        'items',
-        'data',
-      ]).map((deployment) => ({
-        id:
-          this.safeString(deployment.id) ??
-          this.safeString(deployment.uid) ??
-          null,
-        url: this.resolvePossibleUrl(deployment),
-        state:
-          this.safeString(deployment.state) ??
-          this.safeString(deployment.readyState) ??
-          this.safeString(deployment.status) ??
-          'UNKNOWN',
-        target:
-          this.safeString(deployment.target) ??
-          this.safeString(deployment.environment) ??
-          null,
-        createdAt:
-          this.safeString(deployment.createdAt) ??
-          this.safeString(deployment.created) ??
-          this.safeString(deployment.created_at) ??
-          null,
-      }));
+      const deployments = this.extractVercelList(raw, ['deployments', 'items', 'data']).map(
+        (deployment) => ({
+          id: this.safeString(deployment.id) ?? this.safeString(deployment.uid) ?? null,
+          url: this.resolvePossibleUrl(deployment),
+          state:
+            this.safeString(deployment.state) ??
+            this.safeString(deployment.readyState) ??
+            this.safeString(deployment.status) ??
+            'UNKNOWN',
+          target:
+            this.safeString(deployment.target) ?? this.safeString(deployment.environment) ?? null,
+          createdAt:
+            this.safeString(deployment.createdAt) ??
+            this.safeString(deployment.created) ??
+            this.safeString(deployment.created_at) ??
+            null,
+        }),
+      );
 
       const latestDeployment = deployments[0] ?? null;
 
@@ -6149,14 +5468,9 @@ You can:
     idOrUrl: string,
     teamId: string | undefined,
   ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_deployment_status',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
     }
 
     try {
@@ -6172,10 +5486,7 @@ You can:
         type: 'vercel_deployment_status',
         teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
         deployment: {
-          id:
-            this.safeString(deployment.id) ??
-            this.safeString(deployment.uid) ??
-            idOrUrl,
+          id: this.safeString(deployment.id) ?? this.safeString(deployment.uid) ?? idOrUrl,
           url: this.resolvePossibleUrl(deployment) ?? idOrUrl,
           state:
             this.safeString(deployment.state) ??
@@ -6183,22 +5494,15 @@ You can:
             this.safeString(deployment.status) ??
             'UNKNOWN',
           target:
-            this.safeString(deployment.target) ??
-            this.safeString(deployment.environment) ??
-            null,
+            this.safeString(deployment.target) ?? this.safeString(deployment.environment) ?? null,
           createdAt:
             this.safeString(deployment.createdAt) ??
             this.safeString(deployment.created) ??
             this.safeString(deployment.created_at) ??
             null,
-          readyAt:
-            this.safeString(deployment.readyAt) ??
-            this.safeString(deployment.ready) ??
-            null,
+          readyAt: this.safeString(deployment.readyAt) ?? this.safeString(deployment.ready) ?? null,
           projectId:
-            this.safeString(deployment.projectId) ??
-            this.safeString(deployment.project) ??
-            null,
+            this.safeString(deployment.projectId) ?? this.safeString(deployment.project) ?? null,
         },
       };
     } catch (error) {
@@ -6217,14 +5521,9 @@ You can:
     teamId: string | undefined,
     limit: number,
   ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_build_log_summary',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_build_log_summary', 'VERCEL');
     }
 
     try {
@@ -6273,9 +5572,7 @@ You can:
       environment?: 'production' | 'preview';
       level?: Array<'error' | 'warning' | 'info' | 'fatal'>;
       statusCode?: string;
-      source?: Array<
-        'serverless' | 'edge-function' | 'edge-middleware' | 'static'
-      >;
+      source?: Array<'serverless' | 'edge-function' | 'edge-middleware' | 'static'>;
       since?: string;
       until?: string;
       limit: number;
@@ -6283,14 +5580,9 @@ You can:
       requestId?: string;
     },
   ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_runtime_incident_summary',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_runtime_incident_summary', 'VERCEL');
     }
 
     try {
@@ -6367,14 +5659,9 @@ You can:
       notes?: string[];
     },
   ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_billing_summary',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
     }
 
     try {
@@ -6439,14 +5726,9 @@ You can:
       notes?: string[];
     },
   ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_billing_summary',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
     }
 
     try {
@@ -6518,14 +5800,9 @@ You can:
       notes?: string[];
     },
   ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse(
-        'vercel_billing_summary',
-        'VERCEL',
-      );
+      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
     }
 
     try {
@@ -6581,13 +5858,8 @@ You can:
     }
   }
 
-  private async executeGetVercelAccessLinkTool(
-    userContext: UserContext,
-    url: string,
-  ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+  private async executeGetVercelAccessLinkTool(userContext: UserContext, url: string) {
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('vercel_access_link', 'VERCEL');
     }
@@ -6621,13 +5893,8 @@ You can:
     }
   }
 
-  private async executeFetchVercelUrlTool(
-    userContext: UserContext,
-    url: string,
-  ) {
-    const connectionStatus = await this.checkVercelConnection(
-      userContext.organizationId,
-    );
+  private async executeFetchVercelUrlTool(userContext: UserContext, url: string) {
+    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('vercel_web_fetch', 'VERCEL');
     }
@@ -6650,10 +5917,7 @@ You can:
       return {
         type: 'vercel_web_fetch',
         url,
-        statusCode:
-          this.safeString(record.statusCode) ??
-          this.safeString(record.status) ??
-          null,
+        statusCode: this.safeString(record.statusCode) ?? this.safeString(record.status) ?? null,
         preview,
       };
     } catch (error) {
@@ -6669,9 +5933,7 @@ You can:
   }
 
   private isVercelBillingChatEnabled(): boolean {
-    const raw = (process.env.VERCEL_BILLING_CHAT_ENABLED ?? '')
-      .trim()
-      .toLowerCase();
+    const raw = (process.env.VERCEL_BILLING_CHAT_ENABLED ?? '').trim().toLowerCase();
     if (!raw) {
       // Default on so billing tools are available unless explicitly disabled.
       return true;
@@ -6729,9 +5991,7 @@ You can:
         this.safeString(record.service) ?? 'Unknown service',
       );
       const amount = Number(record.amount);
-      const currency = (
-        this.safeString(record.currency) ?? 'USD'
-      ).toUpperCase();
+      const currency = (this.safeString(record.currency) ?? 'USD').toUpperCase();
 
       if (!date || !Number.isFinite(amount)) continue;
 
@@ -6740,15 +6000,11 @@ You can:
         service: service || 'Unknown service',
         projectId: this.safeString(record.projectId) ?? undefined,
         projectName:
-          this.sanitizeUntrustedText(
-            this.safeString(record.projectName) ?? '',
-          ) || undefined,
+          this.sanitizeUntrustedText(this.safeString(record.projectName) ?? '') || undefined,
         teamId: this.safeString(record.teamId) ?? undefined,
         amount,
         currency,
-        quantity: Number.isFinite(Number(record.quantity))
-          ? Number(record.quantity)
-          : undefined,
+        quantity: Number.isFinite(Number(record.quantity)) ? Number(record.quantity) : undefined,
         unit: this.safeString(record.unit) ?? undefined,
         raw: this.asRecord(record.raw) ?? record,
       });
@@ -6767,25 +6023,15 @@ You can:
   }) {
     const totalsByCurrency = new Map<string, number>();
     for (const row of input.rows) {
-      totalsByCurrency.set(
-        row.currency,
-        (totalsByCurrency.get(row.currency) ?? 0) + row.amount,
-      );
+      totalsByCurrency.set(row.currency, (totalsByCurrency.get(row.currency) ?? 0) + row.amount);
     }
 
     const dominantCurrency =
-      [...totalsByCurrency.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ??
-      'USD';
+      [...totalsByCurrency.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'USD';
     const totalAmount = totalsByCurrency.get(dominantCurrency) ?? 0;
 
-    const topServices = this.aggregateBillingByService(
-      input.rows,
-      dominantCurrency,
-    );
-    const topProjects = this.aggregateBillingByProject(
-      input.rows,
-      dominantCurrency,
-    );
+    const topServices = this.aggregateBillingByService(input.rows, dominantCurrency);
+    const topProjects = this.aggregateBillingByProject(input.rows, dominantCurrency);
     const dailyTrend = this.buildDailySpendTrend(input.rows, dominantCurrency);
     const optimizationGaps = this.detectOptimizationGaps(
       input.rows,
@@ -6893,16 +6139,10 @@ You can:
     for (const row of scopedRows) {
       total += row.amount;
       const serviceKey = row.service.toLowerCase();
-      serviceTotals.set(
-        serviceKey,
-        (serviceTotals.get(serviceKey) ?? 0) + row.amount,
-      );
+      serviceTotals.set(serviceKey, (serviceTotals.get(serviceKey) ?? 0) + row.amount);
 
       const project = row.projectName ?? row.projectId ?? 'Unattributed';
-      projectTotals.set(
-        project,
-        (projectTotals.get(project) ?? 0) + row.amount,
-      );
+      projectTotals.set(project, (projectTotals.get(project) ?? 0) + row.amount);
 
       if (/preview|edge|function/i.test(serviceKey)) {
         previewTotal += row.amount;
@@ -6920,12 +6160,7 @@ You can:
 
     const [topService, topServiceAmount] =
       [...serviceTotals.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
-    if (
-      topService &&
-      topServiceAmount >= minCost &&
-      total > 0 &&
-      topServiceAmount / total >= 0.6
-    ) {
+    if (topService && topServiceAmount >= minCost && total > 0 && topServiceAmount / total >= 0.6) {
       gaps.push({
         title: `Single service dominates spend (${topService})`,
         impactUsd: Number((topServiceAmount * 0.2).toFixed(2)),
@@ -6954,10 +6189,7 @@ You can:
       .filter(([, amount]) => amount >= minCost && amount <= minCost * 5)
       .sort((a, b) => b[1] - a[1]);
     if (longTailProjects.length >= 4) {
-      const aggregate = longTailProjects.reduce(
-        (sum, [, amount]) => sum + amount,
-        0,
-      );
+      const aggregate = longTailProjects.reduce((sum, [, amount]) => sum + amount, 0);
       gaps.push({
         title: 'Long-tail project spend accumulation',
         impactUsd: Number((aggregate * 0.15).toFixed(2)),
@@ -6969,14 +6201,10 @@ You can:
     return gaps.slice(0, 5);
   }
 
-  private extractVercelList(
-    input: unknown,
-    keys: string[],
-  ): Record<string, unknown>[] {
+  private extractVercelList(input: unknown, keys: string[]): Record<string, unknown>[] {
     if (Array.isArray(input)) {
       return input.filter(
-        (entry): entry is Record<string, unknown> =>
-          !!entry && typeof entry === 'object',
+        (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object',
       );
     }
 
@@ -6987,23 +6215,20 @@ You can:
       const value = record[key];
       if (Array.isArray(value)) {
         return value.filter(
-          (entry): entry is Record<string, unknown> =>
-            !!entry && typeof entry === 'object',
+          (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object',
         );
       }
     }
 
     if (Array.isArray(record.data)) {
       return record.data.filter(
-        (entry): entry is Record<string, unknown> =>
-          !!entry && typeof entry === 'object',
+        (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object',
       );
     }
 
     if (Array.isArray(record.items)) {
       return record.items.filter(
-        (entry): entry is Record<string, unknown> =>
-          !!entry && typeof entry === 'object',
+        (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object',
       );
     }
 
@@ -7018,12 +6243,7 @@ You can:
         .filter(Boolean);
     }
 
-    const records = this.extractVercelList(input, [
-      'logs',
-      'entries',
-      'items',
-      'content',
-    ]);
+    const records = this.extractVercelList(input, ['logs', 'entries', 'items', 'content']);
     const lines: string[] = [];
 
     for (const record of records) {
@@ -7085,8 +6305,7 @@ You can:
         key: 'env',
         label: 'Missing environment variable or secret',
         fix: 'Check required env vars for the target environment in Vercel.',
-        regex:
-          /(missing env|environment variable|secret .* not found|process\.env)/i,
+        regex: /(missing env|environment variable|secret .* not found|process\.env)/i,
       },
       {
         key: 'build_cmd',
@@ -7136,12 +6355,7 @@ You can:
     message: string;
     timestamp: string | null;
   }> {
-    const records = this.extractVercelList(input, [
-      'logs',
-      'entries',
-      'items',
-      'data',
-    ]);
+    const records = this.extractVercelList(input, ['logs', 'entries', 'items', 'data']);
 
     return records
       .map((record) => {
@@ -7157,14 +6371,10 @@ You can:
         return {
           level: this.safeString(record.level)?.toLowerCase() ?? 'info',
           statusCode:
-            this.safeString(record.statusCode) ??
-            this.safeString(record.status_code) ??
-            null,
+            this.safeString(record.statusCode) ?? this.safeString(record.status_code) ?? null,
           source: this.safeString(record.source) ?? null,
           requestId:
-            this.safeString(record.requestId) ??
-            this.safeString(record.request_id) ??
-            null,
+            this.safeString(record.requestId) ?? this.safeString(record.request_id) ?? null,
           message,
           timestamp:
             this.safeString(record.timestamp) ??
@@ -7246,8 +6456,7 @@ You can:
       existing.count += 1;
       if (
         entry.timestamp &&
-        (!existing.latestTimestamp ||
-          entry.timestamp > existing.latestTimestamp)
+        (!existing.latestTimestamp || entry.timestamp > existing.latestTimestamp)
       ) {
         existing.latestTimestamp = entry.timestamp;
       }
@@ -7290,9 +6499,7 @@ You can:
   }
 
   private asRecord(value: unknown): Record<string, unknown> | null {
-    return value && typeof value === 'object'
-      ? (value as Record<string, unknown>)
-      : null;
+    return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
   }
 
   private safeString(value: unknown): string | null {
@@ -7348,17 +6555,14 @@ You can:
       }
       if (timeRange) params.append('timeRange', timeRange);
 
-      const response = await fetch(
-        `${gatewayUrl}/api/product-insights/dashboard?${params}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-key': serviceKey }),
-          },
+      const response = await fetch(`${gatewayUrl}/api/product-insights/dashboard?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         return {
@@ -7408,17 +6612,14 @@ You can:
         params.append('priority', priority);
       }
 
-      const response = await fetch(
-        `${gatewayUrl}/api/build-recommendations?${params}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-key': serviceKey }),
-          },
+      const response = await fetch(`${gatewayUrl}/api/build-recommendations?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         return {
@@ -7472,17 +6673,14 @@ You can:
         params.append('sourceType', sourceType);
       }
 
-      const response = await fetch(
-        `${gatewayUrl}/api/feedback/search?${params}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-key': serviceKey }),
-          },
+      const response = await fetch(`${gatewayUrl}/api/feedback/search?${params}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         return {
@@ -7512,10 +6710,7 @@ You can:
   /**
    * Execute get feedback tool
    */
-  private async executeGetFeedbackTool(
-    userContext: UserContext,
-    feedbackId: string,
-  ) {
+  private async executeGetFeedbackTool(userContext: UserContext, feedbackId: string) {
     const gatewayUrl = process.env.API_GATEWAY_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
@@ -7563,10 +6758,7 @@ You can:
   /**
    * Execute pain point details tool
    */
-  private async executePainPointTool(
-    userContext: UserContext,
-    insightId: string,
-  ) {
+  private async executePainPointTool(userContext: UserContext, insightId: string) {
     const gatewayUrl = process.env.API_GATEWAY_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
@@ -7579,17 +6771,14 @@ You can:
     }
 
     try {
-      const response = await fetch(
-        `${gatewayUrl}/api/product-insights/${insightId}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-key': serviceKey }),
-          },
+      const response = await fetch(`${gatewayUrl}/api/product-insights/${insightId}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         return {
@@ -7617,10 +6806,7 @@ You can:
   /**
    * Execute feature request details tool
    */
-  private async executeFeatureRequestTool(
-    userContext: UserContext,
-    insightId: string,
-  ) {
+  private async executeFeatureRequestTool(userContext: UserContext, insightId: string) {
     const gatewayUrl = process.env.API_GATEWAY_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
@@ -7633,17 +6819,14 @@ You can:
     }
 
     try {
-      const response = await fetch(
-        `${gatewayUrl}/api/product-insights/${insightId}`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-key': serviceKey }),
-          },
+      const response = await fetch(`${gatewayUrl}/api/product-insights/${insightId}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userContext.userId,
+          'x-organization-id': userContext.organizationId,
+          ...(serviceKey && { 'x-internal-key': serviceKey }),
         },
-      );
+      });
 
       if (!response.ok) {
         return {
@@ -7797,10 +6980,7 @@ You can:
   /**
    * Execute get issue context tool
    */
-  private async executeGetIssueContextTool(
-    userContext: UserContext,
-    issueId: string,
-  ) {
+  private async executeGetIssueContextTool(userContext: UserContext, issueId: string) {
     try {
       const result = await this.taskService.getIssueContext(
         {
@@ -7891,17 +7071,14 @@ You can:
         return { isConnected: false, error: 'Gateway not configured' };
       }
 
-      const response = await fetch(
-        `${gatewayUrl}/api/google-oauth/access-token`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-internal-key': internalKey,
-          },
-          body: JSON.stringify({ userId }),
+      const response = await fetch(`${gatewayUrl}/api/google-oauth/access-token`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': internalKey,
         },
-      );
+        body: JSON.stringify({ userId }),
+      });
 
       if (!response.ok) {
         return { isConnected: false, error: 'Failed to check Gmail status' };
@@ -7937,17 +7114,14 @@ You can:
         return { isConnected: false, error: 'Gateway not configured' };
       }
 
-      const response = await fetch(
-        `${gatewayUrl}/api/google-oauth/access-token`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-internal-key': internalKey,
-          },
-          body: JSON.stringify({ userId }),
+      const response = await fetch(`${gatewayUrl}/api/google-oauth/access-token`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': internalKey,
         },
-      );
+        body: JSON.stringify({ userId }),
+      });
 
       if (!response.ok) {
         return {
@@ -8051,8 +7225,7 @@ You can:
   ): AsyncGenerator<ChatStreamEvent> {
     const requestStartedAt = Date.now();
     const conversationId =
-      input.conversationId ||
-      `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      input.conversationId || `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
     // Extract text content (handles optional message field)
     const textContent = this.extractTextFromInput(input);
@@ -8061,9 +7234,7 @@ You can:
       return;
     }
 
-    this.logger.log(
-      `[Chat] Fast path for casual message: "${textContent.substring(0, 30)}..."`,
-    );
+    this.logger.log(`[Chat] Fast path for casual message: "${textContent.substring(0, 30)}..."`);
 
     // Create PostHog trace for tracking
     const trace = this.analytics.createTrace({
@@ -8199,8 +7370,7 @@ Respond with ONLY valid JSON:`;
       const trimmed = response.trim();
       // Extract JSON if wrapped in markdown code blocks
       const jsonMatch =
-        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) ||
-        trimmed.match(/(\{[\s\S]*\})/);
+        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) || trimmed.match(/(\{[\s\S]*\})/);
       const jsonStr = jsonMatch ? jsonMatch[1] : trimmed;
 
       const parsed = JSON.parse(jsonStr) as {
@@ -8209,9 +7379,7 @@ Respond with ONLY valid JSON:`;
       };
 
       const isCasual = parsed.isCasual === true;
-      const intentStr = (
-        parsed.intent || 'general'
-      ).toLowerCase() as ChatIntent;
+      const intentStr = (parsed.intent || 'general').toLowerCase() as ChatIntent;
       const validIntents: ChatIntent[] = [
         'calendar',
         'meeting',
@@ -8231,9 +7399,7 @@ Respond with ONLY valid JSON:`;
 
       return { isCasual, intent, maxSteps };
     } catch (error) {
-      this.logger.warn(
-        `Message classification failed: ${error}, falling back to general`,
-      );
+      this.logger.warn(`Message classification failed: ${error}, falling back to general`);
       // Fallback: use simple heuristic for casual detection
       const normalized = message.toLowerCase().trim();
       const isCasual =
@@ -8293,10 +7459,8 @@ Respond with ONLY valid JSON:`;
 
     if (type === 'meeting_summary') {
       const meeting = record.meeting as Record<string, unknown> | undefined;
-      const title =
-        typeof meeting?.title === 'string' ? meeting.title : undefined;
-      const brief =
-        typeof meeting?.brief === 'string' ? meeting.brief : undefined;
+      const title = typeof meeting?.title === 'string' ? meeting.title : undefined;
+      const brief = typeof meeting?.brief === 'string' ? meeting.brief : undefined;
       summary.title = title;
       summary.brief = brief ? this.firstMeaningfulLine(brief) : undefined;
       return JSON.stringify(summary);
@@ -8365,15 +7529,12 @@ Result summary: ${params.resultSummary}`;
 
       const trimmed = response.trim();
       const jsonMatch =
-        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) ||
-        trimmed.match(/(\{[\s\S]*\})/);
+        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) || trimmed.match(/(\{[\s\S]*\})/);
       const jsonStr = jsonMatch ? jsonMatch[1] : trimmed;
       const parsed = JSON.parse(jsonStr) as { openByDefault?: boolean };
       return parsed.openByDefault === true;
     } catch (error) {
-      this.logger.warn(
-        `openByDefault classifier failed: ${error}, defaulting to false`,
-      );
+      this.logger.warn(`openByDefault classifier failed: ${error}, defaulting to false`);
       return false;
     }
   }
@@ -8396,9 +7557,7 @@ Result summary: ${params.resultSummary}`;
 
     // If general or empty, return all tools
     if (!toolNames || toolNames.length === 0) {
-      this.logger.log(
-        `[Chat] Intent: ${intent}, using all ${Object.keys(allTools).length} tools`,
-      );
+      this.logger.log(`[Chat] Intent: ${intent}, using all ${Object.keys(allTools).length} tools`);
       return allTools;
     }
 
@@ -8453,9 +7612,7 @@ Result summary: ${params.resultSummary}`;
 
       const selectedNames = parseToolPickerResponse(response, toolNames);
       if (selectedNames.length === 0) {
-        this.logger.debug(
-          '[Chat] Tool router returned no tools, using intent tools',
-        );
+        this.logger.debug('[Chat] Tool router returned no tools, using intent tools');
         return tools;
       }
 
@@ -8504,30 +7661,14 @@ Result summary: ${params.resultSummary}`;
         normalized,
       )
     ) {
-      return pick([
-        'listVercelProjects',
-        'listVercelDeployments',
-        'getVercelDeploymentBuildLogs',
-      ]);
+      return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeploymentBuildLogs']);
     }
 
-    if (
-      /runtime|5xx|500|error\s+spike|incident|prod\s+error|request\s+id/i.test(
-        normalized,
-      )
-    ) {
-      return pick([
-        'listVercelProjects',
-        'getVercelRuntimeLogs',
-        'listVercelDeployments',
-      ]);
+    if (/runtime|5xx|500|error\s+spike|incident|prod\s+error|request\s+id/i.test(normalized)) {
+      return pick(['listVercelProjects', 'getVercelRuntimeLogs', 'listVercelDeployments']);
     }
 
-    if (
-      /protected|preview|auth\s+protected|health\s+check|\/api\//i.test(
-        normalized,
-      )
-    ) {
+    if (/protected|preview|auth\s+protected|health\s+check|\/api\//i.test(normalized)) {
       return pick(['getVercelAccessLink', 'fetchVercelUrl']);
     }
 
@@ -8536,18 +7677,10 @@ Result summary: ${params.resultSummary}`;
         normalized,
       )
     ) {
-      return pick([
-        'listVercelProjects',
-        'listVercelDeployments',
-        'getVercelDeployment',
-      ]);
+      return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeployment']);
     }
 
-    return pick([
-      'listVercelProjects',
-      'listVercelDeployments',
-      'getVercelDeployment',
-    ]);
+    return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeployment']);
   }
 
   private resolveMaxStepsForMessage(
@@ -8595,9 +7728,7 @@ Result summary: ${params.resultSummary}`;
   ): Promise<T> {
     // Check Cache: Lookup in Redis
     if (!this.redis.isAvailable()) {
-      this.logger.debug(
-        `[Cache] Redis not available, executing directly: ${cacheKey}`,
-      );
+      this.logger.debug(`[Cache] Redis not available, executing directly: ${cacheKey}`);
       return execute();
     }
 
@@ -8614,14 +7745,10 @@ Result summary: ${params.resultSummary}`;
 
       // Cache Results: Store in Redis with TTL
       await this.redis.set(cacheKey, JSON.stringify(result), ttlSeconds);
-      this.logger.debug(
-        `[Cache] Miss, cached: ${cacheKey} (TTL: ${ttlSeconds}s)`,
-      );
+      this.logger.debug(`[Cache] Miss, cached: ${cacheKey} (TTL: ${ttlSeconds}s)`);
       return result;
     } catch (error) {
-      this.logger.warn(
-        `[Cache] Error for ${cacheKey}: ${error}, executing directly`,
-      );
+      this.logger.warn(`[Cache] Error for ${cacheKey}: ${error}, executing directly`);
       return execute();
     }
   }

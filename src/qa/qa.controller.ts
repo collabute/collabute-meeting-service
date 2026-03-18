@@ -59,9 +59,7 @@ export class QaController {
     // Verify meeting exists and belongs to organization
     await this.verifyMeetingAccess(meetingId, user);
 
-    this.logger.log(
-      `Q&A stream request for meeting ${meetingId} from user ${user.id}`,
-    );
+    this.logger.log(`Q&A stream request for meeting ${meetingId} from user ${user.id}`);
 
     // Set SSE headers
     res.setHeader('Content-Type', 'text/event-stream');
@@ -98,9 +96,7 @@ export class QaController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Q&A stream error: ${message}`);
-      res.write(
-        `data: ${JSON.stringify({ type: 'error', error: message })}\n\n`,
-      );
+      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
     } finally {
       res.end();
     }
@@ -127,9 +123,7 @@ export class QaController {
     // Verify meeting exists and belongs to organization
     await this.verifyMeetingAccess(meetingId, user);
 
-    this.logger.log(
-      `Q&A request for meeting ${meetingId} from user ${user.id}`,
-    );
+    this.logger.log(`Q&A request for meeting ${meetingId} from user ${user.id}`);
 
     const result = await this.qaService.getAnswer(
       meetingId,
@@ -215,10 +209,7 @@ export class QaController {
     return this.qaService.getMeetingRetrievalEvidence(meetingId, validated);
   }
 
-  private async verifyMeetingAccess(
-    meetingId: string,
-    user: RequestUser,
-  ): Promise<void> {
+  private async verifyMeetingAccess(meetingId: string, user: RequestUser): Promise<void> {
     await this.accessService.assertViewerCanAccessMeeting(meetingId, {
       userId: user.id,
       organizationId: user.organizationId,

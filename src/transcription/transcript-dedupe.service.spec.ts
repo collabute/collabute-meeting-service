@@ -66,11 +66,7 @@ describe('TranscriptDedupeService', () => {
     service.rememberSystemSegment(
       makeSegment('system', 'the quarterly roadmap looks healthy', 120),
     );
-    const mic = makeSegment(
-      'microphone',
-      'I will take this offline with design',
-      121,
-    );
+    const mic = makeSegment('microphone', 'I will take this offline with design', 121);
 
     expect(service.isLikelySystemEcho(mic, 1.5, 0.85)).toBe(false);
   });

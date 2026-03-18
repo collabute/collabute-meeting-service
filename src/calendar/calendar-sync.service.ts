@@ -1,12 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { eq, and, gte, lte, sql } from 'drizzle-orm';
-import {
-  DrizzleService,
-  calendarEvents,
-  calendarSyncState,
-  type CalendarEvent,
-} from '../database';
+import { DrizzleService, calendarEvents, calendarSyncState, type CalendarEvent } from '../database';
 import type {
   CalendarAttendeeProfile,
   GoogleCalendarEvent,
@@ -33,31 +28,24 @@ export class CalendarSyncService {
     const internalKey = this.configService.get('INTERNAL_SERVICE_KEY');
 
     if (!gatewayUrl || !internalKey) {
-      this.logger.error(
-        'API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured',
-      );
+      this.logger.error('API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured');
       return null;
     }
 
     try {
       // Use direct Google OAuth endpoint
-      const response = await fetch(
-        `${gatewayUrl}/api/google-oauth/access-token`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-internal-key': internalKey,
-          },
-          body: JSON.stringify({ userId }),
+      const response = await fetch(`${gatewayUrl}/api/google-oauth/access-token`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': internalKey,
         },
-      );
+        body: JSON.stringify({ userId }),
+      });
 
       if (!response.ok) {
         const errorText = await response.text();
-        this.logger.error(
-          `Gateway error for user ${userId}: ${response.status} - ${errorText}`,
-        );
+        this.logger.error(`Gateway error for user ${userId}: ${response.status} - ${errorText}`);
         return null;
       }
 
@@ -70,19 +58,14 @@ export class CalendarSyncService {
         if (data.error === 'not_connected') {
           this.logger.debug(`No calendar connection for user ${userId}`);
         } else {
-          this.logger.warn(
-            `No access token for user ${userId}: ${data.error ?? 'unknown'}`,
-          );
+          this.logger.warn(`No access token for user ${userId}: ${data.error ?? 'unknown'}`);
         }
         return null;
       }
 
       return data.accessToken;
     } catch (error) {
-      this.logger.error(
-        `Failed to get access token for user ${userId}:`,
-        error,
-      );
+      this.logger.error(`Failed to get access token for user ${userId}:`, error);
       return null;
     }
   }
@@ -90,10 +73,7 @@ export class CalendarSyncService {
   /**
    * Syncs calendar events for a user
    */
-  async syncUserCalendar(
-    userId: string,
-    organizationId?: string,
-  ): Promise<SyncResult> {
+  async syncUserCalendar(userId: string, organizationId?: string): Promise<SyncResult> {
     const result: SyncResult = {
       synced: 0,
       created: 0,
@@ -130,8 +110,7 @@ export class CalendarSyncService {
           await this.upsertCalendarEvent(userId, organizationId, event);
           result.synced++;
         } catch (error) {
-          const message =
-            error instanceof Error ? error.message : 'Unknown error';
+          const message = error instanceof Error ? error.message : 'Unknown error';
           result.errors.push(`Failed to process event ${event.id}: ${message}`);
         }
       }
@@ -190,9 +169,7 @@ export class CalendarSyncService {
     accessToken: string,
     syncToken?: string,
   ): Promise<GoogleCalendarListResponse> {
-    const url = new URL(
-      'https://www.googleapis.com/calendar/v3/calendars/primary/events',
-    );
+    const url = new URL('https://www.googleapis.com/calendar/v3/calendars/primary/events');
 
     if (syncToken) {
       // Incremental sync
@@ -225,9 +202,7 @@ export class CalendarSyncService {
         return this.fetchGoogleCalendarEvents(accessToken);
       }
 
-      throw new Error(
-        `Google Calendar API error: ${response.status} - ${errorText}`,
-      );
+      throw new Error(`Google Calendar API error: ${response.status} - ${errorText}`);
     }
 
     return response.json() as Promise<GoogleCalendarListResponse>;
@@ -245,12 +220,7 @@ export class CalendarSyncService {
     if (event.status === 'cancelled') {
       await this.drizzle.db
         .delete(calendarEvents)
-        .where(
-          and(
-            eq(calendarEvents.userId, userId),
-            eq(calendarEvents.googleEventId, event.id),
-          ),
-        );
+        .where(and(eq(calendarEvents.userId, userId), eq(calendarEvents.googleEventId, event.id)));
       return;
     }
 
@@ -285,12 +255,7 @@ export class CalendarSyncService {
     const existing = await this.drizzle.db
       .select({ id: calendarEvents.id })
       .from(calendarEvents)
-      .where(
-        and(
-          eq(calendarEvents.userId, userId),
-          eq(calendarEvents.googleEventId, event.id),
-        ),
-      )
+      .where(and(eq(calendarEvents.userId, userId), eq(calendarEvents.googleEventId, event.id)))
       .limit(1);
 
     const baseEventData = {
@@ -357,9 +322,7 @@ export class CalendarSyncService {
 
   private isMissingAttendeeProfilesColumn(error: unknown): boolean {
     const message =
-      error instanceof Error
-        ? error.message.toLowerCase()
-        : String(error).toLowerCase();
+      error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
 
     return message.includes('attendee_profiles') && message.includes('column');
   }
@@ -423,15 +386,10 @@ export class CalendarSyncService {
   /**
    * Gets upcoming events for a user
    */
-  async getUpcomingEvents(
-    userId: string,
-    minutesAhead: number = 60,
-  ): Promise<CalendarEvent[]> {
+  async getUpcomingEvents(userId: string, minutesAhead: number = 60): Promise<CalendarEvent[]> {
     // Validate minutesAhead is a positive number, default to 60 if invalid
     const validMinutes =
-      typeof minutesAhead === 'number' &&
-      !isNaN(minutesAhead) &&
-      minutesAhead > 0
+      typeof minutesAhead === 'number' && !isNaN(minutesAhead) && minutesAhead > 0
         ? minutesAhead
         : 60;
 
@@ -467,17 +425,13 @@ export class CalendarSyncService {
       .set({ syncToken: null })
       .where(eq(calendarSyncState.userId, userId));
 
-    this.logger.log(
-      `Cleared sync token for user ${userId}, next sync will be full`,
-    );
+    this.logger.log(`Cleared sync token for user ${userId}, next sync will be full`);
   }
 
   /**
    * Gets users who need calendar sync
    */
-  async getUsersNeedingSync(): Promise<
-    Array<{ userId: string; organizationId: string | null }>
-  > {
+  async getUsersNeedingSync(): Promise<Array<{ userId: string; organizationId: string | null }>> {
     const now = new Date();
 
     const users = await this.drizzle.db
@@ -498,9 +452,7 @@ export class CalendarSyncService {
     const result = await this.drizzle.db
       .update(calendarEvents)
       .set({ isDismissed: true })
-      .where(
-        and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)),
-      );
+      .where(and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)));
 
     return (result.rowCount ?? 0) > 0;
   }
@@ -508,10 +460,7 @@ export class CalendarSyncService {
   /**
    * Gets calendar events for a specific date (includes past and future events for that day)
    */
-  async getEventsForDate(
-    userId: string,
-    date?: Date,
-  ): Promise<CalendarEvent[]> {
+  async getEventsForDate(userId: string, date?: Date): Promise<CalendarEvent[]> {
     // Validate date or use current date
     const targetDate = date && !isNaN(date.getTime()) ? date : new Date();
 
@@ -550,9 +499,7 @@ export class CalendarSyncService {
   ): Promise<GoogleCalendarEvent | null> {
     const accessToken = await this.getAccessToken(userId);
     if (!accessToken) {
-      this.logger.warn(
-        `No access token for user ${userId}, cannot create event`,
-      );
+      this.logger.warn(`No access token for user ${userId}, cannot create event`);
       return null;
     }
 
@@ -578,9 +525,7 @@ export class CalendarSyncService {
       },
       attendees:
         payload.attendees?.length && payload.attendees.length > 0
-          ? payload.attendees
-              .map((email) => ({ email: email.trim() }))
-              .filter((a) => a.email)
+          ? payload.attendees.map((email) => ({ email: email.trim() })).filter((a) => a.email)
           : undefined,
     };
 
@@ -599,16 +544,12 @@ export class CalendarSyncService {
 
       if (!response.ok) {
         const errorText = await response.text();
-        this.logger.error(
-          `Google Calendar create event failed: ${response.status} - ${errorText}`,
-        );
+        this.logger.error(`Google Calendar create event failed: ${response.status} - ${errorText}`);
         return null;
       }
 
       const created = (await response.json()) as GoogleCalendarEvent;
-      this.logger.log(
-        `Created calendar event ${created.id} for user ${userId}`,
-      );
+      this.logger.log(`Created calendar event ${created.id} for user ${userId}`);
       return created;
     } catch (error) {
       this.logger.error(`Failed to create calendar event: ${error}`);
@@ -626,16 +567,13 @@ export class CalendarSyncService {
   ): Promise<GoogleCalendarEvent | null> {
     const accessToken = await this.getAccessToken(userId);
     if (!accessToken) {
-      this.logger.warn(
-        `No access token for user ${userId}, cannot update event`,
-      );
+      this.logger.warn(`No access token for user ${userId}, cannot update event`);
       return null;
     }
 
     const body: Record<string, unknown> = {};
     if (payload.title !== undefined) body.summary = payload.title;
-    if (payload.description !== undefined)
-      body.description = payload.description;
+    if (payload.description !== undefined) body.description = payload.description;
     if (payload.location !== undefined) body.location = payload.location;
     if (payload.startTime !== undefined) {
       const startDate = new Date(payload.startTime);
@@ -652,9 +590,7 @@ export class CalendarSyncService {
     if (payload.attendees !== undefined) {
       body.attendees =
         payload.attendees.length > 0
-          ? payload.attendees
-              .map((email) => ({ email: email.trim() }))
-              .filter((a) => a.email)
+          ? payload.attendees.map((email) => ({ email: email.trim() })).filter((a) => a.email)
           : [];
     }
 
@@ -678,16 +614,12 @@ export class CalendarSyncService {
 
       if (!response.ok) {
         const errorText = await response.text();
-        this.logger.error(
-          `Google Calendar update event failed: ${response.status} - ${errorText}`,
-        );
+        this.logger.error(`Google Calendar update event failed: ${response.status} - ${errorText}`);
         return null;
       }
 
       const updated = (await response.json()) as GoogleCalendarEvent;
-      this.logger.log(
-        `Updated calendar event ${updated.id} for user ${userId}`,
-      );
+      this.logger.log(`Updated calendar event ${updated.id} for user ${userId}`);
       return updated;
     } catch (error) {
       this.logger.error(`Failed to update calendar event: ${error}`);
@@ -698,16 +630,11 @@ export class CalendarSyncService {
   /**
    * Get a calendar event by internal ID (for update flow)
    */
-  async getEventById(
-    userId: string,
-    eventId: string,
-  ): Promise<CalendarEvent | null> {
+  async getEventById(userId: string, eventId: string): Promise<CalendarEvent | null> {
     const [event] = await this.drizzle.db
       .select()
       .from(calendarEvents)
-      .where(
-        and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)),
-      )
+      .where(and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)))
       .limit(1);
 
     return event ?? null;
@@ -717,13 +644,9 @@ export class CalendarSyncService {
    * Remove all calendar data for a user (called when Google OAuth is disconnected)
    */
   async cleanupUserCalendarData(userId: string): Promise<void> {
-    await this.drizzle.db
-      .delete(calendarEvents)
-      .where(eq(calendarEvents.userId, userId));
+    await this.drizzle.db.delete(calendarEvents).where(eq(calendarEvents.userId, userId));
 
-    await this.drizzle.db
-      .delete(calendarSyncState)
-      .where(eq(calendarSyncState.userId, userId));
+    await this.drizzle.db.delete(calendarSyncState).where(eq(calendarSyncState.userId, userId));
 
     this.logger.log(`Cleaned up calendar data for user ${userId}`);
   }

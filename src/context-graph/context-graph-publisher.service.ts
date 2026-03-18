@@ -93,9 +93,7 @@ export class ContextGraphPublisherService {
 
   constructor(private readonly redis: RedisService) {}
 
-  async publishMeetingCompleted(
-    data: MeetingCompletedEventData,
-  ): Promise<void> {
+  async publishMeetingCompleted(data: MeetingCompletedEventData): Promise<void> {
     await this.publish({
       type: 'meeting.completed',
       timestamp: new Date().toISOString(),
@@ -103,9 +101,7 @@ export class ContextGraphPublisherService {
     });
   }
 
-  async publishDecisionExtracted(
-    data: DecisionExtractedEventData,
-  ): Promise<void> {
+  async publishDecisionExtracted(data: DecisionExtractedEventData): Promise<void> {
     await this.publish({
       type: 'decision.extracted',
       timestamp: new Date().toISOString(),
@@ -129,11 +125,7 @@ export class ContextGraphPublisherService {
     });
   }
 
-  private async publish(event: {
-    type: string;
-    timestamp: string;
-    data: unknown;
-  }): Promise<void> {
+  private async publish(event: { type: string; timestamp: string; data: unknown }): Promise<void> {
     if (!this.redis.isAvailable()) {
       this.logger.warn('Redis not available - context event not published');
       return;
@@ -144,10 +136,7 @@ export class ContextGraphPublisherService {
       await this.redis.publish(CONTEXT_GRAPH_CHANNEL, payload);
       this.logger.debug(`Published context event: ${event.type}`);
     } catch (error) {
-      this.logger.error(
-        `Failed to publish context event: ${event.type}`,
-        error,
-      );
+      this.logger.error(`Failed to publish context event: ${event.type}`, error);
     }
   }
 }

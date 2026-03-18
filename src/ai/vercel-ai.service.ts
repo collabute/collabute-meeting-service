@@ -1,12 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {
-  streamText,
-  generateText,
-  createGateway,
-  stepCountIs,
-  type ModelMessage,
-} from 'ai';
+import { streamText, generateText, createGateway, stepCountIs, type ModelMessage } from 'ai';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import { z } from 'zod';
@@ -81,19 +75,11 @@ export class VercelAiService implements OnModuleDestroy {
 
   constructor(private readonly configService: ConfigService) {
     this.apiKey = this.configService.get<string>('AI_GATEWAY_API_KEY', '');
-    const posthogApiKey = this.configService.get<string>(
-      'POSTHOG_PROJECT_API_KEY',
-      '',
-    );
-    const posthogHost = this.configService.get<string>(
-      'POSTHOG_HOST',
-      'https://us.i.posthog.com',
-    );
+    const posthogApiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
+    const posthogHost = this.configService.get<string>('POSTHOG_HOST', 'https://us.i.posthog.com');
 
     if (!this.apiKey) {
-      this.logger.warn(
-        'AI_GATEWAY_API_KEY not configured - AI features disabled',
-      );
+      this.logger.warn('AI_GATEWAY_API_KEY not configured - AI features disabled');
       this.gateway = null;
     } else {
       this.gateway = createGateway({
@@ -103,9 +89,7 @@ export class VercelAiService implements OnModuleDestroy {
 
     if (!posthogApiKey) {
       this.posthogClient = null;
-      this.logger.warn(
-        'POSTHOG_PROJECT_API_KEY not configured - LLM analytics disabled',
-      );
+      this.logger.warn('POSTHOG_PROJECT_API_KEY not configured - LLM analytics disabled');
     } else {
       this.posthogClient = new PostHog(posthogApiKey, {
         host: posthogHost,
@@ -130,9 +114,7 @@ export class VercelAiService implements OnModuleDestroy {
     await this.posthogClient.flush();
   }
 
-  private extractUserEmail(
-    analytics?: LlmAnalyticsContext,
-  ): string | undefined {
+  private extractUserEmail(analytics?: LlmAnalyticsContext): string | undefined {
     const properties = analytics?.properties;
     const candidate =
       (typeof properties?.userEmail === 'string' && properties.userEmail) ||
@@ -157,10 +139,7 @@ export class VercelAiService implements OnModuleDestroy {
     });
   }
 
-  private withPosthogTracing<TModel>(
-    model: TModel,
-    analytics?: LlmAnalyticsContext,
-  ): TModel {
+  private withPosthogTracing<TModel>(model: TModel, analytics?: LlmAnalyticsContext): TModel {
     if (!this.posthogClient) return model;
     this.identifyForTracing(analytics);
     return withTracing(model, this.posthogClient, {
@@ -179,10 +158,7 @@ export class VercelAiService implements OnModuleDestroy {
     if (!this.gateway) {
       throw new Error('AI Gateway not configured');
     }
-    return this.withPosthogTracing(
-      this.gateway.languageModel(modelId),
-      analytics,
-    );
+    return this.withPosthogTracing(this.gateway.languageModel(modelId), analytics);
   }
 
   getEmbeddingModel(
@@ -192,17 +168,13 @@ export class VercelAiService implements OnModuleDestroy {
     if (!this.gateway) {
       throw new Error('AI Gateway not configured');
     }
-    return this.withPosthogTracing(
-      this.gateway.embeddingModel(modelId),
-      analytics,
-    );
+    return this.withPosthogTracing(this.gateway.embeddingModel(modelId), analytics);
   }
 
   private isContentPartEmpty(part: ContentPart): boolean {
     if (part.type === 'text') return !part.text?.trim();
     if (part.type === 'image') return !part.image?.trim();
-    if (part.type === 'file')
-      return !part.data?.trim() || !part.mediaType?.trim();
+    if (part.type === 'file') return !part.data?.trim() || !part.mediaType?.trim();
     return false;
   }
 
@@ -215,9 +187,7 @@ export class VercelAiService implements OnModuleDestroy {
   private sanitizeMessages(
     messages: ChatCompletionRequest['messages'],
   ): ChatCompletionRequest['messages'] {
-    const sanitized = messages.filter(
-      (m) => !this.isMessageContentEmpty(m.content),
-    );
+    const sanitized = messages.filter((m) => !this.isMessageContentEmpty(m.content));
     const removed = messages.length - sanitized.length;
     if (removed > 0) {
       this.logger.warn(`Dropped ${removed} empty message(s) before LLM call`);
@@ -237,9 +207,7 @@ export class VercelAiService implements OnModuleDestroy {
    * Stream chat completion using AI SDK streamText
    * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
    */
-  async *streamChatText(
-    request: ChatCompletionRequest,
-  ): AsyncGenerator<string> {
+  async *streamChatText(request: ChatCompletionRequest): AsyncGenerator<string> {
     if (!this.gateway) {
       throw new Error('AI Gateway not configured');
     }
@@ -288,9 +256,7 @@ export class VercelAiService implements OnModuleDestroy {
   /**
    * Stream chat with tool support - AI decides when to use tools
    */
-  async *streamChatWithTools(
-    request: ChatWithToolsRequest,
-  ): AsyncGenerator<StreamEvent> {
+  async *streamChatWithTools(request: ChatWithToolsRequest): AsyncGenerator<StreamEvent> {
     if (!this.gateway) {
       yield { type: 'error', error: 'AI Gateway not configured' };
       return;
@@ -311,9 +277,7 @@ export class VercelAiService implements OnModuleDestroy {
         description: toolDef.description,
         inputSchema: toolDef.inputSchema,
         execute: async (args: unknown) => {
-          this.logger.debug(
-            `Executing tool: ${name}, args: ${JSON.stringify(args)}`,
-          );
+          this.logger.debug(`Executing tool: ${name}, args: ${JSON.stringify(args)}`);
           return toolDef.execute(args);
         },
       };
@@ -344,9 +308,7 @@ export class VercelAiService implements OnModuleDestroy {
             break;
 
           case 'tool-call':
-            this.logger.debug(
-              `Tool call: ${part.toolName}, input=${JSON.stringify(part.input)}`,
-            );
+            this.logger.debug(`Tool call: ${part.toolName}, input=${JSON.stringify(part.input)}`);
             yield {
               type: 'tool_call',
               toolCall: {
@@ -369,9 +331,7 @@ export class VercelAiService implements OnModuleDestroy {
             break;
 
           case 'tool-error':
-            this.logger.error(
-              `Tool error: ${part.toolName} - ${String(part.error)}`,
-            );
+            this.logger.error(`Tool error: ${part.toolName} - ${String(part.error)}`);
             yield {
               type: 'tool_result',
               toolResult: {
@@ -410,9 +370,7 @@ export class VercelAiService implements OnModuleDestroy {
             break;
 
           default:
-            this.logger.warn(
-              `Unknown fullStream event: type=${(part as { type: string }).type}`,
-            );
+            this.logger.warn(`Unknown fullStream event: type=${(part as { type: string }).type}`);
             break;
         }
       }

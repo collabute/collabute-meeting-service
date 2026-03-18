@@ -3,10 +3,7 @@ import type { ToolDefinition } from '../ai';
 const TOOL_PICKER_JSON_REGEX = /```(?:json)?\s*([\s\S]*?)\s*```/;
 const TOOL_PICKER_OBJECT_REGEX = /(\{[\s\S]*\})/;
 
-const normalizeToolList = (
-  tools: string[],
-  allowedTools: string[],
-): string[] => {
+const normalizeToolList = (tools: string[], allowedTools: string[]): string[] => {
   const allowedSet = new Set(allowedTools);
   const normalized: string[] = [];
 
@@ -19,10 +16,7 @@ const normalizeToolList = (
   return normalized;
 };
 
-export const parseToolPickerResponse = (
-  response: string,
-  allowedTools: string[],
-): string[] => {
+export const parseToolPickerResponse = (response: string, allowedTools: string[]): string[] => {
   const trimmed = response.trim();
   const codeBlockMatch = trimmed.match(TOOL_PICKER_JSON_REGEX);
   const jsonMatch = codeBlockMatch
@@ -33,9 +27,7 @@ export const parseToolPickerResponse = (
     try {
       const parsed = JSON.parse(jsonMatch) as { tools?: unknown };
       if (Array.isArray(parsed.tools)) {
-        const tools = parsed.tools.filter(
-          (tool): tool is string => typeof tool === 'string',
-        );
+        const tools = parsed.tools.filter((tool): tool is string => typeof tool === 'string');
         return normalizeToolList(tools, allowedTools);
       }
     } catch {
@@ -43,9 +35,7 @@ export const parseToolPickerResponse = (
     }
   }
 
-  const matches = allowedTools.filter((tool) =>
-    new RegExp(`\\b${tool}\\b`).test(trimmed),
-  );
+  const matches = allowedTools.filter((tool) => new RegExp(`\\b${tool}\\b`).test(trimmed));
   return normalizeToolList(matches, allowedTools);
 };
 

@@ -40,9 +40,7 @@ export class FileProcessingService {
     mimeType: string,
     fileName?: string,
   ): Promise<ExtractTextResult> {
-    this.logger.debug(
-      `Extracting text from ${mimeType} file: ${fileName || 'unknown'}`,
-    );
+    this.logger.debug(`Extracting text from ${mimeType} file: ${fileName || 'unknown'}`);
 
     // Audio files - use Whisper transcription
     if (mimeType.startsWith('audio/')) {
@@ -60,10 +58,7 @@ export class FileProcessingService {
     }
 
     // Word documents
-    if (
-      mimeType ===
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    ) {
+    if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
       return this.extractFromDocx(fileBuffer);
     }
 
@@ -97,9 +92,7 @@ export class FileProcessingService {
   /**
    * Extract text from audio using Whisper transcription
    */
-  private async extractFromAudio(
-    fileBuffer: Buffer,
-  ): Promise<ExtractTextResult> {
+  private async extractFromAudio(fileBuffer: Buffer): Promise<ExtractTextResult> {
     try {
       // Use existing Whisper service for transcription
       const result = await this.whisperService.transcribe(fileBuffer);
@@ -144,9 +137,7 @@ export class FileProcessingService {
 
       // Fallback: Try to extract any readable text
       try {
-        const text = fileBuffer
-          .toString('utf-8')
-          .replace(/[^\x20-\x7E\n\r\t]/g, ' ');
+        const text = fileBuffer.toString('utf-8').replace(/[^\x20-\x7E\n\r\t]/g, ' ');
         return {
           text: text.trim(),
           confidence: 0.3,
@@ -163,9 +154,7 @@ export class FileProcessingService {
   /**
    * Extract text from plain text / markdown files
    */
-  private async extractFromText(
-    fileBuffer: Buffer,
-  ): Promise<ExtractTextResult> {
+  private async extractFromText(fileBuffer: Buffer): Promise<ExtractTextResult> {
     try {
       const text = fileBuffer.toString('utf-8');
       return {
@@ -185,9 +174,7 @@ export class FileProcessingService {
    * Extract text from Word documents (.docx)
    * Note: Uses mammoth library for extraction
    */
-  private async extractFromDocx(
-    fileBuffer: Buffer,
-  ): Promise<ExtractTextResult> {
+  private async extractFromDocx(fileBuffer: Buffer): Promise<ExtractTextResult> {
     try {
       // Dynamic import to avoid loading heavy library unless needed
       const mammoth = await import('mammoth');
@@ -217,9 +204,7 @@ export class FileProcessingService {
     }>,
   ): Promise<ExtractTextResult> {
     const results = await Promise.all(
-      files.map((file) =>
-        this.extractText(file.buffer, file.mimeType, file.fileName),
-      ),
+      files.map((file) => this.extractText(file.buffer, file.mimeType, file.fileName)),
     );
 
     // Combine all extracted text
@@ -235,10 +220,7 @@ export class FileProcessingService {
     const totalLength = results.reduce((sum, r) => sum + r.text.length, 0);
     const weightedConfidence =
       totalLength > 0
-        ? results.reduce(
-            (sum, r) => sum + r.confidence * (r.text.length / totalLength),
-            0,
-          )
+        ? results.reduce((sum, r) => sum + r.confidence * (r.text.length / totalLength), 0)
         : 0;
 
     return {
@@ -246,10 +228,7 @@ export class FileProcessingService {
       confidence: weightedConfidence,
       metadata: {
         pages: results.reduce((sum, r) => sum + (r.metadata?.pages || 0), 0),
-        duration: results.reduce(
-          (sum, r) => sum + (r.metadata?.duration || 0),
-          0,
-        ),
+        duration: results.reduce((sum, r) => sum + (r.metadata?.duration || 0), 0),
       },
     };
   }

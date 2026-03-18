@@ -43,9 +43,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   ) {
     const apiKey = this.configService.get<string>('DEEPGRAM_API_KEY');
     if (!apiKey) {
-      this.logger.warn(
-        'DEEPGRAM_API_KEY not configured - real-time transcription disabled',
-      );
+      this.logger.warn('DEEPGRAM_API_KEY not configured - real-time transcription disabled');
       this.client = null;
     } else {
       this.client = createClient(apiKey);
@@ -125,9 +123,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         // Ignore close errors
       }
       this.sessions.delete(sessionKey);
-      this.logger.log(
-        `Closed Deepgram session for meeting ${meetingId} (${source})`,
-      );
+      this.logger.log(`Closed Deepgram session for meeting ${meetingId} (${source})`);
     }
   }
 
@@ -137,10 +133,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     this.unregisterCallback(meetingId);
   }
 
-  private createSession(
-    meetingId: string,
-    source: 'system' | 'microphone',
-  ): LiveSession | null {
+  private createSession(meetingId: string, source: 'system' | 'microphone'): LiveSession | null {
     if (!this.client) {
       return null;
     }
@@ -173,9 +166,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.setupConnectionHandlers(session);
       this.sessions.set(sessionKey, session);
 
-      this.logger.log(
-        `Created Deepgram live session for meeting ${meetingId} (${source})`,
-      );
+      this.logger.log(`Created Deepgram live session for meeting ${meetingId} (${source})`);
       this.captureDeepgramEvent(meetingId, 'deepgram_session_created', {
         source,
         sessionKey,
@@ -197,87 +188,78 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     const { connection, meetingId, source } = session;
 
     connection.on(LiveTranscriptionEvents.Open, () => {
-      this.logger.log(
-        `Deepgram session started for meeting ${meetingId} (${source})`,
-      );
+      this.logger.log(`Deepgram session started for meeting ${meetingId} (${source})`);
       this.captureDeepgramEvent(meetingId, 'deepgram_session_opened', {
         source,
       });
     });
 
-    connection.on(
-      LiveTranscriptionEvents.Transcript,
-      (data: LiveTranscriptionEvent) => {
-        const alternative = data.channel?.alternatives?.[0];
-        if (!alternative?.transcript) {
-          return;
-        }
+    connection.on(LiveTranscriptionEvents.Transcript, (data: LiveTranscriptionEvent) => {
+      const alternative = data.channel?.alternatives?.[0];
+      if (!alternative?.transcript) {
+        return;
+      }
 
-        const words = alternative.words ?? [];
-        const startTime = words[0]?.start ?? 0;
-        const endTime = words[words.length - 1]?.end ?? startTime;
+      const words = alternative.words ?? [];
+      const startTime = words[0]?.start ?? 0;
+      const endTime = words[words.length - 1]?.end ?? startTime;
 
-        // Determine speaker based on source and diarization
-        const speakerNum = words[0]?.speaker;
-        let speaker: SpeakerLabel = 'unknown';
-        if (source === 'microphone') {
-          speaker = 'me';
-        } else if (speakerNum !== undefined) {
-          // Use diarization speaker number for system audio
-          speaker = `them-${speakerNum}`;
-        }
+      // Determine speaker based on source and diarization
+      const speakerNum = words[0]?.speaker;
+      let speaker: SpeakerLabel = 'unknown';
+      if (source === 'microphone') {
+        speaker = 'me';
+      } else if (speakerNum !== undefined) {
+        // Use diarization speaker number for system audio
+        speaker = `them-${speakerNum}`;
+      }
 
-        const payload: RealtimeTranscriptPayload = {
-          id: createId(),
-          meetingId,
-          text: alternative.transcript,
-          speaker,
-          startTime: session.startTime / 1000 + startTime,
-          endTime: session.startTime / 1000 + endTime,
-          confidence: alternative.confidence ?? 0,
-          isFinal: data.is_final ?? false,
+      const payload: RealtimeTranscriptPayload = {
+        id: createId(),
+        meetingId,
+        text: alternative.transcript,
+        speaker,
+        startTime: session.startTime / 1000 + startTime,
+        endTime: session.startTime / 1000 + endTime,
+        confidence: alternative.confidence ?? 0,
+        isFinal: data.is_final ?? false,
+        source,
+      };
+
+      // Log transcript results (final transcripts at INFO level, interim at DEBUG)
+      if (data.is_final) {
+        this.logger.log(
+          `[Deepgram] Final transcript (${source}/${speaker}): "${alternative.transcript}" [confidence: ${(alternative.confidence ?? 0).toFixed(2)}]`,
+        );
+        this.captureDeepgramEvent(meetingId, 'deepgram_transcript_final', {
           source,
-        };
+          speaker,
+          confidence: alternative.confidence ?? 0,
+          textLength: alternative.transcript.length,
+          textPreview: alternative.transcript.slice(0, 200),
+        });
+      } else {
+        this.logger.debug(`[Deepgram] Interim (${source}): "${alternative.transcript}"`);
+      }
 
-        // Log transcript results (final transcripts at INFO level, interim at DEBUG)
-        if (data.is_final) {
-          this.logger.log(
-            `[Deepgram] Final transcript (${source}/${speaker}): "${alternative.transcript}" [confidence: ${(alternative.confidence ?? 0).toFixed(2)}]`,
-          );
-          this.captureDeepgramEvent(meetingId, 'deepgram_transcript_final', {
-            source,
-            speaker,
-            confidence: alternative.confidence ?? 0,
-            textLength: alternative.transcript.length,
-            textPreview: alternative.transcript.slice(0, 200),
-          });
-        } else {
-          this.logger.debug(
-            `[Deepgram] Interim (${source}): "${alternative.transcript}"`,
-          );
+      // Only emit and store final transcripts with actual content
+      if (data.is_final && alternative.transcript.trim()) {
+        // Emit to callback for WebSocket
+        const callback = this.callbacks.get(meetingId);
+        if (callback) {
+          callback(payload);
         }
 
-        // Only emit and store final transcripts with actual content
-        if (data.is_final && alternative.transcript.trim()) {
-          // Emit to callback for WebSocket
-          const callback = this.callbacks.get(meetingId);
-          if (callback) {
-            callback(payload);
-          }
-
-          // Store final transcripts to Redis for AI
-          void this.storeTranscriptChunk({
-            ...payload,
-            timestamp: Date.now(),
-          });
-        }
-      },
-    );
+        // Store final transcripts to Redis for AI
+        void this.storeTranscriptChunk({
+          ...payload,
+          timestamp: Date.now(),
+        });
+      }
+    });
 
     connection.on(LiveTranscriptionEvents.Error, (error: Error) => {
-      this.logger.error(
-        `Deepgram error for meeting ${meetingId}: ${error.message}`,
-      );
+      this.logger.error(`Deepgram error for meeting ${meetingId}: ${error.message}`);
       this.captureDeepgramEvent(meetingId, 'deepgram_session_error', {
         source,
         error: error.message,
@@ -293,9 +275,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     });
   }
 
-  private async storeTranscriptChunk(
-    chunk: LiveTranscriptChunk,
-  ): Promise<void> {
+  private async storeTranscriptChunk(chunk: LiveTranscriptChunk): Promise<void> {
     try {
       await this.transcriptStore.appendChunk({
         meetingId: chunk.meetingId,
@@ -306,14 +286,10 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       });
     } catch (error) {
       this.logger.error('Failed to store transcript chunk', error);
-      this.captureDeepgramEvent(
-        chunk.meetingId,
-        'deepgram_transcript_store_failed',
-        {
-          source: chunk.source,
-          error: error instanceof Error ? error.message : 'Unknown error',
-        },
-      );
+      this.captureDeepgramEvent(chunk.meetingId, 'deepgram_transcript_store_failed', {
+        source: chunk.source,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
     }
   }
 
@@ -340,23 +316,16 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Failed to decode audio chunk: ${message}`);
-      this.captureDeepgramEvent(
-        chunk.meetingId,
-        'deepgram_audio_chunk_decode_failed',
-        {
-          source: chunk.source,
-          error: message,
-          sequenceNumber: chunk.sequenceNumber,
-        },
-      );
+      this.captureDeepgramEvent(chunk.meetingId, 'deepgram_audio_chunk_decode_failed', {
+        source: chunk.source,
+        error: message,
+        sequenceNumber: chunk.sequenceNumber,
+      });
       return null;
     }
   }
 
-  private getSessionKey(
-    meetingId: string,
-    source: 'system' | 'microphone',
-  ): string {
+  private getSessionKey(meetingId: string, source: 'system' | 'microphone'): string {
     return `${meetingId}:${source}`;
   }
 
@@ -368,9 +337,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
       for (const [key, session] of this.sessions.entries()) {
         if (now - session.lastActivityAt > staleThreshold) {
-          this.logger.log(
-            `Cleaning up stale session for meeting ${session.meetingId}`,
-          );
+          this.logger.log(`Cleaning up stale session for meeting ${session.meetingId}`);
           try {
             session.connection.requestClose();
           } catch {

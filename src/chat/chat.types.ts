@@ -19,10 +19,7 @@ export const TextPartSchema = z.object({
 export type TextPart = z.infer<typeof TextPartSchema>;
 
 // Message part union
-export const MessagePartSchema = z.discriminatedUnion('type', [
-  TextPartSchema,
-  FilePartSchema,
-]);
+export const MessagePartSchema = z.discriminatedUnion('type', [TextPartSchema, FilePartSchema]);
 
 export type MessagePart = z.infer<typeof MessagePartSchema>;
 
@@ -31,17 +28,12 @@ export const DisambiguationSelectionSchema = z.object({
   optionId: z.string().min(1),
 });
 
-export type DisambiguationSelection = z.infer<
-  typeof DisambiguationSelectionSchema
->;
+export type DisambiguationSelection = z.infer<typeof DisambiguationSelectionSchema>;
 
 // Request validation schema for web client
 export const ChatMessageSchema = z
   .object({
-    message: z
-      .string()
-      .max(2000, 'Message too long (max 2000 characters)')
-      .optional(), // Optional when parts are provided
+    message: z.string().max(2000, 'Message too long (max 2000 characters)').optional(), // Optional when parts are provided
     parts: z.array(MessagePartSchema).optional(), // Multimodal message parts
     conversationId: z.string().optional(), // For conversation continuity
     meetingId: z.string().optional(), // Meeting context when in meeting view
@@ -153,12 +145,7 @@ export type ChatIntent =
 // Tool groups mapped by intent - only relevant tools are passed to LLM
 export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
   calendar: ['getUpcomingCalendarEvents', 'getCalendarEventsForDate'],
-  meeting: [
-    'getRecentMeetings',
-    'getMeetingSummary',
-    'searchMeetings',
-    'getTaskSuggestions',
-  ],
+  meeting: ['getRecentMeetings', 'getMeetingSummary', 'searchMeetings', 'getTaskSuggestions'],
   task: [
     'getTaskCreationContext',
     'getMyTasks',

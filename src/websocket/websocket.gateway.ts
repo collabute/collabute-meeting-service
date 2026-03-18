@@ -102,9 +102,7 @@ function getAllowedOrigins(): string[] {
     credentials: true,
   },
 })
-export class AppWebSocketGateway
-  implements OnGatewayConnection, OnGatewayDisconnect
-{
+export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(AppWebSocketGateway.name);
   private readonly clientSpeechSessions = new Map<string, Set<string>>();
 
@@ -243,9 +241,7 @@ export class AppWebSocketGateway
       const meetingRoom = `meeting:${chunk.meetingId}`;
       if (!client.rooms.has(meetingRoom)) {
         await client.join(meetingRoom);
-        this.logger.log(
-          `Client ${client.id} auto-joined meeting ${chunk.meetingId}`,
-        );
+        this.logger.log(`Client ${client.id} auto-joined meeting ${chunk.meetingId}`);
       }
 
       this.ensureCallbackRegistered(chunk.meetingId);
@@ -253,9 +249,7 @@ export class AppWebSocketGateway
 
       // Calculate elapsed seconds from meeting actualStart
       const totalDuration = meeting.actualStart
-        ? Math.floor(
-            (Date.now() - new Date(meeting.actualStart).getTime()) / 1000,
-          )
+        ? Math.floor((Date.now() - new Date(meeting.actualStart).getTime()) / 1000)
         : 0;
 
       this.wsService.emitAudioChunkReceived(chunk.meetingId, {
@@ -440,20 +434,13 @@ export class AppWebSocketGateway
    * Authenticate client using API Gateway session validation
    * In microservice architecture, we validate via API Gateway internal endpoint
    */
-  private async authenticateClient(
-    client: AuthenticatedSocket,
-    token: string,
-  ): Promise<boolean> {
+  private async authenticateClient(client: AuthenticatedSocket, token: string): Promise<boolean> {
     try {
       const apiGatewayUrl = this.configService.get<string>('API_GATEWAY_URL');
-      const internalKey = this.configService.get<string>(
-        'INTERNAL_SERVICE_KEY',
-      );
+      const internalKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
 
       if (!apiGatewayUrl) {
-        this.logger.warn(
-          'API_GATEWAY_URL not configured - using token as user info',
-        );
+        this.logger.warn('API_GATEWAY_URL not configured - using token as user info');
         // Fallback: Parse token as JSON containing user info (for development)
         try {
           const userInfo = JSON.parse(Buffer.from(token, 'base64').toString());
@@ -465,9 +452,7 @@ export class AppWebSocketGateway
             await client.join(`user:${userInfo.userId}`);
             await client.join(`org:${userInfo.organizationId}`);
 
-            this.logger.log(
-              `Client ${client.id} authenticated as user ${userInfo.userId}`,
-            );
+            this.logger.log(`Client ${client.id} authenticated as user ${userInfo.userId}`);
             return true;
           }
         } catch {

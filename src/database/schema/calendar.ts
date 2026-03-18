@@ -1,12 +1,4 @@
-import {
-  pgTable,
-  text,
-  timestamp,
-  index,
-  unique,
-  boolean,
-  jsonb,
-} from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, index, unique, boolean, jsonb } from 'drizzle-orm/pg-core';
 import { relations, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
 import { users, organizations } from './auth';
@@ -61,17 +53,13 @@ export const calendarEvents = pgTable(
 
     // Sync metadata
     syncToken: text('sync_token'),
-    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }).notNull().defaultNow(),
 
     // Ownership
     userId: text('user_id').notNull(),
     organizationId: text('organization_id'),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -79,15 +67,9 @@ export const calendarEvents = pgTable(
   },
   (table) => [
     // Unique constraint on user + google event ID
-    unique('calendar_events_user_google_event_unique').on(
-      table.userId,
-      table.googleEventId,
-    ),
+    unique('calendar_events_user_google_event_unique').on(table.userId, table.googleEventId),
     // Index for querying upcoming events
-    index('calendar_events_user_start_time_idx').on(
-      table.userId,
-      table.startTime,
-    ),
+    index('calendar_events_user_start_time_idx').on(table.userId, table.startTime),
     // Index for reminder queries
     index('calendar_events_start_time_idx').on(table.startTime),
     // Index for organization queries
@@ -133,9 +115,7 @@ export const calendarSyncState = pgTable(
     lastError: text('last_error'),
     consecutiveErrors: text('consecutive_errors').default('0'),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -144,15 +124,12 @@ export const calendarSyncState = pgTable(
   (table) => [index('calendar_sync_state_next_sync_idx').on(table.nextSyncAt)],
 );
 
-export const calendarSyncStateRelations = relations(
-  calendarSyncState,
-  ({ one }) => ({
-    user: one(users, {
-      fields: [calendarSyncState.userId],
-      references: [users.id],
-    }),
+export const calendarSyncStateRelations = relations(calendarSyncState, ({ one }) => ({
+  user: one(users, {
+    fields: [calendarSyncState.userId],
+    references: [users.id],
   }),
-);
+}));
 
 // Types
 export type CalendarEvent = InferSelectModel<typeof calendarEvents>;

@@ -23,9 +23,7 @@ export const meetingInternalShares = pgTable(
     revokedByUserId: text('revoked_by_user_id').references(() => users.id, {
       onDelete: 'set null',
     }),
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -33,41 +31,30 @@ export const meetingInternalShares = pgTable(
   },
   (table) => [
     index('meeting_internal_shares_meeting_id_idx').on(table.meetingId),
-    index('meeting_internal_shares_recipient_user_id_idx').on(
-      table.recipientUserId,
-    ),
-    index('meeting_internal_shares_organization_id_idx').on(
-      table.organizationId,
-    ),
-    index('meeting_internal_shares_shared_by_user_id_idx').on(
-      table.sharedByUserId,
-    ),
+    index('meeting_internal_shares_recipient_user_id_idx').on(table.recipientUserId),
+    index('meeting_internal_shares_organization_id_idx').on(table.organizationId),
+    index('meeting_internal_shares_shared_by_user_id_idx').on(table.sharedByUserId),
     index('meeting_internal_shares_revoked_at_idx').on(table.revokedAt),
   ],
 );
 
-export const meetingInternalSharesRelations = relations(
-  meetingInternalShares,
-  ({ one }) => ({
-    meeting: one(meetings, {
-      fields: [meetingInternalShares.meetingId],
-      references: [meetings.id],
-    }),
-    recipient: one(users, {
-      fields: [meetingInternalShares.recipientUserId],
-      references: [users.id],
-    }),
-    sharer: one(users, {
-      fields: [meetingInternalShares.sharedByUserId],
-      references: [users.id],
-    }),
-    revokedBy: one(users, {
-      fields: [meetingInternalShares.revokedByUserId],
-      references: [users.id],
-    }),
+export const meetingInternalSharesRelations = relations(meetingInternalShares, ({ one }) => ({
+  meeting: one(meetings, {
+    fields: [meetingInternalShares.meetingId],
+    references: [meetings.id],
   }),
-);
+  recipient: one(users, {
+    fields: [meetingInternalShares.recipientUserId],
+    references: [users.id],
+  }),
+  sharer: one(users, {
+    fields: [meetingInternalShares.sharedByUserId],
+    references: [users.id],
+  }),
+  revokedBy: one(users, {
+    fields: [meetingInternalShares.revokedByUserId],
+    references: [users.id],
+  }),
+}));
 
-export type MeetingInternalShare = InferSelectModel<
-  typeof meetingInternalShares
->;
+export type MeetingInternalShare = InferSelectModel<typeof meetingInternalShares>;

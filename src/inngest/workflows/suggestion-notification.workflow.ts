@@ -9,9 +9,7 @@ interface SuggestionNotificationDeps {
  * Handle suggestion ready notifications from communication-service
  * Pushes real-time notification to connected WebSocket clients
  */
-export function createSuggestionNotificationWorkflow(
-  deps: SuggestionNotificationDeps,
-) {
+export function createSuggestionNotificationWorkflow(deps: SuggestionNotificationDeps) {
   return inngest.createFunction(
     { id: 'suggestion-notification-push' },
     { event: 'notification/suggestion.ready' },

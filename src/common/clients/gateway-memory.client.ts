@@ -81,19 +81,11 @@ export class GatewayMemoryClient {
   }
 
   /** Fetch memory context for an AI intent */
-  async getMemory(
-    request: MemoryInjectionRequest,
-  ): Promise<MemoryInjectionResponse> {
+  async getMemory(request: MemoryInjectionRequest): Promise<MemoryInjectionResponse> {
     try {
-      return await this.post<MemoryInjectionResponse>(
-        '/internal/context/memory',
-        request,
-      );
+      return await this.post<MemoryInjectionResponse>('/internal/context/memory', request);
     } catch (error) {
-      this.logger.warn(
-        `Memory injection failed for intent=${request.intentType}`,
-        error,
-      );
+      this.logger.warn(`Memory injection failed for intent=${request.intentType}`, error);
       return {
         systemPromptAddendum: '',
         structuredContext: {},
@@ -123,10 +115,7 @@ export class GatewayMemoryClient {
   }
 
   /** Fetch user context from Neo4j (recent meetings, pending tasks, decisions, topics) */
-  async getUserContext(
-    userId: string,
-    organizationId: string,
-  ): Promise<UserContextResponse> {
+  async getUserContext(userId: string, organizationId: string): Promise<UserContextResponse> {
     try {
       return await this.post<UserContextResponse>('/internal/context/user', {
         userId,
@@ -163,9 +152,7 @@ export class GatewayMemoryClient {
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => 'Unknown error');
-        throw new Error(
-          `Gateway ${path} failed: ${response.status} - ${errorBody}`,
-        );
+        throw new Error(`Gateway ${path} failed: ${response.status} - ${errorBody}`);
       }
 
       return response.json() as Promise<T>;

@@ -1,11 +1,4 @@
-import {
-  Controller,
-  Post,
-  Body,
-  Headers,
-  HttpException,
-  HttpStatus,
-} from '@nestjs/common';
+import { Controller, Post, Body, Headers, HttpException, HttpStatus } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Public } from '../common';
 import { WebSocketService } from '../websocket/websocket.service';
@@ -49,10 +42,7 @@ export class InternalController {
     }
 
     if (!body.userId || !body.notification) {
-      throw new HttpException(
-        'userId and notification required',
-        HttpStatus.BAD_REQUEST,
-      );
+      throw new HttpException('userId and notification required', HttpStatus.BAD_REQUEST);
     }
 
     this.websocket.emitInboxNotification(body.userId, body.notification);

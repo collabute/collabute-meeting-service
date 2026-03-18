@@ -16,11 +16,7 @@ function detectBlockerSignal(input: {
   decisions?: string[];
   actionItems?: string[];
 }): { severity: 'low' | 'med' | 'high'; evidenceSnippet: string } | null {
-  const chunks = [
-    input.summary ?? '',
-    ...(input.decisions ?? []),
-    ...(input.actionItems ?? []),
-  ]
+  const chunks = [input.summary ?? '', ...(input.decisions ?? []), ...(input.actionItems ?? [])]
     .map((item) => item.trim())
     .filter(Boolean);
   if (chunks.length === 0) return null;
@@ -51,9 +47,8 @@ function detectBlockerSignal(input: {
   if (score < 0.75) return null;
 
   const evidence =
-    chunks.find((chunk) =>
-      keywords.some((keyword) => chunk.toLowerCase().includes(keyword)),
-    ) ?? chunks[0];
+    chunks.find((chunk) => keywords.some((keyword) => chunk.toLowerCase().includes(keyword))) ??
+    chunks[0];
   const severity = score >= 0.9 ? 'high' : score >= 0.82 ? 'med' : 'low';
 
   return {
@@ -83,10 +78,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
 
         // Step 1: Save transcript from Redis to database
         const transcription = await step.run('transcribe', async () => {
-          const result = await deps.transcription.processMeeting(
-            meetingId,
-            organizationId,
-          );
+          const result = await deps.transcription.processMeeting(meetingId, organizationId);
           return result;
         });
 
@@ -104,9 +96,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           'generate-brief',
           async (): Promise<BriefResult | null> => {
             if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
-              console.log(
-                'AI service not available, skipping brief generation',
-              );
+              console.log('AI service not available, skipping brief generation');
               return null;
             }
 
@@ -186,10 +176,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           const [updated] = await deps.drizzle.db
             .update(meetings)
             .set({
-              title:
-                briefResult?.title ||
-                currentMeeting?.title ||
-                'Untitled Meeting',
+              title: briefResult?.title || currentMeeting?.title || 'Untitled Meeting',
             })
             .where(eq(meetings.id, meetingId))
             .returning({
@@ -208,9 +195,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           'background-enrichment',
           async (): Promise<EnrichmentResult | null> => {
             if (!deps.meetingAi || !deps.meetingAi.isAvailable()) {
-              console.log(
-                'AI service not available, skipping background enrichment',
-              );
+              console.log('AI service not available, skipping background enrichment');
               return null;
             }
 
@@ -242,9 +227,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 })
                 .where(eq(meetingSummaries.transcriptionId, transcription.id));
 
-              console.log(
-                `Background enrichment completed for meeting ${meetingId}`,
-              );
+              console.log(`Background enrichment completed for meeting ${meetingId}`);
               return result;
             } catch (error) {
               console.error('Background enrichment failed:', error);
@@ -255,22 +238,19 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
 
         // Step 6: Update meeting status to COMPLETED now that enrichment is done
         // This ensures all enrichment fields (cleanedText, embedding, topics) are populated
-        const finalMeetingInfo = await step.run(
-          'update-status-completed',
-          async () => {
-            const [updated] = await deps.drizzle.db
-              .update(meetings)
-              .set({
-                status: 'COMPLETED',
-              })
-              .where(eq(meetings.id, meetingId))
-              .returning({
-                title: meetings.title,
-                createdBy: meetings.createdBy,
-              });
-            return updated || meetingInfo;
-          },
-        );
+        const finalMeetingInfo = await step.run('update-status-completed', async () => {
+          const [updated] = await deps.drizzle.db
+            .update(meetings)
+            .set({
+              status: 'COMPLETED',
+            })
+            .where(eq(meetings.id, meetingId))
+            .returning({
+              title: meetings.title,
+              createdBy: meetings.createdBy,
+            });
+          return updated || meetingInfo;
+        });
 
         // Step 7: Notify user via WebSocket + create inbox notification (TRANSCRIPT_READY)
         await step.run('notify-user-completed', async () => {
@@ -308,9 +288,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             }
           }
 
-          console.log(
-            `Notified user ${userId} of meeting completion (with enrichment)`,
-          );
+          console.log(`Notified user ${userId} of meeting completion (with enrichment)`);
         });
 
         // Step 8: Extract decisions from transcript
@@ -334,9 +312,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 speakerLabel: transcriptionSegments.speakerLabel,
               })
               .from(transcriptionSegments)
-              .where(
-                eq(transcriptionSegments.transcriptionId, transcription.id),
-              );
+              .where(eq(transcriptionSegments.transcriptionId, transcription.id));
 
             const participants = await deps.drizzle.db
               .select({
@@ -378,9 +354,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
         await step.run('generate-suggestions', async () => {
           const taskServiceUrl = process.env.TASK_SERVICE_URL;
           if (!taskServiceUrl || !transcription.fullText) {
-            console.log(
-              'Task service URL not configured or no transcript, skipping suggestions',
-            );
+            console.log('Task service URL not configured or no transcript, skipping suggestions');
             return;
           }
 
@@ -402,9 +376,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 speakerLabel: transcriptionSegments.speakerLabel,
               })
               .from(transcriptionSegments)
-              .where(
-                eq(transcriptionSegments.transcriptionId, transcription.id),
-              )
+              .where(eq(transcriptionSegments.transcriptionId, transcription.id))
               .limit(100);
 
             const [meetingDetails] = await deps.drizzle.db
@@ -416,48 +388,38 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               .where(eq(meetings.id, meetingId));
 
             const meetingStartTime =
-              meetingDetails?.actualStart ||
-              meetingDetails?.scheduledStart ||
-              new Date();
+              meetingDetails?.actualStart || meetingDetails?.scheduledStart || new Date();
 
-            const response = await fetch(
-              `${taskServiceUrl}/suggestions/generate`,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-internal-service-key':
-                    process.env.INTERNAL_SERVICE_KEY || '',
-                  'x-user-id': finalMeetingInfo?.createdBy || '',
-                  'x-organization-id': organizationId,
-                },
-                body: JSON.stringify({
-                  meetingId,
-                  organizationId,
-                  userId: finalMeetingInfo?.createdBy,
-                  transcriptSummary:
-                    briefResult?.summary || transcription.fullText,
-                  participants: participants.map((p) => ({
-                    displayName: p.displayName,
-                    email: p.email,
-                    platformUserId: p.platformUserId,
-                  })),
-                  transcriptSegments: segments.map((s) => ({
-                    text: s.text,
-                    startTime: s.startTime,
-                    endTime: s.endTime,
-                    speakerLabel: s.speakerLabel,
-                  })),
-                  meetingStartTime: meetingStartTime.toISOString(),
-                }),
+            const response = await fetch(`${taskServiceUrl}/suggestions/generate`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-internal-service-key': process.env.INTERNAL_SERVICE_KEY || '',
+                'x-user-id': finalMeetingInfo?.createdBy || '',
+                'x-organization-id': organizationId,
               },
-            );
+              body: JSON.stringify({
+                meetingId,
+                organizationId,
+                userId: finalMeetingInfo?.createdBy,
+                transcriptSummary: briefResult?.summary || transcription.fullText,
+                participants: participants.map((p) => ({
+                  displayName: p.displayName,
+                  email: p.email,
+                  platformUserId: p.platformUserId,
+                })),
+                transcriptSegments: segments.map((s) => ({
+                  text: s.text,
+                  startTime: s.startTime,
+                  endTime: s.endTime,
+                  speakerLabel: s.speakerLabel,
+                })),
+                meetingStartTime: meetingStartTime.toISOString(),
+              }),
+            });
 
             if (!response.ok) {
-              console.error(
-                'Failed to generate suggestions:',
-                await response.text(),
-              );
+              console.error('Failed to generate suggestions:', await response.text());
             } else {
               const result = await response.json();
               console.log(
@@ -503,9 +465,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 speakerLabel: transcriptionSegments.speakerLabel,
               })
               .from(transcriptionSegments)
-              .where(
-                eq(transcriptionSegments.transcriptionId, transcription.id),
-              )
+              .where(eq(transcriptionSegments.transcriptionId, transcription.id))
               .limit(20);
 
             await deps.contextGraphPublisher.publishMeetingCompleted({
@@ -519,11 +479,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 meeting?.scheduledStart ||
                 new Date()
               ).toISOString(),
-              endTime: (
-                meeting?.actualEnd ||
-                meeting?.scheduledEnd ||
-                new Date()
-              ).toISOString(),
+              endTime: (meeting?.actualEnd || meeting?.scheduledEnd || new Date()).toISOString(),
               participantIds: participants
                 .map((p) => p.matchedUserId)
                 .filter((id): id is string => id !== null),
@@ -536,9 +492,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               })),
             });
 
-            console.log(
-              `Published context graph event for meeting ${meetingId}`,
-            );
+            console.log(`Published context graph event for meeting ${meetingId}`);
           } catch (error) {
             console.error('Failed to publish context graph event:', error);
           }
@@ -546,10 +500,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
 
         // Step 11: Publish extracted topics to context graph
         await step.run('publish-topics', async () => {
-          if (
-            !deps.contextGraphPublisher ||
-            !enrichmentResult?.topics?.length
-          ) {
+          if (!deps.contextGraphPublisher || !enrichmentResult?.topics?.length) {
             console.log('No topics to publish or publisher not available');
             return;
           }
@@ -577,9 +528,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
         // Step 12: Analyze meeting quality signals
         const qualityResult = await step.run('analyze-quality', async () => {
           if (!deps.qualityAnalyzer || !briefResult) {
-            console.log(
-              'Quality analyzer not available or no brief result, skipping',
-            );
+            console.log('Quality analyzer not available or no brief result, skipping');
             return null;
           }
 
@@ -595,8 +544,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             const durationMinutes =
               meetingDetails?.actualStart && meetingDetails?.actualEnd
                 ? Math.round(
-                    (meetingDetails.actualEnd.getTime() -
-                      meetingDetails.actualStart.getTime()) /
+                    (meetingDetails.actualEnd.getTime() - meetingDetails.actualStart.getTime()) /
                       60000,
                   )
                 : 0;
@@ -618,9 +566,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               })
               .where(eq(meetings.id, meetingId));
 
-            console.log(
-              `Meeting quality: ${result.score} (${result.signals.length} signals)`,
-            );
+            console.log(`Meeting quality: ${result.score} (${result.signals.length} signals)`);
             return result;
           } catch (error) {
             console.error('Quality analysis failed:', error);
@@ -631,9 +577,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
         // Step 13: Generate post-meeting share content
         await step.run('generate-share-content', async () => {
           if (!deps.shareGenerator || !briefResult?.summary) {
-            console.log(
-              'Share generator not available or no summary, skipping',
-            );
+            console.log('Share generator not available or no summary, skipping');
             return;
           }
 
@@ -643,19 +587,15 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               .from(meetingParticipants)
               .where(eq(meetingParticipants.meetingId, meetingId));
 
-            const shareContent = await deps.shareGenerator.generateShareContent(
-              {
-                meetingId,
-                organizationId,
-                createdBy: finalMeetingInfo?.createdBy || '',
-                title: finalMeetingInfo?.title || 'Untitled Meeting',
-                summary: briefResult.summary,
-                transcript: transcription.fullText || '',
-                participants: participants.map(
-                  (p) => p.displayName || 'Unknown',
-                ),
-              },
-            );
+            const shareContent = await deps.shareGenerator.generateShareContent({
+              meetingId,
+              organizationId,
+              createdBy: finalMeetingInfo?.createdBy || '',
+              title: finalMeetingInfo?.title || 'Untitled Meeting',
+              summary: briefResult.summary,
+              transcript: transcription.fullText || '',
+              participants: participants.map((p) => p.displayName || 'Unknown'),
+            });
 
             if (shareContent && deps.websocket && finalMeetingInfo?.createdBy) {
               const userId = finalMeetingInfo.createdBy;
@@ -688,8 +628,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 }
               }
 
-              const shouldCreatePostMeetingDraft =
-                qualityResult?.score !== 'needs-attention';
+              const shouldCreatePostMeetingDraft = qualityResult?.score !== 'needs-attention';
               if (shouldCreatePostMeetingDraft) {
                 await inngest.send({
                   name: 'slack/proactive.trigger',
@@ -722,9 +661,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
 
               const blockerSignal = detectBlockerSignal({
                 summary: briefResult.summary,
-                decisions: Array.isArray(shareContent.decisions)
-                  ? shareContent.decisions
-                  : [],
+                decisions: Array.isArray(shareContent.decisions) ? shareContent.decisions : [],
                 actionItems: Array.isArray(shareContent.actionItems)
                   ? shareContent.actionItems.map((item) =>
                       typeof item === 'string'

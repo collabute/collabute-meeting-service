@@ -29,19 +29,15 @@ class PosthogSpanHandle {
   end(payload?: EndPayload): void {
     const durationMs = Date.now() - this.startedAt;
     const failed = Boolean(payload?.statusMessage);
-    this.analytics.captureEvent(
-      failed ? 'ai_span_failed' : 'ai_span_completed',
-      this.identifiers,
-      {
-        spanName: this.name,
-        spanKind: this.kind,
-        durationMs,
-        input: this.input,
-        output: payload?.output,
-        statusMessage: payload?.statusMessage,
-        ...payload?.metadata,
-      },
-    );
+    this.analytics.captureEvent(failed ? 'ai_span_failed' : 'ai_span_completed', this.identifiers, {
+      spanName: this.name,
+      spanKind: this.kind,
+      durationMs,
+      input: this.input,
+      output: payload?.output,
+      statusMessage: payload?.statusMessage,
+      ...payload?.metadata,
+    });
   }
 }
 
@@ -97,10 +93,7 @@ export class PosthogTraceHandle {
     );
   }
 
-  update(payload: {
-    output?: unknown;
-    metadata?: Record<string, unknown>;
-  }): void {
+  update(payload: { output?: unknown; metadata?: Record<string, unknown> }): void {
     this.analytics.captureEvent('ai_trace_updated', this.identifiers, {
       traceName: this.name,
       output: payload.output,
@@ -129,20 +122,12 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
   private readonly client: PostHog | null;
 
   constructor(private readonly configService: ConfigService) {
-    const apiKey = this.configService.get<string>(
-      'POSTHOG_PROJECT_API_KEY',
-      '',
-    );
-    const host = this.configService.get<string>(
-      'POSTHOG_HOST',
-      'https://us.i.posthog.com',
-    );
+    const apiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
+    const host = this.configService.get<string>('POSTHOG_HOST', 'https://us.i.posthog.com');
 
     if (!apiKey) {
       this.client = null;
-      this.logger.warn(
-        'POSTHOG_PROJECT_API_KEY not configured - custom analytics disabled',
-      );
+      this.logger.warn('POSTHOG_PROJECT_API_KEY not configured - custom analytics disabled');
       return;
     }
 
@@ -158,9 +143,7 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
     return this.client !== null;
   }
 
-  private extractUserEmail(
-    properties?: Record<string, unknown>,
-  ): string | undefined {
+  private extractUserEmail(properties?: Record<string, unknown>): string | undefined {
     const candidate =
       (typeof properties?.userEmail === 'string' && properties.userEmail) ||
       (typeof properties?.email === 'string' && properties.email) ||
@@ -210,12 +193,7 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
       properties: options.metadata,
     };
 
-    return new PosthogTraceHandle(
-      this,
-      identifiers,
-      options.name,
-      options.input,
-    );
+    return new PosthogTraceHandle(this, identifiers, options.name, options.input);
   }
 
   captureEvent(

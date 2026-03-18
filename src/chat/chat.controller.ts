@@ -52,9 +52,7 @@ export class ChatController {
 
     // Log request with file count if multimodal
     const fileParts =
-      validated.parts?.filter(
-        (p): p is MessagePart & { type: 'file' } => p.type === 'file',
-      ) || [];
+      validated.parts?.filter((p): p is MessagePart & { type: 'file' } => p.type === 'file') || [];
     this.logger.log(
       `Chat stream request from user ${user.id}${fileParts.length > 0 ? ` with ${fileParts.length} file(s)` : ''}`,
     );
@@ -93,9 +91,7 @@ export class ChatController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Chat stream error: ${message}`);
-      res.write(
-        `data: ${JSON.stringify({ type: 'error', error: message })}\n\n`,
-      );
+      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
     } finally {
       res.end();
     }
@@ -194,9 +190,7 @@ export class ChatController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Agent stream error: ${message}`);
-      res.write(
-        `data: ${JSON.stringify({ type: 'error', error: message })}\n\n`,
-      );
+      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
     } finally {
       res.end();
     }

@@ -2,9 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import type { SpeechInputChunkPayload } from '../websocket/websocket.types';
 import { SpeechInputTranscriptionService } from './speech-input-transcription.service';
 
-function createConfigService(
-  overrides: Record<string, string | undefined> = {},
-): ConfigService {
+function createConfigService(overrides: Record<string, string | undefined> = {}): ConfigService {
   return {
     get: jest.fn((key: string) => {
       if (key in overrides) {

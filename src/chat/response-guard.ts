@@ -44,12 +44,9 @@ const extractMeetingSummaries = (
     if (result.type !== 'meeting_summary') continue;
 
     const meeting = result.meeting as { title?: unknown; brief?: unknown };
-    const title =
-      typeof meeting?.title === 'string' ? meeting.title.trim() : '';
+    const title = typeof meeting?.title === 'string' ? meeting.title.trim() : '';
     const brief =
-      typeof meeting?.brief === 'string'
-        ? extractFirstMeaningfulLine(meeting.brief)
-        : '';
+      typeof meeting?.brief === 'string' ? extractFirstMeaningfulLine(meeting.brief) : '';
 
     if (title && brief) {
       summaries.push({ title, summary: brief });
@@ -71,8 +68,7 @@ const extractRecentMeetingTitles = (toolCalls: ToolCallData[]): string[] => {
     if (!Array.isArray(meetings)) continue;
 
     for (const meeting of meetings) {
-      const title =
-        typeof meeting?.title === 'string' ? meeting.title.trim() : '';
+      const title = typeof meeting?.title === 'string' ? meeting.title.trim() : '';
       if (title) {
         titles.push(title);
       }
@@ -109,9 +105,7 @@ const formatCurrency = (amount: number, currency: string): string => {
   }
 };
 
-const buildVercelBillingSummary = (
-  result: Record<string, unknown>,
-): string | null => {
+const buildVercelBillingSummary = (result: Record<string, unknown>): string | null => {
   if (result.notConnected === true) {
     return 'Vercel is not connected for this organization. Connect it in Integrations, then retry this request.';
   }
@@ -120,12 +114,9 @@ const buildVercelBillingSummary = (
     return `I could not fetch Vercel billing data: ${result.error}. Please reconnect Vercel with billing read access and try again.`;
   }
 
-  const totalCost = result.totalCost as
-    | { amount?: unknown; currency?: unknown }
-    | undefined;
+  const totalCost = result.totalCost as { amount?: unknown; currency?: unknown } | undefined;
   const amount = Number(totalCost?.amount ?? 0);
-  const currency =
-    typeof totalCost?.currency === 'string' ? totalCost.currency : 'USD';
+  const currency = typeof totalCost?.currency === 'string' ? totalCost.currency : 'USD';
 
   const topServices = Array.isArray(result.topServices)
     ? (result.topServices as Array<{ name?: unknown; amount?: unknown }>)
@@ -153,15 +144,11 @@ const buildVercelBillingSummary = (
   const service = topServices[0];
   const project = topProjects[0];
   const serviceText =
-    service &&
-    typeof service.name === 'string' &&
-    Number.isFinite(Number(service.amount))
+    service && typeof service.name === 'string' && Number.isFinite(Number(service.amount))
       ? `${service.name} (${formatCurrency(Number(service.amount), currency)})`
       : null;
   const projectText =
-    project &&
-    typeof project.project === 'string' &&
-    Number.isFinite(Number(project.amount))
+    project && typeof project.project === 'string' && Number.isFinite(Number(project.amount))
       ? `${project.project} (${formatCurrency(Number(project.amount), currency)})`
       : null;
 
@@ -174,10 +161,7 @@ const buildVercelBillingSummary = (
       Number.isFinite(Number(topGap.impactUsd)) && Number(topGap.impactUsd) > 0
         ? ` (~${formatCurrency(Number(topGap.impactUsd), 'USD')} potential impact)`
         : '';
-    const title =
-      typeof topGap.title === 'string'
-        ? topGap.title
-        : 'Optimization gap identified';
+    const title = typeof topGap.title === 'string' ? topGap.title : 'Optimization gap identified';
     summary += ` ${title}${impact}.`;
   }
   return summary;
@@ -201,9 +185,7 @@ export const buildToolSummary = (toolCalls: ToolCallData[]): string | null => {
 
   const summaries = extractMeetingSummaries(toolCalls);
   if (summaries.length > 0) {
-    const lines = summaries
-      .slice(0, 3)
-      .map((summary) => `- ${summary.title}: ${summary.summary}`);
+    const lines = summaries.slice(0, 3).map((summary) => `- ${summary.title}: ${summary.summary}`);
     return `Here's a quick recap of your recent meetings:\n${lines.join('\n')}`;
   }
 

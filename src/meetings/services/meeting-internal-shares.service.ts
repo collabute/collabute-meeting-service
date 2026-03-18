@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-} from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { DrizzleService, meetingInternalShares, users } from '../../database';
@@ -14,10 +10,7 @@ import type {
   MeetingUserSummary,
   RevokeMeetingInternalShareInput,
 } from '../meetings.types';
-import {
-  MeetingAccessService,
-  type MeetingViewerContext,
-} from './meeting-access.service';
+import { MeetingAccessService, type MeetingViewerContext } from './meeting-access.service';
 
 @Injectable()
 export class MeetingInternalSharesService {
@@ -26,10 +19,7 @@ export class MeetingInternalSharesService {
     private readonly accessService: MeetingAccessService,
   ) {}
 
-  async listShares(
-    meetingId: string,
-    viewer: RequestUser,
-  ): Promise<MeetingInternalShareEntry[]> {
+  async listShares(meetingId: string, viewer: RequestUser): Promise<MeetingInternalShareEntry[]> {
     const recipients = alias(users, 'meeting_internal_share_recipients');
 
     await this.accessService.assertViewerCanAccessMeeting(meetingId, {
@@ -55,10 +45,7 @@ export class MeetingInternalSharesService {
       })
       .from(meetingInternalShares)
       .innerJoin(users, eq(users.id, meetingInternalShares.sharedByUserId))
-      .leftJoin(
-        recipients,
-        eq(recipients.id, meetingInternalShares.recipientUserId),
-      )
+      .leftJoin(recipients, eq(recipients.id, meetingInternalShares.recipientUserId))
       .where(
         and(
           eq(meetingInternalShares.meetingId, meetingId),
@@ -66,10 +53,7 @@ export class MeetingInternalSharesService {
           isNull(meetingInternalShares.revokedAt),
         ),
       )
-      .orderBy(
-        asc(meetingInternalShares.scope),
-        asc(meetingInternalShares.createdAt),
-      );
+      .orderBy(asc(meetingInternalShares.scope), asc(meetingInternalShares.createdAt));
 
     const canAdminRevoke = this.accessService.isAdminOrOwner(viewer.role);
     const entries: MeetingInternalShareEntry[] = [];
@@ -91,8 +75,7 @@ export class MeetingInternalSharesService {
         email: this.toNullableString(row.sharedByEmail),
         image: this.toNullableString(row.sharedByImage),
       });
-      const canRevoke =
-        canAdminRevoke || String(row.sharedByUserId) === viewer.id;
+      const canRevoke = canAdminRevoke || String(row.sharedByUserId) === viewer.id;
 
       if (row.scope === 'organization') {
         const key = String(row.sharedByUserId);
@@ -151,19 +134,13 @@ export class MeetingInternalSharesService {
       email: viewer.email,
       role: viewer.role,
     };
-    await this.accessService.assertViewerIsParticipant(
+    await this.accessService.assertViewerIsParticipant(meetingId, viewerContext);
+
+    const eligibleMembers = await this.accessService.listEligibleOrganizationRecipients(
       meetingId,
       viewerContext,
     );
-
-    const eligibleMembers =
-      await this.accessService.listEligibleOrganizationRecipients(
-        meetingId,
-        viewerContext,
-      );
-    const eligibleByUserId = new Map(
-      eligibleMembers.map((member) => [member.userId, member]),
-    );
+    const eligibleByUserId = new Map(eligibleMembers.map((member) => [member.userId, member]));
 
     let targetRecipientIds: string[];
     if (input.scope === 'organization') {
@@ -192,9 +169,7 @@ export class MeetingInternalSharesService {
         ),
       );
 
-    const existingRecipientIds = new Set(
-      existingRows.map((row) => row.recipientUserId),
-    );
+    const existingRecipientIds = new Set(existingRows.map((row) => row.recipientUserId));
 
     const recipientsToInsert = targetRecipientIds.filter((recipientUserId) => {
       if (!eligibleByUserId.has(recipientUserId)) return false;

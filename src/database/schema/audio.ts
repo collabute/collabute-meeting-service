@@ -1,12 +1,4 @@
-import {
-  pgTable,
-  text,
-  timestamp,
-  index,
-  integer,
-  real,
-  unique,
-} from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, index, integer, real, unique } from 'drizzle-orm/pg-core';
 import { relations, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
 import { audioChunkStatusEnum } from './enums';
@@ -28,19 +20,14 @@ export const audioChunks = pgTable(
     status: audioChunkStatusEnum('status').notNull().default('RECEIVED'),
     processedAt: timestamp('processed_at', { withTimezone: true }),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 
     meetingId: text('meeting_id').notNull(),
   },
   (table) => [
     index('audio_chunks_meeting_id_idx').on(table.meetingId),
     index('audio_chunks_status_idx').on(table.status),
-    unique('audio_chunks_meeting_sequence_unique').on(
-      table.meetingId,
-      table.sequenceNumber,
-    ),
+    unique('audio_chunks_meeting_sequence_unique').on(table.meetingId, table.sequenceNumber),
   ],
 );
 
