@@ -1,5 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq, and, gte, lte, isNull } from 'drizzle-orm';
+import { PosthogAnalyticsService } from '../ai';
+import {
+  MEETING_ANALYTICS_EVENTS,
+  trackMeetingEvent,
+} from '../analytics/collabute-analytics';
 import { DrizzleService, calendarEvents, type CalendarEvent } from '../database';
 import { WebSocketService } from '../websocket/websocket.service';
 import { GatewayMemoryClient, InboxClient } from '../common';
@@ -14,6 +19,7 @@ export class CalendarNotificationService {
     private readonly wsService: WebSocketService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly inboxClient: InboxClient,
+    private readonly analytics: PosthogAnalyticsService,
   ) {}
 
   /**
@@ -150,6 +156,18 @@ export class CalendarNotificationService {
       .update(calendarEvents)
       .set({ [updateField]: now })
       .where(eq(calendarEvents.id, event.id));
+
+    trackMeetingEvent(this.analytics, {
+      event: MEETING_ANALYTICS_EVENTS.NOTIFICATION_MEETING_STARTING,
+      distinctId: event.userId,
+      organizationId: event.organizationId,
+      traceId: `calendar_reminder_${event.id}_${reminderType}`,
+      properties: {
+        eventId: event.id,
+        reminderType,
+        minutesUntil,
+      },
+    });
 
     this.logger.debug(
       `Sent ${reminderType} reminder for event "${event.title}" to user ${event.userId}`,

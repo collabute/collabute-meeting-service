@@ -8,7 +8,7 @@ import { inngest } from './inngest/inngest.client';
 import { createInngestFunctions } from './inngest/inngest.functions';
 import { TranscriptionService } from './transcription';
 import { DrizzleService } from './database';
-import { MeetingAiService } from './ai';
+import { MeetingAiService, PosthogAnalyticsService } from './ai';
 import { CalendarSyncService } from './calendar/calendar-sync.service';
 import { CalendarNotificationService } from './calendar/calendar-notification.service';
 import { WebSocketService } from './websocket/websocket.service';
@@ -52,6 +52,7 @@ async function bootstrap() {
     transcription: app.get(TranscriptionService),
     drizzle: app.get(DrizzleService),
     meetingAi: app.get(MeetingAiService),
+    analytics: app.get(PosthogAnalyticsService),
     calendarSync: app.get(CalendarSyncService),
     calendarNotification: app.get(CalendarNotificationService),
     websocket: app.get(WebSocketService),

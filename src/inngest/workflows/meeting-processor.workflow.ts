@@ -8,6 +8,10 @@ import {
 import { eq } from 'drizzle-orm';
 import type { MeetingProcessingResult } from '../inngest.types';
 import type { InngestDependencies } from '../inngest.functions';
+import {
+  MEETING_ANALYTICS_EVENTS,
+  trackMeetingEvent,
+} from '../../analytics/collabute-analytics';
 import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
 import type { BriefResult, EnrichmentResult } from '../../ai';
 
@@ -70,6 +74,8 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
     { event: 'meeting/processing.started' },
     async ({ event, step }): Promise<MeetingProcessingResult> => {
       const { meetingId, organizationId } = event.data;
+      const workflowTraceId = `meeting_workflow_${meetingId}`;
+      let workflowUserId: string | undefined;
 
       try {
         // ============================================================
@@ -89,6 +95,18 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             .from(meetings)
             .where(eq(meetings.id, meetingId));
           return meeting;
+        });
+        workflowUserId = currentMeeting?.createdBy ?? undefined;
+
+        trackMeetingEvent(deps.analytics, {
+          event: MEETING_ANALYTICS_EVENTS.WORKFLOW_STARTED,
+          distinctId: workflowUserId,
+          organizationId,
+          traceId: workflowTraceId,
+          properties: {
+            workflowType: 'meeting_processing',
+            meetingId,
+          },
         });
 
         // Step 3: Generate brief (title + summary only) - FAST
@@ -285,6 +303,17 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             });
             if (notification) {
               deps.websocket.emitInboxNotification(userId, notification);
+              trackMeetingEvent(deps.analytics, {
+                event: MEETING_ANALYTICS_EVENTS.NOTIFICATION_PROCESSING_COMPLETE,
+                distinctId: userId,
+                organizationId,
+                traceId: workflowTraceId,
+                properties: {
+                  workflowType: 'meeting_processing',
+                  meetingId,
+                  notificationId: notification.id,
+                },
+              });
             }
           }
 
@@ -674,6 +703,18 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               });
 
               if (blockerSignal) {
+                trackMeetingEvent(deps.analytics, {
+                  event: MEETING_ANALYTICS_EVENTS.PATTERN_DETECTED_BLOCKER,
+                  distinctId: userId,
+                  organizationId,
+                  traceId: workflowTraceId,
+                  properties: {
+                    workflowType: 'meeting_processing',
+                    meetingId,
+                    severity: blockerSignal.severity,
+                    evidenceSnippet: blockerSignal.evidenceSnippet,
+                  },
+                });
                 await inngest.send({
                   name: 'slack/proactive.trigger',
                   data: {
@@ -695,6 +736,18 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
         });
 
+        trackMeetingEvent(deps.analytics, {
+          event: MEETING_ANALYTICS_EVENTS.WORKFLOW_COMPLETED,
+          distinctId: workflowUserId,
+          organizationId,
+          traceId: workflowTraceId,
+          properties: {
+            workflowType: 'meeting_processing',
+            meetingId,
+            transcriptionId: transcription.id,
+          },
+        });
+
         return {
           meetingId,
           transcriptionId: transcription.id,
@@ -707,6 +760,18 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             .update(meetings)
             .set({ status: 'FAILED' })
             .where(eq(meetings.id, meetingId));
+        });
+
+        trackMeetingEvent(deps.analytics, {
+          event: MEETING_ANALYTICS_EVENTS.WORKFLOW_FAILED,
+          distinctId: workflowUserId,
+          organizationId,
+          traceId: workflowTraceId,
+          properties: {
+            workflowType: 'meeting_processing',
+            meetingId,
+            error: error instanceof Error ? error.message : 'Unknown error',
+          },
         });
 
         return {

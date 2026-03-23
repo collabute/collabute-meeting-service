@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { AiModule } from '../ai';
 import { DatabaseModule } from '../database';
 import { WebSocketModule } from '../websocket/websocket.module';
 import { CalendarController } from './calendar.controller';
@@ -9,7 +10,7 @@ import { CalendarAvatarService } from './calendar-avatar.service';
 import { GatewayMemoryClient, InboxClient } from '../common';
 
 @Module({
-  imports: [ConfigModule, DatabaseModule, forwardRef(() => WebSocketModule)],
+  imports: [ConfigModule, DatabaseModule, AiModule, forwardRef(() => WebSocketModule)],
   controllers: [CalendarController],
   providers: [
     CalendarSyncService,
