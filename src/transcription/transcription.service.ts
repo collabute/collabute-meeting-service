@@ -1,11 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
-import {
-  DrizzleService,
-  meetings,
-  transcriptions,
-  transcriptionSegments,
-} from '../database';
+import { DrizzleService, meetings, transcriptions, transcriptionSegments } from '../database';
 import { TranscriptStoreService } from '../transcript-store';
 import type { TranscriptionResult } from './transcription.types';
 
@@ -18,10 +13,7 @@ export class TranscriptionService {
     private readonly transcriptStore: TranscriptStoreService,
   ) {}
 
-  async processMeeting(
-    meetingId: string,
-    organizationId: string,
-  ): Promise<TranscriptionResult> {
+  async processMeeting(meetingId: string, organizationId: string): Promise<TranscriptionResult> {
     this.logger.log(`Processing transcription for meeting ${meetingId}`);
 
     // Verify meeting exists and belongs to org
@@ -85,9 +77,7 @@ export class TranscriptionService {
     // Calculate duration if we have metadata
     let durationSeconds: number | null = null;
     if (metadata?.startedAt && metadata?.lastUpdatedAt) {
-      durationSeconds = Math.round(
-        (metadata.lastUpdatedAt - metadata.startedAt) / 1000,
-      );
+      durationSeconds = Math.round((metadata.lastUpdatedAt - metadata.startedAt) / 1000);
     }
 
     // Save original transcript to database
@@ -153,9 +143,7 @@ export class TranscriptionService {
     const segments = await this.drizzle.db
       .select()
       .from(transcriptionSegments)
-      .where(
-        eq(transcriptionSegments.transcriptionId, result.transcription.id),
-      );
+      .where(eq(transcriptionSegments.transcriptionId, result.transcription.id));
 
     return {
       id: result.transcription.id,

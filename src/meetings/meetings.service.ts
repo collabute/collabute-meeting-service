@@ -34,10 +34,7 @@ import type {
   QuickStartMeetingInput,
   UpdateMeetingInput,
 } from './meetings.types';
-import {
-  type MeetingViewerContext,
-  MeetingAccessService,
-} from './services/meeting-access.service';
+import { type MeetingViewerContext, MeetingAccessService } from './services/meeting-access.service';
 
 @Injectable()
 export class MeetingsService {
@@ -141,40 +138,25 @@ export class MeetingsService {
       }
 
       // Log full error details - including the raw error object
-      this.logger.error(
-        `Failed to create meeting: ${JSON.stringify(errorDetails, null, 2)}`,
-      );
+      this.logger.error(`Failed to create meeting: ${JSON.stringify(errorDetails, null, 2)}`);
       this.logger.error(
         `Raw error object: ${JSON.stringify(error, Object.getOwnPropertyNames(error), 2)}`,
       );
-      this.logger.error(
-        `Error stack: ${error instanceof Error ? error.stack : 'No stack trace'}`,
-      );
+      this.logger.error(`Error stack: ${error instanceof Error ? error.stack : 'No stack trace'}`);
 
       // Check for foreign key constraint violations
       const errorMessage =
-        error instanceof Error
-          ? error.message.toLowerCase()
-          : String(error).toLowerCase();
+        error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
       const errorString = JSON.stringify(errorDetails).toLowerCase();
       const pgCode = errorDetails.pgCode || errorDetails.code;
-      const pgDetail = String(
-        errorDetails.pgDetail || errorDetails.detail || '',
-      );
-      const pgMessage = String(
-        errorDetails.pgMessage || errorDetails.message || '',
-      ).toLowerCase();
+      const pgDetail = String(errorDetails.pgDetail || errorDetails.detail || '');
+      const pgMessage = String(errorDetails.pgMessage || errorDetails.message || '').toLowerCase();
 
       // Check for PostgreSQL error code 23503 (foreign key violation)
       if (pgCode === '23503' || pgCode === 23503) {
         const detailStr = String(pgDetail).toLowerCase();
-        if (
-          detailStr.includes('organization_id') ||
-          pgMessage.includes('organization')
-        ) {
-          throw new BadRequestException(
-            `Organization ${organizationId} does not exist`,
-          );
+        if (detailStr.includes('organization_id') || pgMessage.includes('organization')) {
+          throw new BadRequestException(`Organization ${organizationId} does not exist`);
         }
         if (
           detailStr.includes('created_by') ||
@@ -202,9 +184,7 @@ export class MeetingsService {
           errorString.includes('organization_id') ||
           pgMessage.includes('organization')
         ) {
-          throw new BadRequestException(
-            `Organization ${organizationId} does not exist`,
-          );
+          throw new BadRequestException(`Organization ${organizationId} does not exist`);
         }
         if (
           errorMessage.includes('created_by') ||
@@ -268,15 +248,10 @@ export class MeetingsService {
       if (
         errorStr.includes('foreign key') ||
         errorStr.includes('violates') ||
-        (error &&
-          typeof error === 'object' &&
-          'code' in error &&
-          error.code === '23503')
+        (error && typeof error === 'object' && 'code' in error && error.code === '23503')
       ) {
         if (errorStr.includes('organization')) {
-          throw new BadRequestException(
-            `Organization ${organizationId} does not exist`,
-          );
+          throw new BadRequestException(`Organization ${organizationId} does not exist`);
         }
         if (errorStr.includes('created_by') || errorStr.includes('user')) {
           throw new BadRequestException(`User ${userId} does not exist`);
@@ -295,11 +270,8 @@ export class MeetingsService {
     const { page, limit, status } = query;
     const offset = (page - 1) * limit;
 
-    const baseCondition =
-      this.accessService.buildAccessibleMeetingWhere(viewer);
-    const whereCondition = status
-      ? and(baseCondition, eq(meetings.status, status))
-      : baseCondition;
+    const baseCondition = this.accessService.buildAccessibleMeetingWhere(viewer);
+    const whereCondition = status ? and(baseCondition, eq(meetings.status, status)) : baseCondition;
 
     const [meetingsList, [{ total }]] = await Promise.all([
       this.drizzle.db
@@ -309,10 +281,7 @@ export class MeetingsService {
         .offset(offset)
         .limit(limit)
         .orderBy(desc(meetings.createdAt)),
-      this.drizzle.db
-        .select({ total: count() })
-        .from(meetings)
-        .where(whereCondition),
+      this.drizzle.db.select({ total: count() }).from(meetings).where(whereCondition),
     ]);
 
     const meetingIds = meetingsList.map((m) => m.id);
@@ -347,9 +316,7 @@ export class MeetingsService {
 
     const externalIds = Array.from(
       new Set(
-        meetingsList
-          .map((meeting) => meeting.externalId)
-          .filter((id): id is string => Boolean(id)),
+        meetingsList.map((meeting) => meeting.externalId).filter((id): id is string => Boolean(id)),
       ),
     );
 
@@ -383,10 +350,7 @@ export class MeetingsService {
     }
 
     const participantCountMap = new Map(
-      participantCounts.map((participant) => [
-        participant.meetingId,
-        participant.count,
-      ]),
+      participantCounts.map((participant) => [participant.meetingId, participant.count]),
     );
     const transcriptionSet = new Set(
       meetingsWithTranscription.map((transcription) => transcription.meetingId),
@@ -417,10 +381,7 @@ export class MeetingsService {
       participantsByMeeting.set(meetingId, participants);
     }
 
-    const attendeeProfilesByEventId = new Map<
-      string,
-      MeetingParticipantPreview[]
-    >();
+    const attendeeProfilesByEventId = new Map<string, MeetingParticipantPreview[]>();
     for (const row of calendarProfileRows) {
       attendeeProfilesByEventId.set(
         row.googleEventId,
@@ -428,8 +389,10 @@ export class MeetingsService {
       );
     }
 
-    const viewerAccessByMeeting =
-      await this.accessService.getViewerAccessForMeetings(meetingIds, viewer);
+    const viewerAccessByMeeting = await this.accessService.getViewerAccessForMeetings(
+      meetingIds,
+      viewer,
+    );
 
     const meetingsWithCounts = meetingsList.map((meeting) => {
       const participants = participantsByMeeting.get(meeting.id) ?? [];
@@ -447,8 +410,7 @@ export class MeetingsService {
           attendeeProfiles,
           max: 5,
         }),
-        viewerAccess:
-          viewerAccessByMeeting.get(meeting.id) ?? this.defaultViewerAccess(),
+        viewerAccess: viewerAccessByMeeting.get(meeting.id) ?? this.defaultViewerAccess(),
       });
     });
 
@@ -461,14 +423,8 @@ export class MeetingsService {
     };
   }
 
-  async findById(
-    meetingId: string,
-    viewer: MeetingViewerContext,
-  ): Promise<MeetingDetailResponse> {
-    const viewerAccess = await this.accessService.assertViewerCanAccessMeeting(
-      meetingId,
-      viewer,
-    );
+  async findById(meetingId: string, viewer: MeetingViewerContext): Promise<MeetingDetailResponse> {
+    const viewerAccess = await this.accessService.assertViewerCanAccessMeeting(meetingId, viewer);
 
     const [meeting] = await this.drizzle.db
       .select()
@@ -484,38 +440,31 @@ export class MeetingsService {
       throw new ForbiddenException('Cannot access this meeting');
     }
 
-    const [
-      participants,
-      [{ participantCount }],
-      [transcription],
-      [summaryRecord],
-    ] = await Promise.all([
-      this.drizzle.db
-        .select()
-        .from(meetingParticipants)
-        .where(eq(meetingParticipants.meetingId, meetingId)),
-      this.drizzle.db
-        .select({ participantCount: count() })
-        .from(meetingParticipants)
-        .where(eq(meetingParticipants.meetingId, meetingId)),
-      this.drizzle.db
-        .select({ id: transcriptions.id })
-        .from(transcriptions)
-        .where(eq(transcriptions.meetingId, meetingId))
-        .limit(1),
-      this.drizzle.db
-        .select({
-          summary: meetingSummaries.summary,
-          topics: meetingSummaries.topics,
-        })
-        .from(meetingSummaries)
-        .innerJoin(
-          transcriptions,
-          eq(meetingSummaries.transcriptionId, transcriptions.id),
-        )
-        .where(eq(transcriptions.meetingId, meetingId))
-        .limit(1),
-    ]);
+    const [participants, [{ participantCount }], [transcription], [summaryRecord]] =
+      await Promise.all([
+        this.drizzle.db
+          .select()
+          .from(meetingParticipants)
+          .where(eq(meetingParticipants.meetingId, meetingId)),
+        this.drizzle.db
+          .select({ participantCount: count() })
+          .from(meetingParticipants)
+          .where(eq(meetingParticipants.meetingId, meetingId)),
+        this.drizzle.db
+          .select({ id: transcriptions.id })
+          .from(transcriptions)
+          .where(eq(transcriptions.meetingId, meetingId))
+          .limit(1),
+        this.drizzle.db
+          .select({
+            summary: meetingSummaries.summary,
+            topics: meetingSummaries.topics,
+          })
+          .from(meetingSummaries)
+          .innerJoin(transcriptions, eq(meetingSummaries.transcriptionId, transcriptions.id))
+          .where(eq(transcriptions.meetingId, meetingId))
+          .limit(1),
+      ]);
 
     let calendarProfileRows: Array<{ attendeeProfiles: unknown }> = [];
     if (meeting.externalId) {
@@ -544,10 +493,7 @@ export class MeetingsService {
     );
 
     const participantsWithAvatars = participants.map((participant) => {
-      const matchedProfile = this.findProfileByEmail(
-        attendeeProfiles,
-        participant.email,
-      );
+      const matchedProfile = this.findProfileByEmail(attendeeProfiles, participant.email);
 
       return this.mapToParticipantResponse(participant, matchedProfile);
     });
@@ -707,10 +653,7 @@ export class MeetingsService {
     await this.drizzle.db.delete(meetings).where(eq(meetings.id, meetingId));
   }
 
-  async startMeeting(
-    meetingId: string,
-    organizationId: string,
-  ): Promise<MeetingResponse> {
+  async startMeeting(meetingId: string, organizationId: string): Promise<MeetingResponse> {
     const [meeting] = await this.drizzle.db
       .select()
       .from(meetings)
@@ -766,10 +709,7 @@ export class MeetingsService {
     });
   }
 
-  async endMeeting(
-    meetingId: string,
-    organizationId: string,
-  ): Promise<MeetingResponse> {
+  async endMeeting(meetingId: string, organizationId: string): Promise<MeetingResponse> {
     const [meeting] = await this.drizzle.db
       .select()
       .from(meetings)
@@ -1019,9 +959,7 @@ export class MeetingsService {
 
   private isMissingAttendeeProfilesColumn(error: unknown): boolean {
     const message =
-      error instanceof Error
-        ? error.message.toLowerCase()
-        : String(error).toLowerCase();
+      error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
 
     return message.includes('attendee_profiles') && message.includes('column');
   }
@@ -1047,10 +985,8 @@ export class MeetingsService {
       };
 
       const email = typeof record.email === 'string' ? record.email : null;
-      const displayName =
-        typeof record.displayName === 'string' ? record.displayName : null;
-      const avatarUrl =
-        typeof record.avatarUrl === 'string' ? record.avatarUrl : null;
+      const displayName = typeof record.displayName === 'string' ? record.displayName : null;
+      const avatarUrl = typeof record.avatarUrl === 'string' ? record.avatarUrl : null;
 
       parsed.push({
         email,
@@ -1070,9 +1006,7 @@ export class MeetingsService {
     const normalized = this.normalizeEmail(email);
     if (!normalized) return undefined;
 
-    return profiles.find(
-      (profile) => this.normalizeEmail(profile.email) === normalized,
-    );
+    return profiles.find((profile) => this.normalizeEmail(profile.email) === normalized);
   }
 
   private buildParticipantsPreview(input: {
@@ -1085,8 +1019,7 @@ export class MeetingsService {
     const addProfile = (profile: MeetingParticipantPreview) => {
       const normalizedEmail = this.normalizeEmail(profile.email);
       const normalizedName = profile.displayName?.trim().toLowerCase() ?? '';
-      const dedupeKey =
-        normalizedEmail ?? (normalizedName ? `name:${normalizedName}` : null);
+      const dedupeKey = normalizedEmail ?? (normalizedName ? `name:${normalizedName}` : null);
       if (!dedupeKey) return;
 
       const existing = merged.get(dedupeKey);
@@ -1112,10 +1045,7 @@ export class MeetingsService {
     };
 
     for (const participant of input.participants) {
-      const matched = this.findProfileByEmail(
-        input.attendeeProfiles,
-        participant.email,
-      );
+      const matched = this.findProfileByEmail(input.attendeeProfiles, participant.email);
 
       addProfile({
         email: participant.email,

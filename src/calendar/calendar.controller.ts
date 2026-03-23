@@ -11,12 +11,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
-import {
-  CurrentUser,
-  Public,
-  type RequestUser,
-  ZodValidationPipe,
-} from '../common';
+import { CurrentUser, Public, type RequestUser, ZodValidationPipe } from '../common';
 import {
   CalendarEventsQuerySchema,
   type CalendarEventsQueryInput,
@@ -43,11 +38,10 @@ export class CalendarController {
     @Query(new ZodValidationPipe(CalendarEventsQuerySchema))
     query: CalendarEventsQueryInput,
   ): Promise<CalendarEventsResponse> {
-    const events =
-      await this.calendarNotificationService.getUpcomingEventsForUser(
-        user.id,
-        query.hoursAhead,
-      );
+    const events = await this.calendarNotificationService.getUpcomingEventsForUser(
+      user.id,
+      query.hoursAhead,
+    );
 
     const mappedEvents: CalendarEventResponse[] = events.map((event) => ({
       id: event.id,
@@ -72,10 +66,7 @@ export class CalendarController {
     @CurrentUser() user: RequestUser,
     @Param('id') eventId: string,
   ): Promise<DismissEventResponse> {
-    const success = await this.calendarSyncService.dismissEvent(
-      eventId,
-      user.id,
-    );
+    const success = await this.calendarSyncService.dismissEvent(eventId, user.id);
     return { success };
   }
 
@@ -83,13 +74,8 @@ export class CalendarController {
    * Manually trigger a calendar sync for the authenticated user
    */
   @Post('sync')
-  async syncCalendar(
-    @CurrentUser() user: RequestUser,
-  ): Promise<SyncCalendarResponse> {
-    const result = await this.calendarSyncService.syncUserCalendar(
-      user.id,
-      user.organizationId,
-    );
+  async syncCalendar(@CurrentUser() user: RequestUser): Promise<SyncCalendarResponse> {
+    const result = await this.calendarSyncService.syncUserCalendar(user.id, user.organizationId);
 
     return {
       success: result.errors.length === 0,
@@ -118,10 +104,7 @@ export class CalendarController {
     }
 
     if (!userId) {
-      throw new HttpException(
-        'x-user-id header required',
-        HttpStatus.BAD_REQUEST,
-      );
+      throw new HttpException('x-user-id header required', HttpStatus.BAD_REQUEST);
     }
 
     await this.calendarSyncService.cleanupUserCalendarData(userId);

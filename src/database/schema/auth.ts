@@ -1,12 +1,5 @@
 import { type InferSelectModel } from 'drizzle-orm';
-import {
-  pgTable,
-  text,
-  timestamp,
-  boolean,
-  index,
-  uniqueIndex,
-} from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, boolean, index, uniqueIndex } from 'drizzle-orm/pg-core';
 
 // User table - owned by API Gateway, read-only for Meeting Service
 export const user = pgTable('user', {

@@ -144,17 +144,14 @@ export class CommunicationServiceClient {
 
   constructor(private readonly configService: ConfigService) {
     this.baseUrl =
-      this.configService.get<string>('COMMUNICATION_SERVICE_URL') ??
-      'http://localhost:3003';
+      this.configService.get<string>('COMMUNICATION_SERVICE_URL') ?? 'http://localhost:3003';
     this.serviceKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
   }
 
   /**
    * Check if Slack is connected for an organization
    */
-  async getConnectionStatus(
-    ctx: ServiceCallContext,
-  ): Promise<SlackStatusResponse> {
+  async getConnectionStatus(ctx: ServiceCallContext): Promise<SlackStatusResponse> {
     try {
       const response = await fetch(`${this.baseUrl}/internal/slack/status`, {
         method: 'GET',
@@ -198,10 +195,7 @@ export class CommunicationServiceClient {
       limit: String(limit),
     });
 
-    return this.call<SlackConversationsResponse>(
-      ctx,
-      `/internal/slack/conversations?${params}`,
-    );
+    return this.call<SlackConversationsResponse>(ctx, `/internal/slack/conversations?${params}`);
   }
 
   /**
@@ -216,10 +210,7 @@ export class CommunicationServiceClient {
     if (options?.channelId) params.append('channelId', options.channelId);
     if (options?.limit) params.append('limit', String(options.limit));
 
-    return this.call<SlackSearchResponse>(
-      ctx,
-      `/internal/slack/search?${params}`,
-    );
+    return this.call<SlackSearchResponse>(ctx, `/internal/slack/search?${params}`);
   }
 
   /**
@@ -233,10 +224,7 @@ export class CommunicationServiceClient {
       includePrivate: String(includePrivate),
     });
 
-    return this.call<SlackChannelsResponse>(
-      ctx,
-      `/internal/slack/channels?${params}`,
-    );
+    return this.call<SlackChannelsResponse>(ctx, `/internal/slack/channels?${params}`);
   }
 
   /**
@@ -255,24 +243,15 @@ export class CommunicationServiceClient {
   /**
    * List Slack users
    */
-  async listUsers(
-    ctx: ServiceCallContext,
-    limit = 100,
-  ): Promise<SlackUsersResponse> {
+  async listUsers(ctx: ServiceCallContext, limit = 100): Promise<SlackUsersResponse> {
     const params = new URLSearchParams({ limit: String(limit) });
-    return this.call<SlackUsersResponse>(
-      ctx,
-      `/internal/slack/users?${params}`,
-    );
+    return this.call<SlackUsersResponse>(ctx, `/internal/slack/users?${params}`);
   }
 
   /**
    * Get Slack user info
    */
-  async getUserInfo(
-    ctx: ServiceCallContext,
-    userId: string,
-  ): Promise<SlackUserInfoResponse> {
+  async getUserInfo(ctx: ServiceCallContext, userId: string): Promise<SlackUserInfoResponse> {
     return this.call<SlackUserInfoResponse>(
       ctx,
       `/internal/slack/users/${encodeURIComponent(userId)}`,
@@ -304,14 +283,10 @@ export class CommunicationServiceClient {
     text: string,
     threadTs?: string,
   ): Promise<SlackSendMessageResponse> {
-    return this.call<SlackSendMessageResponse>(
-      ctx,
-      '/internal/slack/messages',
-      {
-        method: 'POST',
-        body: JSON.stringify({ channelId, text, threadTs }),
-      },
-    );
+    return this.call<SlackSendMessageResponse>(ctx, '/internal/slack/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channelId, text, threadTs }),
+    });
   }
 
   /**
@@ -339,9 +314,7 @@ export class CommunicationServiceClient {
       });
 
       if (!response.ok) {
-        this.logger.error(
-          `Communication service error: ${response.status} ${response.statusText}`,
-        );
+        this.logger.error(`Communication service error: ${response.status} ${response.statusText}`);
 
         // Return error response based on expected type
         return {

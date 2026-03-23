@@ -1,15 +1,6 @@
-import {
-  Injectable,
-  Logger,
-  NotFoundException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { eq, and, asc } from 'drizzle-orm';
-import {
-  VercelAiService,
-  PosthogAnalyticsService,
-  type LlmAnalyticsContext,
-} from '../ai';
+import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
 import { FileProcessingService } from '../file-processing/file-processing.service';
 import { TranscriptStoreService } from '../transcript-store';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
@@ -196,9 +187,7 @@ export class QaService {
       'system',
     );
 
-    this.logger.debug(
-      `Q&A request for meeting ${meetingId}: ${transcript.length} chars`,
-    );
+    this.logger.debug(`Q&A request for meeting ${meetingId}: ${transcript.length} chars`);
 
     yield this.createProgressStep(
       'load_history',
@@ -329,9 +318,7 @@ export class QaService {
                 ? 'Loading workspace context'
                 : `Running ${event.toolCall.name}`,
               'started',
-              event.toolCall.name === 'fetchWorkspaceContext'
-                ? 'context'
-                : 'tool',
+              event.toolCall.name === 'fetchWorkspaceContext' ? 'context' : 'tool',
               undefined,
               event.toolCall.id,
             );
@@ -348,12 +335,8 @@ export class QaService {
                 ? 'Loading workspace context'
                 : `Running ${event.toolResult.name}`,
               resultRecord?.error ? 'error' : 'complete',
-              event.toolResult.name === 'fetchWorkspaceContext'
-                ? 'context'
-                : 'tool',
-              typeof resultRecord?.error === 'string'
-                ? resultRecord.error
-                : undefined,
+              event.toolResult.name === 'fetchWorkspaceContext' ? 'context' : 'tool',
+              typeof resultRecord?.error === 'string' ? resultRecord.error : undefined,
               event.toolResult.id,
             );
             yield {
@@ -422,12 +405,7 @@ export class QaService {
 
       // Save assistant response to DB
       if (fullResponse) {
-        await this.saveConversationMessage(
-          meetingId,
-          userId,
-          'assistant',
-          fullResponse,
-        );
+        await this.saveConversationMessage(meetingId, userId, 'assistant', fullResponse);
       }
 
       const totalDurationMs = Date.now() - requestStartedAt;
@@ -562,12 +540,7 @@ export class QaService {
 
     // Save assistant response to DB
     if (fullAnswer) {
-      await this.saveConversationMessage(
-        meetingId,
-        userId,
-        'assistant',
-        fullAnswer,
-      );
+      await this.saveConversationMessage(meetingId, userId, 'assistant', fullAnswer);
     }
 
     return { answer: fullAnswer, meetingId };
@@ -583,10 +556,7 @@ export class QaService {
   /**
    * Get conversation history for a meeting and user (for LLM context)
    */
-  async getConversationHistory(
-    meetingId: string,
-    userId: string,
-  ): Promise<ConversationMessage[]> {
+  async getConversationHistory(meetingId: string, userId: string): Promise<ConversationMessage[]> {
     const messages = await this.drizzle.db
       .select({
         role: meetingConversations.role,
@@ -594,10 +564,7 @@ export class QaService {
       })
       .from(meetingConversations)
       .where(
-        and(
-          eq(meetingConversations.meetingId, meetingId),
-          eq(meetingConversations.userId, userId),
-        ),
+        and(eq(meetingConversations.meetingId, meetingId), eq(meetingConversations.userId, userId)),
       )
       .orderBy(asc(meetingConversations.createdAt))
       .limit(20); // Keep last 20 messages for context
@@ -611,9 +578,7 @@ export class QaService {
   async getMessages(
     meetingId: string,
     userId: string,
-  ): Promise<
-    Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }>
-  > {
+  ): Promise<Array<{ role: 'user' | 'assistant'; content: string; createdAt: string }>> {
     const rows = await this.drizzle.db
       .select({
         role: meetingConversations.role,
@@ -622,10 +587,7 @@ export class QaService {
       })
       .from(meetingConversations)
       .where(
-        and(
-          eq(meetingConversations.meetingId, meetingId),
-          eq(meetingConversations.userId, userId),
-        ),
+        and(eq(meetingConversations.meetingId, meetingId), eq(meetingConversations.userId, userId)),
       )
       .orderBy(asc(meetingConversations.createdAt))
       .limit(100);
@@ -654,10 +616,7 @@ export class QaService {
         endTime: transcriptionSegments.endTime,
       })
       .from(transcriptionSegments)
-      .innerJoin(
-        transcriptions,
-        eq(transcriptionSegments.transcriptionId, transcriptions.id),
-      )
+      .innerJoin(transcriptions, eq(transcriptionSegments.transcriptionId, transcriptions.id))
       .where(eq(transcriptions.meetingId, meetingId))
       .orderBy(asc(transcriptionSegments.startTime))
       .limit(400);
@@ -686,16 +645,11 @@ export class QaService {
     const [summaryRow] = await this.drizzle.db
       .select({ summary: meetingSummaries.summary })
       .from(meetingSummaries)
-      .innerJoin(
-        transcriptions,
-        eq(meetingSummaries.transcriptionId, transcriptions.id),
-      )
+      .innerJoin(transcriptions, eq(meetingSummaries.transcriptionId, transcriptions.id))
       .where(eq(transcriptions.meetingId, meetingId))
       .limit(1);
 
-    const decisionCandidates = this.extractDecisionCandidates(
-      summaryRow?.summary ?? '',
-    );
+    const decisionCandidates = this.extractDecisionCandidates(summaryRow?.summary ?? '');
     const decisionItems = decisionCandidates
       .map((decision, index) => ({
         id: `decision_${meetingId}_${index}`,
@@ -711,10 +665,7 @@ export class QaService {
       .sort((a, b) => b.score - a.score)
       .slice(0, Math.max(4, Math.floor(topK / 2)));
 
-    const merged = this.dedupeRetrievalItems([
-      ...decisionItems,
-      ...transcriptItems,
-    ]).slice(0, topK);
+    const merged = this.dedupeRetrievalItems([...decisionItems, ...transcriptItems]).slice(0, topK);
 
     const traces = merged.map((item) => ({
       nodeId: item.id,
@@ -728,9 +679,7 @@ export class QaService {
           : 'Transcript snippet ranked by lexical overlap',
     }));
 
-    const maxScore = merged.length
-      ? Math.max(...merged.map((i) => i.score))
-      : 0;
+    const maxScore = merged.length ? Math.max(...merged.map((i) => i.score)) : 0;
 
     return {
       mode: 'memory_first',
@@ -876,9 +825,7 @@ export class QaService {
       return 0;
     }
     const haystack = text.toLowerCase();
-    const matches = queryTokens.filter((token) =>
-      haystack.includes(token),
-    ).length;
+    const matches = queryTokens.filter((token) => haystack.includes(token)).length;
     return Number((matches / queryTokens.length).toFixed(4));
   }
 

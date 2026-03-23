@@ -1,9 +1,4 @@
-import {
-  Injectable,
-  Logger,
-  NotFoundException,
-  ForbiddenException,
-} from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { DrizzleService, audioChunks, meetings } from '../database';
 import { AudioStorageService } from './audio-storage.service';
@@ -71,9 +66,7 @@ export class AudioService {
       })
       .returning();
 
-    this.logger.log(
-      `Uploaded audio chunk ${data.sequenceNumber} for meeting ${meetingId}`,
-    );
+    this.logger.log(`Uploaded audio chunk ${data.sequenceNumber} for meeting ${meetingId}`);
 
     return {
       id: chunk.id,

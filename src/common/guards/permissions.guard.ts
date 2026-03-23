@@ -60,15 +60,15 @@ export class PermissionsGuard implements CanActivate {
   constructor(private reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
-    const requiredPermissions = this.reflector.getAllAndOverride<string[]>(
-      PERMISSIONS_KEY,
-      [context.getHandler(), context.getClass()],
-    );
+    const requiredPermissions = this.reflector.getAllAndOverride<string[]>(PERMISSIONS_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
 
-    const requiredRoles = this.reflector.getAllAndOverride<string[]>(
-      ROLES_KEY,
-      [context.getHandler(), context.getClass()],
-    );
+    const requiredRoles = this.reflector.getAllAndOverride<string[]>(ROLES_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
 
     if (!requiredPermissions?.length && !requiredRoles?.length) {
       return true;
@@ -89,9 +89,7 @@ export class PermissionsGuard implements CanActivate {
         (role) => userRoleIndex >= roleOrder.indexOf(role),
       );
       if (!hasRequiredRole) {
-        throw new ForbiddenException(
-          `Requires one of these roles: ${requiredRoles.join(', ')}`,
-        );
+        throw new ForbiddenException(`Requires one of these roles: ${requiredRoles.join(', ')}`);
       }
     }
 

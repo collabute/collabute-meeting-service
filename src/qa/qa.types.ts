@@ -32,9 +32,7 @@ export const MeetingRetrievalEvidenceSchema = z.object({
   topK: z.number().int().min(1).max(50).default(12).optional(),
 });
 
-export type MeetingRetrievalEvidenceInput = z.infer<
-  typeof MeetingRetrievalEvidenceSchema
->;
+export type MeetingRetrievalEvidenceInput = z.infer<typeof MeetingRetrievalEvidenceSchema>;
 
 // Response types - extends to support tool calls (Phase 3: task preview in meeting chat)
 export type QaStreamEvent =
@@ -62,21 +60,10 @@ export interface QaResponse {
 
 export interface RetrievalItemV1 {
   id: string;
-  type:
-    | 'meeting'
-    | 'decision'
-    | 'topic'
-    | 'task'
-    | 'outcome'
-    | 'feedback'
-    | 'insight';
+  type: 'meeting' | 'decision' | 'topic' | 'task' | 'outcome' | 'feedback' | 'insight';
   text: string;
   score: number;
-  source:
-    | 'neo4j_memory'
-    | 'meeting_transcript'
-    | 'task_service'
-    | 'feedback_store';
+  source: 'neo4j_memory' | 'meeting_transcript' | 'task_service' | 'feedback_store';
   timestamp?: string;
   metadata?: Record<string, unknown>;
 }

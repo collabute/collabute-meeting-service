@@ -28,10 +28,7 @@ import {
   type RevokeMeetingInternalShareInput,
 } from './meetings.types';
 import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
-import {
-  RequirePermissions,
-  Permission,
-} from '../common/guards/permissions.guard';
+import { RequirePermissions, Permission } from '../common/guards/permissions.guard';
 import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
 import { MeetingAccessService } from './services/meeting-access.service';
 
@@ -82,10 +79,7 @@ export class MeetingsController {
 
   @Get(':id/transcript')
   @RequirePermissions(Permission.MEETING_VIEW)
-  async getTranscript(
-    @CurrentUser() user: RequestUser,
-    @Param('id') meetingId: string,
-  ) {
+  async getTranscript(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     await this.accessService.assertViewerCanAccessMeeting(meetingId, {
       userId: user.id,
       organizationId: user.organizationId,
@@ -107,10 +101,7 @@ export class MeetingsController {
 
   @Get(':id')
   @RequirePermissions(Permission.MEETING_VIEW)
-  async findById(
-    @CurrentUser() user: RequestUser,
-    @Param('id') meetingId: string,
-  ) {
+  async findById(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     return this.meetingsService.findById(meetingId, {
       userId: user.id,
       organizationId: user.organizationId,
@@ -121,10 +112,7 @@ export class MeetingsController {
 
   @Get(':id/internal-shares')
   @RequirePermissions(Permission.MEETING_VIEW)
-  async getInternalShares(
-    @CurrentUser() user: RequestUser,
-    @Param('id') meetingId: string,
-  ) {
+  async getInternalShares(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     return this.internalSharesService.listShares(meetingId, user);
   }
 
@@ -161,26 +149,17 @@ export class MeetingsController {
 
   @Delete(':id')
   @RequirePermissions(Permission.MEETING_DELETE)
-  async delete(
-    @CurrentUser() user: RequestUser,
-    @Param('id') meetingId: string,
-  ) {
+  async delete(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     return this.meetingsService.delete(meetingId, user.organizationId);
   }
 
   @Post(':id/start')
-  async startMeeting(
-    @CurrentUser() user: RequestUser,
-    @Param('id') meetingId: string,
-  ) {
+  async startMeeting(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     return this.meetingsService.startMeeting(meetingId, user.organizationId);
   }
 
   @Post(':id/end')
-  async endMeeting(
-    @CurrentUser() user: RequestUser,
-    @Param('id') meetingId: string,
-  ) {
+  async endMeeting(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     return this.meetingsService.endMeeting(meetingId, user.organizationId);
   }
 
@@ -191,21 +170,11 @@ export class MeetingsController {
     @Body(new ZodValidationPipe(AddParticipantSchema))
     input: AddParticipantInput,
   ) {
-    return this.meetingsService.addParticipant(
-      meetingId,
-      user.organizationId,
-      input,
-    );
+    return this.meetingsService.addParticipant(meetingId, user.organizationId, input);
   }
 
   @Post(':id/regenerate-summary')
-  async regenerateSummary(
-    @CurrentUser() user: RequestUser,
-    @Param('id') meetingId: string,
-  ) {
-    return this.meetingsService.regenerateSummary(
-      meetingId,
-      user.organizationId,
-    );
+  async regenerateSummary(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    return this.meetingsService.regenerateSummary(meetingId, user.organizationId);
   }
 }

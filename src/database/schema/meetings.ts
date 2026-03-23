@@ -1,11 +1,4 @@
-import {
-  pgTable,
-  text,
-  timestamp,
-  index,
-  real,
-  unique,
-} from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, index, real, unique } from 'drizzle-orm/pg-core';
 import { relations, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
 import { meetingSourceEnum, meetingStatusEnum } from './enums';
@@ -30,9 +23,7 @@ export const meetings = pgTable(
     actualStart: timestamp('actual_start', { withTimezone: true }),
     actualEnd: timestamp('actual_end', { withTimezone: true }),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -85,26 +76,20 @@ export const meetingParticipants = pgTable(
   },
   (table) => [
     index('meeting_participants_meeting_id_idx').on(table.meetingId),
-    unique('meeting_participants_meeting_email_unique').on(
-      table.meetingId,
-      table.email,
-    ),
+    unique('meeting_participants_meeting_email_unique').on(table.meetingId, table.email),
   ],
 );
 
-export const meetingParticipantsRelations = relations(
-  meetingParticipants,
-  ({ one }) => ({
-    meeting: one(meetings, {
-      fields: [meetingParticipants.meetingId],
-      references: [meetings.id],
-    }),
-    user: one(users, {
-      fields: [meetingParticipants.matchedUserId],
-      references: [users.id],
-    }),
+export const meetingParticipantsRelations = relations(meetingParticipants, ({ one }) => ({
+  meeting: one(meetings, {
+    fields: [meetingParticipants.meetingId],
+    references: [meetings.id],
   }),
-);
+  user: one(users, {
+    fields: [meetingParticipants.matchedUserId],
+    references: [users.id],
+  }),
+}));
 
 export type Meeting = InferSelectModel<typeof meetings>;
 export type MeetingParticipant = InferSelectModel<typeof meetingParticipants>;

@@ -42,18 +42,10 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
     };
 
     const gateway = new AppWebSocketGateway(
-      drizzle as unknown as ConstructorParameters<
-        typeof AppWebSocketGateway
-      >[0],
-      wsService as unknown as ConstructorParameters<
-        typeof AppWebSocketGateway
-      >[1],
-      realtimeTranscription as unknown as ConstructorParameters<
-        typeof AppWebSocketGateway
-      >[2],
-      speechInputTranscription as unknown as ConstructorParameters<
-        typeof AppWebSocketGateway
-      >[3],
+      drizzle as unknown as ConstructorParameters<typeof AppWebSocketGateway>[0],
+      wsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[1],
+      realtimeTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[2],
+      speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[4],
     );
 
@@ -118,18 +110,10 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
     };
 
     const gateway = new AppWebSocketGateway(
-      drizzle as unknown as ConstructorParameters<
-        typeof AppWebSocketGateway
-      >[0],
-      wsService as unknown as ConstructorParameters<
-        typeof AppWebSocketGateway
-      >[1],
-      realtimeTranscription as unknown as ConstructorParameters<
-        typeof AppWebSocketGateway
-      >[2],
-      speechInputTranscription as unknown as ConstructorParameters<
-        typeof AppWebSocketGateway
-      >[3],
+      drizzle as unknown as ConstructorParameters<typeof AppWebSocketGateway>[0],
+      wsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[1],
+      realtimeTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[2],
+      speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[4],
     );
 
@@ -156,9 +140,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
 
     expect(started.success).toBe(true);
     expect(started.sessionId).toEqual(expect.any(String));
-    expect(client.join).toHaveBeenCalledWith(
-      `speech-input:${started.sessionId as string}`,
-    );
+    expect(client.join).toHaveBeenCalledWith(`speech-input:${started.sessionId as string}`);
     expect(speechInputTranscription.registerCallback).toHaveBeenCalledWith(
       started.sessionId,
       expect.any(Function),
@@ -167,13 +149,10 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       started.sessionId,
       expect.any(Function),
     );
-    expect(speechInputTranscription.startSession).toHaveBeenCalledWith(
-      started.sessionId,
-    );
-    expect(wsService.emitSpeechInputStarted).toHaveBeenCalledWith(
-      started.sessionId,
-      { sessionId: started.sessionId },
-    );
+    expect(speechInputTranscription.startSession).toHaveBeenCalledWith(started.sessionId);
+    expect(wsService.emitSpeechInputStarted).toHaveBeenCalledWith(started.sessionId, {
+      sessionId: started.sessionId,
+    });
 
     const stopped = await gateway.handleSpeechInputStop(
       client as unknown as Parameters<typeof gateway.handleSpeechInputStop>[0],
@@ -181,15 +160,10 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
     );
 
     expect(stopped).toEqual({ success: true });
-    expect(speechInputTranscription.stopSession).toHaveBeenCalledWith(
-      started.sessionId,
-    );
-    expect(wsService.emitSpeechInputStopped).toHaveBeenCalledWith(
-      started.sessionId,
-      { sessionId: started.sessionId },
-    );
-    expect(client.leave).toHaveBeenCalledWith(
-      `speech-input:${started.sessionId as string}`,
-    );
+    expect(speechInputTranscription.stopSession).toHaveBeenCalledWith(started.sessionId);
+    expect(wsService.emitSpeechInputStopped).toHaveBeenCalledWith(started.sessionId, {
+      sessionId: started.sessionId,
+    });
+    expect(client.leave).toHaveBeenCalledWith(`speech-input:${started.sessionId as string}`);
   });
 });

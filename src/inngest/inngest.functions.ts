@@ -2,12 +2,9 @@ import type { TranscriptionService } from '../transcription';
 import type { DrizzleService } from '../database';
 import type { CalendarSyncService } from '../calendar/calendar-sync.service';
 import type { CalendarNotificationService } from '../calendar/calendar-notification.service';
-import type { MeetingAiService } from '../ai';
+import type { MeetingAiService, PosthogAnalyticsService } from '../ai';
 import type { WebSocketService } from '../websocket/websocket.service';
-import type {
-  ContextGraphPublisherService,
-  DecisionExtractorService,
-} from '../context-graph';
+import type { ContextGraphPublisherService, DecisionExtractorService } from '../context-graph';
 import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
 import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
 import type { InboxClient } from '../common/clients/inbox.client';
@@ -22,6 +19,7 @@ export interface InngestDependencies {
   transcription: TranscriptionService;
   drizzle: DrizzleService;
   meetingAi?: MeetingAiService;
+  analytics?: PosthogAnalyticsService;
   calendarSync?: CalendarSyncService;
   calendarNotification?: CalendarNotificationService;
   websocket?: WebSocketService;

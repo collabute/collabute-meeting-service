@@ -21,9 +21,7 @@ export const meetingSummaries = pgTable(
     topics: jsonb('topics').$type<MeetingTopic[]>(),
 
     processedAt: timestamp('processed_at', { withTimezone: true }).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -32,18 +30,13 @@ export const meetingSummaries = pgTable(
     transcriptionId: text('transcription_id').notNull().unique(),
   },
   (table) => ({
-    transcriptionIdIdx: index('meeting_summaries_transcription_id_idx').on(
-      table.transcriptionId,
-    ),
+    transcriptionIdIdx: index('meeting_summaries_transcription_id_idx').on(table.transcriptionId),
   }),
 );
 
-export const meetingSummariesRelations = relations(
-  meetingSummaries,
-  ({ one }) => ({
-    transcription: one(transcriptions, {
-      fields: [meetingSummaries.transcriptionId],
-      references: [transcriptions.id],
-    }),
+export const meetingSummariesRelations = relations(meetingSummaries, ({ one }) => ({
+  transcription: one(transcriptions, {
+    fields: [meetingSummaries.transcriptionId],
+    references: [transcriptions.id],
   }),
-);
+}));

@@ -45,73 +45,42 @@ export class WebSocketService {
     this.emitToMeeting(meetingId, ServerEvents.MEETING_ENDED, payload);
   }
 
-  emitMeetingStatusChanged(
-    userId: string,
-    payload: MeetingStatusChangedPayload,
-  ): void {
+  emitMeetingStatusChanged(userId: string, payload: MeetingStatusChangedPayload): void {
     this.emitToUser(userId, ServerEvents.MEETING_STATUS_CHANGED, payload);
   }
 
   // Audio events
-  emitAudioChunkReceived(
-    meetingId: string,
-    payload: AudioChunkReceivedPayload,
-  ): void {
+  emitAudioChunkReceived(meetingId: string, payload: AudioChunkReceivedPayload): void {
     this.emitToMeeting(meetingId, ServerEvents.AUDIO_CHUNK_RECEIVED, payload);
   }
 
   // Transcription events
-  emitTranscriptionProgress(
-    meetingId: string,
-    payload: TranscriptionProgressPayload,
-  ): void {
+  emitTranscriptionProgress(meetingId: string, payload: TranscriptionProgressPayload): void {
     this.emitToMeeting(meetingId, ServerEvents.TRANSCRIPTION_PROGRESS, payload);
   }
 
-  emitTranscriptionComplete(
-    meetingId: string,
-    payload: TranscriptionCompletePayload,
-  ): void {
+  emitTranscriptionComplete(meetingId: string, payload: TranscriptionCompletePayload): void {
     this.emitToMeeting(meetingId, ServerEvents.TRANSCRIPTION_COMPLETE, payload);
   }
 
   // Real-time transcription events
-  emitRealtimeTranscript(
-    meetingId: string,
-    payload: RealtimeTranscriptPayload,
-  ): void {
+  emitRealtimeTranscript(meetingId: string, payload: RealtimeTranscriptPayload): void {
     this.emitToMeeting(meetingId, ServerEvents.REALTIME_TRANSCRIPT, payload);
   }
 
-  emitSpeechInputStarted(
-    sessionId: string,
-    payload: SpeechInputStartedPayload,
-  ): void {
+  emitSpeechInputStarted(sessionId: string, payload: SpeechInputStartedPayload): void {
     this.emitToRoom(`speech-input:${sessionId}`, ServerEvents.SPEECH_INPUT_STARTED, payload);
   }
 
-  emitSpeechInputTranscript(
-    sessionId: string,
-    payload: SpeechInputTranscriptPayload,
-  ): void {
-    this.emitToRoom(
-      `speech-input:${sessionId}`,
-      ServerEvents.SPEECH_INPUT_TRANSCRIPT,
-      payload,
-    );
+  emitSpeechInputTranscript(sessionId: string, payload: SpeechInputTranscriptPayload): void {
+    this.emitToRoom(`speech-input:${sessionId}`, ServerEvents.SPEECH_INPUT_TRANSCRIPT, payload);
   }
 
-  emitSpeechInputStopped(
-    sessionId: string,
-    payload: SpeechInputStoppedPayload,
-  ): void {
+  emitSpeechInputStopped(sessionId: string, payload: SpeechInputStoppedPayload): void {
     this.emitToRoom(`speech-input:${sessionId}`, ServerEvents.SPEECH_INPUT_STOPPED, payload);
   }
 
-  emitSpeechInputError(
-    sessionId: string,
-    payload: SpeechInputErrorPayload,
-  ): void {
+  emitSpeechInputError(sessionId: string, payload: SpeechInputErrorPayload): void {
     this.emitToRoom(`speech-input:${sessionId}`, ServerEvents.SPEECH_INPUT_ERROR, payload);
   }
 
@@ -130,10 +99,7 @@ export class WebSocketService {
   }
 
   // Calendar events
-  emitCalendarEventReminder(
-    userId: string,
-    payload: CalendarEventReminderPayload,
-  ): void {
+  emitCalendarEventReminder(userId: string, payload: CalendarEventReminderPayload): void {
     this.emitToUser(userId, ServerEvents.CALENDAR_EVENT_REMINDER, payload);
   }
 
@@ -143,18 +109,12 @@ export class WebSocketService {
   }
 
   // Post-meeting share content ready
-  emitMeetingShareReady(
-    userId: string,
-    payload: MeetingShareReadyPayload,
-  ): void {
+  emitMeetingShareReady(userId: string, payload: MeetingShareReadyPayload): void {
     this.emitToUser(userId, ServerEvents.MEETING_SHARE_READY, payload);
   }
 
   // Inbox notification (desktop app inbox UI)
-  emitInboxNotification(
-    userId: string,
-    notification: InboxNotificationPayload,
-  ): void {
+  emitInboxNotification(userId: string, notification: InboxNotificationPayload): void {
     this.emitToUser(userId, ServerEvents.INBOX_NOTIFICATION, notification);
   }
 
@@ -172,19 +132,12 @@ export class WebSocketService {
     }
   }
 
-  private emitToOrganization<T>(
-    organizationId: string,
-    event: string,
-    payload: T,
-  ): void {
+  private emitToOrganization<T>(organizationId: string, event: string, payload: T): void {
     try {
       this.gateway.server.to(`org:${organizationId}`).emit(event, payload);
       this.logger.debug(`Emitted ${event} to org:${organizationId}`);
     } catch (error) {
-      this.logger.error(
-        `Failed to emit ${event} to org:${organizationId}`,
-        error,
-      );
+      this.logger.error(`Failed to emit ${event} to org:${organizationId}`, error);
     }
   }
 

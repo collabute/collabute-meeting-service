@@ -1,10 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {
-  S3Client,
-  PutObjectCommand,
-  GetObjectCommand,
-} from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 @Injectable()
@@ -24,8 +20,7 @@ export class AudioStorageService {
         region: this.configService.get<string>('S3_REGION') || 'auto',
         credentials: {
           accessKeyId: this.configService.get<string>('S3_ACCESS_KEY') || '',
-          secretAccessKey:
-            this.configService.get<string>('S3_SECRET_KEY') || '',
+          secretAccessKey: this.configService.get<string>('S3_SECRET_KEY') || '',
         },
         forcePathStyle: true,
       });

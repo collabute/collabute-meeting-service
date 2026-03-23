@@ -6,10 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type {
-  DeepgramTranscriptionResult,
-  DiarizedSegment,
-} from './transcription.types';
+import type { DeepgramTranscriptionResult, DiarizedSegment } from './transcription.types';
 
 interface DeepgramResponse {
   results?: {
@@ -80,17 +77,14 @@ export class DeepgramService {
     this.logger.log('Starting Deepgram transcription with diarization');
 
     try {
-      const response = await this.client.listen.prerecorded.transcribeFile(
-        audioBuffer,
-        {
-          model: 'nova-3',
-          language: options?.language ?? 'en',
-          smart_format: true,
-          diarize: true,
-          punctuate: true,
-          utterances: true,
-        },
-      );
+      const response = await this.client.listen.prerecorded.transcribeFile(audioBuffer, {
+        model: 'nova-3',
+        language: options?.language ?? 'en',
+        smart_format: true,
+        diarize: true,
+        punctuate: true,
+        utterances: true,
+      });
 
       if (!response.result) {
         throw new BadRequestException('Deepgram transcription failed');
@@ -103,9 +97,7 @@ export class DeepgramService {
       }
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Deepgram transcription failed: ${message}`);
-      throw new InternalServerErrorException(
-        `Deepgram transcription failed: ${message}`,
-      );
+      throw new InternalServerErrorException(`Deepgram transcription failed: ${message}`);
     }
   }
 
@@ -143,15 +135,11 @@ export class DeepgramService {
       }
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Deepgram URL transcription failed: ${message}`);
-      throw new InternalServerErrorException(
-        `Deepgram URL transcription failed: ${message}`,
-      );
+      throw new InternalServerErrorException(`Deepgram URL transcription failed: ${message}`);
     }
   }
 
-  private parseResponse(
-    response: DeepgramResponse,
-  ): DeepgramTranscriptionResult {
+  private parseResponse(response: DeepgramResponse): DeepgramTranscriptionResult {
     const channel = response.results?.channels[0];
     const alternative = channel?.alternatives[0];
 
@@ -166,10 +154,7 @@ export class DeepgramService {
       };
     }
 
-    const segments = this.extractDiarizedSegments(
-      alternative,
-      response.results?.utterances,
-    );
+    const segments = this.extractDiarizedSegments(alternative, response.results?.utterances);
     const speakerSet = new Set(segments.map((s) => s.speaker));
 
     const result = {
@@ -189,16 +174,11 @@ export class DeepgramService {
     if (segments.length > 0) {
       const preview = segments.slice(0, 3);
       preview.forEach((seg, i) => {
-        const truncatedText =
-          seg.text.length > 100 ? `${seg.text.substring(0, 100)}...` : seg.text;
-        this.logger.log(
-          `[Deepgram] Segment ${i + 1}: [${seg.speaker}] "${truncatedText}"`,
-        );
+        const truncatedText = seg.text.length > 100 ? `${seg.text.substring(0, 100)}...` : seg.text;
+        this.logger.log(`[Deepgram] Segment ${i + 1}: [${seg.speaker}] "${truncatedText}"`);
       });
       if (segments.length > 3) {
-        this.logger.log(
-          `[Deepgram] ... and ${segments.length - 3} more segments`,
-        );
+        this.logger.log(`[Deepgram] ... and ${segments.length - 3} more segments`);
       }
     }
 
@@ -282,8 +262,7 @@ export class DeepgramService {
       } else {
         currentSegment.text += ` ${word.word}`;
         currentSegment.endTime = word.end;
-        currentSegment.confidence =
-          (currentSegment.confidence + word.confidence) / 2;
+        currentSegment.confidence = (currentSegment.confidence + word.confidence) / 2;
         currentSegment.words?.push({
           word: word.word,
           start: word.start,

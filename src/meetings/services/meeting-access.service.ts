@@ -1,8 +1,4 @@
-import {
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   DrizzleService,
@@ -12,10 +8,7 @@ import {
   members,
   users,
 } from '../../database';
-import type {
-  MeetingUserSummary,
-  MeetingViewerAccess,
-} from '../meetings.types';
+import type { MeetingUserSummary, MeetingViewerAccess } from '../meetings.types';
 
 export interface MeetingViewerContext {
   userId: string;
@@ -86,10 +79,7 @@ export class MeetingAccessService {
     const accessMap = new Map<string, MeetingViewerAccess>();
     if (meetingIds.length === 0) return accessMap;
 
-    const participantMeetingIds = await this.getParticipantMeetingIds(
-      meetingIds,
-      viewer,
-    );
+    const participantMeetingIds = await this.getParticipantMeetingIds(meetingIds, viewer);
     for (const meetingId of participantMeetingIds) {
       accessMap.set(meetingId, {
         kind: 'participant',
@@ -99,10 +89,7 @@ export class MeetingAccessService {
       });
     }
 
-    const sharedAccessRows = await this.getEarliestShareRows(
-      meetingIds,
-      viewer,
-    );
+    const sharedAccessRows = await this.getEarliestShareRows(meetingIds, viewer);
     for (const row of sharedAccessRows) {
       if (accessMap.has(row.meetingId)) continue;
       accessMap.set(row.meetingId, {
@@ -125,10 +112,7 @@ export class MeetingAccessService {
     meetingId: string,
     viewer: MeetingViewerContext,
   ): Promise<MeetingViewerAccess | null> {
-    const accessMap = await this.getViewerAccessForMeetings(
-      [meetingId],
-      viewer,
-    );
+    const accessMap = await this.getViewerAccessForMeetings([meetingId], viewer);
     return accessMap.get(meetingId) ?? null;
   }
 
@@ -143,18 +127,10 @@ export class MeetingAccessService {
     return access;
   }
 
-  async assertViewerIsParticipant(
-    meetingId: string,
-    viewer: MeetingViewerContext,
-  ): Promise<void> {
-    const participantMeetingIds = await this.getParticipantMeetingIds(
-      [meetingId],
-      viewer,
-    );
+  async assertViewerIsParticipant(meetingId: string, viewer: MeetingViewerContext): Promise<void> {
+    const participantMeetingIds = await this.getParticipantMeetingIds([meetingId], viewer);
     if (!participantMeetingIds.has(meetingId)) {
-      throw new ForbiddenException(
-        'Only meeting participants can share this meeting',
-      );
+      throw new ForbiddenException('Only meeting participants can share this meeting');
     }
   }
 
@@ -204,8 +180,7 @@ export class MeetingAccessService {
       if (member.userId === viewer.userId) return false;
       if (participantUserIds.has(member.userId)) return false;
       const normalizedEmail = this.normalizeEmail(member.email);
-      if (normalizedEmail && participantEmails.has(normalizedEmail))
-        return false;
+      if (normalizedEmail && participantEmails.has(normalizedEmail)) return false;
       return true;
     });
   }
@@ -264,10 +239,7 @@ export class MeetingAccessService {
           isNull(meetingInternalShares.revokedAt),
         ),
       )
-      .orderBy(
-        asc(meetingInternalShares.meetingId),
-        asc(meetingInternalShares.createdAt),
-      );
+      .orderBy(asc(meetingInternalShares.meetingId), asc(meetingInternalShares.createdAt));
 
     const byMeetingId = new Map<string, ShareRow>();
     for (const row of rows) {

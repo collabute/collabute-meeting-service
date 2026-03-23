@@ -24,10 +24,7 @@ export class AudioController {
   }
 
   @Get('chunks')
-  async getChunks(
-    @CurrentUser() user: RequestUser,
-    @Param('meetingId') meetingId: string,
-  ) {
+  async getChunks(@CurrentUser() user: RequestUser, @Param('meetingId') meetingId: string) {
     return this.audioService.getChunks(meetingId, user.organizationId);
   }
 }

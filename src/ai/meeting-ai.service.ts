@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { embed, gateway, generateText, Output } from 'ai';
+import { embed, generateText, Output } from 'ai';
 import { z } from 'zod';
 import { createId } from '@paralleldrive/cuid2';
 import { VercelAiService, type LlmAnalyticsContext } from './vercel-ai.service';
@@ -142,12 +142,7 @@ export class MeetingAiService {
         this.generateSummary(
           rawTranscript,
           memoryContext.summary,
-          this.buildMeetingAnalyticsContext(
-            'brief_summary',
-            meetingId,
-            userId,
-            organizationId,
-          ),
+          this.buildMeetingAnalyticsContext('brief_summary', meetingId, userId, organizationId),
         ).then((r) => {
           summarySpan?.end({ output: { length: r.length } });
           return r;
@@ -156,12 +151,7 @@ export class MeetingAiService {
           rawTranscript,
           calendarEventTitle,
           memoryContext.title,
-          this.buildMeetingAnalyticsContext(
-            'brief_title',
-            meetingId,
-            userId,
-            organizationId,
-          ),
+          this.buildMeetingAnalyticsContext('brief_title', meetingId, userId, organizationId),
         ).then((r) => {
           titleSpan?.end({ output: { title: r } });
           return r;
@@ -231,12 +221,7 @@ export class MeetingAiService {
       const [cleanedText, topics] = await Promise.all([
         this.cleanTranscript(
           rawTranscript,
-          this.buildMeetingAnalyticsContext(
-            'enrichment_clean',
-            meetingId,
-            userId,
-            organizationId,
-          ),
+          this.buildMeetingAnalyticsContext('enrichment_clean', meetingId, userId, organizationId),
         ).then((r) => {
           cleanSpan?.end({ output: { length: r.length } });
           return r;
@@ -244,12 +229,7 @@ export class MeetingAiService {
         this.extractTopics(
           rawTranscript,
           topicsMemory,
-          this.buildMeetingAnalyticsContext(
-            'enrichment_topics',
-            meetingId,
-            userId,
-            organizationId,
-          ),
+          this.buildMeetingAnalyticsContext('enrichment_topics', meetingId, userId, organizationId),
         ).then((r) => {
           topicsSpan?.end({ output: { topicsCount: r.length } });
           return r;
@@ -354,12 +334,7 @@ export class MeetingAiService {
       const [cleanedText, summary, title, topics] = await Promise.all([
         this.cleanTranscript(
           rawTranscript,
-          this.buildMeetingAnalyticsContext(
-            'transcript_clean',
-            meetingId,
-            userId,
-            organizationId,
-          ),
+          this.buildMeetingAnalyticsContext('transcript_clean', meetingId, userId, organizationId),
         ).then((r) => {
           cleanSpan?.end({ output: { length: r.length } });
           return r;
@@ -381,12 +356,7 @@ export class MeetingAiService {
           rawTranscript,
           calendarEventTitle,
           memoryContext.title,
-          this.buildMeetingAnalyticsContext(
-            'transcript_title',
-            meetingId,
-            userId,
-            organizationId,
-          ),
+          this.buildMeetingAnalyticsContext('transcript_title', meetingId, userId, organizationId),
         ).then((r) => {
           titleSpan?.end({ output: { title: r } });
           return r;
@@ -394,12 +364,7 @@ export class MeetingAiService {
         this.extractTopics(
           rawTranscript,
           memoryContext.topics,
-          this.buildMeetingAnalyticsContext(
-            'transcript_topics',
-            meetingId,
-            userId,
-            organizationId,
-          ),
+          this.buildMeetingAnalyticsContext('transcript_topics', meetingId, userId, organizationId),
         ).then((r) => {
           topicsSpan?.end({ output: { topicsCount: r.length } });
           return r;
@@ -537,8 +502,7 @@ ${rawTranscript}`;
       });
       return summary;
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
+      const errorMessage = error instanceof Error ? error.message : String(error);
       const errorStack = error instanceof Error ? error.stack : '';
       this.logger.error(`Failed to generate summary: ${errorMessage}`);
       this.logger.error(`Summary error stack: ${errorStack}`);
@@ -600,10 +564,7 @@ ${rawTranscript.slice(0, 8000)}`;
       const truncatedText = text.slice(0, 30000);
 
       const { embedding } = await embed({
-        model: this.vercelAi.getEmbeddingModel(
-          `openai/${this.embeddingModel}`,
-          analytics,
-        ),
+        model: this.vercelAi.getEmbeddingModel(`openai/${this.embeddingModel}`, analytics),
         value: truncatedText,
         providerOptions: {
           openai: { dimensions: EMBEDDING_DIMENSIONS },
@@ -665,16 +626,11 @@ ${rawTranscript.slice(0, 15000)}`;
       const rawTopics = output.topics;
 
       // Generate embeddings for each topic in parallel
-      const validTopics = rawTopics
-        .slice(0, 5)
-        .filter((t) => t.name && t.description);
+      const validTopics = rawTopics.slice(0, 5).filter((t) => t.name && t.description);
       const topics = await Promise.all(
         validTopics.map(async (topic) => {
           const embeddingText = `${topic.name}: ${topic.description}`;
-          const embedding = await this.generateEmbedding(
-            embeddingText,
-            analytics,
-          );
+          const embedding = await this.generateEmbedding(embeddingText, analytics);
           return {
             id: createId(),
             name: topic.name.trim(),

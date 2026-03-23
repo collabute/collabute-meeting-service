@@ -2,8 +2,7 @@ import { normalizeGmailSearchQuery } from './gmail-query-builder';
 
 describe('normalizeGmailSearchQuery', () => {
   it('builds an OR group for keyword lists with filters', () => {
-    const query =
-      'transaction receipt payment invoice order confirmation newer_than:7d';
+    const query = 'transaction receipt payment invoice order confirmation newer_than:7d';
 
     const result = normalizeGmailSearchQuery(query);
 

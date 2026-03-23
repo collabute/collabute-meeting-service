@@ -5,9 +5,7 @@ import dotenv from 'dotenv';
 const DEFAULT_NODE_ENV = 'development';
 
 function resolveEnvPath(envFile: string): string {
-  return path.isAbsolute(envFile)
-    ? envFile
-    : path.resolve(process.cwd(), envFile);
+  return path.isAbsolute(envFile) ? envFile : path.resolve(process.cwd(), envFile);
 }
 
 function loadIfExists(envFile: string): boolean {
@@ -22,12 +20,7 @@ export function loadEnv(): void {
   if (explicit && loadIfExists(explicit)) return;
 
   const nodeEnv = process.env.NODE_ENV || DEFAULT_NODE_ENV;
-  const candidates = [
-    `.env.${nodeEnv}.local`,
-    `.env.${nodeEnv}`,
-    '.env.local',
-    '.env',
-  ];
+  const candidates = [`.env.${nodeEnv}.local`, `.env.${nodeEnv}`, '.env.local', '.env'];
 
   for (const candidate of candidates) {
     if (loadIfExists(candidate)) return;

@@ -11,28 +11,20 @@ export const meetingConversations = pgTable(
     userId: text('user_id').notNull(),
     role: text('role').notNull().$type<'user' | 'assistant'>(),
     content: text('content').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index('meeting_conversations_meeting_id_idx').on(table.meetingId),
     index('meeting_conversations_user_id_idx').on(table.userId),
-    index('meeting_conversations_meeting_user_idx').on(
-      table.meetingId,
-      table.userId,
-    ),
+    index('meeting_conversations_meeting_user_idx').on(table.meetingId, table.userId),
   ],
 );
 
-export const meetingConversationsRelations = relations(
-  meetingConversations,
-  ({ one }) => ({
-    meeting: one(meetings, {
-      fields: [meetingConversations.meetingId],
-      references: [meetings.id],
-    }),
+export const meetingConversationsRelations = relations(meetingConversations, ({ one }) => ({
+  meeting: one(meetings, {
+    fields: [meetingConversations.meetingId],
+    references: [meetings.id],
   }),
-);
+}));
 
 export type MeetingConversation = InferSelectModel<typeof meetingConversations>;

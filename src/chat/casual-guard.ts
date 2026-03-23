@@ -1,7 +1,4 @@
-export const shouldUseCasualRouting = (
-  isCasual: boolean,
-  historyLength: number,
-): boolean => {
+export const shouldUseCasualRouting = (isCasual: boolean, historyLength: number): boolean => {
   return isCasual && historyLength === 0;
 };
 
@@ -12,23 +9,15 @@ const GREETING_PATTERNS = [
   /\b(good morning|good afternoon|good evening)\b/,
 ];
 
-const THANKS_PATTERNS = [
-  /\b(thanks|thank you|thx)\b/,
-  /\b(appreciate it)\b/,
-];
+const THANKS_PATTERNS = [/\b(thanks|thank you|thx)\b/, /\b(appreciate it)\b/];
 
-const ACK_PATTERNS = [
-  /^(ok|okay|cool|nice|got it|sounds good|perfect|great)\b/,
-];
+const ACK_PATTERNS = [/^(ok|okay|cool|nice|got it|sounds good|perfect|great)\b/];
 
 function normalizeCasualMessage(message: string): string {
   return message.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-export function getInstantCasualResponse(
-  message: string,
-  userName?: string | null,
-): string | null {
+export function getInstantCasualResponse(message: string, userName?: string | null): string | null {
   const normalized = normalizeCasualMessage(message);
   if (!normalized || normalized.length > 80) {
     return null;

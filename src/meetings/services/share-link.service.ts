@@ -59,10 +59,7 @@ export class ShareLinkService {
         topics: meetingSummaries.topics,
       })
       .from(meetingSummaries)
-      .innerJoin(
-        transcriptions,
-        eq(meetingSummaries.transcriptionId, transcriptions.id),
-      )
+      .innerJoin(transcriptions, eq(meetingSummaries.transcriptionId, transcriptions.id))
       .where(eq(transcriptions.meetingId, meetingId))
       .limit(1);
 
@@ -83,10 +80,7 @@ export class ShareLinkService {
       .where(eq(meetingParticipants.meetingId, meetingId));
 
     // Calculate duration
-    const duration = this.calculateDuration(
-      meeting.actualStart,
-      meeting.actualEnd,
-    );
+    const duration = this.calculateDuration(meeting.actualStart, meeting.actualEnd);
 
     // Generate token and insert
     const token = nanoid(21);
@@ -100,9 +94,7 @@ export class ShareLinkService {
       sharedTitle: meeting.title,
       sharedSummary: summaryRecord.summary,
       sharedParticipants: JSON.stringify(participants),
-      sharedTopics: summaryRecord.topics
-        ? JSON.stringify(summaryRecord.topics)
-        : null,
+      sharedTopics: summaryRecord.topics ? JSON.stringify(summaryRecord.topics) : null,
       sharedMeetingDate: meeting.actualStart ?? meeting.scheduledStart,
       sharedDuration: duration,
       sharedQualityScore: meeting.qualityScore,
@@ -122,10 +114,7 @@ export class ShareLinkService {
     };
   }
 
-  async getShareLink(
-    meetingId: string,
-    organizationId: string,
-  ): Promise<ShareLinkResponse | null> {
+  async getShareLink(meetingId: string, organizationId: string): Promise<ShareLinkResponse | null> {
     const [share] = await this.drizzle.db
       .select()
       .from(meetingShares)
@@ -151,10 +140,7 @@ export class ShareLinkService {
     };
   }
 
-  async revokeShareLink(
-    meetingId: string,
-    organizationId: string,
-  ): Promise<void> {
+  async revokeShareLink(meetingId: string, organizationId: string): Promise<void> {
     await this.drizzle.db
       .update(meetingShares)
       .set({ revokedAt: new Date() })
@@ -169,10 +155,7 @@ export class ShareLinkService {
     this.logger.log(`Revoked share link for meeting ${meetingId}`);
   }
 
-  async getSharedContent(
-    token: string,
-    organizationId?: string,
-  ): Promise<SharedMeetingContent> {
+  async getSharedContent(token: string, organizationId?: string): Promise<SharedMeetingContent> {
     const [share] = await this.drizzle.db
       .select()
       .from(meetingShares)
@@ -228,26 +211,16 @@ export class ShareLinkService {
     await this.drizzle.db
       .update(meetingShares)
       .set({ revokedAt: new Date() })
-      .where(
-        and(
-          eq(meetingShares.meetingId, meetingId),
-          isNull(meetingShares.revokedAt),
-        ),
-      );
+      .where(and(eq(meetingShares.meetingId, meetingId), isNull(meetingShares.revokedAt)));
   }
 
-  private calculateDuration(
-    start: Date | null,
-    end: Date | null,
-  ): string | null {
+  private calculateDuration(start: Date | null, end: Date | null): string | null {
     if (!start || !end) return null;
     const diffMs = end.getTime() - start.getTime();
     const minutes = Math.round(diffMs / 60_000);
     if (minutes < 60) return `${minutes}m`;
     const hours = Math.floor(minutes / 60);
     const remainingMinutes = minutes % 60;
-    return remainingMinutes > 0
-      ? `${hours}h ${remainingMinutes}m`
-      : `${hours}h`;
+    return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`;
   }
 }

@@ -9,9 +9,7 @@ export const CalendarEventsQuerySchema = z.object({
   hoursAhead: z.coerce.number().min(1).max(168).default(24), // 1 hour to 7 days
 });
 
-export type CalendarEventsQueryInput = z.infer<
-  typeof CalendarEventsQuerySchema
->;
+export type CalendarEventsQueryInput = z.infer<typeof CalendarEventsQuerySchema>;
 
 export interface CalendarAttendeeProfile {
   email: string;

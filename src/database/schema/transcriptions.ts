@@ -1,11 +1,4 @@
-import {
-  pgTable,
-  text,
-  timestamp,
-  index,
-  integer,
-  real,
-} from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, index, integer, real } from 'drizzle-orm/pg-core';
 import { relations, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
 import { meetings } from './meetings';
@@ -24,9 +17,7 @@ export const transcriptions = pgTable(
     modelUsed: text('model_used'),
     processedAt: timestamp('processed_at', { withTimezone: true }).notNull(),
 
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow()
@@ -37,16 +28,13 @@ export const transcriptions = pgTable(
   (table) => [index('transcriptions_meeting_id_idx').on(table.meetingId)],
 );
 
-export const transcriptionsRelations = relations(
-  transcriptions,
-  ({ one, many }) => ({
-    meeting: one(meetings, {
-      fields: [transcriptions.meetingId],
-      references: [meetings.id],
-    }),
-    segments: many(transcriptionSegments),
+export const transcriptionsRelations = relations(transcriptions, ({ one, many }) => ({
+  meeting: one(meetings, {
+    fields: [transcriptions.meetingId],
+    references: [meetings.id],
   }),
-);
+  segments: many(transcriptionSegments),
+}));
 
 export const transcriptionSegments = pgTable(
   'transcription_segments',
@@ -62,24 +50,15 @@ export const transcriptionSegments = pgTable(
 
     transcriptionId: text('transcription_id').notNull(),
   },
-  (table) => [
-    index('transcription_segments_transcription_id_idx').on(
-      table.transcriptionId,
-    ),
-  ],
+  (table) => [index('transcription_segments_transcription_id_idx').on(table.transcriptionId)],
 );
 
-export const transcriptionSegmentsRelations = relations(
-  transcriptionSegments,
-  ({ one }) => ({
-    transcription: one(transcriptions, {
-      fields: [transcriptionSegments.transcriptionId],
-      references: [transcriptions.id],
-    }),
+export const transcriptionSegmentsRelations = relations(transcriptionSegments, ({ one }) => ({
+  transcription: one(transcriptions, {
+    fields: [transcriptionSegments.transcriptionId],
+    references: [transcriptions.id],
   }),
-);
+}));
 
 export type Transcription = InferSelectModel<typeof transcriptions>;
-export type TranscriptionSegment = InferSelectModel<
-  typeof transcriptionSegments
->;
+export type TranscriptionSegment = InferSelectModel<typeof transcriptionSegments>;

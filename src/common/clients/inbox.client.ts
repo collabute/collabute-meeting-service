@@ -93,9 +93,7 @@ export class InboxClient {
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => 'Unknown error');
-        this.logger.error(
-          `Gateway inbox create failed: ${response.status} - ${errorBody}`,
-        );
+        this.logger.error(`Gateway inbox create failed: ${response.status} - ${errorBody}`);
         return null;
       }
 

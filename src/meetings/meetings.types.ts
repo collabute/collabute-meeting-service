@@ -65,12 +65,8 @@ export type QuickStartMeetingInput = z.infer<typeof QuickStartMeetingSchema>;
 export type UpdateMeetingInput = z.infer<typeof UpdateMeetingSchema>;
 export type AddParticipantInput = z.infer<typeof AddParticipantSchema>;
 export type MeetingQueryInput = z.infer<typeof MeetingQuerySchema>;
-export type CreateMeetingInternalSharesInput = z.infer<
-  typeof CreateMeetingInternalSharesSchema
->;
-export type RevokeMeetingInternalShareInput = z.infer<
-  typeof RevokeMeetingInternalShareSchema
->;
+export type CreateMeetingInternalSharesInput = z.infer<typeof CreateMeetingInternalSharesSchema>;
+export type RevokeMeetingInternalShareInput = z.infer<typeof RevokeMeetingInternalShareSchema>;
 
 export interface MeetingParticipantPreview {
   email: string | null;
@@ -98,10 +94,7 @@ export interface MeetingUserSummary {
   image?: string | null;
 }
 
-export type MeetingViewerAccessKind =
-  | 'participant'
-  | 'shared_direct'
-  | 'shared_org';
+export type MeetingViewerAccessKind = 'participant' | 'shared_direct' | 'shared_org';
 
 export interface MeetingViewerAccess {
   kind: MeetingViewerAccessKind;
