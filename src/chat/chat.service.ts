@@ -4895,8 +4895,17 @@ You can:
     limit: number,
   ) {
     const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('slack_conversations', 'SLACK');
+    const unavailable = this.createSlackUnavailableResponse(
+      {
+        type: 'slack_conversations',
+        channelId,
+        messages: [],
+        hasMore: false,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
     }
 
     try {
@@ -4948,8 +4957,17 @@ You can:
     limit: number,
   ) {
     const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('slack_search', 'SLACK');
+    const unavailable = this.createSlackUnavailableResponse(
+      {
+        type: 'slack_search',
+        query,
+        messages: [],
+        total: 0,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
     }
 
     try {
@@ -4996,8 +5014,15 @@ You can:
    */
   private async executeSlackListChannelsTool(userContext: UserContext, includePrivate: boolean) {
     const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('slack_channels', 'SLACK');
+    const unavailable = this.createSlackUnavailableResponse(
+      {
+        type: 'slack_channels',
+        channels: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
     }
 
     try {
@@ -5038,8 +5063,15 @@ You can:
    */
   private async executeSlackChannelInfoTool(userContext: UserContext, channelId: string) {
     const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('slack_channel_info', 'SLACK');
+    const unavailable = this.createSlackUnavailableResponse(
+      {
+        type: 'slack_channel_info',
+        channel: null,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
     }
 
     try {
@@ -5082,8 +5114,15 @@ You can:
    */
   private async executeSlackListUsersTool(userContext: UserContext, limit: number) {
     const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('slack_users', 'SLACK');
+    const unavailable = this.createSlackUnavailableResponse(
+      {
+        type: 'slack_users',
+        users: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
     }
 
     try {
@@ -5128,8 +5167,15 @@ You can:
    */
   private async executeSlackUserInfoTool(userContext: UserContext, userId: string) {
     const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('slack_user_info', 'SLACK');
+    const unavailable = this.createSlackUnavailableResponse(
+      {
+        type: 'slack_user_info',
+        user: null,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
     }
 
     try {
@@ -5177,8 +5223,17 @@ You can:
     limit: number,
   ) {
     const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('slack_thread_replies', 'SLACK');
+    const unavailable = this.createSlackUnavailableResponse(
+      {
+        type: 'slack_thread_replies',
+        channelId,
+        threadTs,
+        messages: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
     }
 
     try {
@@ -5228,8 +5283,16 @@ You can:
     threadTs?: string,
   ) {
     const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('slack_send_message', 'SLACK');
+    const unavailable = this.createSlackUnavailableResponse(
+      {
+        type: 'slack_send_message',
+        success: false,
+        channelId,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
     }
 
     try {
@@ -7166,6 +7229,34 @@ You can:
       this.logger.error(`Failed to check Slack connection: ${error}`);
       return { isConnected: false, error: 'Failed to check Slack status' };
     }
+  }
+
+  private createSlackUnavailableResponse<
+    T extends { type: string } & Record<string, unknown>,
+  >(
+    emptyResult: T,
+    connectionStatus: { isConnected: boolean; error?: string },
+  ): T | ReturnType<ChatService['createNotConnectedResponse']> | null {
+    if (connectionStatus.isConnected) {
+      return null;
+    }
+
+    if (!connectionStatus.error) {
+      return this.createNotConnectedResponse(emptyResult.type, 'SLACK');
+    }
+
+    return {
+      ...emptyResult,
+      error: this.formatSlackConnectionError(connectionStatus.error),
+    };
+  }
+
+  private formatSlackConnectionError(error: string): string {
+    if (error.includes('401')) {
+      return 'Slack is connected, but Collabute could not verify the Slack integration internally. Check INTERNAL_SERVICE_KEY between meeting-service and communication-service.';
+    }
+
+    return `Failed to verify Slack connection: ${error}`;
   }
 
   /**

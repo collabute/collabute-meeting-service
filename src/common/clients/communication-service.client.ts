@@ -163,8 +163,7 @@ export class CommunicationServiceClient {
       });
 
       if (!response.ok) {
-        // If we get a 404 or other error, Slack is likely not connected
-        if (response.status === 404 || response.status === 401) {
+        if (response.status === 404) {
           return { isConnected: false };
         }
         return {
