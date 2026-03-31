@@ -6,6 +6,7 @@ import Redis from 'ioredis';
 export class RedisService implements OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
   private readonly client: Redis | null;
+  private readonly commandTimeoutMs = 2000;
 
   constructor(private readonly configService: ConfigService) {
     const redisUrl = this.configService.get<string>('REDIS_URL');
@@ -18,6 +19,7 @@ export class RedisService implements OnModuleDestroy {
 
     this.client = new Redis(redisUrl, {
       lazyConnect: false,
+      enableOfflineQueue: false,
       maxRetriesPerRequest: 3,
     });
 
@@ -31,7 +33,7 @@ export class RedisService implements OnModuleDestroy {
   }
 
   isAvailable(): boolean {
-    return this.client !== null;
+    return this.client !== null && this.client.status === 'ready';
   }
 
   private ensureClient(): Redis {
@@ -47,87 +49,107 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  private async withTimeout<T>(operation: string, promise: Promise<T>): Promise<T> {
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => {
+        reject(new Error(`Redis ${operation} timed out after ${this.commandTimeoutMs}ms`));
+      }, this.commandTimeoutMs);
+    });
+
+    try {
+      return await Promise.race([promise, timeoutPromise]);
+    } finally {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
+    }
+  }
+
   async set(key: string, value: string, ttl?: number): Promise<void> {
     const client = this.ensureClient();
     if (ttl) {
-      await client.setex(key, ttl, value);
+      await this.withTimeout(`SETEX ${key}`, client.setex(key, ttl, value));
     } else {
-      await client.set(key, value);
+      await this.withTimeout(`SET ${key}`, client.set(key, value));
     }
   }
 
   async get(key: string): Promise<string | null> {
-    return this.ensureClient().get(key);
+    return this.withTimeout(`GET ${key}`, this.ensureClient().get(key));
   }
 
   async del(key: string): Promise<void> {
-    await this.ensureClient().del(key);
+    await this.withTimeout(`DEL ${key}`, this.ensureClient().del(key));
   }
 
   async hset(key: string, field: string, value: string): Promise<void> {
-    await this.ensureClient().hset(key, field, value);
+    await this.withTimeout(`HSET ${key}`, this.ensureClient().hset(key, field, value));
   }
 
   async hget(key: string, field: string): Promise<string | null> {
-    return this.ensureClient().hget(key, field);
+    return this.withTimeout(`HGET ${key}`, this.ensureClient().hget(key, field));
   }
 
   async hgetall(key: string): Promise<Record<string, string>> {
-    return this.ensureClient().hgetall(key);
+    return this.withTimeout(`HGETALL ${key}`, this.ensureClient().hgetall(key));
   }
 
   async hdel(key: string, field: string): Promise<void> {
-    await this.ensureClient().hdel(key, field);
+    await this.withTimeout(`HDEL ${key}`, this.ensureClient().hdel(key, field));
   }
 
   async lpush(key: string, ...values: string[]): Promise<number> {
-    return this.ensureClient().lpush(key, ...values);
+    return this.withTimeout(`LPUSH ${key}`, this.ensureClient().lpush(key, ...values));
   }
 
   async lrange(key: string, start: number, stop: number): Promise<string[]> {
-    return this.ensureClient().lrange(key, start, stop);
+    return this.withTimeout(`LRANGE ${key}`, this.ensureClient().lrange(key, start, stop));
   }
 
   async ltrim(key: string, start: number, stop: number): Promise<void> {
-    await this.ensureClient().ltrim(key, start, stop);
+    await this.withTimeout(`LTRIM ${key}`, this.ensureClient().ltrim(key, start, stop));
   }
 
   async llen(key: string): Promise<number> {
-    return this.ensureClient().llen(key);
+    return this.withTimeout(`LLEN ${key}`, this.ensureClient().llen(key));
   }
 
   async expire(key: string, seconds: number): Promise<void> {
-    await this.ensureClient().expire(key, seconds);
+    await this.withTimeout(`EXPIRE ${key}`, this.ensureClient().expire(key, seconds));
   }
 
   /** Returns TTL in seconds. -1 = no expiry, -2 = key does not exist. */
   async ttl(key: string): Promise<number> {
-    return this.ensureClient().ttl(key);
+    return this.withTimeout(`TTL ${key}`, this.ensureClient().ttl(key));
   }
 
   async keys(pattern: string): Promise<string[]> {
-    return this.ensureClient().keys(pattern);
+    return this.withTimeout(`KEYS ${pattern}`, this.ensureClient().keys(pattern));
   }
 
   async exists(key: string): Promise<boolean> {
-    const result = await this.ensureClient().exists(key);
+    const result = await this.withTimeout(`EXISTS ${key}`, this.ensureClient().exists(key));
     return result === 1;
   }
 
   async incr(key: string): Promise<number> {
-    return this.ensureClient().incr(key);
+    return this.withTimeout(`INCR ${key}`, this.ensureClient().incr(key));
   }
 
   async append(key: string, value: string): Promise<number> {
-    return this.ensureClient().append(key, value);
+    return this.withTimeout(`APPEND ${key}`, this.ensureClient().append(key, value));
   }
 
   async hincrby(key: string, field: string, increment: number): Promise<number> {
-    return this.ensureClient().hincrby(key, field, increment);
+    return this.withTimeout(
+      `HINCRBY ${key}`,
+      this.ensureClient().hincrby(key, field, increment),
+    );
   }
 
   async publish(channel: string, message: string): Promise<number> {
-    return this.ensureClient().publish(channel, message);
+    return this.withTimeout(`PUBLISH ${channel}`, this.ensureClient().publish(channel, message));
   }
 
   async subscribe(channel: string, callback: (message: string) => void): Promise<void> {

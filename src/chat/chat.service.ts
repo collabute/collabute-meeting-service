@@ -5,6 +5,7 @@ import {
   PosthogAnalyticsService,
   type ToolDefinition,
   type LlmAnalyticsContext,
+  type StreamEvent,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
 import { GmailService } from '../gmail';
@@ -79,10 +80,48 @@ interface VercelBillingChargeNormalized {
 
 interface RoutedMessagePlan {
   intent: ChatIntent;
+  primaryIntent: ChatIntent;
+  candidateIntents: ChatIntent[];
   maxSteps: number;
+  routeReason: string;
+  retryMode: 'none' | 'broaden-on-unavailable-tool';
+  eligibleToolNames: string[];
+  selectedTools: string[];
   tools: Record<string, ToolDefinition>;
   detail: string;
 }
+
+interface IntentSignalSet {
+  hasVercel: boolean;
+  hasCalendar: boolean;
+  hasTask: boolean;
+  hasTaskMutation: boolean;
+  hasSlack: boolean;
+  hasInsights: boolean;
+  hasMeeting: boolean;
+}
+
+interface CollectedStreamEvents {
+  events: StreamEvent[];
+  timeToFirstChunkMs: number | null;
+  unavailableToolName?: string;
+}
+
+const TASK_MUTATION_TOOL_NAMES = new Set<string>([
+  'getTaskCreationContext',
+  'prepareCreateTask',
+  'prepareBulkCreateTasks',
+  'prepareUpdateTask',
+  'prepareAssignTask',
+  'confirmAction',
+]);
+
+const TASK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.task);
+const SLACK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.slack);
+const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
+const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
+const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
+const CALENDAR_TOOL_NAMES = new Set<string>(TOOL_GROUPS.calendar);
 
 const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
   'task_preview',
@@ -204,75 +243,283 @@ export class ChatService {
     return labels[toolName] ?? `Running ${toolName}`;
   }
 
-  private inferIntentFromMessage(
+  private getIntentSignals(
     message: string,
     conversationScope: ConversationScopeMemory,
-  ): { intent: ChatIntent; maxSteps: number; detail: string } {
+  ): IntentSignalSet {
     const normalized = message.toLowerCase();
     const has = (pattern: RegExp) => pattern.test(normalized);
 
-    let intent: ChatIntent = 'general';
+    const hasSlackContext =
+      has(/\bslack\b|\bchannel\b|\bthread\b|\bdm\b|#[a-z0-9_-]+/) ||
+      (has(/\b(send|post|reply|search|check|look)\b/) &&
+        has(/\bmessage(?:s)?\b|\bconversation(?:s)?\b/));
 
-    if (
-      conversationScope.vercel?.projectId ||
-      conversationScope.vercel?.teamId ||
-      conversationScope.vercel?.logType ||
-      has(
-        /\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/,
-      )
-    ) {
-      intent = 'vercel';
-    } else if (
-      has(
-        /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/,
-      )
-    ) {
-      intent = 'calendar';
-    } else if (has(/\bslack\b|\bchannel\b|\bthread\b|\bmessage\b|\bdm\b/)) {
-      intent = 'slack';
-    } else if (
-      has(
-        /\bfeedback\b|\binsights?\b|\busers?\b|\bcustomers?\b|\brecommend(?:ation|ations)?\b|\bwhat should we build\b/,
-      )
-    ) {
-      intent = 'insights';
-    } else if (
-      has(
-        /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\boverdue\b|\bpriority\b|\bassignee\b|\bproject status\b/,
-      )
-    ) {
-      intent = 'task';
-    } else if (
-      has(
-        /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b/,
-      )
-    ) {
-      intent = 'meeting';
-    }
-
-    const maxSteps = intent === 'general' || intent === 'vercel' ? 4 : 2;
     return {
-      intent,
-      maxSteps,
-      detail: `intent=${intent}, maxSteps=${maxSteps}`,
+      hasVercel:
+        conversationScope.vercel?.projectId !== undefined ||
+        conversationScope.vercel?.teamId !== undefined ||
+        conversationScope.vercel?.logType !== undefined ||
+        has(
+          /\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/,
+        ),
+      hasCalendar: has(
+        /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/,
+      ),
+      hasTask: has(
+        /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
+      ),
+      hasTaskMutation: has(/\b(create|add|update|assign|make|set up|build)\b/),
+      hasSlack: hasSlackContext,
+      hasInsights: has(
+        /\bfeedback\b|\binsights?\b|\busers?\b|\bcustomers?\b|\brecommend(?:ation|ations)?\b|\bwhat should we build\b/,
+      ),
+      hasMeeting: has(
+        /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b/,
+      ),
     };
   }
 
-  private planToolsForMessage(
+  private async inferIntentFromMessage(
     message: string,
     conversationScope: ConversationScopeMemory,
-    allTools: Record<string, ToolDefinition>,
-  ): RoutedMessagePlan {
-    const { intent, maxSteps, detail } = this.inferIntentFromMessage(message, conversationScope);
-    const intentTools = this.getToolsForIntent(intent, allTools);
-    const tools =
-      intent === 'vercel' ? this.applyVercelToolRouting(message, intentTools) : intentTools;
+  ): Promise<{
+    intent: ChatIntent;
+    primaryIntent: ChatIntent;
+    candidateIntents: ChatIntent[];
+    maxSteps: number;
+    routeReason: string;
+    detail: string;
+  }> {
+    const signals = this.getIntentSignals(message, conversationScope);
+    const candidates: ChatIntent[] = [];
+    const addCandidate = (intent: ChatIntent) => {
+      if (!candidates.includes(intent)) {
+        candidates.push(intent);
+      }
+    };
+
+    if (signals.hasVercel) addCandidate('vercel');
+    if (signals.hasCalendar) addCandidate('calendar');
+    if (signals.hasTask) addCandidate('task');
+    if (signals.hasSlack) addCandidate('slack');
+    if (signals.hasInsights) addCandidate('insights');
+    if (signals.hasMeeting) addCandidate('meeting');
+
+    let primaryIntent: ChatIntent = 'general';
+    let routeReason = 'fallback:general';
+
+    if (candidates.length === 0) {
+      const classified = await this.classifyMessage(message);
+      primaryIntent = classified.intent;
+      routeReason = `llm_classifier:${primaryIntent}`;
+    } else if (candidates.length === 1) {
+      primaryIntent = candidates[0];
+      routeReason = `rule:single_candidate:${primaryIntent}`;
+      if (primaryIntent === 'task' && signals.hasTaskMutation) {
+        routeReason = 'rule:task_mutation';
+      }
+    } else {
+      const classified = await this.classifyMessage(message);
+      const fallbackIntent =
+        signals.hasTask && signals.hasTaskMutation && candidates.includes('task')
+          ? 'task'
+          : candidates[0];
+      primaryIntent = candidates.includes(classified.intent)
+        ? classified.intent
+        : fallbackIntent;
+      routeReason = `llm_classifier:${primaryIntent}`;
+    }
+
+    const intent = primaryIntent;
+    const maxSteps =
+      intent === 'general' || intent === 'vercel' || candidates.length > 1 ? 4 : 2;
+    const detail =
+      `intent=${intent}, primaryIntent=${primaryIntent}, routeReason=${routeReason}, ` +
+      `candidates=${candidates.join('|') || 'none'}, maxSteps=${maxSteps}`;
 
     return {
       intent,
+      primaryIntent,
+      candidateIntents: candidates,
       maxSteps,
+      routeReason,
+      detail,
+    };
+  }
+
+  private pickToolsByNames(
+    toolNames: string[],
+    allTools: Record<string, ToolDefinition>,
+  ): Record<string, ToolDefinition> {
+    const picked: Record<string, ToolDefinition> = {};
+    for (const toolName of toolNames) {
+      const tool = allTools[toolName];
+      if (tool) {
+        picked[toolName] = tool;
+      }
+    }
+
+    return picked;
+  }
+
+  private getToolsForCandidateIntents(
+    candidateIntents: ChatIntent[],
+    primaryIntent: ChatIntent,
+    allTools: Record<string, ToolDefinition>,
+  ): Record<string, ToolDefinition> {
+    if (candidateIntents.length <= 1) {
+      return this.getToolsForIntent(primaryIntent, allTools);
+    }
+
+    const eligibleToolNames = new Set<string>();
+    for (const candidateIntent of candidateIntents) {
+      const toolNames = TOOL_GROUPS[candidateIntent];
+      if (!toolNames || toolNames.length === 0) {
+        return allTools;
+      }
+      for (const toolName of toolNames) {
+        eligibleToolNames.add(toolName);
+      }
+    }
+
+    if (allTools.fetchWorkspaceContext) {
+      eligibleToolNames.add('fetchWorkspaceContext');
+    }
+
+    return this.pickToolsByNames([...eligibleToolNames], allTools);
+  }
+
+  private getPreferredTaskMutationTool(
+    message: string,
+    toolNames: string[],
+  ): string | undefined {
+    const normalized = message.toLowerCase();
+    const has = (toolName: string) => toolNames.includes(toolName);
+
+    if (/confirm|go ahead|create it|do it|approve/.test(normalized) && has('confirmAction')) {
+      return 'confirmAction';
+    }
+    if (/assign/.test(normalized) && has('prepareAssignTask')) {
+      return 'prepareAssignTask';
+    }
+    if (
+      /update|change|move|mark|set status|set due|rename|edit/.test(normalized) &&
+      has('prepareUpdateTask')
+    ) {
+      return 'prepareUpdateTask';
+    }
+    if (
+      /\b(tasks|issues|todos)\b/.test(normalized) ||
+      /\n\s*\d+\./.test(message) ||
+      /^[\s\S]*\b1\./m.test(message)
+    ) {
+      if (has('prepareBulkCreateTasks')) {
+        return 'prepareBulkCreateTasks';
+      }
+    }
+    if (has('prepareCreateTask')) {
+      return 'prepareCreateTask';
+    }
+    if (has('prepareBulkCreateTasks')) {
+      return 'prepareBulkCreateTasks';
+    }
+
+    return undefined;
+  }
+
+  private ensureTaskMutationSelection(
+    message: string,
+    candidateIntents: ChatIntent[],
+    selectedNames: string[],
+    allowedToolNames: string[],
+  ): string[] {
+    if (!candidateIntents.includes('task')) {
+      return selectedNames;
+    }
+
+    const signals = this.getIntentSignals(message, {});
+    if (!signals.hasTaskMutation) {
+      return selectedNames;
+    }
+
+    const hasTaskMutationTool = selectedNames.some((toolName) =>
+      TASK_MUTATION_TOOL_NAMES.has(toolName),
+    );
+    if (hasTaskMutationTool) {
+      return selectedNames;
+    }
+
+    const preferredTool = this.getPreferredTaskMutationTool(message, allowedToolNames);
+    if (!preferredTool) {
+      return selectedNames;
+    }
+
+    return [preferredTool, ...selectedNames.filter((toolName) => toolName !== preferredTool)];
+  }
+
+  private async planToolsForMessage(
+    message: string,
+    conversationScope: ConversationScopeMemory,
+    allTools: Record<string, ToolDefinition>,
+  ): Promise<RoutedMessagePlan> {
+    const {
+      intent,
+      primaryIntent,
+      candidateIntents,
+      maxSteps,
+      routeReason,
+      detail,
+    } = await this.inferIntentFromMessage(
+      message,
+      conversationScope,
+    );
+    const eligibleTools = this.getToolsForCandidateIntents(
+      candidateIntents,
+      primaryIntent,
+      allTools,
+    );
+    const alwaysInclude =
+      eligibleTools.fetchWorkspaceContext !== undefined
+        ? ({ fetchWorkspaceContext: eligibleTools.fetchWorkspaceContext } as Record<
+            string,
+            ToolDefinition
+          >)
+        : {};
+    const routedEligibleTools =
+      primaryIntent === 'vercel' && candidateIntents.length === 1
+        ? {
+            ...this.applyVercelToolRouting(message, eligibleTools),
+            ...alwaysInclude,
+          }
+        : eligibleTools;
+    const eligibleToolNames = Object.keys(routedEligibleTools);
+    const useToolPicker =
+      routeReason.startsWith('llm_classifier:') || candidateIntents.length > 1;
+    const tools = useToolPicker
+      ? await this.selectToolsForMessage(
+          message,
+          primaryIntent,
+          routedEligibleTools,
+          candidateIntents,
+        )
+      : routedEligibleTools;
+    const selectedTools = Object.keys(tools);
+
+    return {
+      intent,
+      primaryIntent,
+      candidateIntents,
+      maxSteps,
+      routeReason,
+      retryMode: intent === 'general' ? 'none' : 'broaden-on-unavailable-tool',
+      eligibleToolNames,
+      selectedTools,
       tools,
-      detail: `${detail}, toolCount=${Object.keys(tools).length}`,
+      detail:
+        `${detail}, eligibleToolCount=${eligibleToolNames.length}, ` +
+        `eligibleTools=${eligibleToolNames.join('|')}, ` +
+        `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
     };
   }
 
@@ -459,7 +706,11 @@ export class ChatService {
     const allToolsForRouting = this.buildTools(userContext, undefined, {
       meetingId: input.meetingId,
     });
-    const routedPlan = this.planToolsForMessage(textContent, conversationScope, allToolsForRouting);
+    const routedPlan = await this.planToolsForMessage(
+      textContent,
+      conversationScope,
+      allToolsForRouting,
+    );
     yield this.createProgressStep(
       'classify_or_route',
       'classify_or_route',
@@ -479,6 +730,11 @@ export class ChatService {
         organizationId: userContext.organizationId,
         userName: userContext.userName,
         intent: routedPlan.intent,
+        primaryIntent: routedPlan.primaryIntent,
+        candidateIntents: routedPlan.candidateIntents,
+        routeReason: routedPlan.routeReason,
+        eligibleToolNames: routedPlan.eligibleToolNames,
+        selectedToolNames: routedPlan.selectedTools,
         maxSteps: routedPlan.maxSteps,
       },
     });
@@ -487,11 +743,9 @@ export class ChatService {
     const isExistingConversation = !!input.conversationId;
     this.logger.log(
       `[Chat] ${isExistingConversation ? 'Continuing' : 'Starting'} conversation ${conversationId}, ` +
-        `history: ${history.length} messages, intent: ${routedPlan.intent}, maxSteps: ${routedPlan.maxSteps}`,
+        `history: ${history.length} messages, intent: ${routedPlan.intent}, routeReason: ${routedPlan.routeReason}, ` +
+        `candidates=${routedPlan.candidateIntents.join('|') || 'none'}, maxSteps: ${routedPlan.maxSteps}`,
     );
-
-    const systemPromptBase = this.buildSystemPrompt(userContext, null);
-    const systemPrompt = this.appendScopeContextToSystemPrompt(systemPromptBase, conversationScope);
 
     const userMessageContent = this.buildFinalUserMessageContent(input, textContent);
     if (!userMessageContent) {
@@ -514,17 +768,17 @@ export class ChatService {
     const allTools = this.buildTools(userContext, trace, {
       meetingId: input.meetingId,
     });
-    const { tools } = this.planToolsForMessage(textContent, conversationScope, allTools);
+    const tools: Record<string, ToolDefinition> = {};
+    for (const toolName of routedPlan.selectedTools) {
+      const tool = allTools[toolName];
+      if (tool) {
+        tools[toolName] = tool;
+      }
+    }
 
     this.logger.debug(
-      `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${routedPlan.intent}" (from ${Object.keys(allTools).length} total)`,
-    );
-
-    const effectiveMaxSteps = this.resolveMaxStepsForMessage(
-      textContent,
-      routedPlan.intent,
-      routedPlan.maxSteps,
-      tools,
+      `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${routedPlan.intent}" ` +
+        `(reason=${routedPlan.routeReason}, eligible=${routedPlan.eligibleToolNames.length}, from ${Object.keys(allTools).length} total)`,
     );
 
     try {
@@ -533,52 +787,72 @@ export class ChatService {
         role: m.role as 'user' | 'assistant',
         content: m.content,
       }));
+      const createAttemptStream = (
+        plan: RoutedMessagePlan,
+        attemptTools: Record<string, ToolDefinition>,
+        currentRetryCount: number,
+        currentUnavailableToolName?: string,
+      ): AsyncGenerator<StreamEvent> => {
+        const effectiveMaxSteps = this.resolveMaxStepsForMessage(
+          textContent,
+          plan.intent,
+          plan.maxSteps,
+          attemptTools,
+        );
+        const systemPromptBase = this.buildSystemPrompt(userContext, attemptTools, null);
+        const attemptSystemPrompt = `${this.appendScopeContextToSystemPrompt(systemPromptBase, conversationScope)}${currentRetryCount > 0 && currentUnavailableToolName ? this.buildRetrySystemNote(currentUnavailableToolName) : ''}`;
+        const messages = [
+          { role: 'system' as const, content: attemptSystemPrompt },
+          ...historyMessages,
+          { role: 'user' as const, content: userMessageContent },
+        ];
 
-      // The last message (current user message) may have multimodal content
-      const messages = [
-        { role: 'system' as const, content: systemPrompt },
-        ...historyMessages,
-        { role: 'user' as const, content: userMessageContent },
-      ];
+        this.logger.debug(
+          `[Chat] Sending ${messages.length} messages to LLM (1 system + ${historyMessages.length} history + 1 current), ` +
+            `using ${Object.keys(attemptTools).length} tools (filtered from ${Object.keys(allTools).length}), maxSteps=${effectiveMaxSteps}, retryCount=${currentRetryCount}`,
+        );
 
-      // Log message count being sent to LLM (system + history + current)
-      this.logger.debug(
-        `[Chat] Sending ${messages.length} messages to LLM (1 system + ${historyMessages.length} history + 1 current), ` +
-          `using ${Object.keys(tools).length} tools (filtered from ${Object.keys(allTools).length}), maxSteps=${effectiveMaxSteps}`,
-      );
+        return this.aiService.streamChatWithTools({
+          model: DEFAULT_CHAT_MODEL,
+          messages,
+          tools: attemptTools,
+          maxSteps: effectiveMaxSteps,
+          analytics: this.buildHomepageAnalyticsContext(userContext, {
+            traceId: conversationId,
+            surface: 'homepage-chat',
+            properties: {
+              intent: plan.intent,
+              primaryIntent: plan.primaryIntent,
+              candidateIntents: plan.candidateIntents,
+              routeReason: plan.routeReason,
+              eligibleToolNames: plan.eligibleToolNames,
+              selectedToolNames: plan.selectedTools,
+              meetingId: input.meetingId,
+              retryCount: currentRetryCount,
+              unavailableToolName: currentUnavailableToolName,
+              toolCount: Object.keys(attemptTools).length,
+            },
+          }),
+        });
+      };
 
       // Create generation span for the LLM call
       const generation = trace?.generation({
         name: 'chat-completion',
         model: DEFAULT_CHAT_MODEL,
-        input: messages,
+        input: [...historyMessages, { role: 'user' as const, content: userMessageContent }],
         metadata: {
           toolCount: Object.keys(tools).length,
           totalToolCount: Object.keys(allTools).length,
           intent: routedPlan.intent,
-          maxSteps: effectiveMaxSteps,
+          primaryIntent: routedPlan.primaryIntent,
+          candidateIntents: routedPlan.candidateIntents,
+          routeReason: routedPlan.routeReason,
+          eligibleToolNames: routedPlan.eligibleToolNames,
+          selectedToolNames: routedPlan.selectedTools,
+          maxSteps: routedPlan.maxSteps,
+          retryMode: routedPlan.retryMode,
         },
-      });
-
-      // Step 4-7: Execute with tools (cache check happens inside each tool via getCachedOrExecute)
-      // - Check Cache: Each tool checks Redis cache before execution
-      // - Execute: Tool runs with maxSteps based on complexity (2 for focused, 4 for general)
-      // - Cache Results: Tool results are cached after execution
-      // - Stream Response: Chunks yield as they arrive
-      const stream = this.aiService.streamChatWithTools({
-        model: DEFAULT_CHAT_MODEL,
-        messages,
-        tools, // Filtered tools based on intent
-        maxSteps: effectiveMaxSteps, // Dynamic: bounded for focused workflows
-        analytics: this.buildHomepageAnalyticsContext(userContext, {
-          traceId: conversationId,
-          surface: 'homepage-chat',
-          properties: {
-            intent: routedPlan.intent,
-            meetingId: input.meetingId,
-            toolCount: Object.keys(tools).length,
-          },
-        }),
       });
 
       let fullResponse = '';
@@ -588,6 +862,10 @@ export class ChatService {
       const startTime = Date.now();
       let timeToFirstChunkMs: number | null = null;
       const llmStartedAt = Date.now();
+      let effectivePlan = routedPlan;
+      let effectiveTools = tools;
+      let retryCount = 0;
+      let unavailableToolName: string | undefined;
 
       yield this.createProgressStep(
         'generate_answer',
@@ -597,7 +875,40 @@ export class ChatService {
         'model',
       );
 
-      for await (const event of stream) {
+      // When retry is possible, buffer all events so we can discard and retry on
+      // unavailable-tool errors. When retryMode is 'none', stream directly to avoid
+      // blocking the UI until the full LLM response completes.
+      let eventSource: Iterable<StreamEvent> | AsyncIterable<StreamEvent>;
+
+      if (routedPlan.retryMode !== 'none') {
+        let collected = await this.collectStreamEvents(
+          createAttemptStream(effectivePlan, effectiveTools, retryCount),
+        );
+        unavailableToolName = collected.unavailableToolName;
+
+        if (unavailableToolName && routedPlan.retryMode === 'broaden-on-unavailable-tool') {
+          this.logger.warn(
+            `[Chat] Retrying conversation ${conversationId} with broader tool set after unavailable tool: ${unavailableToolName}`,
+          );
+          retryCount = 1;
+          effectivePlan = this.buildRetryPlan(allTools, routedPlan, unavailableToolName);
+          effectiveTools = effectivePlan.tools;
+          collected = await this.collectStreamEvents(
+            createAttemptStream(
+              effectivePlan,
+              effectiveTools,
+              retryCount,
+              unavailableToolName,
+            ),
+          );
+        }
+
+        eventSource = collected.events;
+      } else {
+        eventSource = createAttemptStream(effectivePlan, effectiveTools, retryCount);
+      }
+
+      for await (const event of eventSource) {
         switch (event.type) {
           case 'tool_call':
             // Store arguments keyed by tool call ID for later pairing with results
@@ -632,7 +943,7 @@ export class ChatService {
               toolName,
               arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
               result,
-              success: true,
+              success: !result.error,
             });
             pendingToolArgs.delete(event.toolResult.id);
             // Extract context sources from tool results
@@ -680,6 +991,8 @@ export class ChatService {
             trace?.update({
               output: {
                 error: event.error,
+                retryCount,
+                unavailableToolName,
                 totalDurationMs: Date.now() - requestStartedAt,
                 llmStartDelayMs: llmStartedAt - requestStartedAt,
                 timeToFirstChunkMs,
@@ -712,7 +1025,7 @@ export class ChatService {
             // End the generation span
             generation?.end({
               output: fullResponse,
-              metadata: { toolCalls },
+              metadata: { toolCalls, retryCount, unavailableToolName },
             });
 
             // Update trace with final output
@@ -728,6 +1041,8 @@ export class ChatService {
               output: {
                 response: fullResponse,
                 toolCalls,
+                retryCount,
+                unavailableToolName,
                 totalDurationMs,
                 llmStartDelayMs: llmStartedAt - requestStartedAt,
                 timeToFirstChunkMs,
@@ -1105,7 +1420,7 @@ export class ChatService {
 
       prepareCreateTask: {
         description:
-          'Prepare a new Linear task for creation. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Do NOT execute — user must confirm in UI.',
+          'Prepare a new Linear task for creation. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Still use this when the task title or description mentions Vercel, Slack, meetings, billing, deployments, logs, APIs, or other domains. Do NOT execute — user must confirm in UI.',
         inputSchema: z.object({
           title: z.string().min(1).max(200).describe('Task title'),
           description: z.string().optional().describe('Task description (markdown supported)'),
@@ -1127,7 +1442,7 @@ export class ChatService {
 
       prepareBulkCreateTasks: {
         description:
-          'Prepare multiple Linear tasks for creation. Returns previews for user confirmation. Use when user asks to create multiple tasks at once (max 10).',
+          'Prepare multiple Linear tasks for creation. Returns previews for user confirmation. Use when user asks to create multiple tasks at once (max 10). Still use this when task titles or descriptions mention Vercel, Slack, meetings, billing, deployments, logs, APIs, or other domains.',
         inputSchema: z.object({
           tasks: z
             .array(
@@ -1151,7 +1466,7 @@ export class ChatService {
 
       prepareUpdateTask: {
         description:
-          'Prepare changes to an existing Linear task. Returns a preview for user confirmation. Use when user asks to update task fields (priority, status, due date, etc.).',
+          'Prepare changes to an existing Linear task. Returns a preview for user confirmation. Use when user asks to update task fields (priority, status, due date, etc.). References to another domain inside the task content do not change the requested action.',
         inputSchema: z.object({
           taskIdentifier: z.string().describe('Task ID or key (e.g., ENG-123 or internal task ID)'),
           title: z.string().optional(),
@@ -1169,7 +1484,7 @@ export class ChatService {
 
       prepareAssignTask: {
         description:
-          'Prepare to assign a Linear task to a team member. Returns a preview for user confirmation.',
+          'Prepare to assign a Linear task to a team member. Returns a preview for user confirmation. Use this even if the task title or surrounding request references another product domain.',
         inputSchema: z.object({
           taskIdentifier: z.string().describe('Task ID or key'),
           assigneeEmail: z.string().email().describe('Email of user to assign'),
@@ -1340,7 +1655,7 @@ export class ChatService {
 
       listVercelProjects: {
         description:
-          'List Vercel projects for a team. If omitted, defaults to installed Vercel team context when available.',
+          'List Vercel projects for a team. If omitted, defaults to installed Vercel team context when available. Use for querying Vercel projects, not for creating or planning tasks that merely mention Vercel.',
         inputSchema: z.object({
           teamId: z
             .string()
@@ -1380,7 +1695,7 @@ export class ChatService {
 
       listVercelDeployments: {
         description:
-          'List deployments for a Vercel project with state, target, creation time, and URL metadata.',
+          'List deployments for a Vercel project with state, target, creation time, and URL metadata. Use for querying deployment state, not for task creation requests that merely reference Vercel.',
         inputSchema: z.object({
           projectId: z.string().describe('Vercel project ID'),
           teamId: z
@@ -1405,7 +1720,8 @@ export class ChatService {
       },
 
       getVercelDeployment: {
-        description: 'Get details for a specific deployment by deployment ID or URL hostname.',
+        description:
+          'Get details for a specific Vercel deployment by deployment ID or URL hostname. Use for deployment inspection, not for task creation requests that only mention Vercel in the task content.',
         inputSchema: z.object({
           idOrUrl: z.string().describe('Deployment ID or deployment URL hostname'),
           teamId: z
@@ -1427,7 +1743,7 @@ export class ChatService {
 
       getVercelDeploymentBuildLogs: {
         description:
-          'Get deployment build logs and summarize likely root causes and fixes when builds fail.',
+          'Get deployment build logs and summarize likely root causes and fixes when builds fail. Use for build-debugging workflows, not for task creation or planning requests that merely reference Vercel.',
         inputSchema: z.object({
           idOrUrl: z.string().describe('Deployment ID or deployment URL hostname'),
           teamId: z
@@ -1456,7 +1772,7 @@ export class ChatService {
 
       getVercelRuntimeLogs: {
         description:
-          'Get runtime logs for a Vercel project/deployment with filters for environment, level, status, source, and time range.',
+          'Get runtime logs for a Vercel project/deployment with filters for environment, level, status, source, and time range. Use for runtime debugging and investigation, not for task creation or planning requests that merely reference Vercel.',
         inputSchema: z.object({
           projectId: z.string().describe('Vercel project ID'),
           teamId: z
@@ -3848,18 +4164,6 @@ export class ChatService {
       query: message,
     });
 
-    // Build system prompt with user context, memory, and optional Linear context
-    let systemPrompt = this.buildSystemPrompt(userContext, memory.systemPromptAddendum || null);
-
-    // Add Linear context to system prompt if available
-    if (linearContext) {
-      systemPrompt = this.buildLinearAgentSystemPrompt(
-        userContext,
-        linearContext,
-        memory.systemPromptAddendum || null,
-      );
-    }
-
     // Use provided history + new message
     const fullHistory = [...history, { role: 'user' as const, content: message }];
 
@@ -3867,9 +4171,42 @@ export class ChatService {
       `Agent chat from user ${userContext.userId} (${source}): ${message.substring(0, 50)}...`,
     );
 
-    // Build tools - filter to Linear-specific tools if Linear context present
     const allTools = this.buildTools(userContext, trace);
-    const tools = isLinearAgent ? this.getToolsForIntent('linearAgent', allTools) : allTools;
+    let routedPlan: RoutedMessagePlan;
+    let tools: Record<string, ToolDefinition>;
+    let systemPrompt: string;
+
+    if (isLinearAgent && linearContext) {
+      tools = this.getToolsForIntent('linearAgent', allTools);
+      routedPlan = {
+        intent: 'linearAgent',
+        primaryIntent: 'linearAgent',
+        candidateIntents: ['linearAgent'],
+        maxSteps: 4,
+        routeReason: 'linear_context',
+        retryMode: 'none',
+        eligibleToolNames: Object.keys(tools),
+        selectedTools: Object.keys(tools),
+        tools,
+        detail:
+          `intent=linearAgent, primaryIntent=linearAgent, routeReason=linear_context, ` +
+          `eligibleToolCount=${Object.keys(tools).length}, eligibleTools=${Object.keys(tools).join('|')}, ` +
+          `toolCount=${Object.keys(tools).length}, selectedTools=${Object.keys(tools).join('|')}`,
+      };
+      systemPrompt = this.buildLinearAgentSystemPrompt(
+        userContext,
+        linearContext,
+        memory.systemPromptAddendum || null,
+      );
+    } else {
+      routedPlan = await this.planToolsForMessage(message, {}, allTools);
+      tools = routedPlan.tools;
+      systemPrompt = this.buildSystemPrompt(
+        userContext,
+        tools,
+        memory.systemPromptAddendum || null,
+      );
+    }
 
     try {
       const messages = [
@@ -3883,22 +4220,16 @@ export class ChatService {
         name: 'agent-chat-completion',
         model: DEFAULT_CHAT_MODEL,
         input: messages,
-        metadata: { toolCount: Object.keys(tools).length },
-      });
-
-      const stream = this.aiService.streamChatWithTools({
-        model: DEFAULT_CHAT_MODEL,
-        messages,
-        system: systemPrompt,
-        tools,
-        analytics: this.buildHomepageAnalyticsContext(userContext, {
-          traceId: conversationId,
-          surface: isLinearAgent ? 'homepage-agent-linear' : 'homepage-agent',
-          properties: {
-            source,
-            toolCount: Object.keys(tools).length,
-          },
-        }),
+        metadata: {
+          toolCount: Object.keys(tools).length,
+          intent: routedPlan.intent,
+          primaryIntent: routedPlan.primaryIntent,
+          candidateIntents: routedPlan.candidateIntents,
+          routeReason: routedPlan.routeReason,
+          eligibleToolNames: routedPlan.eligibleToolNames,
+          selectedToolNames: routedPlan.selectedTools,
+          retryMode: routedPlan.retryMode,
+        },
       });
 
       let fullResponse = '';
@@ -3906,8 +4237,90 @@ export class ChatService {
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
       const startTime = Date.now();
+      let effectivePlan = routedPlan;
+      let effectiveTools = tools;
+      let retryCount = 0;
+      let unavailableToolName: string | undefined;
 
-      for await (const event of stream) {
+      const createAttemptStream = (
+        plan: RoutedMessagePlan,
+        attemptTools: Record<string, ToolDefinition>,
+        currentSystemPrompt: string,
+        currentRetryCount: number,
+        currentUnavailableToolName?: string,
+      ): AsyncGenerator<StreamEvent> => {
+        const effectiveMaxSteps = this.resolveMaxStepsForMessage(
+          message,
+          plan.intent,
+          plan.maxSteps,
+          attemptTools,
+        );
+
+        return this.aiService.streamChatWithTools({
+          model: DEFAULT_CHAT_MODEL,
+          messages,
+          system:
+            currentRetryCount > 0 && currentUnavailableToolName
+              ? `${currentSystemPrompt}${this.buildRetrySystemNote(currentUnavailableToolName)}`
+              : currentSystemPrompt,
+          tools: attemptTools,
+          maxSteps: effectiveMaxSteps,
+          analytics: this.buildHomepageAnalyticsContext(userContext, {
+            traceId: conversationId,
+            surface: isLinearAgent ? 'homepage-agent-linear' : 'homepage-agent',
+            properties: {
+              source,
+              intent: plan.intent,
+              primaryIntent: plan.primaryIntent,
+              candidateIntents: plan.candidateIntents,
+              routeReason: plan.routeReason,
+              eligibleToolNames: plan.eligibleToolNames,
+              selectedToolNames: plan.selectedTools,
+              retryCount: currentRetryCount,
+              unavailableToolName: currentUnavailableToolName,
+              toolCount: Object.keys(attemptTools).length,
+            },
+          }),
+        });
+      };
+
+      // When retry is possible, buffer all events so we can discard and retry on
+      // unavailable-tool errors. When retryMode is 'none', stream directly to avoid
+      // blocking the UI until the full LLM response completes.
+      let eventSource: Iterable<StreamEvent> | AsyncIterable<StreamEvent>;
+
+      if (routedPlan.retryMode !== 'none') {
+        let collected = await this.collectStreamEvents(
+          createAttemptStream(effectivePlan, effectiveTools, systemPrompt, retryCount),
+        );
+        unavailableToolName = collected.unavailableToolName;
+
+        if (unavailableToolName && routedPlan.retryMode === 'broaden-on-unavailable-tool') {
+          retryCount = 1;
+          effectivePlan = this.buildRetryPlan(allTools, routedPlan, unavailableToolName);
+          effectiveTools = effectivePlan.tools;
+          systemPrompt = this.buildSystemPrompt(
+            userContext,
+            effectiveTools,
+            memory.systemPromptAddendum || null,
+          );
+          collected = await this.collectStreamEvents(
+            createAttemptStream(
+              effectivePlan,
+              effectiveTools,
+              systemPrompt,
+              retryCount,
+              unavailableToolName,
+            ),
+          );
+        }
+
+        eventSource = collected.events;
+      } else {
+        eventSource = createAttemptStream(effectivePlan, effectiveTools, systemPrompt, retryCount);
+      }
+
+      for await (const event of eventSource) {
         switch (event.type) {
           case 'tool_call':
             if (event.toolCall?.id) {
@@ -3931,7 +4344,7 @@ export class ChatService {
               toolName: event.toolResult.name || 'unknown',
               arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
               result,
-              success: true,
+              success: !result.error,
             });
             pendingToolArgs.delete(event.toolResult.id);
             // Extract context sources from tool results
@@ -3956,7 +4369,9 @@ export class ChatService {
 
           case 'error':
             generation?.end({ output: null, statusMessage: event.error });
-            trace?.update({ output: { error: event.error } });
+            trace?.update({
+              output: { error: event.error, retryCount, unavailableToolName },
+            });
             yield { type: 'error', error: event.error };
             break;
 
@@ -3976,11 +4391,11 @@ export class ChatService {
 
             generation?.end({
               output: fullResponse,
-              metadata: { toolCalls },
+              metadata: { toolCalls, retryCount, unavailableToolName },
             });
 
             trace?.update({
-              output: { response: fullResponse, toolCalls },
+              output: { response: fullResponse, toolCalls, retryCount, unavailableToolName },
             });
 
             // Save to Redis for context graph integration
@@ -4049,7 +4464,126 @@ export class ChatService {
     return { message: fullMessage, conversationId };
   }
 
-  private buildSystemPrompt(userContext: UserContext, memoryAddendum?: string | null): string {
+  private hasAnyTool(toolNames: string[], candidates: Set<string>): boolean {
+    return toolNames.some((toolName) => candidates.has(toolName));
+  }
+
+  private buildSystemPromptSections(tools: Record<string, ToolDefinition>): {
+    capabilities: string;
+    toolGuidance: string;
+    conditionalSections: string;
+  } {
+    const toolNames = Object.keys(tools);
+    const capabilities = ['You have access to:'];
+    const conditionalSections: string[] = [];
+    const toolGuidance = [
+      '- Start non-casual, tool-using answers with one short framing sentence about what you are checking.',
+      '- Keep that opening sentence provisional and never state unverified facts in it.',
+      '- After tool results arrive, continue the same answer naturally. Do not restart from scratch.',
+    ];
+
+    if (
+      this.hasAnyTool(toolNames, CALENDAR_TOOL_NAMES) ||
+      this.hasAnyTool(toolNames, MEETING_TOOL_NAMES)
+    ) {
+      capabilities.push('- Calendar events and meetings');
+    }
+    if (this.hasAnyTool(toolNames, MEETING_TOOL_NAMES)) {
+      capabilities.push('- Meeting transcripts and summaries');
+      toolGuidance.push('- For meeting context: Use meeting tools');
+    }
+    if (this.hasAnyTool(toolNames, TASK_TOOL_NAMES)) {
+      capabilities.push('- Task management (Linear)');
+      toolGuidance.push('- For task management: Use task tools');
+    }
+    if (this.hasAnyTool(toolNames, SLACK_TOOL_NAMES)) {
+      capabilities.push('- Slack conversations');
+      toolGuidance.push('- For communication: Use Slack tools');
+    }
+    if (this.hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES)) {
+      capabilities.push('- User feedback and product insights');
+      toolGuidance.push('- For product questions: Use feedback/product insights tools');
+    }
+    if (toolNames.includes('getBuildRecommendations')) {
+      capabilities.push('- Build recommendations');
+    }
+    if (toolNames.includes('fetchWorkspaceContext')) {
+      capabilities.push('- Product context graph');
+      toolGuidance.splice(
+        2,
+        0,
+        '- If personalized workspace context could help, call fetchWorkspaceContext early before other tools.',
+      );
+    }
+    if (capabilities.length === 1) {
+      capabilities.push('- Workspace context and collaboration tools');
+    }
+
+    if (this.hasAnyTool(toolNames, VERCEL_TOOL_NAMES)) {
+      conditionalSections.push(`## Vercel Interaction Rules
+When the user asks about Vercel, choose tools intentionally and avoid exploratory calls.
+- Billing, cost, spend, usage, FinOps, optimization:
+  1. Call 'summarizeVercelBilling' first.
+  2. Call 'findVercelBillingOptimizationGaps' when optimization is requested.
+  3. Call 'getVercelBillingCharges' only when raw/detail breakdown is requested.
+- Deployment status:
+  1. 'listVercelProjects'
+  2. 'listVercelDeployments'
+  3. 'getVercelDeployment' if a specific deployment needs detail
+- Build/runtime debugging:
+  1. 'getVercelDeploymentBuildLogs' for build failures
+  2. 'getVercelRuntimeLogs' for runtime incidents
+- If required capability is missing (for example billing scope, disconnected integration, or no data in selected range), state it clearly and suggest one concrete next step.
+- If asked to "map costs to code", do not claim direct source-level attribution unless tool evidence supports it. Clearly state limits and provide best-available project/service-level mapping.
+- These tools are for querying Vercel state, deployments, logs, billing, and project metadata. Do not use them to create or update Linear tasks just because task content mentions Vercel.`);
+    }
+
+    if (this.hasAnyTool(toolNames, TASK_MUTATION_TOOL_NAMES)) {
+      conditionalSections.push(`## Mutation Tools (require user confirmation)
+When the user asks to create, update, or assign Linear tasks:
+- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask first. These return a preview — they do NOT execute.
+- Show the preview to the user and wait for them to confirm in the UI (Confirm/Cancel buttons).
+- ONLY call confirmAction when the user explicitly confirms (e.g., "yes", "confirm", "create it", "go ahead"). Never call confirmAction without the user saying they want to proceed.
+- If the user cancels or says "no", do NOT call confirmAction. Acknowledge the cancellation.
+- If task titles, descriptions, or surrounding context mention Vercel, Slack, meetings, billing, deployments, logs, APIs, or other product domains, that does not change the requested action. Still use task mutation tools when the user is asking to create, update, or assign tasks.`);
+    }
+
+    if (
+      toolNames.includes('getTaskCreationContext') &&
+      this.hasAnyTool(toolNames, TASK_MUTATION_TOOL_NAMES)
+    ) {
+      conditionalSections.push(`## Task Creation with Context
+When the user asks to create a task, todo, or issue:
+1. First call getTaskCreationContext (pass meetingId if the user is in a meeting or references one).
+2. Use the returned context to write a rich description: reference relevant meetings, decisions, related tasks, and project scope.
+3. Then call prepareCreateTask with title, description (markdown), priority, assignee, dueDate as appropriate.
+4. The description should be intelligent and actionable—include links to meetings, decisions, or related work when relevant.`);
+    }
+
+    if (
+      this.hasAnyTool(toolNames, TASK_MUTATION_TOOL_NAMES) &&
+      (this.hasAnyTool(toolNames, VERCEL_TOOL_NAMES) ||
+        this.hasAnyTool(toolNames, SLACK_TOOL_NAMES) ||
+        this.hasAnyTool(toolNames, MEETING_TOOL_NAMES) ||
+        this.hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES))
+    ) {
+      conditionalSections.push(`## Mixed-domain Requests
+- If the user asks to create, update, or assign a task, keep task tools available even when the task content references another domain such as Vercel, Slack, meetings, deployments, billing, or APIs.
+- Mentions of another product inside task content describe the subject of the task. They do not automatically change the tool family that should be used.`);
+    }
+
+    return {
+      capabilities: capabilities.join('\n'),
+      toolGuidance: toolGuidance.join('\n'),
+      conditionalSections: conditionalSections.join('\n\n'),
+    };
+  }
+
+  private buildSystemPrompt(
+    userContext: UserContext,
+    tools: Record<string, ToolDefinition>,
+    memoryAddendum?: string | null,
+  ): string {
     const now = new Date();
     const dateTimeStr = now.toLocaleString('en-US', {
       weekday: 'long',
@@ -4061,10 +4595,14 @@ export class ChatService {
       timeZoneName: 'short',
     });
 
+    const sections = this.buildSystemPromptSections(tools);
     let basePrompt = CHAT_SYSTEM_PROMPT.replace('{{userName}}', userContext.userName || 'User')
       .replace('{{userEmail}}', userContext.userEmail)
       .replace('{{organizationName}}', userContext.organizationName || 'Unknown')
-      .replace('{{currentDateTime}}', dateTimeStr);
+      .replace('{{currentDateTime}}', dateTimeStr)
+      .replace('{{capabilities}}', sections.capabilities)
+      .replace('{{toolGuidance}}', sections.toolGuidance)
+      .replace('{{conditionalSections}}', sections.conditionalSections);
 
     // Append memory-enriched context
     if (memoryAddendum) {
@@ -7231,9 +7769,7 @@ You can:
     }
   }
 
-  private createSlackUnavailableResponse<
-    T extends { type: string } & Record<string, unknown>,
-  >(
+  private createSlackUnavailableResponse<T extends { type: string } & Record<string, unknown>>(
     emptyResult: T,
     connectionStatus: { isConnected: boolean; error?: string },
   ): T | ReturnType<ChatService['createNotConnectedResponse']> | null {
@@ -7436,11 +7972,13 @@ Rules:
 - intent: Only classify if NOT casual. Categories:
   - calendar: Schedule, meetings today, upcoming events, free time
   - meeting: Meeting notes, transcripts, summaries, what was discussed
-  - task: Tasks, todos, Linear, project status, overdue, priorities
+  - task: Tasks, todos, Linear, project status, overdue, priorities, or explicit requests to create/update/assign tasks
   - slack: Slack messages, channels, conversations
   - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
   - insights: Product feedback, user feedback, what to build, recommendations
   - general: Unclear or multiple categories
+- If the user is explicitly asking to create, update, assign, or confirm a task, classify as task even when the task title or description mentions another domain such as Vercel, Slack, meetings, billing, deployments, APIs, or logs.
+- Mentions of another domain inside task content describe what the task is about. They do not automatically make the request belong to that domain.
 
 Message: "${message}"
 
@@ -7675,20 +8213,31 @@ Result summary: ${params.resultSummary}`;
     message: string,
     intent: ChatIntent,
     tools: Record<string, ToolDefinition>,
+    candidateIntents: ChatIntent[] = [],
   ): Promise<Record<string, ToolDefinition>> {
-    const toolNames = Object.keys(tools);
+    const alwaysInclude = tools.fetchWorkspaceContext
+      ? ({ fetchWorkspaceContext: tools.fetchWorkspaceContext } as Record<string, ToolDefinition>)
+      : {};
+    const toolNames = Object.keys(tools).filter((toolName) => toolName !== 'fetchWorkspaceContext');
+    const mixedIntent = candidateIntents.length > 1;
+    const maxTools = Math.min(mixedIntent ? 5 : 3, toolNames.length);
 
     // Pin Vercel routing for common deployment/runtime workflows.
-    if (intent === 'vercel') {
-      return this.applyVercelToolRouting(message, tools);
+    if (intent === 'vercel' && !mixedIntent) {
+      return {
+        ...this.applyVercelToolRouting(message, tools),
+        ...alwaysInclude,
+      };
     }
 
-    if (toolNames.length <= 3) {
+    if (toolNames.length <= maxTools) {
       return tools;
     }
 
-    const maxTools = Math.min(3, toolNames.length);
-    const prompt = buildToolPickerPrompt(message, intent, tools, maxTools);
+    const prompt = buildToolPickerPrompt(message, intent, tools, maxTools, {
+      candidateIntents,
+      mixedIntent,
+    });
 
     try {
       const response = await this.aiService.generateChatText({
@@ -7701,7 +8250,12 @@ Result summary: ${params.resultSummary}`;
         },
       });
 
-      const selectedNames = parseToolPickerResponse(response, toolNames);
+      const selectedNames = this.ensureTaskMutationSelection(
+        message,
+        candidateIntents,
+        parseToolPickerResponse(response, toolNames),
+        toolNames,
+      );
       if (selectedNames.length === 0) {
         this.logger.debug('[Chat] Tool router returned no tools, using intent tools');
         return tools;
@@ -7714,6 +8268,7 @@ Result summary: ${params.resultSummary}`;
           filtered[name] = tool;
         }
       }
+      Object.assign(filtered, alwaysInclude);
 
       this.logger.debug(
         `[Chat] Tool router selected ${Object.keys(filtered).length} tools: ${Object.keys(filtered).join(', ')}`,
@@ -7724,6 +8279,91 @@ Result summary: ${params.resultSummary}`;
       this.logger.warn(`Tool router failed: ${error}, using intent tools`);
       return tools;
     }
+  }
+
+  private buildRetryPlan(
+    allTools: Record<string, ToolDefinition>,
+    originalPlan: RoutedMessagePlan,
+    unavailableToolName: string,
+  ): RoutedMessagePlan {
+    const selectedToolSet = new Set(originalPlan.selectedTools);
+    const exhaustedEligiblePool = originalPlan.eligibleToolNames.every((toolName) =>
+      selectedToolSet.has(toolName),
+    );
+    const retryIntent = exhaustedEligiblePool ? 'general' : originalPlan.primaryIntent;
+    const retryEligibleToolNames = exhaustedEligiblePool
+      ? Object.keys(this.getToolsForIntent('general', allTools))
+      : originalPlan.eligibleToolNames;
+    const tools = this.pickToolsByNames(retryEligibleToolNames, allTools);
+    const selectedTools = Object.keys(tools);
+    const routeReason = exhaustedEligiblePool
+      ? `retry:general_after_eligible:${originalPlan.primaryIntent}`
+      : `retry:eligible_pool:${originalPlan.primaryIntent}`;
+    const maxSteps = exhaustedEligiblePool ? 4 : originalPlan.maxSteps;
+
+    return {
+      intent: retryIntent,
+      primaryIntent: retryIntent,
+      candidateIntents: exhaustedEligiblePool ? ['general'] : originalPlan.candidateIntents,
+      maxSteps,
+      routeReason,
+      retryMode: 'none',
+      eligibleToolNames: retryEligibleToolNames,
+      selectedTools,
+      tools,
+      detail:
+        `intent=${retryIntent}, routeReason=${routeReason}, unavailableToolName=${unavailableToolName}, ` +
+        `eligibleToolCount=${retryEligibleToolNames.length}, eligibleTools=${retryEligibleToolNames.join('|')}, ` +
+        `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
+    };
+  }
+
+  private buildRetrySystemNote(unavailableToolName: string): string {
+    return `\n\nRETRY INSTRUCTION:\nThe previous routing was too narrow and excluded the tool "${unavailableToolName}". Use only the tools currently available in this request. Do not reference or call tools that are not present in the tool list.`;
+  }
+
+  private getUnavailableToolName(errorValue: unknown, toolName?: string): string | undefined {
+    if (typeof errorValue !== 'string') {
+      return undefined;
+    }
+
+    if (!/unavailable tool/i.test(errorValue)) {
+      return undefined;
+    }
+
+    const matchedTool = errorValue.match(/unavailable tool ['"]([^'"]+)['"]/i)?.[1];
+    return matchedTool || toolName;
+  }
+
+  private async collectStreamEvents(
+    stream: AsyncGenerator<StreamEvent>,
+  ): Promise<CollectedStreamEvents> {
+    const events: StreamEvent[] = [];
+    const startedAt = Date.now();
+    let timeToFirstChunkMs: number | null = null;
+    let unavailableToolName: string | undefined;
+
+    for await (const event of stream) {
+      events.push(event);
+      if (event.type === 'chunk' && event.content && timeToFirstChunkMs === null) {
+        timeToFirstChunkMs = Date.now() - startedAt;
+      }
+      if (event.type === 'tool_result' && event.toolResult) {
+        const result = event.toolResult.result as Record<string, unknown> | undefined;
+        const toolError =
+          result && typeof result === 'object' && typeof result.error === 'string'
+            ? result.error
+            : undefined;
+        unavailableToolName =
+          unavailableToolName || this.getUnavailableToolName(toolError, event.toolResult.name);
+      }
+      if (event.type === 'error') {
+        unavailableToolName =
+          unavailableToolName || this.getUnavailableToolName(event.error, undefined);
+      }
+    }
+
+    return { events, timeToFirstChunkMs, unavailableToolName };
   }
 
   private applyVercelToolRouting(

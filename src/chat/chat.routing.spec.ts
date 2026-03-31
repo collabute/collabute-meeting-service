@@ -1,0 +1,362 @@
+import { z } from 'zod';
+import type { UserContext } from './chat.types';
+import type { ToolDefinition, StreamEvent } from '../ai';
+
+jest.mock('../ai', () => ({
+  VercelAiService: class {},
+  PosthogAnalyticsService: class {},
+}));
+
+jest.mock('../calendar', () => ({
+  CalendarSyncService: class {},
+}));
+
+jest.mock('../gmail', () => ({
+  GmailService: class {},
+}));
+
+jest.mock('../meetings', () => ({
+  MeetingsService: class {},
+}));
+
+jest.mock('../redis', () => ({
+  RedisService: class {},
+}));
+
+jest.mock('../common', () => ({
+  CommunicationServiceClient: class {},
+  GatewayMemoryClient: class {},
+  TaskServiceClient: class {},
+  VercelMcpClient: class {},
+}));
+
+jest.mock('../context-graph', () => ({
+  ContextGraphPublisherService: class {},
+}));
+
+jest.mock('@paralleldrive/cuid2', () => ({
+  createId: () => 'mock-id',
+}));
+
+const { ChatService } = require('./chat.service') as {
+  ChatService: typeof import('./chat.service').ChatService;
+};
+
+const makeTool = (): ToolDefinition => ({
+  description: 'test tool',
+  inputSchema: z.object({}),
+  execute: jest.fn().mockResolvedValue({ ok: true }),
+});
+
+const makeAsyncGenerator = async function* (
+  events: StreamEvent[],
+): AsyncGenerator<StreamEvent, void, unknown> {
+  for (const event of events) {
+    yield event;
+  }
+};
+
+describe('ChatService smart routing', () => {
+  let service: any;
+
+  const userContext: UserContext = {
+    userId: 'user_1',
+    userName: 'User',
+    userEmail: 'user@example.com',
+    organizationId: 'org_1',
+    organizationName: 'Org',
+  };
+
+  const allTools: Record<string, ToolDefinition> = {
+    fetchWorkspaceContext: makeTool(),
+    getTaskCreationContext: makeTool(),
+    prepareCreateTask: makeTool(),
+    prepareBulkCreateTasks: makeTool(),
+    prepareUpdateTask: makeTool(),
+    prepareAssignTask: makeTool(),
+    confirmAction: makeTool(),
+    getOverdueTasks: makeTool(),
+    listVercelProjects: makeTool(),
+    listVercelDeployments: makeTool(),
+    getVercelDeployment: makeTool(),
+    getVercelDeploymentBuildLogs: makeTool(),
+    getVercelRuntimeLogs: makeTool(),
+    getSlackConversations: makeTool(),
+    searchSlackMessages: makeTool(),
+    sendSlackMessage: makeTool(),
+  };
+
+  beforeEach(() => {
+    service = Object.create(ChatService.prototype) as any;
+    service.logger = {
+      error: jest.fn(),
+      warn: jest.fn(),
+      debug: jest.fn(),
+      log: jest.fn(),
+    };
+    service.aiService = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      generateChatText: jest
+        .fn()
+        .mockResolvedValue(JSON.stringify({ isCasual: false, intent: 'general' })),
+      streamChatWithTools: jest.fn(),
+      flushLlmAnalytics: jest.fn().mockResolvedValue(undefined),
+    };
+    service.analytics = {
+      createTrace: jest.fn().mockReturnValue({
+        id: 'trace_1',
+        generation: jest.fn().mockReturnValue({ end: jest.fn() }),
+        update: jest.fn(),
+        end: jest.fn(),
+      }),
+      flush: jest.fn().mockResolvedValue(undefined),
+    };
+    service.gatewayMemory = {
+      getMemory: jest.fn().mockResolvedValue({ systemPromptAddendum: null }),
+    };
+    service.contextGraph = {
+      publishChatCompleted: jest.fn().mockResolvedValue(undefined),
+    };
+    service.buildTools = jest.fn().mockReturnValue(allTools);
+    service.saveConversationHistory = jest.fn().mockResolvedValue(undefined);
+  });
+
+  it('routes Linear task creation with "message" in task content to task tools', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      'create these 4 tasks in Linear: TASK-001 Message warm leads, TASK-002 Set up CRM',
+      {},
+      allTools,
+    );
+
+    expect(plan.intent).toBe('task');
+    expect(plan.routeReason).toBe('rule:task_mutation');
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['prepareCreateTask', 'prepareBulkCreateTasks']),
+    );
+    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['sendSlackMessage']));
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('builds a prompt that only mentions the currently available tool families', () => {
+    const prompt = (service as unknown as { buildSystemPrompt: Function }).buildSystemPrompt(
+      userContext,
+      {
+        fetchWorkspaceContext: allTools.fetchWorkspaceContext,
+        getTaskCreationContext: allTools.getTaskCreationContext,
+        prepareCreateTask: allTools.prepareCreateTask,
+        prepareBulkCreateTasks: allTools.prepareBulkCreateTasks,
+        confirmAction: allTools.confirmAction,
+      },
+      null,
+    ) as string;
+
+    expect(prompt).toContain('Task management (Linear)');
+    expect(prompt).toContain('prepareCreateTask');
+    expect(prompt).not.toContain('Slack conversations');
+    expect(prompt).not.toContain('Use Slack tools');
+    expect(prompt).not.toContain('sendSlackMessage');
+  });
+
+  it('builds a prompt that includes both task and Vercel guidance for mixed toolsets', () => {
+    const prompt = (service as unknown as { buildSystemPrompt: Function }).buildSystemPrompt(
+      userContext,
+      {
+        fetchWorkspaceContext: allTools.fetchWorkspaceContext,
+        getTaskCreationContext: allTools.getTaskCreationContext,
+        prepareCreateTask: allTools.prepareCreateTask,
+        prepareBulkCreateTasks: allTools.prepareBulkCreateTasks,
+        confirmAction: allTools.confirmAction,
+        listVercelProjects: allTools.listVercelProjects,
+        listVercelDeployments: allTools.listVercelDeployments,
+        getVercelDeployment: allTools.getVercelDeployment,
+      },
+      null,
+    ) as string;
+
+    expect(prompt).toContain('Mutation Tools');
+    expect(prompt).toContain('Vercel Interaction Rules');
+    expect(prompt).toContain('Mixed-domain Requests');
+    expect(prompt).toContain('keep task tools available');
+  });
+
+  it('routes mixed task creation requests mentioning Vercel to a mixed eligible tool pool', async () => {
+    service.aiService.generateChatText
+      .mockResolvedValueOnce(JSON.stringify({ isCasual: false, intent: 'task' }))
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          tools: ['prepareBulkCreateTasks', 'getTaskCreationContext', 'listVercelProjects'],
+        }),
+      );
+
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      'go ahead and create me these tasks please: 1. Collabute merchandise options research, 2. Collabute Vercel AI Gateway API feature for AI agents',
+      {},
+      allTools,
+    );
+
+    expect(plan.intent).toBe('task');
+    expect(plan.primaryIntent).toBe('task');
+    expect(plan.routeReason).toBe('llm_classifier:task');
+    expect(plan.candidateIntents).toEqual(expect.arrayContaining(['task', 'vercel']));
+    expect(plan.eligibleToolNames).toEqual(
+      expect.arrayContaining([
+        'prepareCreateTask',
+        'prepareBulkCreateTasks',
+        'getTaskCreationContext',
+        'listVercelProjects',
+        'listVercelDeployments',
+        'getVercelDeployment',
+      ]),
+    );
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining([
+        'prepareBulkCreateTasks',
+        'getTaskCreationContext',
+        'listVercelProjects',
+      ]),
+    );
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a single-intent Vercel query on narrowed Vercel tools', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage('show me the latest Vercel deployment status', {}, allTools);
+
+    expect(plan.intent).toBe('vercel');
+    expect(plan.primaryIntent).toBe('vercel');
+    expect(plan.routeReason).toBe('rule:single_candidate:vercel');
+    expect(plan.candidateIntents).toEqual(['vercel']);
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining([
+        'listVercelProjects',
+        'listVercelDeployments',
+        'getVercelDeployment',
+      ]),
+    );
+    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepareCreateTask']));
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('retries once with a broader tool set after an unavailable tool error', async () => {
+    service.aiService.streamChatWithTools
+      .mockReturnValueOnce(
+        makeAsyncGenerator([
+          {
+            type: 'tool_result',
+            toolResult: {
+              id: 'tool-1',
+              name: 'prepareCreateTask',
+              result: {
+                error:
+                  "Model tried to call unavailable tool 'prepareCreateTask'. Available tools: getSlackConversations, searchSlackMessages.",
+              },
+            },
+          },
+          { type: 'done' },
+        ]),
+      )
+      .mockReturnValueOnce(
+        makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the tasks.' }, { type: 'done' }]),
+      );
+
+    const events: Array<{ type: string; content?: string }> = [];
+    for await (const event of service.streamAgentChat(
+      'create these 4 tasks in Linear: TASK-001 Message warm leads',
+      [],
+      userContext,
+    )) {
+      events.push({ type: event.type, content: event.content });
+    }
+
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(2);
+    const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
+      tools: Record<string, ToolDefinition>;
+    };
+    const secondCall = service.aiService.streamChatWithTools.mock.calls[1][0] as {
+      tools: Record<string, ToolDefinition>;
+      system?: string;
+    };
+
+    expect(Object.keys(firstCall.tools)).toEqual(
+      expect.arrayContaining(['prepareCreateTask', 'prepareBulkCreateTasks']),
+    );
+    expect(Object.keys(secondCall.tools).length).toBeGreaterThan(
+      Object.keys(firstCall.tools).length,
+    );
+    expect(Object.keys(secondCall.tools)).toEqual(
+      expect.arrayContaining(['prepareCreateTask', 'prepareBulkCreateTasks', 'sendSlackMessage']),
+    );
+    expect(secondCall.system).toContain('RETRY INSTRUCTION');
+    expect(events).toEqual(
+      expect.arrayContaining([{ type: 'chunk', content: 'Prepared the tasks.' }]),
+    );
+  });
+
+  it('retries mixed-intent requests with the eligible mixed pool before all tools', async () => {
+    service.aiService.generateChatText
+      .mockResolvedValueOnce(JSON.stringify({ isCasual: false, intent: 'task' }))
+      .mockResolvedValueOnce(JSON.stringify({ tools: ['listVercelProjects'] }));
+    service.aiService.streamChatWithTools
+      .mockReturnValueOnce(
+        makeAsyncGenerator([
+          {
+            type: 'tool_result',
+            toolResult: {
+              id: 'tool-1',
+              name: 'listVercelProjects',
+              result: {
+                error:
+                  "Model tried to call unavailable tool 'prepareBulkCreateTasks'. Available tools: listVercelProjects.",
+              },
+            },
+          },
+          { type: 'done' },
+        ]),
+      )
+      .mockReturnValueOnce(
+        makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the mixed-domain tasks.' }, { type: 'done' }]),
+      );
+
+    const events: Array<{ type: string; content?: string }> = [];
+    for await (const event of service.streamAgentChat(
+      'create these tasks: 1. Collabute merchandise options research, 2. Collabute Vercel AI Gateway API feature for AI agents',
+      [],
+      userContext,
+    )) {
+      events.push({ type: event.type, content: event.content });
+    }
+
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(2);
+    const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
+      tools: Record<string, ToolDefinition>;
+    };
+    const secondCall = service.aiService.streamChatWithTools.mock.calls[1][0] as {
+      tools: Record<string, ToolDefinition>;
+      system?: string;
+    };
+
+    expect(Object.keys(firstCall.tools)).toEqual(
+      expect.arrayContaining(['prepareBulkCreateTasks', 'listVercelProjects']),
+    );
+    expect(Object.keys(secondCall.tools)).toEqual(
+      expect.arrayContaining([
+        'prepareCreateTask',
+        'prepareBulkCreateTasks',
+        'getTaskCreationContext',
+        'listVercelProjects',
+        'listVercelDeployments',
+        'getVercelDeployment',
+      ]),
+    );
+    expect(Object.keys(secondCall.tools)).not.toEqual(expect.arrayContaining(['sendSlackMessage']));
+    expect(secondCall.system).toContain('RETRY INSTRUCTION');
+    expect(events).toEqual(
+      expect.arrayContaining([{ type: 'chunk', content: 'Prepared the mixed-domain tasks.' }]),
+    );
+  });
+});

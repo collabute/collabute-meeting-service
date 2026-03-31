@@ -79,7 +79,7 @@ export class DeepgramService {
     try {
       const response = await this.client.listen.prerecorded.transcribeFile(audioBuffer, {
         model: 'nova-3',
-        language: options?.language ?? 'en',
+        language: options?.language ?? 'multi',
         smart_format: true,
         diarize: true,
         punctuate: true,
@@ -116,7 +116,7 @@ export class DeepgramService {
         { url: audioUrl },
         {
           model: 'nova-3',
-          language: options?.language ?? 'en',
+          language: options?.language ?? 'multi',
           smart_format: true,
           diarize: true,
           punctuate: true,
