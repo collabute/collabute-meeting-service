@@ -175,11 +175,12 @@ export class CalendarSyncService {
       // Incremental sync
       url.searchParams.set('syncToken', syncToken);
     } else {
-      // Full sync - only get events from now to 7 days in the future
+      // Full sync - include a small lookback window so active meetings remain discoverable
       const now = new Date();
+      const lookbackStart = new Date(now.getTime() - 12 * 60 * 60 * 1000);
       const oneWeekLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
-      url.searchParams.set('timeMin', now.toISOString());
+      url.searchParams.set('timeMin', lookbackStart.toISOString());
       url.searchParams.set('timeMax', oneWeekLater.toISOString());
       url.searchParams.set('singleEvents', 'true');
       url.searchParams.set('orderBy', 'startTime');

@@ -281,6 +281,10 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         meetingId: chunk.meetingId,
         text: chunk.text,
         speaker: chunk.speaker,
+        startTime: chunk.startTime,
+        endTime: chunk.endTime,
+        confidence: chunk.confidence,
+        source: chunk.source,
         timestamp: chunk.timestamp,
         isFinal: chunk.isFinal,
       });

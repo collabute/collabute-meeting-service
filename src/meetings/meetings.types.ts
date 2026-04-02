@@ -9,6 +9,26 @@ const sanitizedStr = (minLen: number, maxLen: number) =>
     z.string().min(minLen).max(maxLen),
   );
 
+const optionalSanitizedStr = (maxLen: number) =>
+  z.preprocess(
+    (val) => {
+      if (typeof val !== 'string') return val;
+      const sanitized = sanitizeText(val).trim();
+      return sanitized.length > 0 ? sanitized : undefined;
+    },
+    z.string().max(maxLen).optional(),
+  );
+
+export const QuickStartParticipantSchema = z
+  .object({
+    displayName: optionalSanitizedStr(255),
+    email: z.string().email().optional(),
+    isSelf: z.boolean().optional().default(false),
+  })
+  .refine((value) => Boolean(value.displayName || value.email), {
+    message: 'Participant displayName or email is required',
+  });
+
 export const CreateMeetingSchema = z.object({
   title: sanitizedStr(1, 200).optional(),
   source: z.enum(meetingSourceEnum.enumValues).default('MANUAL'),
@@ -37,6 +57,13 @@ export const MeetingQuerySchema = z.object({
 export const QuickStartMeetingSchema = z.object({
   title: sanitizedStr(1, 200).optional(),
   source: z.enum(meetingSourceEnum.enumValues).default('MANUAL'),
+  externalId: z.string().optional(),
+  meetingUrl: z.string().url().nullable().optional(),
+  participants: z.array(QuickStartParticipantSchema).max(2).optional(),
+  calendarEventId: z.string().optional(),
+  calendarAttendees: z.array(z.string().email()).max(10).optional(),
+  calendarCounterpartEmail: z.string().email().optional().nullable(),
+  twoAttendeeSpeakerAttribution: z.boolean().optional(),
 });
 
 export const CreateMeetingInternalSharesSchema = z.union([

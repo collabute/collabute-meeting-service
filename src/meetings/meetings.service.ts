@@ -14,7 +14,9 @@ import {
   meetingParticipants,
   meetings,
   meetingSummaries,
+  members,
   transcriptions,
+  users,
   type MeetingSource,
   type MeetingStatus,
 } from '../database';
@@ -35,6 +37,7 @@ import type {
   UpdateMeetingInput,
 } from './meetings.types';
 import { type MeetingViewerContext, MeetingAccessService } from './services/meeting-access.service';
+import type { RequestUser } from '../common';
 
 @Injectable()
 export class MeetingsService {
@@ -202,11 +205,7 @@ export class MeetingsService {
   }
 
   /** Create + start a meeting in a single DB operation (for manual recordings) */
-  async quickStart(
-    organizationId: string,
-    userId: string,
-    input: QuickStartMeetingInput,
-  ): Promise<MeetingResponse> {
+  async quickStart(user: RequestUser, input: QuickStartMeetingInput): Promise<MeetingResponse> {
     const now = new Date();
 
     try {
@@ -215,12 +214,44 @@ export class MeetingsService {
         .values({
           title: input.title,
           source: input.source,
-          organizationId,
-          createdBy: userId,
+          externalId: input.externalId ?? input.calendarEventId,
+          meetingUrl: input.meetingUrl,
+          organizationId: user.organizationId,
+          createdBy: user.id,
           status: 'IN_PROGRESS',
           actualStart: now,
         })
         .returning();
+
+      const participants = this.prepareQuickStartParticipants(user, input);
+      if (participants.length > 0) {
+        const matchedUsersByEmail = await this.findOrganizationUsersByEmail(
+          user.organizationId,
+          participants.map((participant) => participant.email).filter((email): email is string => Boolean(email)),
+        );
+
+        await this.drizzle.db.insert(meetingParticipants).values(
+          participants.map((participant) => {
+            const normalizedEmail = participant.email?.trim().toLowerCase() ?? null;
+            const matchedUserId = participant.isSelf
+              ? user.id
+              : normalizedEmail
+                ? matchedUsersByEmail.get(normalizedEmail) ?? null
+                : null;
+
+            return {
+              meetingId: meeting.id,
+              displayName:
+                participant.displayName ??
+                (participant.isSelf ? user.name?.trim() || user.email?.trim() || 'You' : normalizedEmail || 'Participant'),
+              email: normalizedEmail,
+              matchedUserId,
+              matchConfidence: matchedUserId ? 1 : null,
+              joinedAt: now,
+            };
+          }),
+        );
+      }
 
       this.wsService.emitMeetingStarted(meeting.id, {
         meetingId: meeting.id,
@@ -230,7 +261,7 @@ export class MeetingsService {
 
       return this.mapToMeetingResponse({
         ...meeting,
-        participantCount: 0,
+        participantCount: participants.length,
         taskCount: 0,
         hasTranscription: false,
         viewerAccess: {
@@ -251,10 +282,10 @@ export class MeetingsService {
         (error && typeof error === 'object' && 'code' in error && error.code === '23503')
       ) {
         if (errorStr.includes('organization')) {
-          throw new BadRequestException(`Organization ${organizationId} does not exist`);
+          throw new BadRequestException(`Organization ${user.organizationId} does not exist`);
         }
         if (errorStr.includes('created_by') || errorStr.includes('user')) {
-          throw new BadRequestException(`User ${userId} does not exist`);
+          throw new BadRequestException(`User ${user.id} does not exist`);
         }
         throw new BadRequestException('Referenced record does not exist');
       }
@@ -930,6 +961,91 @@ export class MeetingsService {
       canShare: true,
       canRegenerateSummary: true,
     };
+  }
+
+  private prepareQuickStartParticipants(
+    user: RequestUser,
+    input: QuickStartMeetingInput,
+  ): Array<{ displayName: string | null; email: string | null; isSelf: boolean }> {
+    const normalized = new Map<
+      string,
+      { displayName: string | null; email: string | null; isSelf: boolean }
+    >();
+
+    const selfEmail = user.email?.trim().toLowerCase() ?? null;
+    const selfName = user.name?.trim() || user.email?.trim() || 'You';
+
+    if (selfEmail) {
+      normalized.set(`email:${selfEmail}`, {
+        displayName: selfName,
+        email: selfEmail,
+        isSelf: true,
+      });
+    } else {
+      normalized.set('self', {
+        displayName: selfName,
+        email: null,
+        isSelf: true,
+      });
+    }
+
+    const explicitParticipants = input.participants ?? [];
+    const calendarParticipants =
+      input.twoAttendeeSpeakerAttribution && input.calendarAttendees?.length === 2
+        ? input.calendarAttendees.map((email) => ({
+            email,
+            displayName: undefined,
+            isSelf: email.trim().toLowerCase() === selfEmail,
+          }))
+        : [];
+
+    for (const participant of [...explicitParticipants, ...calendarParticipants]) {
+      const email = participant.email?.trim().toLowerCase() ?? null;
+      const displayName = participant.displayName?.trim() || null;
+      const isSelf = participant.isSelf || (Boolean(email) && email === selfEmail);
+      const key = email ? `email:${email}` : `${isSelf ? 'self' : 'name'}:${displayName ?? 'participant'}`;
+
+      const next = {
+        displayName: displayName ?? (isSelf ? selfName : email),
+        email,
+        isSelf,
+      };
+
+      if (isSelf) {
+        normalized.set(key, { ...next, displayName: next.displayName ?? selfName });
+        continue;
+      }
+
+      if (!normalized.has(key)) {
+        normalized.set(key, next);
+      }
+    }
+
+    return Array.from(normalized.values()).slice(0, 2);
+  }
+
+  private async findOrganizationUsersByEmail(
+    organizationId: string,
+    emails: string[],
+  ): Promise<Map<string, string>> {
+    const normalizedEmails = Array.from(
+      new Set(emails.map((email) => email.trim().toLowerCase()).filter(Boolean)),
+    );
+
+    if (normalizedEmails.length === 0) {
+      return new Map();
+    }
+
+    const rows = await this.drizzle.db
+      .select({
+        email: users.email,
+        userId: users.id,
+      })
+      .from(members)
+      .innerJoin(users, eq(members.userId, users.id))
+      .where(and(eq(members.organizationId, organizationId), inArray(users.email, normalizedEmails)));
+
+    return new Map(rows.map((row) => [row.email.trim().toLowerCase(), row.userId]));
   }
 
   private mapToParticipantResponse(
