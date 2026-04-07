@@ -143,7 +143,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     try {
       const connection = this.client.listen.live({
         model: 'nova-3',
-        language: 'en',
+        language: 'multi',
         smart_format: true,
         punctuate: true,
         diarize: true,

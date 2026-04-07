@@ -29,10 +29,31 @@ export const TOOL_ROUTING_EVALS: ToolRoutingEvalCase[] = [
     expectedTools: ['getOverdueTasks'],
   },
   {
+    name: 'Bulk task creation with message in title',
+    message:
+      'create these 4 tasks in Linear: TASK-001 Message warm leads, TASK-002 Set up CRM, TASK-003 Build demo, TASK-004 Convert top 3 pilots',
+    intent: 'task',
+    expectedTools: ['prepareCreateTask', 'prepareBulkCreateTasks'],
+    notes: 'Should never route to Slack-only tools because of the word "message" in task content.',
+  },
+  {
     name: 'Slack follow-up',
     message: 'any updates in #next about the demo',
     intent: 'slack',
     expectedTools: ['searchSlackMessages'],
+  },
+  {
+    name: 'Explicit Slack send',
+    message: 'send a Slack message to #sales about the pilot',
+    intent: 'slack',
+    expectedTools: ['sendSlackMessage'],
+  },
+  {
+    name: 'Create task from Slack thread',
+    message: 'create a task from this Slack thread',
+    intent: 'task',
+    expectedTools: ['prepareCreateTask', 'prepareBulkCreateTasks'],
+    notes: 'Mixed-domain request should still keep task mutation tools available.',
   },
   {
     name: 'Feedback insights',

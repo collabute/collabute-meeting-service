@@ -7,7 +7,8 @@ import type { SpeechInputChunkPayload } from '../websocket/websocket.types';
 
 const FIREWORKS_TRANSCRIPTION_URL = 'https://audio-prod.api.fireworks.ai/v1/audio/transcriptions';
 const FIREWORKS_TRANSCRIPTION_MODEL = 'accounts/fireworks/models/whisper-v3';
-const LANGUAGE_HINT = 'en';
+/** Leave empty to let Whisper auto-detect the spoken language */
+const LANGUAGE_HINT = '';
 const FIREWORKS_VAD_MODEL = 'silero';
 const TARGET_SAMPLE_RATE = 24000;
 const TRANSCRIPTION_TIMEOUT_MS = 20000;
@@ -493,7 +494,7 @@ export class SpeechInputTranscriptionService implements OnModuleDestroy {
     formData.append('model', FIREWORKS_TRANSCRIPTION_MODEL);
     formData.append('temperature', '0');
     formData.append('vad_model', FIREWORKS_VAD_MODEL);
-    formData.append('language', LANGUAGE_HINT);
+    if (LANGUAGE_HINT) formData.append('language', LANGUAGE_HINT);
 
     const abortController = new AbortController();
     const timeout = setTimeout(() => abortController.abort(), TRANSCRIPTION_TIMEOUT_MS);

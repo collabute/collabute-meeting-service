@@ -44,10 +44,23 @@ export const buildToolPickerPrompt = (
   intent: string,
   tools: Record<string, ToolDefinition>,
   maxTools: number,
+  options?: {
+    candidateIntents?: string[];
+    mixedIntent?: boolean;
+  },
 ): string => {
   const toolLines = Object.entries(tools)
     .map(([name, def]) => `- ${name}: ${def.description}`)
     .join('\n');
+  const candidateLine =
+    options?.candidateIntents && options.candidateIntents.length > 0
+      ? `Candidate intents: ${options.candidateIntents.join(', ')}`
+      : 'Candidate intents: none';
+  const mixedIntentRule = options?.mixedIntent
+    ? `- This is a mixed-domain request. Choose tools for the user's requested action first, then supporting context tools.
+- If the user explicitly asks to create, update, or assign tasks, keep the relevant task mutation tool even when the task title or description mentions Vercel, Slack, meetings, billing, deployments, logs, APIs, or other product domains.
+- Mentions of another domain inside task content describe the subject of the task, not the tool family to use.`
+    : '';
 
   return `You are a tool routing assistant.
 Pick the most relevant tools for the user message.
@@ -56,9 +69,11 @@ Rules:
 - Only choose from the allowed tool list below
 - Pick up to ${maxTools} tools
 - If none apply, return an empty array
+${mixedIntentRule}
 
 User message: "${message}"
-Intent: ${intent}
+Primary intent: ${intent}
+${candidateLine}
 
 Allowed tools:
 ${toolLines}
