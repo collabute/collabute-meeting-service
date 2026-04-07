@@ -56,10 +56,13 @@ export type PendingAction =
   | PendingUpdateCalendarEvent
   | PendingCreateEmail;
 
+export type TaskProviderType = 'LINEAR' | 'JIRA';
+
 export interface PendingCreateTask {
   action: 'create';
   userId: string;
   organizationId: string;
+  providerType: TaskProviderType;
   createdAt: string;
   payload: {
     title: string;
@@ -77,6 +80,7 @@ export interface PendingBulkCreateTasks {
   action: 'bulk_create';
   userId: string;
   organizationId: string;
+  providerType: TaskProviderType;
   createdAt: string;
   payload: {
     tasks: Array<{
@@ -96,6 +100,7 @@ export interface PendingUpdateTask {
   action: 'update';
   userId: string;
   organizationId: string;
+  providerType: TaskProviderType;
   createdAt: string;
   payload: {
     taskId: string;
@@ -109,6 +114,7 @@ export interface PendingAssignTask {
   action: 'assign';
   userId: string;
   organizationId: string;
+  providerType: TaskProviderType;
   createdAt: string;
   payload: {
     taskId: string;

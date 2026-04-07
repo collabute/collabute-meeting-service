@@ -63,7 +63,19 @@ export const LinearContextSchema = z.object({
 
 export type LinearContext = z.infer<typeof LinearContextSchema>;
 
-// Request validation schema for agent clients (Slack, API, Linear)
+// Jira context for agent requests (when triggered from Jira)
+export const JiraContextSchema = z.object({
+  issueId: z.string(),
+  issueKey: z.string(), // e.g., "PROJ-123"
+  issueSummary: z.string(),
+  issueDescription: z.string().optional(),
+  projectKey: z.string().optional(),
+  siteUrl: z.string().optional(), // e.g., "https://myorg.atlassian.net"
+});
+
+export type JiraContext = z.infer<typeof JiraContextSchema>;
+
+// Request validation schema for agent clients (Slack, API, Linear, Jira)
 export const AgentStreamRequestSchema = z.object({
   message: z
     .string()
@@ -81,6 +93,8 @@ export const AgentStreamRequestSchema = z.object({
   selection: DisambiguationSelectionSchema.optional(),
   // Linear-specific context (when request comes from Linear Agent)
   linearContext: LinearContextSchema.optional(),
+  // Jira-specific context (when request comes from Jira Agent)
+  jiraContext: JiraContextSchema.optional(),
 });
 
 export type AgentStreamRequest = z.infer<typeof AgentStreamRequestSchema>;
@@ -140,6 +154,7 @@ export type ChatIntent =
   | 'vercel' // Vercel deployments and runtime logs
   | 'insights' // Product feedback, insights
   | 'linearAgent' // Linear Agent context (issue management + meeting context)
+  | 'jiraAgent' // Jira Agent context (issue management + meeting context)
   | 'general'; // Unknown - use all tools
 
 // Tool groups mapped by intent - only relevant tools are passed to LLM
@@ -197,6 +212,15 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'updateLinearIssue',
     'findRelatedMeetings',
     'getIssueContext',
+    'getMeetingSummary',
+    'searchMeetings',
+  ],
+  // Jira Agent tools - for use when agent is triggered from Jira
+  jiraAgent: [
+    'createJiraSubTask',
+    'updateJiraIssue',
+    'findRelatedMeetings',
+    'getJiraIssueContext',
     'getMeetingSummary',
     'searchMeetings',
   ],
