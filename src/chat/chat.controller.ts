@@ -172,6 +172,7 @@ export class ChatController {
         userContext,
         validated.conversationId,
         validated.linearContext,
+        validated.jiraContext,
       );
 
       for await (const event of generator) {

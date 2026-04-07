@@ -66,6 +66,65 @@ export interface GetIssueContextResponse {
 }
 
 /**
+ * Jira issue from Task Service
+ */
+export interface JiraIssueResult {
+  id: string;
+  key: string;
+  summary: string;
+  url?: string;
+  priority?: string;
+  status?: string;
+}
+
+/**
+ * Create Jira sub-task request
+ */
+export interface CreateJiraSubTaskRequest {
+  parentIssueId: string;
+  summary: string;
+  description?: string;
+  priorityName?: string;
+}
+
+/**
+ * Update Jira issue request
+ */
+export interface UpdateJiraIssueRequest {
+  issueId: string;
+  summary?: string;
+  description?: string;
+  priorityName?: string;
+  addComment?: string;
+}
+
+/**
+ * Jira issue response from internal API
+ */
+export interface JiraIssueResponse {
+  success: boolean;
+  issue?: JiraIssueResult;
+  error?: string;
+}
+
+/**
+ * Jira issue context response
+ */
+export interface JiraIssueContextResponse {
+  success: boolean;
+  issue?: JiraIssueResult & { description?: unknown };
+  subIssues?: JiraIssueResult[];
+  parentIssue?: JiraIssueResult | null;
+  relatedMeetings?: Array<{
+    id: string;
+    title: string;
+    date: string;
+    summary?: string;
+  }>;
+  error?: string;
+}
+
+/**
  * Context for internal service calls
  */
 export interface ServiceCallContext {
@@ -162,6 +221,47 @@ export class TaskServiceClient {
         relevanceScore?: number;
       }>;
     }>(ctx, `/internal/linear/meetings/search?${params}`);
+  }
+
+  /**
+   * Create a sub-task under a Jira parent issue
+   */
+  async createJiraSubTask(
+    ctx: ServiceCallContext,
+    request: CreateJiraSubTaskRequest,
+  ): Promise<JiraIssueResponse> {
+    return this.call<JiraIssueResponse>(ctx, '/internal/jira/sub-tasks', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    });
+  }
+
+  /**
+   * Update an existing Jira issue
+   */
+  async updateJiraIssue(
+    ctx: ServiceCallContext,
+    request: UpdateJiraIssueRequest,
+  ): Promise<JiraIssueResponse> {
+    return this.call<JiraIssueResponse>(ctx, `/internal/jira/issues/${request.issueId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        summary: request.summary,
+        description: request.description,
+        priorityName: request.priorityName,
+        addComment: request.addComment,
+      }),
+    });
+  }
+
+  /**
+   * Get Jira issue context (sub-tasks, parent, related meetings)
+   */
+  async getJiraIssueContext(
+    ctx: ServiceCallContext,
+    issueId: string,
+  ): Promise<JiraIssueContextResponse> {
+    return this.call<JiraIssueContextResponse>(ctx, `/internal/jira/issues/${issueId}/context`);
   }
 
   /**

@@ -55,6 +55,7 @@ import {
   type PendingCreateCalendarEvent,
   type PendingUpdateCalendarEvent,
   type PendingCreateEmail,
+  type TaskProviderType,
   PENDING_ACTION_TTL_SECONDS,
   PENDING_ACTION_KEY_PREFIX,
 } from './pending-action.types';
@@ -267,7 +268,7 @@ export class ChatService {
         /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/,
       ),
       hasTask: has(
-        /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
+        /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\bjira\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
       ),
       hasTaskMutation: has(/\b(create|add|update|assign|make|set up|build)\b/),
       hasSlack: hasSlackContext,
@@ -2172,6 +2173,80 @@ export class ChatService {
           return this.executeGetIssueContextTool(userContext, issueId);
         }),
       },
+
+      // Jira Agent Tools - for issue management from Jira
+      createJiraSubTask: {
+        description:
+          'Create a sub-task under a Jira issue. Use when the user asks to break down an issue or create child tasks.',
+        inputSchema: z.object({
+          parentIssueId: z.string().describe('Parent Jira issue ID to create sub-task under'),
+          summary: z.string().describe('Summary/title for the new sub-task'),
+          description: z.string().optional().describe('Description for the sub-task'),
+          priorityName: z
+            .string()
+            .optional()
+            .describe('Priority name (Highest, High, Medium, Low, Lowest)'),
+        }),
+        execute: wrapWithSpan('createJiraSubTask', async (args: unknown) => {
+          const { parentIssueId, summary, description, priorityName } = args as {
+            parentIssueId: string;
+            summary: string;
+            description?: string;
+            priorityName?: string;
+          };
+          return this.executeCreateJiraSubTaskTool(
+            userContext,
+            parentIssueId,
+            summary,
+            description,
+            priorityName,
+          );
+        }),
+      },
+
+      updateJiraIssue: {
+        description:
+          'Update a Jira issue (summary, description, priority, or add comment). Use when the user asks to modify an issue.',
+        inputSchema: z.object({
+          issueId: z.string().describe('Jira issue ID to update'),
+          summary: z.string().optional().describe('New summary for the issue'),
+          description: z.string().optional().describe('New description'),
+          priorityName: z
+            .string()
+            .optional()
+            .describe('New priority name (Highest, High, Medium, Low, Lowest)'),
+          addComment: z.string().optional().describe('Comment to add to the issue'),
+        }),
+        execute: wrapWithSpan('updateJiraIssue', async (args: unknown) => {
+          const { issueId, summary, description, priorityName, addComment } = args as {
+            issueId: string;
+            summary?: string;
+            description?: string;
+            priorityName?: string;
+            addComment?: string;
+          };
+          return this.executeUpdateJiraIssueTool(
+            userContext,
+            issueId,
+            summary,
+            description,
+            priorityName,
+            addComment,
+          );
+        }),
+      },
+
+      getJiraIssueContext: {
+        description:
+          'Get full context for a Jira issue (sub-tasks, parent issue). Use to understand issue context and relationships.',
+        inputSchema: z.object({
+          issueId: z.string().describe('Jira issue ID to get context for'),
+        }),
+        execute: wrapWithSpan('getJiraIssueContext', async (args: unknown) => {
+          const { issueId } = args as { issueId: string };
+          return this.executeGetJiraIssueContextTool(userContext, issueId);
+        }),
+      },
     };
   }
 
@@ -2667,10 +2742,9 @@ export class ChatService {
    * Execute project status tool - fetches task statistics from Linear
    */
   private async executeProjectStatusTool(userContext: UserContext) {
-    // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('project_status', 'LINEAR');
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return this.createNotConnectedResponse('project_status', 'TASK_PROVIDER');
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
@@ -2726,10 +2800,9 @@ export class ChatService {
     includeCompleted: boolean,
     limit: number,
   ) {
-    // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('my_tasks', 'LINEAR');
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return this.createNotConnectedResponse('my_tasks', 'TASK_PROVIDER');
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
@@ -2802,10 +2875,9 @@ export class ChatService {
     hoursAgo: number,
     limit: number,
   ) {
-    // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('recent_activity', 'LINEAR');
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return this.createNotConnectedResponse('recent_activity', 'TASK_PROVIDER');
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
@@ -2871,10 +2943,9 @@ export class ChatService {
    * Execute overdue tasks tool - fetches tasks past their due date
    */
   private async executeOverdueTasksTool(userContext: UserContext, limit: number) {
-    // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('overdue_tasks', 'LINEAR');
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return this.createNotConnectedResponse('overdue_tasks', 'TASK_PROVIDER');
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
@@ -2955,10 +3026,9 @@ export class ChatService {
     userContext: UserContext,
     options: { status?: string; priority?: string; limit: number },
   ) {
-    // Check if Linear is connected first
-    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('task_search', 'LINEAR');
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return this.createNotConnectedResponse('task_search', 'TASK_PROVIDER');
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
@@ -3047,6 +3117,7 @@ export class ChatService {
     organizationId: string,
     userId: string,
     assigneeEmail: string,
+    providerType: TaskProviderType = 'LINEAR',
   ): Promise<{ externalId: string; displayName: string } | null> {
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
@@ -3054,7 +3125,7 @@ export class ChatService {
 
     try {
       const response = await fetch(
-        `${taskServiceUrl}/external-tasks/team-members?providerType=LINEAR`,
+        `${taskServiceUrl}/external-tasks/team-members?providerType=${providerType}`,
         {
           headers: {
             'Content-Type': 'application/json',
@@ -3151,9 +3222,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('task_preview', 'LINEAR');
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return this.createNotConnectedResponse('task_preview', 'TASK_PROVIDER');
     }
 
     const title = String(args.title ?? '').trim();
@@ -3169,6 +3240,7 @@ export class ChatService {
         userContext.organizationId,
         userContext.userId,
         assigneeEmail,
+        provider,
       );
       if (resolved) {
         assigneeExternalId = resolved.externalId;
@@ -3194,6 +3266,7 @@ export class ChatService {
       action: 'create',
       userId: userContext.userId,
       organizationId: userContext.organizationId,
+      providerType: provider,
       createdAt: new Date().toISOString(),
       payload,
     };
@@ -3496,9 +3569,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('bulk_task_preview', 'LINEAR');
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return this.createNotConnectedResponse('bulk_task_preview', 'TASK_PROVIDER');
     }
 
     const rawTasks = args.tasks as Array<Record<string, unknown>>;
@@ -3524,6 +3597,7 @@ export class ChatService {
           userContext.organizationId,
           userContext.userId,
           assigneeEmail,
+          provider,
         );
         if (resolved) {
           assigneeExternalId = resolved.externalId;
@@ -3554,6 +3628,7 @@ export class ChatService {
       action: 'bulk_create',
       userId: userContext.userId,
       organizationId: userContext.organizationId,
+      providerType: provider,
       createdAt: new Date().toISOString(),
       payload: { tasks },
     };
@@ -3587,9 +3662,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('task_preview', 'LINEAR');
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return this.createNotConnectedResponse('task_preview', 'TASK_PROVIDER');
     }
 
     const taskIdentifier = String(args.taskIdentifier ?? '').trim();
@@ -3641,6 +3716,7 @@ export class ChatService {
       action: 'update',
       userId: userContext.userId,
       organizationId: userContext.organizationId,
+      providerType: provider,
       createdAt: new Date().toISOString(),
       payload: {
         taskId: resolved.taskId,
@@ -3673,9 +3749,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkLinearConnection(userContext.organizationId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('task_preview', 'LINEAR');
+    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return this.createNotConnectedResponse('task_preview', 'TASK_PROVIDER');
     }
 
     const taskIdentifier = String(args.taskIdentifier ?? '').trim();
@@ -3699,11 +3775,12 @@ export class ChatService {
       userContext.organizationId,
       userContext.userId,
       assigneeEmail,
+      provider,
     );
     if (!assigneeResolved) {
       return {
         type: 'task_preview',
-        error: `Assignee "${assigneeEmail}" not found in Linear workspace`,
+        error: `Assignee "${assigneeEmail}" not found in workspace`,
       };
     }
 
@@ -3735,6 +3812,7 @@ export class ChatService {
       action: 'assign',
       userId: userContext.userId,
       organizationId: userContext.organizationId,
+      providerType: provider,
       createdAt: new Date().toISOString(),
       payload: {
         taskId: resolved.taskId,
@@ -3869,6 +3947,11 @@ export class ChatService {
     };
 
     try {
+      // Resolve provider from pending action (backward compat: default to LINEAR)
+      const providerType = ('providerType' in pending
+        ? (pending as PendingTaskAction).providerType
+        : undefined) ?? 'LINEAR';
+
       if (pending.action === 'create') {
         const p = pending.payload;
         const title = (modifications.title as string) ?? p.title;
@@ -3882,6 +3965,7 @@ export class ChatService {
             pending.organizationId,
             pending.userId,
             assigneeEmail,
+            providerType as TaskProviderType,
           );
           if (resolved) assigneeExternalId = resolved.externalId;
         }
@@ -3889,7 +3973,7 @@ export class ChatService {
         const projectId = (modifications.projectId as string) ?? p.projectId;
 
         const body = {
-          providerType: 'LINEAR',
+          providerType,
           title,
           description: description || undefined,
           priority: priority || undefined,
@@ -3948,7 +4032,7 @@ export class ChatService {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            providerType: 'LINEAR',
+            providerType,
             tasks: tasksToCreate,
           }),
         });
@@ -4112,11 +4196,11 @@ export class ChatService {
   }
 
   /**
-   * Stream chat for agent clients (Slack, API, Linear Agent)
+   * Stream chat for agent clients (Slack, API, Linear Agent, Jira Agent)
    * Uses externally-provided history instead of Redis lookup
    * Generates conversation ID for future context graph integration
    *
-   * When linearContext is provided, uses Linear-specific tools and system prompt
+   * When linearContext/jiraContext is provided, uses provider-specific tools and system prompt
    */
   async *streamAgentChat(
     message: string,
@@ -4130,6 +4214,14 @@ export class ChatService {
       issueDescription?: string;
       teamId?: string;
     },
+    jiraContext?: {
+      issueId: string;
+      issueKey: string;
+      issueSummary: string;
+      issueDescription?: string;
+      projectKey?: string;
+      siteUrl?: string;
+    },
   ): AsyncGenerator<ChatStreamEvent> {
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
@@ -4141,14 +4233,15 @@ export class ChatService {
 
     // Determine source and intent based on context
     const isLinearAgent = Boolean(linearContext);
-    const source = isLinearAgent ? 'linear-agent' : 'agent';
+    const isJiraAgent = Boolean(jiraContext);
+    const source = isLinearAgent ? 'linear-agent' : isJiraAgent ? 'jira-agent' : 'agent';
 
     // Create PostHog trace
     const trace = this.analytics.createTrace({
       name: 'agent-chat',
       userId: userContext.userId,
       sessionId: conversationId,
-      input: { message, historyLength: history.length, linearContext },
+      input: { message, historyLength: history.length, linearContext, jiraContext },
       metadata: {
         organizationId: userContext.organizationId,
         userName: userContext.userName,
@@ -4196,6 +4289,28 @@ export class ChatService {
       systemPrompt = this.buildLinearAgentSystemPrompt(
         userContext,
         linearContext,
+        memory.systemPromptAddendum || null,
+      );
+    } else if (isJiraAgent && jiraContext) {
+      tools = this.getToolsForIntent('jiraAgent', allTools);
+      routedPlan = {
+        intent: 'jiraAgent',
+        primaryIntent: 'jiraAgent',
+        candidateIntents: ['jiraAgent'],
+        maxSteps: 4,
+        routeReason: 'jira_context',
+        retryMode: 'none',
+        eligibleToolNames: Object.keys(tools),
+        selectedTools: Object.keys(tools),
+        tools,
+        detail:
+          `intent=jiraAgent, primaryIntent=jiraAgent, routeReason=jira_context, ` +
+          `eligibleToolCount=${Object.keys(tools).length}, eligibleTools=${Object.keys(tools).join('|')}, ` +
+          `toolCount=${Object.keys(tools).length}, selectedTools=${Object.keys(tools).join('|')}`,
+      };
+      systemPrompt = this.buildJiraAgentSystemPrompt(
+        userContext,
+        jiraContext,
         memory.systemPromptAddendum || null,
       );
     } else {
@@ -4672,6 +4787,76 @@ You can:
 - Use markdown for readability
 - When referencing meetings, include meeting titles and dates
 - When creating sub-issues, confirm what was created
+- Provide actionable insights based on meeting context`;
+
+    if (memoryAddendum) {
+      prompt += `\n\n## Known Context\n${memoryAddendum}`;
+    }
+
+    return prompt;
+  }
+
+  private buildJiraAgentSystemPrompt(
+    userContext: UserContext,
+    jiraContext: {
+      issueId: string;
+      issueKey: string;
+      issueSummary: string;
+      issueDescription?: string;
+      projectKey?: string;
+      siteUrl?: string;
+    },
+    memoryAddendum?: string | null,
+  ): string {
+    const now = new Date();
+    const dateTimeStr = now.toLocaleString('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    });
+
+    const browseUrl = jiraContext.siteUrl
+      ? `${jiraContext.siteUrl}/browse/${jiraContext.issueKey}`
+      : jiraContext.issueKey;
+
+    let prompt = `You are Collabute, an AI product management assistant integrated into Jira.
+
+A user is working on issue ${jiraContext.issueKey}.
+
+## Current Issue Context
+- **Issue**: [${jiraContext.issueKey}](${browseUrl}) - ${jiraContext.issueSummary}
+- **Issue ID**: ${jiraContext.issueId}
+${jiraContext.issueDescription ? `- **Description**: ${jiraContext.issueDescription}` : ''}
+${jiraContext.projectKey ? `- **Project**: ${jiraContext.projectKey}` : ''}
+
+## User Context
+- **User**: ${userContext.userName || 'User'} (${userContext.userEmail})
+- **Organization**: ${userContext.organizationName || 'Unknown'}
+- **Current time**: ${dateTimeStr}
+
+## Your Capabilities
+You can:
+1. **Search related meetings** - Find discussions where this topic was mentioned
+2. **Get meeting summaries** - Understand decisions and context from past meetings
+3. **Create sub-tasks** - Break down the issue into actionable tasks
+4. **Update the issue** - Add context, change priority, or add comments
+5. **Get issue context** - Understand parent/child issues and relationships
+
+## Guidelines
+1. **Analyze first**: Understand what the user is asking for
+2. **Search for context**: Look for related meetings to provide background
+3. **Take action when requested**: Create sub-tasks or update issues as needed
+4. **Be concise but helpful**: Provide insights, not just data
+5. **Connect the dots**: Link meeting discussions to the issue at hand
+
+## Response Format
+- Use markdown for readability
+- When referencing meetings, include meeting titles and dates
+- When creating sub-tasks, confirm what was created
 - Provide actionable insights based on meeting context`;
 
     if (memoryAddendum) {
@@ -7618,6 +7803,125 @@ You can:
   }
 
   // ============================================================================
+  // Jira Agent Tools
+  // ============================================================================
+
+  private async executeCreateJiraSubTaskTool(
+    userContext: UserContext,
+    parentIssueId: string,
+    summary: string,
+    description?: string,
+    priorityName?: string,
+  ) {
+    try {
+      const result = await this.taskService.createJiraSubTask(
+        {
+          organizationId: userContext.organizationId,
+          userId: userContext.userId,
+        },
+        { parentIssueId, summary, description, priorityName },
+      );
+
+      if (!result.success) {
+        return {
+          type: 'jira_sub_task_created',
+          success: false,
+          error: result.error ?? 'Failed to create sub-task',
+        };
+      }
+
+      return {
+        type: 'jira_sub_task_created',
+        success: true,
+        issue: result.issue,
+      };
+    } catch (error) {
+      this.logger.error(`Create Jira sub-task tool error: ${error}`);
+      return {
+        type: 'jira_sub_task_created',
+        success: false,
+        error: 'Failed to create sub-task',
+      };
+    }
+  }
+
+  private async executeUpdateJiraIssueTool(
+    userContext: UserContext,
+    issueId: string,
+    summary?: string,
+    description?: string,
+    priorityName?: string,
+    addComment?: string,
+  ) {
+    try {
+      const result = await this.taskService.updateJiraIssue(
+        {
+          organizationId: userContext.organizationId,
+          userId: userContext.userId,
+        },
+        { issueId, summary, description, priorityName, addComment },
+      );
+
+      if (!result.success) {
+        return {
+          type: 'jira_issue_updated',
+          success: false,
+          error: result.error ?? 'Failed to update issue',
+        };
+      }
+
+      return {
+        type: 'jira_issue_updated',
+        success: true,
+        issue: result.issue,
+      };
+    } catch (error) {
+      this.logger.error(`Update Jira issue tool error: ${error}`);
+      return {
+        type: 'jira_issue_updated',
+        success: false,
+        error: 'Failed to update issue',
+      };
+    }
+  }
+
+  private async executeGetJiraIssueContextTool(userContext: UserContext, issueId: string) {
+    try {
+      const result = await this.taskService.getJiraIssueContext(
+        {
+          organizationId: userContext.organizationId,
+          userId: userContext.userId,
+        },
+        issueId,
+      );
+
+      if (!result.success) {
+        return {
+          type: 'jira_issue_context',
+          success: false,
+          error: result.error ?? 'Failed to get issue context',
+        };
+      }
+
+      return {
+        type: 'jira_issue_context',
+        success: true,
+        issue: result.issue,
+        subIssues: result.subIssues,
+        parentIssue: result.parentIssue,
+        relatedMeetings: result.relatedMeetings,
+      };
+    } catch (error) {
+      this.logger.error(`Get Jira issue context tool error: ${error}`);
+      return {
+        type: 'jira_issue_context',
+        success: false,
+        error: 'Failed to get issue context',
+      };
+    }
+  }
+
+  // ============================================================================
   // Integration Connection Status Checks
   // ============================================================================
 
@@ -7655,6 +7959,57 @@ You can:
       this.logger.error(`Failed to check Linear connection: ${error}`);
       return { isConnected: false, error: 'Failed to check Linear status' };
     }
+  }
+
+  /**
+   * Check if Jira is connected for an organization.
+   */
+  private async checkJiraConnection(
+    organizationId: string,
+  ): Promise<{ isConnected: boolean; error?: string }> {
+    const gatewayUrl = process.env.API_GATEWAY_URL;
+    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
+
+    if (!gatewayUrl) {
+      return { isConnected: false, error: 'Gateway not configured' };
+    }
+
+    try {
+      const response = await fetch(`${gatewayUrl}/internal/jira/status`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-organization-id': organizationId,
+          ...(serviceKey && { 'x-internal-key': serviceKey }),
+        },
+      });
+
+      if (!response.ok) {
+        return { isConnected: false, error: 'Failed to check Jira status' };
+      }
+
+      const body = (await response.json()) as { isConnected: boolean };
+      return { isConnected: body.isConnected === true };
+    } catch (error) {
+      this.logger.error(`Failed to check Jira connection: ${error}`);
+      return { isConnected: false, error: 'Failed to check Jira status' };
+    }
+  }
+
+  /**
+   * Detect which task provider is active for an organization.
+   * Only one provider can be connected at a time.
+   */
+  private async getActiveTaskProvider(
+    organizationId: string,
+  ): Promise<{ provider: 'JIRA' | 'LINEAR' | null; error?: string }> {
+    const jira = await this.checkJiraConnection(organizationId);
+    if (jira.isConnected) return { provider: 'JIRA' };
+
+    const linear = await this.checkLinearConnection(organizationId);
+    if (linear.isConnected) return { provider: 'LINEAR' };
+
+    return { provider: null, error: 'No task provider connected' };
   }
 
   /**
@@ -7820,7 +8175,7 @@ You can:
    */
   private createNotConnectedResponse(
     type: string,
-    integrationType: 'LINEAR' | 'GOOGLE' | 'SLACK' | 'GMAIL' | 'VERCEL',
+    integrationType: 'LINEAR' | 'GOOGLE' | 'SLACK' | 'GMAIL' | 'VERCEL' | 'TASK_PROVIDER',
   ) {
     const integrationNames: Record<string, string> = {
       LINEAR: 'Linear',
@@ -7828,6 +8183,7 @@ You can:
       SLACK: 'Slack',
       GMAIL: 'Gmail',
       VERCEL: 'Vercel',
+      TASK_PROVIDER: 'Linear or Jira',
     };
 
     return {
