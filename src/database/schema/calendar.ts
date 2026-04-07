@@ -108,8 +108,21 @@ export const calendarSyncState = pgTable(
     // Last successful sync
     lastSyncAt: timestamp('last_sync_at', { withTimezone: true }),
 
+    // Last webhook notification received from provider
+    lastWebhookAt: timestamp('last_webhook_at', { withTimezone: true }),
+
     // Next scheduled sync
     nextSyncAt: timestamp('next_sync_at', { withTimezone: true }),
+
+    // Google Calendar watch state
+    watchChannelId: text('watch_channel_id'),
+    watchResourceId: text('watch_resource_id'),
+    watchResourceUri: text('watch_resource_uri'),
+    watchVerificationToken: text('watch_verification_token'),
+    watchStatus: text('watch_status').default('inactive'),
+    watchExpiresAt: timestamp('watch_expires_at', { withTimezone: true }),
+    watchLastRenewedAt: timestamp('watch_last_renewed_at', { withTimezone: true }),
+    watchLastError: text('watch_last_error'),
 
     // Error tracking
     lastError: text('last_error'),

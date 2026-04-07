@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq, and, gte, lte, isNull } from 'drizzle-orm';
 import { PosthogAnalyticsService } from '../ai';
+import { CALENDAR_FRESHNESS } from './calendar.constants';
 import {
   MEETING_ANALYTICS_EVENTS,
   trackMeetingEvent,
@@ -9,6 +10,7 @@ import { DrizzleService, calendarEvents, type CalendarEvent } from '../database'
 import { WebSocketService } from '../websocket/websocket.service';
 import { GatewayMemoryClient, InboxClient } from '../common';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
+import { CalendarSyncService } from './calendar-sync.service';
 
 @Injectable()
 export class CalendarNotificationService {
@@ -20,6 +22,7 @@ export class CalendarNotificationService {
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly inboxClient: InboxClient,
     private readonly analytics: PosthogAnalyticsService,
+    private readonly calendarSync: CalendarSyncService,
   ) {}
 
   /**
@@ -36,6 +39,20 @@ export class CalendarNotificationService {
       sent1min: 0,
       errors: [] as string[],
     };
+
+    const trackedUsers = await this.calendarSync.getTrackedUsers();
+    for (const user of trackedUsers) {
+      try {
+        await this.calendarSync.ensureFreshCalendar(user.userId, user.organizationId ?? undefined, {
+          maxStalenessMs: CALENDAR_FRESHNESS.reminderMaxStalenessMs,
+          reason: 'calendar-reminder-check',
+          renewWatch: true,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        result.errors.push(`freshness check for ${user.userId}: ${message}`);
+      }
+    }
 
     const now = new Date();
 

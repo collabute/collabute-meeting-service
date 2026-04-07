@@ -32,6 +32,7 @@ export interface CalendarEventResponse {
 
 export interface CalendarEventsResponse {
   events: CalendarEventResponse[];
+  freshness?: CalendarFreshnessStatus;
 }
 
 export interface DismissEventResponse {
@@ -45,6 +46,15 @@ export interface SyncCalendarResponse {
   updated: number;
   deleted: number;
   errors: string[];
+  freshness?: CalendarFreshnessStatus;
+}
+
+export interface CalendarFreshnessStatus {
+  lastSyncAt: string | null;
+  lastWebhookAt: string | null;
+  watchExpiresAt: string | null;
+  watchStatus: string | null;
+  ensuredFreshAt: string | null;
 }
 
 // Google Calendar API types
@@ -108,6 +118,22 @@ export interface SyncResult {
   updated: number;
   deleted: number;
   errors: string[];
+  freshness?: CalendarFreshnessStatus;
+}
+
+export interface EnsureCalendarFreshOptions {
+  maxStalenessMs: number;
+  reason: string;
+  renewWatch?: boolean;
+}
+
+export interface GoogleCalendarWebhookHeaders {
+  channelId?: string;
+  resourceId?: string;
+  resourceUri?: string;
+  channelToken?: string;
+  resourceState?: string;
+  messageNumber?: string;
 }
 
 export interface CreateCalendarEventPayload {

@@ -7,6 +7,7 @@ import {
   type LlmAnalyticsContext,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
+import { CALENDAR_FRESHNESS } from '../calendar/calendar.constants';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import type { MeetingViewerContext } from '../meetings/services/meeting-access.service';
@@ -490,7 +491,11 @@ export class ChatService {
         `history: ${history.length} messages, intent: ${routedPlan.intent}, maxSteps: ${routedPlan.maxSteps}`,
     );
 
-    const systemPromptBase = this.buildSystemPrompt(userContext, null);
+    const calendarPromptAddendum =
+      routedPlan.intent === 'calendar' && !input.meetingId
+        ? await this.buildCalendarPromptAddendum(userContext)
+        : null;
+    const systemPromptBase = this.buildSystemPrompt(userContext, calendarPromptAddendum);
     const systemPrompt = this.appendScopeContextToSystemPrompt(systemPromptBase, conversationScope);
 
     const userMessageContent = this.buildFinalUserMessageContent(input, textContent);
@@ -1870,22 +1875,23 @@ export class ChatService {
         : 48;
 
     try {
-      // Sync calendar first to get fresh data
       let syncError: string | null = null;
       try {
-        const syncResult = await this.calendarService.syncUserCalendar(
+        const freshness = await this.calendarService.ensureFreshCalendar(
           userContext.userId,
           userContext.organizationId,
+          {
+            maxStalenessMs: CALENDAR_FRESHNESS.scheduleQuestionMaxStalenessMs,
+            reason: 'chat-calendar-tool',
+            renewWatch: true,
+          },
         );
-
-        // Check if sync had errors (like no connection)
-        if (syncResult.errors.length > 0) {
-          syncError = syncResult.errors.join('; ');
-          this.logger.warn(`Calendar sync had errors: ${syncError}`);
+        if (!freshness.lastSyncAt) {
+          syncError = 'No valid access token';
         }
       } catch (err) {
         syncError = err instanceof Error ? err.message : 'Sync failed';
-        this.logger.warn(`Calendar sync failed: ${syncError}`);
+        this.logger.warn(`Calendar freshness check failed: ${syncError}`);
       }
 
       // If sync failed due to no connection, return helpful message
@@ -1995,6 +2001,11 @@ export class ChatService {
         };
       }
 
+      await this.calendarService.ensureFreshCalendar(userContext.userId, userContext.organizationId, {
+        maxStalenessMs: CALENDAR_FRESHNESS.scheduleQuestionMaxStalenessMs,
+        reason: 'chat-calendar-date-tool',
+        renewWatch: true,
+      });
       const events = await this.calendarService.getEventsForDate(userContext.userId, date);
 
       // Helper to safely parse and validate dates
@@ -2036,6 +2047,40 @@ export class ChatService {
         events: [],
         error: 'Failed to fetch calendar events. Please try again.',
       };
+    }
+  }
+
+  private async buildCalendarPromptAddendum(userContext: UserContext): Promise<string | null> {
+    try {
+      await this.calendarService.ensureFreshCalendar(userContext.userId, userContext.organizationId, {
+        maxStalenessMs: CALENDAR_FRESHNESS.scheduleQuestionMaxStalenessMs,
+        reason: 'chat-calendar-prompt-snapshot',
+        renewWatch: true,
+      });
+
+      const events = await this.calendarService.getUpcomingEvents(userContext.userId, 48 * 60);
+      if (events.length === 0) {
+        return 'Calendar snapshot: no upcoming events found in the next 48 hours.';
+      }
+
+      const summary = events
+        .slice(0, 5)
+        .map((event) => {
+          const start = event.startTime instanceof Date ? event.startTime : new Date(event.startTime);
+          return `- ${event.title} at ${start.toISOString()}${event.meetingUrl ? ` (${event.meetingUrl})` : ''}`;
+        })
+        .join('\n');
+
+      return [
+        'Use this fresh calendar snapshot as the source of truth for schedule questions.',
+        'Rely on memory only to enrich these events with extra context.',
+        summary,
+      ].join('\n');
+    } catch (error) {
+      this.logger.warn(
+        `Failed to build calendar prompt addendum for user ${userContext.userId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
     }
   }
 
