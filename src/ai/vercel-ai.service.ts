@@ -10,6 +10,8 @@ export type TextContentPart = { type: 'text'; text: string };
 export type ImageContentPart = { type: 'image'; image: string };
 export type FileContentPart = { type: 'file'; data: string; mediaType: string };
 export type ContentPart = TextContentPart | ImageContentPart | FileContentPart;
+export type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
+export type JsonObject = { [key: string]: JsonValue | undefined };
 
 // Message content can be string (text-only) or array of parts (multimodal)
 export type MessageContent = string | ContentPart[];
@@ -23,12 +25,7 @@ export interface ChatCompletionRequest {
   maxOutputTokens?: number;
   system?: string;
   analytics?: LlmAnalyticsContext;
-  providerOptions?: {
-    gateway?: {
-      only?: string[];
-      order?: string[];
-    };
-  };
+  providerOptions?: Record<string, JsonObject>;
 }
 
 export interface ToolDefinition {
@@ -203,6 +200,27 @@ export class VercelAiService implements OnModuleDestroy {
     return this.gateway;
   }
 
+  private buildStreamingProviderOptions(
+    modelId: string,
+    providerOptions?: ChatCompletionRequest['providerOptions'],
+  ): ChatCompletionRequest['providerOptions'] | undefined {
+    if (!modelId.startsWith('fireworks/qwen3')) {
+      return providerOptions;
+    }
+
+    return {
+      ...providerOptions,
+      fireworks: {
+        ...providerOptions?.fireworks,
+        reasoningEffort: providerOptions?.fireworks?.reasoningEffort ?? 'none',
+      },
+      'openai-compatible': {
+        ...providerOptions?.['openai-compatible'],
+        reasoningEffort: providerOptions?.['openai-compatible']?.reasoningEffort ?? 'none',
+      },
+    };
+  }
+
   /**
    * Stream chat completion using AI SDK streamText
    * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
@@ -217,11 +235,12 @@ export class VercelAiService implements OnModuleDestroy {
     const model = this.getLanguageModel(request.model, request.analytics);
 
     const sanitizedMessages = this.sanitizeMessages(request.messages);
+    const providerOptions = this.buildStreamingProviderOptions(request.model, request.providerOptions);
     const { textStream } = streamText({
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
-      providerOptions: request.providerOptions,
+      providerOptions,
     });
 
     for await (const chunk of textStream) {
@@ -285,12 +304,14 @@ export class VercelAiService implements OnModuleDestroy {
 
     try {
       const sanitizedMessages = this.sanitizeMessages(request.messages);
+      const providerOptions = this.buildStreamingProviderOptions(request.model, request.providerOptions);
       const result = streamText({
         model,
         // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
         messages: sanitizedMessages as ModelMessage[],
         system: request.system,
         tools: aiTools,
+        providerOptions,
         stopWhen: stepCountIs(request.maxSteps ?? 3),
       });
 

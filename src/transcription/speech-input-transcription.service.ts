@@ -6,7 +6,7 @@ import { createId } from '@paralleldrive/cuid2';
 import type { SpeechInputChunkPayload } from '../websocket/websocket.types';
 
 const FIREWORKS_TRANSCRIPTION_URL = 'https://audio-prod.api.fireworks.ai/v1/audio/transcriptions';
-const FIREWORKS_TRANSCRIPTION_MODEL = 'accounts/fireworks/models/whisper-v3';
+const FIREWORKS_TRANSCRIPTION_MODEL = 'whisper-v3';
 /** Leave empty to let Whisper auto-detect the spoken language */
 const LANGUAGE_HINT = '';
 const FIREWORKS_VAD_MODEL = 'silero';

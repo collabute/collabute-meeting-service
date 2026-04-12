@@ -114,6 +114,10 @@ describe('ChatService smart routing', () => {
     service.gatewayMemory = {
       getMemory: jest.fn().mockResolvedValue({ systemPromptAddendum: null }),
     };
+    service.fileProcessing = {
+      isSupportedFileType: jest.fn().mockReturnValue(false),
+      extractText: jest.fn(),
+    };
     service.contextGraph = {
       publishChatCompleted: jest.fn().mockResolvedValue(undefined),
     };
@@ -132,6 +136,7 @@ describe('ChatService smart routing', () => {
 
     expect(plan.intent).toBe('task');
     expect(plan.routeReason).toBe('rule:task_mutation');
+    expect(plan.retryMode).toBe('none');
     expect(plan.selectedTools).toEqual(
       expect.arrayContaining(['prepareCreateTask', 'prepareBulkCreateTasks']),
     );
@@ -146,6 +151,7 @@ describe('ChatService smart routing', () => {
 
     expect(plan.intent).toBe('task');
     expect(plan.routeReason).toBe('rule:task_mutation');
+    expect(plan.retryMode).toBe('none');
     expect(plan.selectedTools).toEqual(
       expect.arrayContaining(['prepareUpdateTask', 'confirmAction']),
     );
@@ -225,6 +231,7 @@ describe('ChatService smart routing', () => {
     expect(plan.intent).toBe('task');
     expect(plan.primaryIntent).toBe('task');
     expect(plan.routeReason).toBe('llm_classifier:task');
+    expect(plan.retryMode).toBe('broaden-on-unavailable-tool');
     expect(plan.candidateIntents).toEqual(expect.arrayContaining(['task', 'vercel']));
     expect(plan.eligibleToolNames).toEqual(
       expect.arrayContaining([
@@ -254,6 +261,7 @@ describe('ChatService smart routing', () => {
     expect(plan.intent).toBe('vercel');
     expect(plan.primaryIntent).toBe('vercel');
     expect(plan.routeReason).toBe('rule:single_candidate:vercel');
+    expect(plan.retryMode).toBe('none');
     expect(plan.candidateIntents).toEqual(['vercel']);
     expect(plan.selectedTools).toEqual(
       expect.arrayContaining([
@@ -266,24 +274,8 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
-  it('retries once with a broader tool set after an unavailable tool error', async () => {
+  it('streams deterministic task routes without buffering for retry', async () => {
     service.aiService.streamChatWithTools
-      .mockReturnValueOnce(
-        makeAsyncGenerator([
-          {
-            type: 'tool_result',
-            toolResult: {
-              id: 'tool-1',
-              name: 'prepareCreateTask',
-              result: {
-                error:
-                  "Model tried to call unavailable tool 'prepareCreateTask'. Available tools: getSlackConversations, searchSlackMessages.",
-              },
-            },
-          },
-          { type: 'done' },
-        ]),
-      )
       .mockReturnValueOnce(
         makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the tasks.' }, { type: 'done' }]),
       );
@@ -297,25 +289,14 @@ describe('ChatService smart routing', () => {
       events.push({ type: event.type, content: event.content });
     }
 
-    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(2);
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
     const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
       tools: Record<string, ToolDefinition>;
-    };
-    const secondCall = service.aiService.streamChatWithTools.mock.calls[1][0] as {
-      tools: Record<string, ToolDefinition>;
-      system?: string;
     };
 
     expect(Object.keys(firstCall.tools)).toEqual(
       expect.arrayContaining(['prepareCreateTask', 'prepareBulkCreateTasks']),
     );
-    expect(Object.keys(secondCall.tools).length).toBeGreaterThan(
-      Object.keys(firstCall.tools).length,
-    );
-    expect(Object.keys(secondCall.tools)).toEqual(
-      expect.arrayContaining(['prepareCreateTask', 'prepareBulkCreateTasks', 'sendSlackMessage']),
-    );
-    expect(secondCall.system).toContain('RETRY INSTRUCTION');
     expect(events).toEqual(
       expect.arrayContaining([{ type: 'chunk', content: 'Prepared the tasks.' }]),
     );
@@ -384,6 +365,45 @@ describe('ChatService smart routing', () => {
     expect(secondCall.system).toContain('RETRY INSTRUCTION');
     expect(events).toEqual(
       expect.arrayContaining([{ type: 'chunk', content: 'Prepared the mixed-domain tasks.' }]),
+    );
+  });
+
+  it('converts supported document attachments into text parts for chat', async () => {
+    service.fileProcessing.isSupportedFileType.mockReturnValue(true);
+    service.fileProcessing.extractText.mockResolvedValue({
+      text: 'Behrooz Evans\nSenior Product Engineer',
+      confidence: 0.95,
+    });
+
+    const result = await (service as unknown as { buildFinalUserMessageContent: Function }).buildFinalUserMessageContent(
+      {
+        message: "what's your take on this CV",
+        parts: [
+          {
+            type: 'file',
+            mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            url: `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from('fake-docx').toString('base64')}`,
+            filename: 'resume.docx',
+          },
+        ],
+      },
+      "what's your take on this CV",
+    );
+
+    expect(Array.isArray(result)).toBe(true);
+    expect(result).toEqual(
+      expect.arrayContaining([
+        { type: 'text', text: "what's your take on this CV" },
+        {
+          type: 'text',
+          text: expect.stringContaining('Attached file: resume.docx'),
+        },
+      ]),
+    );
+    expect(result).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'file' }),
+      ]),
     );
   });
 });
