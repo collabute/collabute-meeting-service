@@ -139,6 +139,30 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
+  it('treats "mark all as done" as a task mutation', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage('mark all Linear tasks as done', {}, allTools);
+
+    expect(plan.intent).toBe('task');
+    expect(plan.routeReason).toBe('rule:task_mutation');
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['prepareUpdateTask', 'confirmAction']),
+    );
+  });
+
+  it('recognizes task identifiers as task context for follow-up updates', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage('do SAH-1 first', {}, allTools);
+
+    expect(plan.intent).toBe('task');
+    expect(plan.candidateIntents).toContain('task');
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['prepareUpdateTask', 'prepareAssignTask']),
+    );
+  });
+
   it('builds a prompt that only mentions the currently available tool families', () => {
     const prompt = (service as unknown as { buildSystemPrompt: Function }).buildSystemPrompt(
       userContext,
@@ -319,7 +343,10 @@ describe('ChatService smart routing', () => {
         ]),
       )
       .mockReturnValueOnce(
-        makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the mixed-domain tasks.' }, { type: 'done' }]),
+        makeAsyncGenerator([
+          { type: 'chunk', content: 'Prepared the mixed-domain tasks.' },
+          { type: 'done' },
+        ]),
       );
 
     const events: Array<{ type: string; content?: string }> = [];

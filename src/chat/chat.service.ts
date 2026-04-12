@@ -250,6 +250,7 @@ export class ChatService {
   ): IntentSignalSet {
     const normalized = message.toLowerCase();
     const has = (pattern: RegExp) => pattern.test(normalized);
+    const hasTaskIdentifier = /\b[a-z][a-z0-9]+-\d+\b/i.test(message);
 
     const hasSlackContext =
       has(/\bslack\b|\bchannel\b|\bthread\b|\bdm\b|#[a-z0-9_-]+/) ||
@@ -267,10 +268,14 @@ export class ChatService {
       hasCalendar: has(
         /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/,
       ),
-      hasTask: has(
-        /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\bjira\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
+      hasTask:
+        hasTaskIdentifier ||
+        has(
+          /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\bjira\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
+        ),
+      hasTaskMutation: has(
+        /\b(create|add|update|assign|reassign|make|set up|build|mark|close|complete|done|finish|move|rename|edit|change|status)\b/,
       ),
-      hasTaskMutation: has(/\b(create|add|update|assign|make|set up|build)\b/),
       hasSlack: hasSlackContext,
       hasInsights: has(
         /\bfeedback\b|\binsights?\b|\busers?\b|\bcustomers?\b|\brecommend(?:ation|ations)?\b|\bwhat should we build\b/,
@@ -326,15 +331,12 @@ export class ChatService {
         signals.hasTask && signals.hasTaskMutation && candidates.includes('task')
           ? 'task'
           : candidates[0];
-      primaryIntent = candidates.includes(classified.intent)
-        ? classified.intent
-        : fallbackIntent;
+      primaryIntent = candidates.includes(classified.intent) ? classified.intent : fallbackIntent;
       routeReason = `llm_classifier:${primaryIntent}`;
     }
 
     const intent = primaryIntent;
-    const maxSteps =
-      intent === 'general' || intent === 'vercel' || candidates.length > 1 ? 4 : 2;
+    const maxSteps = intent === 'general' || intent === 'vercel' || candidates.length > 1 ? 4 : 2;
     const detail =
       `intent=${intent}, primaryIntent=${primaryIntent}, routeReason=${routeReason}, ` +
       `candidates=${candidates.join('|') || 'none'}, maxSteps=${maxSteps}`;
@@ -391,10 +393,7 @@ export class ChatService {
     return this.pickToolsByNames([...eligibleToolNames], allTools);
   }
 
-  private getPreferredTaskMutationTool(
-    message: string,
-    toolNames: string[],
-  ): string | undefined {
+  private getPreferredTaskMutationTool(message: string, toolNames: string[]): string | undefined {
     const normalized = message.toLowerCase();
     const has = (toolName: string) => toolNames.includes(toolName);
 
@@ -464,17 +463,8 @@ export class ChatService {
     conversationScope: ConversationScopeMemory,
     allTools: Record<string, ToolDefinition>,
   ): Promise<RoutedMessagePlan> {
-    const {
-      intent,
-      primaryIntent,
-      candidateIntents,
-      maxSteps,
-      routeReason,
-      detail,
-    } = await this.inferIntentFromMessage(
-      message,
-      conversationScope,
-    );
+    const { intent, primaryIntent, candidateIntents, maxSteps, routeReason, detail } =
+      await this.inferIntentFromMessage(message, conversationScope);
     const eligibleTools = this.getToolsForCandidateIntents(
       candidateIntents,
       primaryIntent,
@@ -495,8 +485,7 @@ export class ChatService {
           }
         : eligibleTools;
     const eligibleToolNames = Object.keys(routedEligibleTools);
-    const useToolPicker =
-      routeReason.startsWith('llm_classifier:') || candidateIntents.length > 1;
+    const useToolPicker = routeReason.startsWith('llm_classifier:') || candidateIntents.length > 1;
     const tools = useToolPicker
       ? await this.selectToolsForMessage(
           message,
@@ -895,12 +884,7 @@ export class ChatService {
           effectivePlan = this.buildRetryPlan(allTools, routedPlan, unavailableToolName);
           effectiveTools = effectivePlan.tools;
           collected = await this.collectStreamEvents(
-            createAttemptStream(
-              effectivePlan,
-              effectiveTools,
-              retryCount,
-              unavailableToolName,
-            ),
+            createAttemptStream(effectivePlan, effectiveTools, retryCount, unavailableToolName),
           );
         }
 
@@ -3948,9 +3932,9 @@ export class ChatService {
 
     try {
       // Resolve provider from pending action (backward compat: default to LINEAR)
-      const providerType = ('providerType' in pending
-        ? (pending as PendingTaskAction).providerType
-        : undefined) ?? 'LINEAR';
+      const providerType =
+        ('providerType' in pending ? (pending as PendingTaskAction).providerType : undefined) ??
+        'LINEAR';
 
       if (pending.action === 'create') {
         const p = pending.payload;
