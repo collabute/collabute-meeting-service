@@ -3,23 +3,41 @@ export const shouldUseCasualRouting = (isCasual: boolean, historyLength: number)
 };
 
 const GREETING_PATTERNS = [
-  /^(hi|hey|hello|yo|hiya|heya)\b/,
-  /\b(what'?s up|whats up|wassup|sup)\b/,
-  /\b(how('?s| is) it going|how are you)\b/,
-  /\b(good morning|good afternoon|good evening)\b/,
+  /^(hi|hey|hello|yo|hiya|heya)(?:[!.?\s]+(?:there|collabute))?[!.?\s]*$/,
+  /^(what'?s up|whats up|wassup|sup)[!.?\s]*$/,
+  /^(how('?s| is) it going|how are you)[!.?\s]*$/,
+  /^(good morning|good afternoon|good evening)[!.?\s]*$/,
 ];
 
-const THANKS_PATTERNS = [/\b(thanks|thank you|thx)\b/, /\b(appreciate it)\b/];
+const THANKS_PATTERNS = [/^(thanks|thank you|thx)[!.?\s]*$/, /^(appreciate it)[!.?\s]*$/];
 
-const ACK_PATTERNS = [/^(ok|okay|cool|nice|got it|sounds good|perfect|great)\b/];
+const ACK_PATTERNS = [/^(ok|okay|cool|nice|got it|sounds good|perfect|great)[!.?\s]*$/];
+
+const WORK_INTENT_PATTERNS = [
+  /\b(meeting|meetings|calendar|schedule|event|events|task|tasks|todo|todos|linear|jira|slack|feedback|project|projects|build|deploy|deployment|vercel|issue|issues|ticket|tickets|summary|transcript|action items?|decision|upcoming|recent|today|tomorrow|free time)\b/,
+  /\b(show|check|get|find|list|summarize|create|update|assign|search|what(?:'s| is) my)\b/,
+];
 
 function normalizeCasualMessage(message: string): string {
   return message.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+export function isShortAcknowledgmentMessage(message: string): boolean {
+  const normalized = normalizeCasualMessage(message);
+  if (!normalized || normalized.length > 40) {
+    return false;
+  }
+
+  return THANKS_PATTERNS.some((pattern) => pattern.test(normalized)) || ACK_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
 export function getInstantCasualResponse(message: string, userName?: string | null): string | null {
   const normalized = normalizeCasualMessage(message);
   if (!normalized || normalized.length > 80) {
+    return null;
+  }
+
+  if (WORK_INTENT_PATTERNS.some((pattern) => pattern.test(normalized))) {
     return null;
   }
 

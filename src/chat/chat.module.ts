@@ -6,6 +6,7 @@ import { CalendarModule } from '../calendar';
 import { GmailModule } from '../gmail';
 import { MeetingsModule } from '../meetings';
 import { RedisModule } from '../redis';
+import { FileProcessingModule } from '../file-processing/file-processing.module';
 import {
   CommunicationServiceClient,
   GatewayMemoryClient,
@@ -14,7 +15,7 @@ import {
 } from '../common';
 
 @Module({
-  imports: [AiModule, CalendarModule, GmailModule, MeetingsModule, RedisModule],
+  imports: [AiModule, CalendarModule, GmailModule, MeetingsModule, RedisModule, FileProcessingModule],
   controllers: [ChatController],
   providers: [
     ChatService,

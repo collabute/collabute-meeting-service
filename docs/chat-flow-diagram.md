@@ -45,7 +45,7 @@ flowchart TD
 - Validates message exists
 
 ### Step 2: Casual Check (Fast LLM)
-- **Model**: `anthropic/claude-haiku-4.5` (FAST_CLASSIFY_MODEL - fast classification only)
+- **Model**: `openai/gpt-5.4-mini` (FAST_CLASSIFY_MODEL - fast classification only)
 - **Single call** that returns: `{ isCasual, intent, maxSteps }`
 - **If casual**: Routes to Fast Response path (no tools, quick reply)
 - **If not casual**: Proceeds to Intent Classification
@@ -74,7 +74,7 @@ flowchart TD
 - **Cache Miss**: Proceed to execution
 
 ### Step 5: Execute with maxSteps
-- **Model**: `anthropic/claude-haiku-4.5` (DEFAULT_CHAT_MODEL)
+- **Model**: `openai/gpt-5.4-mini` (DEFAULT_CHAT_MODEL)
 - **maxSteps**: 
   - Focused queries (calendar, meeting, task, email, slack, insights): 2 steps
   - General queries: 4 steps

@@ -107,7 +107,7 @@ describe('SpeechInputTranscriptionService', () => {
 
     const [, request] = fetchMock.mock.calls[0] ?? [];
     const formData = request?.body as FormData;
-    expect(formData.get('model')).toBe('accounts/fireworks/models/whisper-v3');
+    expect(formData.get('model')).toBe('whisper-v3');
     expect(formData.get('temperature')).toBe('0');
     expect(formData.get('vad_model')).toBe('silero');
     expect(formData.get('language')).toBe('en');
