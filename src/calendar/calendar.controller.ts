@@ -7,10 +7,12 @@ import {
   Post,
   Param,
   Query,
+  Body,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
+import { CALENDAR_FRESHNESS } from './calendar.constants';
 import { CurrentUser, Public, type RequestUser, ZodValidationPipe } from '../common';
 import {
   CalendarEventsQuerySchema,
@@ -19,6 +21,7 @@ import {
   type CalendarEventsResponse,
   type DismissEventResponse,
   type SyncCalendarResponse,
+  type GoogleCalendarWebhookHeaders,
 } from './calendar.types';
 
 @Controller('calendar')
@@ -38,6 +41,16 @@ export class CalendarController {
     @Query(new ZodValidationPipe(CalendarEventsQuerySchema))
     query: CalendarEventsQueryInput,
   ): Promise<CalendarEventsResponse> {
+    const freshness = await this.calendarSyncService.ensureFreshCalendar(
+      user.id,
+      user.organizationId,
+      {
+        maxStalenessMs: CALENDAR_FRESHNESS.generalMaxStalenessMs,
+        reason: 'calendar-events-read',
+        renewWatch: true,
+      },
+    );
+
     const events = await this.calendarNotificationService.getUpcomingEventsForUser(
       user.id,
       query.hoursAhead,
@@ -52,10 +65,11 @@ export class CalendarController {
       meetingUrl: event.meetingUrl,
       location: event.location,
       attendees: event.attendees,
+      attendeeProfiles: event.attendeeProfiles ?? null,
       isDismissed: event.isDismissed,
     }));
 
-    return { events: mappedEvents };
+    return { events: mappedEvents, freshness };
   }
 
   /**
@@ -84,7 +98,53 @@ export class CalendarController {
       updated: result.updated,
       deleted: result.deleted,
       errors: result.errors,
+      freshness: result.freshness,
     };
+  }
+
+  @Post('webhooks/google')
+  @Public()
+  async handleGoogleWebhook(
+    @Headers('x-goog-channel-id') channelId: string | undefined,
+    @Headers('x-goog-resource-id') resourceId: string | undefined,
+    @Headers('x-goog-resource-uri') resourceUri: string | undefined,
+    @Headers('x-goog-channel-token') channelToken: string | undefined,
+    @Headers('x-goog-resource-state') resourceState: string | undefined,
+    @Headers('x-goog-message-number') messageNumber: string | undefined,
+  ): Promise<{ success: boolean; queued: boolean }> {
+    const headers: GoogleCalendarWebhookHeaders = {
+      channelId,
+      resourceId,
+      resourceUri,
+      channelToken,
+      resourceState,
+      messageNumber,
+    };
+
+    const result = await this.calendarSyncService.handleGoogleWebhookNotification(headers);
+    return {
+      success: result.accepted,
+      queued: result.queued,
+    };
+  }
+
+  @Post('internal/register-watch')
+  @Public()
+  async registerWatch(
+    @Headers('x-internal-service-key') serviceKey: string | undefined,
+    @Body() body: { userId?: string; organizationId?: string },
+  ): Promise<{ success: boolean }> {
+    const expectedKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
+    if (!expectedKey || serviceKey !== expectedKey) {
+      throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+    }
+
+    if (!body?.userId) {
+      throw new HttpException('userId is required', HttpStatus.BAD_REQUEST);
+    }
+
+    await this.calendarSyncService.activateCalendarConnection(body.userId, body.organizationId);
+    return { success: true };
   }
 
   /**

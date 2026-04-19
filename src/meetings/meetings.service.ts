@@ -351,12 +351,18 @@ export class MeetingsService {
       ),
     );
 
+    const createdByUserIds = Array.from(
+      new Set(
+        meetingsList.map((meeting) => meeting.createdBy).filter((id): id is string => Boolean(id)),
+      ),
+    );
+
     let calendarProfileRows: Array<{
       googleEventId: string;
       attendeeProfiles: unknown;
     }> = [];
 
-    if (externalIds.length > 0) {
+    if (externalIds.length > 0 && createdByUserIds.length > 0) {
       try {
         calendarProfileRows = await this.drizzle.db
           .select({
@@ -366,7 +372,7 @@ export class MeetingsService {
           .from(calendarEvents)
           .where(
             and(
-              eq(calendarEvents.organizationId, viewer.organizationId),
+              inArray(calendarEvents.userId, createdByUserIds),
               inArray(calendarEvents.googleEventId, externalIds),
             ),
           );
@@ -498,17 +504,21 @@ export class MeetingsService {
       ]);
 
     let calendarProfileRows: Array<{ attendeeProfiles: unknown }> = [];
-    if (meeting.externalId) {
+    if (meeting.externalId && meeting.createdBy) {
+      this.logger.log(
+        `[attendeeProfiles] meetingId=${meetingId} externalId=${meeting.externalId} createdBy=${meeting.createdBy}`,
+      );
       try {
         calendarProfileRows = await this.drizzle.db
           .select({ attendeeProfiles: calendarEvents.attendeeProfiles })
           .from(calendarEvents)
           .where(
             and(
-              eq(calendarEvents.organizationId, viewer.organizationId),
+              eq(calendarEvents.userId, meeting.createdBy),
               eq(calendarEvents.googleEventId, meeting.externalId),
             ),
           );
+        this.logger.log(`[attendeeProfiles] rows returned: ${calendarProfileRows.length}`);
       } catch (error) {
         if (!this.isMissingAttendeeProfilesColumn(error)) {
           throw error;
@@ -517,6 +527,10 @@ export class MeetingsService {
           'calendar_events.attendee_profiles is missing; returning meeting detail without participant avatars.',
         );
       }
+    } else {
+      this.logger.log(
+        `[attendeeProfiles] meetingId=${meetingId} skipping — externalId=${meeting.externalId ?? 'NULL'} createdBy=${meeting.createdBy ?? 'NULL'}`,
+      );
     }
 
     const attendeeProfiles = calendarProfileRows.flatMap((row) =>
@@ -990,12 +1004,19 @@ export class MeetingsService {
     }
 
     const explicitParticipants = input.participants ?? [];
+    const calendarAttendeeDetails = input.calendarAttendeeDetails ?? [];
+    const calendarAttendeeDetailsByEmail = new Map(
+      calendarAttendeeDetails.map((attendee) => [attendee.email.trim().toLowerCase(), attendee]),
+    );
     const calendarParticipants =
       input.twoAttendeeSpeakerAttribution && input.calendarAttendees?.length === 2
         ? input.calendarAttendees.map((email) => ({
             email,
-            displayName: undefined,
-            isSelf: email.trim().toLowerCase() === selfEmail,
+            displayName:
+              calendarAttendeeDetailsByEmail.get(email.trim().toLowerCase())?.displayName,
+            isSelf:
+              calendarAttendeeDetailsByEmail.get(email.trim().toLowerCase())?.isSelf ??
+              email.trim().toLowerCase() === selfEmail,
           }))
         : [];
 

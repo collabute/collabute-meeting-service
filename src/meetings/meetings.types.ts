@@ -12,6 +12,7 @@ const sanitizedStr = (minLen: number, maxLen: number) =>
 const optionalSanitizedStr = (maxLen: number) =>
   z.preprocess(
     (val) => {
+      if (val == null) return undefined;
       if (typeof val !== 'string') return val;
       const sanitized = sanitizeText(val).trim();
       return sanitized.length > 0 ? sanitized : undefined;
@@ -28,6 +29,12 @@ export const QuickStartParticipantSchema = z
   .refine((value) => Boolean(value.displayName || value.email), {
     message: 'Participant displayName or email is required',
   });
+
+export const CalendarAttendeeDetailSchema = z.object({
+  email: z.string().email(),
+  displayName: optionalSanitizedStr(255),
+  isSelf: z.boolean().optional(),
+});
 
 export const CreateMeetingSchema = z.object({
   title: sanitizedStr(1, 200).optional(),
@@ -62,6 +69,7 @@ export const QuickStartMeetingSchema = z.object({
   participants: z.array(QuickStartParticipantSchema).max(2).optional(),
   calendarEventId: z.string().optional(),
   calendarAttendees: z.array(z.string().email()).max(10).optional(),
+  calendarAttendeeDetails: z.array(CalendarAttendeeDetailSchema).max(10).optional(),
   calendarCounterpartEmail: z.string().email().optional().nullable(),
   twoAttendeeSpeakerAttribution: z.boolean().optional(),
 });

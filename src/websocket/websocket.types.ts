@@ -18,6 +18,8 @@ export const ServerEvents = {
   TASK_UPDATED: 'task:updated',
   NOTIFICATION_SENT: 'notification:sent',
   CALENDAR_EVENT_REMINDER: 'calendar:event-reminder',
+  CALENDAR_WATCH_SYNC_STARTED: 'calendar:watch-sync-started',
+  CALENDAR_WATCH_SYNC_COMPLETED: 'calendar:watch-sync-completed',
   SUGGESTION_READY: 'suggestion:ready',
   MEETING_SHARE_READY: 'meeting:share-ready',
   INBOX_NOTIFICATION: 'inbox:notification',
@@ -202,8 +204,27 @@ export interface CalendarEventReminderPayload {
   meetingUrl: string | null;
   minutesUntil: number;
   reminderType: '10min' | '1min';
+  /** All attendee emails from the calendar event */
+  attendees?: string[];
   /** Memory-enriched context notes (e.g. attendee tasks, recent decisions) */
   contextNotes?: string;
+}
+
+export interface CalendarWatchSyncStartedPayload {
+  userId: string;
+  reason: 'webhook' | 'manual' | 'freshness' | 'connect' | 'renewal';
+  startedAt: string;
+}
+
+export interface CalendarWatchSyncCompletedPayload {
+  userId: string;
+  reason: 'webhook' | 'manual' | 'freshness' | 'connect' | 'renewal';
+  startedAt: string;
+  completedAt: string;
+  created: number;
+  updated: number;
+  deleted: number;
+  skipped?: number;
 }
 
 export interface MeetingStatusChangedPayload {

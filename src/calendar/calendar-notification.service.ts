@@ -126,6 +126,7 @@ export class CalendarNotificationService {
       meetingUrl: event.meetingUrl,
       minutesUntil,
       reminderType,
+      attendees: event.attendees ?? [],
       contextNotes,
     };
 

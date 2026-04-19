@@ -2,6 +2,10 @@ import { ChatService } from './chat.service';
 import type { UserContext } from './chat.types';
 
 type ReadonlyGoogleActionsTestService = Pick<ChatService, 'confirmAction'> & {
+  executeCalendarDateTool: (
+    userContext: UserContext,
+    dateInput: string,
+  ) => Promise<{ type: string; events: unknown[] }>;
   calendarService: {
     createEvent: jest.Mock;
     getEventsForDate: jest.Mock;

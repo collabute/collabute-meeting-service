@@ -18,14 +18,22 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'Internal server error';
+    let details: unknown;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
       const exceptionResponse = exception.getResponse();
-      message =
-        typeof exceptionResponse === 'string'
-          ? exceptionResponse
-          : (exceptionResponse as { message?: string }).message || exception.message;
+      if (typeof exceptionResponse === 'string') {
+        message = exceptionResponse;
+      } else {
+        const typedResponse = exceptionResponse as {
+          message?: string;
+          errors?: unknown;
+          details?: unknown;
+        };
+        message = typedResponse.message || exception.message;
+        details = typedResponse.details ?? typedResponse.errors;
+      }
     } else if (exception instanceof Error) {
       message = exception.message;
       this.logger.error(`Unhandled error: ${exception.message}`, exception.stack);
@@ -34,6 +42,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     response.status(status).json({
       statusCode: status,
       message,
+      ...(details === undefined ? {} : { details }),
       timestamp: new Date().toISOString(),
     });
   }
