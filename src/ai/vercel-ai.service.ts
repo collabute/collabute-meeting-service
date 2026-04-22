@@ -4,6 +4,7 @@ import { streamText, generateText, createGateway, stepCountIs, type ModelMessage
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import { z } from 'zod';
+import { redactPiiInUnknown } from '../chat/pii-redact';
 
 // Content part types for multimodal messages
 export type TextContentPart = { type: 'text'; text: string };
@@ -111,40 +112,34 @@ export class VercelAiService implements OnModuleDestroy {
     await this.posthogClient.flush();
   }
 
-  private extractUserEmail(analytics?: LlmAnalyticsContext): string | undefined {
-    const properties = analytics?.properties;
-    const candidate =
-      (typeof properties?.userEmail === 'string' && properties.userEmail) ||
-      (typeof properties?.email === 'string' && properties.email) ||
-      undefined;
-    if (!candidate) return undefined;
-    const email = candidate.trim().toLowerCase();
-    if (!email || email === 'unknown@example.com') return undefined;
-    return email;
+  private sanitizeAnalytics(analytics?: LlmAnalyticsContext): LlmAnalyticsContext | undefined {
+    if (!analytics) {
+      return analytics;
+    }
+
+    return {
+      ...analytics,
+      properties: redactPiiInUnknown(analytics.properties ?? {}, { keepEmails: false }) as Record<
+        string,
+        unknown
+      >,
+    };
   }
 
   private identifyForTracing(analytics?: LlmAnalyticsContext): void {
     if (!this.posthogClient || !analytics?.distinctId) return;
-    const email = this.extractUserEmail(analytics);
-    if (!email) return;
-    this.posthogClient.identify({
-      distinctId: analytics.distinctId,
-      properties: {
-        email,
-        userEmail: email,
-      },
-    });
   }
 
   private withPosthogTracing<TModel>(model: TModel, analytics?: LlmAnalyticsContext): TModel {
     if (!this.posthogClient) return model;
-    this.identifyForTracing(analytics);
+    const sanitizedAnalytics = this.sanitizeAnalytics(analytics);
+    this.identifyForTracing(sanitizedAnalytics);
     return withTracing(model, this.posthogClient, {
-      posthogDistinctId: analytics?.distinctId,
-      posthogTraceId: analytics?.traceId,
-      posthogProperties: analytics?.properties,
-      posthogGroups: analytics?.groups,
-      posthogPrivacyMode: analytics?.privacyMode ?? false,
+      posthogDistinctId: sanitizedAnalytics?.distinctId,
+      posthogTraceId: sanitizedAnalytics?.traceId,
+      posthogProperties: sanitizedAnalytics?.properties,
+      posthogGroups: sanitizedAnalytics?.groups,
+      posthogPrivacyMode: sanitizedAnalytics?.privacyMode ?? false,
     }) as TModel;
   }
 

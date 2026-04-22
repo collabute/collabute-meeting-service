@@ -18,7 +18,10 @@ export const audioChunkStatusEnum = pgEnum('AudioChunkStatus', [
   'FAILED',
 ]);
 
+export const meetingModeEnum = pgEnum('MeetingMode', ['STANDARD', 'MEETING_ROOM']);
+
 // TypeScript types from enums
 export type MeetingSource = (typeof meetingSourceEnum.enumValues)[number];
 export type MeetingStatus = (typeof meetingStatusEnum.enumValues)[number];
 export type AudioChunkStatus = (typeof audioChunkStatusEnum.enumValues)[number];
+export type MeetingMode = (typeof meetingModeEnum.enumValues)[number];

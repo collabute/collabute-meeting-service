@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ChatController } from './chat.controller';
 import { ChatService } from './chat.service';
+import { EvalFailureService } from './evals/eval-failure.service';
+import { RunService } from './run.service';
 import { AiModule } from '../ai';
 import { CalendarModule } from '../calendar';
 import { GmailModule } from '../gmail';
@@ -19,11 +21,13 @@ import {
   controllers: [ChatController],
   providers: [
     ChatService,
+    EvalFailureService,
+    RunService,
     CommunicationServiceClient,
     GatewayMemoryClient,
     TaskServiceClient,
     VercelMcpClient,
   ],
-  exports: [ChatService],
+  exports: [ChatService, EvalFailureService, RunService],
 })
 export class ChatModule {}

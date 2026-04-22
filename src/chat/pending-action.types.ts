@@ -54,7 +54,84 @@ export type PendingAction =
   | PendingTaskAction
   | PendingCreateCalendarEvent
   | PendingUpdateCalendarEvent
-  | PendingCreateEmail;
+  | PendingCreateEmail
+  | PendingSendSlackMessage
+  | PendingCreateLinearSubIssue
+  | PendingUpdateLinearIssue
+  | PendingCreateJiraSubTask
+  | PendingUpdateJiraIssue;
+
+// --- Slack message pending action ---
+
+export interface PendingSendSlackMessage {
+  action: 'send_slack_message';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    channelId: string;
+    text: string;
+    threadTs?: string;
+  };
+}
+
+// --- Linear pending actions ---
+
+export interface PendingCreateLinearSubIssue {
+  action: 'create_linear_sub_issue';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    parentIssueId: string;
+    title: string;
+    description?: string;
+    priority?: number;
+  };
+}
+
+export interface PendingUpdateLinearIssue {
+  action: 'update_linear_issue';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    issueId: string;
+    title?: string;
+    description?: string;
+    priority?: number;
+    addComment?: string;
+  };
+}
+
+// --- Jira pending actions ---
+
+export interface PendingCreateJiraSubTask {
+  action: 'create_jira_sub_task';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    parentIssueId: string;
+    summary: string;
+    description?: string;
+    priorityName?: string;
+  };
+}
+
+export interface PendingUpdateJiraIssue {
+  action: 'update_jira_issue';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    issueId: string;
+    summary?: string;
+    description?: string;
+    priorityName?: string;
+    addComment?: string;
+  };
+}
 
 export type TaskProviderType = 'LINEAR' | 'JIRA';
 

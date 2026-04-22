@@ -20,12 +20,16 @@ import {
   AuthenticateSchema,
   AudioChunkSchema,
   AudioEndSchema,
+  MeetingModeDetectedSchema,
   SpeechInputStartSchema,
   SpeechInputChunkSchema,
   SpeechInputStopSchema,
 } from './websocket.types';
-import { RealtimeTranscriptionService } from '../transcription/realtime-transcription.service';
 import { SpeechInputTranscriptionService } from '../transcription/speech-input-transcription.service';
+import {
+  REALTIME_TRANSCRIPTION_ACTIVE,
+  type LiveTranscriptionProvider,
+} from '../transcription/transcription.types';
 import { WebSocketService } from './websocket.service';
 
 interface AuthenticatedSocket extends Socket {
@@ -120,7 +124,8 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     private readonly drizzle: DrizzleService,
     @Inject(forwardRef(() => WebSocketService))
     private readonly wsService: WebSocketService,
-    private readonly realtimeTranscription: RealtimeTranscriptionService,
+    @Inject(REALTIME_TRANSCRIPTION_ACTIVE)
+    private readonly realtimeTranscription: LiveTranscriptionProvider,
     private readonly speechInputTranscription: SpeechInputTranscriptionService,
     private readonly configService: ConfigService,
   ) {}
@@ -298,6 +303,57 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
       const message = error instanceof Error ? error.message : 'Invalid data';
       this.logger.error(`Failed to handle audio end: ${message}`);
       return { success: false, error: 'Invalid data' };
+    }
+  }
+
+  @SubscribeMessage(ClientEvents.MEETING_MODE_DETECTED)
+  async handleMeetingModeDetected(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!client.data.authenticated) {
+      return { success: false, error: 'Not authenticated' };
+    }
+
+    try {
+      const payload = MeetingModeDetectedSchema.parse(data);
+
+      const [meeting] = await this.drizzle.db
+        .select()
+        .from(meetings)
+        .where(eq(meetings.id, payload.meetingId))
+        .limit(1);
+
+      if (!meeting || meeting.organizationId !== client.data.organizationId) {
+        return { success: false, error: 'Meeting not found' };
+      }
+
+      if (meeting.mode === payload.mode) {
+        // Idempotent — the desktop client can send this on reconnect.
+        return { success: true };
+      }
+
+      await this.drizzle.db
+        .update(meetings)
+        .set({ mode: payload.mode })
+        .where(eq(meetings.id, payload.meetingId));
+
+      this.logger.log(
+        `Meeting ${payload.meetingId} mode -> ${payload.mode} (confidence=${payload.confidence})`,
+      );
+
+      // Close any in-flight system Deepgram session the moment we flip to MEETING_ROOM.
+      if (payload.mode === 'MEETING_ROOM') {
+        this.realtimeTranscription.closeSession(payload.meetingId, 'system');
+        this.realtimeTranscription.setMeetingMode(payload.meetingId, payload.mode);
+      }
+
+      this.wsService.emitMeetingModeChanged(payload.meetingId, payload);
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Invalid data';
+      this.logger.error(`Failed to handle mode-detected: ${message}`);
+      return { success: false, error: 'Invalid mode-detected payload' };
     }
   }
 

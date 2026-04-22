@@ -118,6 +118,7 @@ export interface MeetingResponse {
   participantCount: number;
   taskCount: number;
   hasTranscription: boolean;
+  mode: 'STANDARD' | 'MEETING_ROOM';
   participantsPreview?: MeetingParticipantPreview[];
   viewerAccess: MeetingViewerAccess;
 }

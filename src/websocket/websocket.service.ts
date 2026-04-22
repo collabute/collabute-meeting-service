@@ -19,6 +19,7 @@ import {
   type SuggestionReadyPayload,
   type MeetingShareReadyPayload,
   type InboxNotificationPayload,
+  type MeetingModeChangedPayload,
 } from './websocket.types';
 import type { Server } from 'socket.io';
 import { AppWebSocketGateway } from './websocket.gateway';
@@ -47,6 +48,10 @@ export class WebSocketService {
 
   emitMeetingStatusChanged(userId: string, payload: MeetingStatusChangedPayload): void {
     this.emitToUser(userId, ServerEvents.MEETING_STATUS_CHANGED, payload);
+  }
+
+  emitMeetingModeChanged(meetingId: string, payload: MeetingModeChangedPayload): void {
+    this.emitToMeeting(meetingId, ServerEvents.MEETING_MODE_CHANGED, payload);
   }
 
   // Audio events

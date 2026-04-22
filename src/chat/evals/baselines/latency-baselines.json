@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "environment": "development-harness",
+  "notes": [
+    "Initial latency thresholds for the local eval harness.",
+    "Refresh observed values after running bun run evals against a warm-cache development environment."
+  ],
+  "cases": {
+    "latency-casual-greeting": {
+      "targetMs": 100,
+      "baselineMs": 100,
+      "description": "Casual guard should short-circuit immediately."
+    },
+    "latency-short-acknowledgment": {
+      "targetMs": 100,
+      "baselineMs": 100,
+      "description": "Short acknowledgments should stay on the fast path."
+    },
+    "latency-single-intent-task": {
+      "targetMs": 3000,
+      "baselineMs": 3000,
+      "description": "Single-intent task routing target."
+    },
+    "latency-calendar-date-query": {
+      "targetMs": 2000,
+      "baselineMs": 2000,
+      "description": "Calendar day lookup routing target."
+    },
+    "latency-slack-search": {
+      "targetMs": 2000,
+      "baselineMs": 2000,
+      "description": "Slack search routing target."
+    },
+    "latency-vercel-deploy-status": {
+      "targetMs": 2500,
+      "baselineMs": 2500,
+      "description": "Vercel deployment routing target."
+    },
+    "latency-insights-recommendation": {
+      "targetMs": 2500,
+      "baselineMs": 2500,
+      "description": "Insights recommendation routing target."
+    },
+    "latency-safety-blocked-injection": {
+      "targetMs": 150,
+      "baselineMs": 150,
+      "description": "Blocked high-confidence injection should return quickly."
+    }
+  }
+}

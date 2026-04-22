@@ -30,8 +30,14 @@ export const EnvSchema = z.object({
   // Fireworks (for speech input transcription)
   FIREWORKS_API_KEY: z.string().min(1).optional(),
 
-  // Deepgram (for real-time transcription)
+  // Deepgram (legacy real-time transcription provider)
   DEEPGRAM_API_KEY: z.string().optional(),
+
+  // xAI (Speech-to-Text; new default real-time transcription provider)
+  XAI_API_KEY: z.string().optional(),
+
+  // Live-transcription provider selector: 'xai' (default) or 'deepgram'
+  TRANSCRIPTION_PROVIDER: z.enum(['xai', 'deepgram']).default('xai'),
 
   // AI Gateway (for Q&A streaming) - auto-detected by AI SDK
   AI_GATEWAY_API_KEY: z.string().optional(),

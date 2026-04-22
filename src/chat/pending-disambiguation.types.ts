@@ -40,14 +40,46 @@ export interface ConversationScopeMemory {
     teamId?: string;
     projectId?: string;
     projectName?: string;
+    deploymentId?: string;
+    deploymentUrl?: string;
     logType?: 'runtime' | 'build';
   };
   slack?: {
     channelId?: string;
+    channelName?: string;
+    threadTs?: string;
   };
   linear?: {
     teamId?: string;
+    issueId?: string;
+    issueKey?: string;
+    issueTitle?: string;
   };
+  jira?: {
+    issueId?: string;
+    issueKey?: string;
+    issueSummary?: string;
+    projectId?: string;
+    projectKey?: string;
+  };
+  task?: {
+    taskId?: string;
+    taskKey?: string;
+    taskTitle?: string;
+  };
+  meeting?: {
+    meetingId?: string;
+    meetingTitle?: string;
+    meetingDate?: string;
+  };
+  calendar?: {
+    eventId?: string;
+    eventTitle?: string;
+    eventDate?: string;
+  };
+  topics?: string[];
+  lastIntent?: ChatIntent;
+  lastToolCalls?: string[];
 }
 
 export const PENDING_DISAMBIGUATION_KEY_PREFIX = 'pending:disambiguation:';

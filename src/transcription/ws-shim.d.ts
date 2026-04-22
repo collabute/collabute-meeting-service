@@ -1,0 +1,36 @@
+// Minimal ambient shim for the `ws` package.
+// Avoids requiring `@types/ws` as a dev dependency — we only use a small
+// subset of the API in xai-realtime-transcription.service.ts.
+//
+// Replace with `@types/ws` if broader WebSocket use is added elsewhere.
+
+declare module 'ws' {
+  namespace WebSocket {
+    type RawData = Buffer | ArrayBuffer | Buffer[];
+  }
+
+  interface ClientOptions {
+    headers?: Record<string, string>;
+  }
+
+  class WebSocket {
+    static readonly CONNECTING: 0;
+    static readonly OPEN: 1;
+    static readonly CLOSING: 2;
+    static readonly CLOSED: 3;
+
+    readonly readyState: 0 | 1 | 2 | 3;
+
+    constructor(address: string, options?: ClientOptions);
+
+    on(event: 'open', listener: () => void): this;
+    on(event: 'message', listener: (data: WebSocket.RawData) => void): this;
+    on(event: 'error', listener: (err: Error) => void): this;
+    on(event: 'close', listener: (code: number, reason: Buffer) => void): this;
+
+    send(data: string | Buffer | ArrayBuffer | ArrayBufferView): void;
+    close(code?: number, reason?: string): void;
+  }
+
+  export = WebSocket;
+}

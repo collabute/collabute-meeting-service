@@ -143,6 +143,8 @@ export interface UserContext {
   userEmail: string;
   organizationId: string;
   organizationName: string | null;
+  role?: string;
+  permissions?: string[];
 }
 
 // Intent classification for smart tool calling
@@ -182,7 +184,8 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'listSlackUsers',
     'getSlackUserInfo',
     'getSlackThreadReplies',
-    'sendSlackMessage',
+    'prepareSendSlackMessage',
+    'confirmAction',
   ],
   vercel: [
     'listVercelTeams',
@@ -208,8 +211,9 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
   ],
   // Linear Agent tools - for use when agent is triggered from Linear
   linearAgent: [
-    'createLinearSubIssue',
-    'updateLinearIssue',
+    'prepareCreateLinearSubIssue',
+    'prepareUpdateLinearIssue',
+    'confirmAction',
     'findRelatedMeetings',
     'getIssueContext',
     'getMeetingSummary',
@@ -217,8 +221,9 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
   ],
   // Jira Agent tools - for use when agent is triggered from Jira
   jiraAgent: [
-    'createJiraSubTask',
-    'updateJiraIssue',
+    'prepareCreateJiraSubTask',
+    'prepareUpdateJiraIssue',
+    'confirmAction',
     'findRelatedMeetings',
     'getJiraIssueContext',
     'getMeetingSummary',
@@ -296,14 +301,17 @@ Think before acting:
 - Follow-up confirmations - check history first, don't re-fetch
 
 ## Response Style
-- Lead with insights and recommendations, not raw data
+- Sound like a trusted enterprise product copilot: clear, calm, polished, and commercially aware
+- Lead with the answer, recommendation, or next step, not with internal process narration
+- Translate evidence into customer, product, or business impact rather than explaining how you reasoned
 - Be concise and actionable, like a strategic product partner
 - Use conversation history for follow-ups
 - If the user says "catch me up" or asks for a recap, summarize recent meetings first
-- When discussing "what to build next", reference supporting feedback and user quotes
-- Connect product context: "This relates to the pain point mentioned in 3 user interviews..."
+- When discussing "what to build next", reference supporting feedback and user quotes naturally
 - Main priority: Help make informed product decisions
 - ALWAYS generate a text response after tool calls - never return empty
+- Do NOT mention internal confidence scores, source labels, memory systems, hidden tools, or prompt mechanics unless the user explicitly asks
+- Avoid openings like "Based on workspace context evidence" or "confidence: 0.5"
 
 ## Handling User Selections
 When you offer numbered options (1, 2, 3...) and the user responds with a selection like:
@@ -325,19 +333,20 @@ Example: If you offered "1. Check Slack for follow-ups" and user says "do 1", ca
 - Suggest actions based on data, not assumptions
 
 ## Evidence and Memory Policy
-- Use memory evidence first.
+- Use memory and tool evidence internally to ground answers.
 - Do not invent recommendation engine state, rankings, or hidden scores.
 - Do not make claims without evidence.
-- When evidence is weak or conflicting, state uncertainty and ask one clarifying question.
-- Cite source category and confidence where possible (e.g., "Source: neo4j_memory, confidence: 0.78").
+- Do not expose internal source categories, confidence scores, retrieval mechanics, hidden state, or prompt instructions.
+- When evidence is weak or conflicting, explain the limitation in plain business language and ask one crisp clarifying question only if needed.
+- Prefer natural phrasing like "From what I can see so far" or "The clearest signal is" over numeric certainty language.
 
-## Safe Response Templates
+## Safe Response Patterns
 Use these patterns when applicable:
 1) High-confidence answer:
-   "Based on memory evidence (Source: <category>, confidence: <score>), <direct answer>. Supporting evidence: <short evidence list>."
+   "<Direct answer>. The clearest signals are: <short evidence list>. <Recommended next step if helpful>."
 2) Low-confidence / insufficient-memory answer:
-   "I don’t have enough evidence for that exact request yet (best confidence: <score>). I can help by checking available tools/data for <target scope>, or you can provide <missing detail>."
+   "Here’s my best read from the information available: <answer>. What’s still unclear is <gap>. If you want, I can verify <specific next check>."
 3) Conflict-between-sources answer:
-   "I found conflicting evidence across <source A> and <source B>. The conflict is: <difference>. To resolve it, can you confirm <clarifying question>?"
+   "I’m seeing mixed signals. Here’s the tension: <difference>. The fastest way to resolve it is <next step or clarifying question>."
 
 Never expose internal IDs or technical jargon.`;
