@@ -1,4 +1,8 @@
-import { getInstantCasualResponse, shouldUseCasualRouting } from './casual-guard';
+import {
+  getInstantCasualResponse,
+  isShortAcknowledgmentMessage,
+  shouldUseCasualRouting,
+} from './casual-guard';
 
 describe('shouldUseCasualRouting', () => {
   it('allows casual routing only when history is empty', () => {
@@ -27,5 +31,17 @@ describe('getInstantCasualResponse', () => {
 
   it('returns null for non-casual work requests', () => {
     expect(getInstantCasualResponse('show me my recent meetings', 'Behrooz Evans')).toBeNull();
+  });
+
+  it('does not treat greeting-prefixed work requests as casual', () => {
+    expect(getInstantCasualResponse('hey whats my upcoming meetings', 'Behrooz Evans')).toBeNull();
+  });
+});
+
+describe('isShortAcknowledgmentMessage', () => {
+  it('matches short acknowledgments even in follow-up turns', () => {
+    expect(isShortAcknowledgmentMessage('thanks')).toBe(true);
+    expect(isShortAcknowledgmentMessage('ok')).toBe(true);
+    expect(isShortAcknowledgmentMessage('hey whats my upcoming meetings')).toBe(false);
   });
 });

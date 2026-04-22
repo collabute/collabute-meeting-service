@@ -92,6 +92,29 @@ const extractLatestVercelBillingResult = (
   return null;
 };
 
+const extractLatestNotConnectedMessage = (toolCalls: ToolCallData[]): string | null => {
+  for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
+    const result = toolCalls[i]?.result;
+    if (!result || typeof result !== 'object') continue;
+
+    const record = result as Record<string, unknown>;
+    if (record.notConnected !== true) continue;
+
+    const message = typeof record.message === 'string' ? record.message.trim() : '';
+    if (message) {
+      return message;
+    }
+
+    const integrationName =
+      typeof record.integrationName === 'string' ? record.integrationName.trim() : '';
+    if (integrationName) {
+      return `You don't have ${integrationName} connected yet.`;
+    }
+  }
+
+  return null;
+};
+
 const formatCurrency = (amount: number, currency: string): string => {
   const safeCurrency = currency || 'USD';
   try {
@@ -181,6 +204,11 @@ export const buildToolSummary = (toolCalls: ToolCallData[]): string | null => {
   const vercelBillingResult = extractLatestVercelBillingResult(toolCalls);
   if (vercelBillingResult) {
     return buildVercelBillingSummary(vercelBillingResult);
+  }
+
+  const notConnectedMessage = extractLatestNotConnectedMessage(toolCalls);
+  if (notConnectedMessage) {
+    return notConnectedMessage;
   }
 
   const summaries = extractMeetingSummaries(toolCalls);

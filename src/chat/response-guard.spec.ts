@@ -28,6 +28,20 @@ const errorToolCall: ToolCallData = {
   },
 };
 
+const taskNotConnectedToolCall: ToolCallData = {
+  id: 'tool-4',
+  toolName: 'getMyTasks',
+  arguments: { limit: 10 },
+  success: true,
+  result: {
+    type: 'my_tasks',
+    notConnected: true,
+    integrationType: 'TASK_PROVIDER',
+    integrationName: 'Linear or Jira',
+    message: "You don't have Linear or Jira connected yet.",
+  },
+};
+
 const vercelBillingToolCall: ToolCallData = {
   id: 'tool-3',
   toolName: 'summarizeVercelBilling',
@@ -89,6 +103,12 @@ describe('buildToolSummary', () => {
     expect(result).toContain('Top cost driver');
     expect(result).toContain('Highest-cost project');
   });
+
+  it('surfaces task provider not-connected results', () => {
+    const result = buildToolSummary([taskNotConnectedToolCall]);
+
+    expect(result).toBe("You don't have Linear or Jira connected yet.");
+  });
 });
 
 describe('buildFallbackResponse', () => {
@@ -104,5 +124,11 @@ describe('buildFallbackResponse', () => {
     expect(result).toBe(
       "I'm having trouble connecting to some services right now. Please try again in a moment.",
     );
+  });
+
+  it('prefers task provider connection guidance over generic fallback', () => {
+    const result = buildFallbackResponse([taskNotConnectedToolCall], false);
+
+    expect(result).toBe("You don't have Linear or Jira connected yet.");
   });
 });

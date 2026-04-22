@@ -24,6 +24,7 @@ import {
   type ToolCallData,
   type ContextSourceRef,
 } from '../context-graph';
+import { FileProcessingService } from '../file-processing/file-processing.service';
 import {
   CHAT_SYSTEM_PROMPT,
   type ChatMessageInput,
@@ -46,7 +47,7 @@ import {
 } from './pending-disambiguation.types';
 import { buildFallbackResponse, buildToolSummary, isGenericResponse } from './response-guard';
 import { buildToolPickerPrompt, parseToolPickerResponse } from './tool-router';
-import { getInstantCasualResponse } from './casual-guard';
+import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
 import {
   type PendingTaskAction,
   type PendingAction,
@@ -144,6 +145,8 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'resolveDisambiguationSelection',
 ]);
 
+const MAX_EXTRACTED_FILE_TEXT_CHARS = 100_000;
+
 @Injectable()
 export class ChatService {
   private readonly logger = new Logger(ChatService.name);
@@ -154,6 +157,7 @@ export class ChatService {
     private readonly calendarService: CalendarSyncService,
     private readonly gmailService: GmailService,
     private readonly meetingsService: MeetingsService,
+    private readonly fileProcessing: FileProcessingService,
     private readonly redis: RedisService,
     private readonly communicationService: CommunicationServiceClient,
     private readonly contextGraph: ContextGraphPublisherService,
@@ -336,7 +340,12 @@ export class ChatService {
     }
 
     const intent = primaryIntent;
-    const maxSteps = intent === 'general' || intent === 'vercel' || candidates.length > 1 ? 4 : 2;
+    const maxSteps =
+      intent === 'task'
+        ? 5
+        : intent === 'general' || intent === 'vercel' || candidates.length > 1
+          ? 4
+          : 2;
     const detail =
       `intent=${intent}, primaryIntent=${primaryIntent}, routeReason=${routeReason}, ` +
       `candidates=${candidates.join('|') || 'none'}, maxSteps=${maxSteps}`;
@@ -502,7 +511,7 @@ export class ChatService {
       candidateIntents,
       maxSteps,
       routeReason,
-      retryMode: intent === 'general' ? 'none' : 'broaden-on-unavailable-tool',
+      retryMode: useToolPicker ? 'broaden-on-unavailable-tool' : 'none',
       eligibleToolNames,
       selectedTools,
       tools,
@@ -632,9 +641,11 @@ export class ChatService {
       return;
     }
 
-    const instantCasualResponse =
-      history.length === 0 ? getInstantCasualResponse(textContent, userContext.userName) : null;
-    if (instantCasualResponse) {
+    const instantCasualResponse = getInstantCasualResponse(textContent, userContext.userName);
+    const shouldUseInstantCasualResponse =
+      instantCasualResponse !== null &&
+      (history.length === 0 || isShortAcknowledgmentMessage(textContent));
+    if (shouldUseInstantCasualResponse && instantCasualResponse) {
       const trace = this.analytics.createTrace({
         name: 'chat-casual-instant',
         userId: userContext.userId,
@@ -737,7 +748,7 @@ export class ChatService {
         `candidates=${routedPlan.candidateIntents.join('|') || 'none'}, maxSteps: ${routedPlan.maxSteps}`,
     );
 
-    const userMessageContent = this.buildFinalUserMessageContent(input, textContent);
+    const userMessageContent = await this.buildFinalUserMessageContent(input, textContent);
     if (!userMessageContent) {
       yield {
         type: 'error',
@@ -5460,15 +5471,16 @@ You can:
    * Build multimodal content for AI SDK from message parts
    * Returns string for text-only messages, or array of content parts for multimodal
    */
-  private buildMultimodalContent(
+  private async buildMultimodalContent(
     input: ChatMessageInput,
-  ):
+  ): Promise<
     | string
     | Array<
         | { type: 'text'; text: string }
         | { type: 'image'; image: string }
         | { type: 'file'; data: string; mediaType: string }
-      > {
+      >
+  > {
     // If no parts, return the message string directly
     if (!input.parts || input.parts.length === 0) {
       return input.message || '';
@@ -5493,18 +5505,13 @@ You can:
       if (part.type === 'text') {
         contentParts.push({ type: 'text', text: part.text });
       } else if (part.type === 'file') {
-        // Convert file parts to AI SDK format
-        // The AI SDK expects:
-        // - Images: { type: 'image', image: dataUrl }
-        // - Other files: { type: 'file', data: dataUrl, mediaType: string }
         if (part.mediaType.startsWith('image/')) {
           contentParts.push({ type: 'image', image: part.url });
         } else {
-          contentParts.push({
-            type: 'file',
-            data: part.url,
-            mediaType: part.mediaType,
-          });
+          const extractedFileText = await this.buildTextPartFromFile(part);
+          if (extractedFileText) {
+            contentParts.push(extractedFileText);
+          }
         }
       }
     }
@@ -5517,22 +5524,22 @@ You can:
     return contentParts;
   }
 
-  private buildFinalUserMessageContent(
+  private async buildFinalUserMessageContent(
     input: ChatMessageInput,
     resolvedText: string,
-  ):
+  ): Promise<
     | string
     | Array<
         | { type: 'text'; text: string }
         | { type: 'image'; image: string }
         | { type: 'file'; data: string; mediaType: string }
       >
-    | null {
+    | null> {
     const normalizedInput: ChatMessageInput = {
       ...input,
       message: resolvedText,
     };
-    const content = this.buildMultimodalContent(normalizedInput);
+    const content = await this.buildMultimodalContent(normalizedInput);
 
     if (typeof content === 'string') {
       return content.trim() ? content : null;
@@ -5554,6 +5561,44 @@ You can:
       (part) => part.type === 'text' && part.text.trim().length > 0,
     );
     return finalHasText ? content : null;
+  }
+
+  private async buildTextPartFromFile(
+    part: Extract<MessagePart, { type: 'file' }>,
+  ): Promise<{ type: 'text'; text: string } | null> {
+    const label = part.filename?.trim() || part.mediaType;
+    const buffer = this.decodeDataUrl(part.url);
+
+    if (buffer && this.fileProcessing.isSupportedFileType(part.mediaType)) {
+      const extracted = await this.fileProcessing.extractText(buffer, part.mediaType, part.filename);
+      const trimmed = extracted.text.trim();
+
+      if (trimmed) {
+        const safeText =
+          trimmed.length > MAX_EXTRACTED_FILE_TEXT_CHARS
+            ? `${trimmed.slice(0, MAX_EXTRACTED_FILE_TEXT_CHARS)}\n\n[... content truncated — file too large to include in full]`
+            : trimmed;
+
+        return {
+          type: 'text',
+          text: `Attached file: ${label}\n\n${safeText}`,
+        };
+      }
+    }
+
+    return {
+      type: 'text',
+      text: `Attached file: ${label}\n\n[This file could not be read as inline text, so please ask the user for a different format if you need to inspect its contents.]`,
+    };
+  }
+
+  private decodeDataUrl(dataUrl: string): Buffer | null {
+    const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+    if (!match) {
+      return null;
+    }
+
+    return Buffer.from(match[2], 'base64');
   }
 
   private async saveConversationHistory(
@@ -8222,18 +8267,12 @@ User name: ${userContext.userName || 'User'}`;
 
     try {
       // Use fast model for casual responses to reduce latency
-      // Force Anthropic routing for Claude Haiku 4.5 via providerOptions
       const stream = this.aiService.streamChatText({
         model: FAST_CLASSIFY_MODEL,
         messages: [
           { role: 'system', content: casualPrompt },
           { role: 'user', content: textContent },
         ],
-        providerOptions: {
-          gateway: {
-            only: ['anthropic'], // Force Anthropic provider for fast classification
-          },
-        },
         analytics: this.buildHomepageAnalyticsContext(userContext, {
           traceId: conversationId,
           surface: 'homepage-chat-casual',
@@ -8292,7 +8331,7 @@ User name: ${userContext.userName || 'User'}`;
 
   /**
    * Step 2: Casual Check + Intent Classification
-   * Uses Fast LLM (Claude Haiku 4.5) to:
+   * Uses Fast LLM (GPT-5.4 Mini) to:
    * - Detect if message is casual (greetings, thanks, etc.)
    * - Classify intent (calendar, meeting, task, slack, insights, general)
    * - Determine maxSteps based on complexity
@@ -8328,11 +8367,6 @@ Respond with ONLY valid JSON:`;
       const response = await this.aiService.generateChatText({
         model: FAST_CLASSIFY_MODEL,
         messages: [{ role: 'user', content: classifyPrompt }],
-        providerOptions: {
-          gateway: {
-            only: ['anthropic'], // Force Anthropic provider for fast classification
-          },
-        },
       });
 
       // Parse JSON response - handle markdown code blocks if present
@@ -8360,7 +8394,7 @@ Respond with ONLY valid JSON:`;
       ];
 
       const intent = validIntents.includes(intentStr) ? intentStr : 'general';
-      const maxSteps = intent === 'general' || intent === 'vercel' ? 4 : 2;
+      const maxSteps = intent === 'task' ? 5 : intent === 'general' || intent === 'vercel' ? 4 : 2;
 
       this.logger.debug(
         `[Chat] Classification: isCasual=${isCasual}, intent=${intent}, maxSteps=${maxSteps}`,
@@ -8369,13 +8403,7 @@ Respond with ONLY valid JSON:`;
       return { isCasual, intent, maxSteps };
     } catch (error) {
       this.logger.warn(`Message classification failed: ${error}, falling back to general`);
-      // Fallback: use simple heuristic for casual detection
-      const normalized = message.toLowerCase().trim();
-      const isCasual =
-        normalized.length < 30 &&
-        /^(hey|hi|hello|yo|sup|wassup|what'?s? ?up|thanks|thank you|ok|okay|sure|cool|great|nice|awesome|bye|goodbye)/i.test(
-          normalized,
-        );
+      const isCasual = getInstantCasualResponse(message, null) !== null;
       return {
         isCasual,
         intent: 'general',
@@ -8489,11 +8517,6 @@ Result summary: ${params.resultSummary}`;
       const response = await this.aiService.generateChatText({
         model: FAST_CLASSIFY_MODEL,
         messages: [{ role: 'user', content: prompt }],
-        providerOptions: {
-          gateway: {
-            only: ['anthropic'],
-          },
-        },
       });
 
       const trimmed = response.trim();
@@ -8583,11 +8606,6 @@ Result summary: ${params.resultSummary}`;
       const response = await this.aiService.generateChatText({
         model: FAST_CLASSIFY_MODEL,
         messages: [{ role: 'user', content: prompt }],
-        providerOptions: {
-          gateway: {
-            only: ['anthropic'], // Force Anthropic provider for fast classification
-          },
-        },
       });
 
       const selectedNames = this.ensureTaskMutationSelection(
