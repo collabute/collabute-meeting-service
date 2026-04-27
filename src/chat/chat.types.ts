@@ -115,7 +115,7 @@ export interface StreamStepInfo {
 }
 
 export interface ChatStreamEvent {
-  type: 'chunk' | 'done' | 'error' | 'tool_call' | 'tool_result' | 'step';
+  type: 'chunk' | 'done' | 'error' | 'tool_call' | 'tool_result' | 'step' | 'conversation_id';
   content?: string;
   error?: string;
   step?: StreamStepInfo;
@@ -129,6 +129,10 @@ export interface ChatStreamEvent {
     name?: string;
     result: unknown;
   };
+  // Emitted once at the very start of every stream so clients can capture the
+  // conversation id without waiting for `done`. Required for clients that send
+  // first-turn context only — they need the id to be set before turn 2.
+  conversationId?: string;
 }
 
 export interface ChatResponse {
@@ -162,7 +166,13 @@ export type ChatIntent =
 // Tool groups mapped by intent - only relevant tools are passed to LLM
 export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
   calendar: ['getUpcomingCalendarEvents', 'getCalendarEventsForDate'],
-  meeting: ['getRecentMeetings', 'getMeetingSummary', 'searchMeetings', 'getTaskSuggestions'],
+  meeting: [
+    'getRecentMeetings',
+    'getMeetingSummary',
+    'getMeetingTranscript',
+    'searchMeetings',
+    'getTaskSuggestions',
+  ],
   task: [
     'getTaskCreationContext',
     'getMyTasks',

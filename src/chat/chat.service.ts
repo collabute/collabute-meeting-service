@@ -12,6 +12,7 @@ import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import type { MeetingViewerContext } from '../meetings/services/meeting-access.service';
 import { RedisService } from '../redis';
+import { TranscriptStoreService } from '../transcript-store';
 import {
   CommunicationServiceClient,
   GatewayMemoryClient,
@@ -221,6 +222,7 @@ export class ChatService {
     private readonly meetingsService: MeetingsService,
     private readonly fileProcessing: FileProcessingService,
     private readonly redis: RedisService,
+    private readonly transcriptStore: TranscriptStoreService,
     private readonly communicationService: CommunicationServiceClient,
     private readonly contextGraph: ContextGraphPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
@@ -425,6 +427,7 @@ export class ChatService {
       getCalendarEventsForDate: 'Checking calendar events',
       getRecentMeetings: 'Finding your meetings',
       getMeetingSummary: 'Loading meeting summary',
+      getMeetingTranscript: 'Reading the transcript',
       searchMeetings: 'Searching meetings',
       getTaskSuggestions: 'Finding action items',
       getTaskCreationContext: 'Preparing task context',
@@ -930,6 +933,12 @@ export class ChatService {
 
     const conversationId =
       input.conversationId || `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    // Surface the conversation id immediately so clients (mobile in particular)
+    // can store it before any other event arrives. The existing
+    // `{ type: 'done', content: conversationId }` is preserved below for
+    // back-compat with the desktop client which reads it from `done.content`.
+    yield { type: 'conversation_id', conversationId };
 
     yield this.createProgressStep(
       'load_history',
@@ -1800,6 +1809,27 @@ export class ChatService {
           const cacheKey = `tool:meeting:summary:${userContext.userId}:${meetingId || 'recent'}`;
           return this.getCachedOrExecute(cacheKey, 300, () =>
             this.executeMeetingSummaryTool(userContext, meetingId),
+          );
+        }),
+      },
+
+      getMeetingTranscript: {
+        description:
+          'Fetch the full transcript text of a specific meeting. Use when the brief/summary is insufficient and you need verbatim quotes, exact wording, or detail not present in the summary. Prefer the meetingId from the current scope when the user is on a meeting page.',
+        inputSchema: z.object({
+          meetingId: z
+            .string()
+            .optional()
+            .describe(
+              'Meeting ID to fetch the transcript for. If omitted, falls back to the meetingId from the current scope (set when the user is viewing a specific meeting).',
+            ),
+        }),
+        execute: wrapWithSpan('getMeetingTranscript', async (args: unknown) => {
+          const { meetingId } = args as { meetingId?: string };
+          const targetId = meetingId || sessionContext?.meetingId;
+          const cacheKey = `tool:meeting:transcript:${userContext.userId}:${targetId || 'none'}`;
+          return this.getCachedOrExecute(cacheKey, 300, () =>
+            this.executeMeetingTranscriptTool(userContext, targetId),
           );
         }),
       },
@@ -2994,6 +3024,70 @@ export class ChatService {
         type: 'meeting_summary',
         meeting: null,
         error: 'Failed to fetch meeting details',
+      };
+    }
+  }
+
+  /**
+   * Execute meeting transcript tool — returns the meeting's full transcript
+   * (timestamps stripped). Capped to keep tool-result size bounded; the LLM
+   * is informed when truncation occurs and can re-request a different scope.
+   */
+  private async executeMeetingTranscriptTool(userContext: UserContext, meetingId?: string) {
+    const MAX_TRANSCRIPT_CHARS = 60_000;
+
+    if (!meetingId) {
+      return {
+        type: 'meeting_transcript',
+        meeting: null,
+        error:
+          'No meetingId provided and no current-meeting scope is set. Ask the user which meeting they mean, or call searchMeetings/getRecentMeetings first.',
+      };
+    }
+
+    try {
+      // Authorize the user can read this meeting before pulling the transcript.
+      const meeting = await this.meetingsService.findById(
+        meetingId,
+        this.toMeetingViewerContext(userContext),
+      );
+
+      const transcript = await this.transcriptStore.getTranscriptForAi(meetingId);
+
+      if (!transcript) {
+        return {
+          type: 'meeting_transcript',
+          meeting: {
+            id: meeting.id,
+            title: meeting.title || 'Untitled Meeting',
+          },
+          transcript: null,
+          truncated: false,
+          error: 'No transcript is available for this meeting yet.',
+        };
+      }
+
+      const truncated = transcript.length > MAX_TRANSCRIPT_CHARS;
+      // When truncating prefer the tail (closing remarks usually carry decisions
+      // and action items). Caller is told it was truncated.
+      const text = truncated ? transcript.slice(-MAX_TRANSCRIPT_CHARS) : transcript;
+
+      return {
+        type: 'meeting_transcript',
+        meeting: {
+          id: meeting.id,
+          title: meeting.title || 'Untitled Meeting',
+        },
+        transcript: text,
+        truncated,
+        totalLength: transcript.length,
+      };
+    } catch (error) {
+      this.logger.error(`Meeting transcript tool error: ${error}`);
+      return {
+        type: 'meeting_transcript',
+        meeting: null,
+        error: 'Failed to fetch meeting transcript',
       };
     }
   }
@@ -5114,6 +5208,11 @@ export class ChatService {
 
     // Generate or use existing conversation ID
     const conversationId = existingConversationId || `conv_${crypto.randomUUID()}`;
+
+    // Up-front conversation id (mobile parses this; desktop ignores unknown
+    // types and continues to read the id from `done.content` below).
+    yield { type: 'conversation_id', conversationId };
+
     const safeMessage =
       this.sanitizeUntrustedText(message, {
         source: 'agent_user_message',
@@ -9788,6 +9887,9 @@ You can:
     const requestStartedAt = Date.now();
     const conversationId =
       input.conversationId || `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+    // Up-front conversation id for streaming clients that need it before `done`.
+    yield { type: 'conversation_id', conversationId };
 
     // Extract text content (handles optional message field)
     const textContent = this.extractTextFromInput(input);

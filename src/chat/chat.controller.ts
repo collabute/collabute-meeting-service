@@ -116,6 +116,14 @@ export class ChatController {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
+    // Disable Nagle on the underlying TCP socket. Without this, small SSE
+    // chunks (LLM tokens are typically 1–10 chars each) sit in the kernel
+    // buffer up to ~200ms while Nagle waits for more data — clients then see
+    // the response arrive in a single burst at the end. We need each
+    // `res.write` to flush immediately. Express's `res.flush()` is a no-op
+    // here because no compression middleware adds it.
+    res.socket?.setNoDelay(true);
+
     try {
       const userContext = {
         userId: user.id,
@@ -212,6 +220,8 @@ export class ChatController {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
+    // See chat-stream comment: disable Nagle so each token is its own packet.
+    res.socket?.setNoDelay(true);
 
     try {
       const userContext = {
