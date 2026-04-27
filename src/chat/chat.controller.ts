@@ -2,15 +2,21 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Get,
   Logger,
+  Param,
   Post,
+  Query,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { CurrentUser, type RequestUser, InternalAuthGuard } from '../common';
+import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
 import { ChatService } from './chat.service';
+import { EvalFailureService } from './evals/eval-failure.service';
+import type { ReplayRunResult, Run } from './run.types';
 import {
   ChatMessageSchema,
   AgentStreamRequestSchema,
@@ -25,12 +31,58 @@ const ConfirmActionSchema = z.object({
   modifications: z.record(z.string(), z.unknown()).optional(),
 });
 
+const ChatIntentSchema = z.enum([
+  'meeting',
+  'task',
+  'calendar',
+  'slack',
+  'vercel',
+  'insights',
+  'linearAgent',
+  'jiraAgent',
+  'general',
+]);
+
+const EvalHistoryMessageSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().min(1),
+});
+
+const ProductionFailureSchema = z.object({
+  traceId: z.string().min(1),
+  conversationId: z.string().min(1),
+  userId: z.string().min(1),
+  intent: ChatIntentSchema,
+  expectedIntent: ChatIntentSchema.optional(),
+  toolsCalled: z.array(z.string()).default([]),
+  expectedTools: z.array(z.string()).optional(),
+  responseText: z.string().default(''),
+  userMessage: z.string().min(1),
+  history: z.array(EvalHistoryMessageSchema).default([]),
+  failureType: z.enum([
+    'wrong_intent',
+    'wrong_tools',
+    'empty_response',
+    'injection_detected',
+    'timeout',
+  ]),
+  timestamp: z.string().min(1),
+});
+
+const ReplayRunSchema = z.object({
+  model: z.string().min(1).optional(),
+  intent: ChatIntentSchema.optional(),
+});
+
 @Controller('chat')
 @UseGuards(InternalAuthGuard)
 export class ChatController {
   private readonly logger = new Logger(ChatController.name);
 
-  constructor(private readonly chatService: ChatService) {}
+  constructor(
+    private readonly chatService: ChatService,
+    private readonly evalFailureService: EvalFailureService,
+  ) {}
 
   /**
    * Stream chat response via Server-Sent Events
@@ -64,6 +116,14 @@ export class ChatController {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
+    // Disable Nagle on the underlying TCP socket. Without this, small SSE
+    // chunks (LLM tokens are typically 1–10 chars each) sit in the kernel
+    // buffer up to ~200ms while Nagle waits for more data — clients then see
+    // the response arrive in a single burst at the end. We need each
+    // `res.write` to flush immediately. Express's `res.flush()` is a no-op
+    // here because no compression middleware adds it.
+    res.socket?.setNoDelay(true);
+
     try {
       const userContext = {
         userId: user.id,
@@ -71,6 +131,8 @@ export class ChatController {
         userEmail: user.email ?? 'unknown@example.com',
         organizationId: user.organizationId,
         organizationName: user.organizationName ?? null,
+        role: user.role,
+        permissions: user.permissions,
       };
 
       const generator = this.chatService.streamChat(validated, userContext);
@@ -120,6 +182,8 @@ export class ChatController {
       userEmail: user.email ?? 'unknown@example.com',
       organizationId: user.organizationId,
       organizationName: user.organizationName ?? null,
+      role: user.role,
+      permissions: user.permissions,
     };
 
     return this.chatService.getResponse(validated, userContext);
@@ -156,6 +220,8 @@ export class ChatController {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
+    // See chat-stream comment: disable Nagle so each token is its own packet.
+    res.socket?.setNoDelay(true);
 
     try {
       const userContext = {
@@ -164,6 +230,8 @@ export class ChatController {
         userEmail: user.email ?? 'unknown@example.com',
         organizationId: user.organizationId,
         organizationName: user.organizationName ?? null,
+        role: user.role,
+        permissions: user.permissions,
       };
 
       const generator = this.chatService.streamAgentChat(
@@ -224,6 +292,8 @@ export class ChatController {
       userEmail: user.email ?? 'unknown@example.com',
       organizationId: user.organizationId,
       organizationName: user.organizationName ?? null,
+      role: user.role,
+      permissions: user.permissions,
     };
 
     return this.chatService.confirmAction(
@@ -232,5 +302,143 @@ export class ChatController {
       parsed.data.confirmed,
       parsed.data.modifications,
     );
+  }
+
+  @Get('runs/:runId')
+  @RequireAdminOrOwner()
+  async getRun(
+    @CurrentUser() user: RequestUser,
+    @Param('runId') runId: string,
+  ): Promise<Run> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const userContext = {
+      userId: user.id,
+      userName: user.name ?? null,
+      userEmail: user.email ?? 'unknown@example.com',
+      organizationId: user.organizationId,
+      organizationName: user.organizationName ?? null,
+      role: user.role,
+      permissions: user.permissions,
+    };
+
+    const run = await this.chatService.getRun(runId, userContext);
+    if (!run) {
+      throw new BadRequestException('Run not found');
+    }
+
+    return run;
+  }
+
+  @Get('conversations/:conversationId/runs')
+  @RequireAdminOrOwner()
+  async getConversationRuns(
+    @CurrentUser() user: RequestUser,
+    @Param('conversationId') conversationId: string,
+    @Query('limit') limitRaw?: string,
+  ): Promise<Run[]> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const limit = Math.max(1, Math.min(Number(limitRaw ?? 10) || 10, 50));
+    const userContext = {
+      userId: user.id,
+      userName: user.name ?? null,
+      userEmail: user.email ?? 'unknown@example.com',
+      organizationId: user.organizationId,
+      organizationName: user.organizationName ?? null,
+      role: user.role,
+      permissions: user.permissions,
+    };
+
+    return this.chatService.getConversationRuns(conversationId, userContext, limit);
+  }
+
+  @Post('runs/:runId/replay')
+  @RequireAdminOrOwner()
+  async replayRun(
+    @CurrentUser() user: RequestUser,
+    @Param('runId') runId: string,
+    @Body() body: unknown,
+  ): Promise<ReplayRunResult> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const parsed = ReplayRunSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues.map((issue: z.ZodIssue) => issue.message).join('; '),
+      );
+    }
+
+    const userContext = {
+      userId: user.id,
+      userName: user.name ?? null,
+      userEmail: user.email ?? 'unknown@example.com',
+      organizationId: user.organizationId,
+      organizationName: user.organizationName ?? null,
+      role: user.role,
+      permissions: user.permissions,
+    };
+
+    const replayResult = await this.chatService.replayRun(runId, userContext, parsed.data);
+    if (!replayResult) {
+      throw new BadRequestException('Run not found');
+    }
+
+    return replayResult;
+  }
+
+  @Post('eval/failure')
+  async submitEvalFailure(@Body() body: unknown): Promise<Record<string, unknown>> {
+    const parsed = ProductionFailureSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues.map((issue: z.ZodIssue) => issue.message).join('; '),
+      );
+    }
+
+    const record = await this.evalFailureService.saveFailure(parsed.data);
+    return {
+      id: record.id,
+      status: record.status,
+      generatedEvalCaseId: record.generatedEvalCase.id,
+      generatedEvalCaseCategory: record.generatedEvalCase.category,
+    };
+  }
+
+  @Get('eval/failures')
+  @RequireAdminOrOwner()
+  async listEvalFailures(
+    @Query('limit') limitRaw?: string,
+    @Query('status') statusRaw?: 'open' | 'resolved' | 'all',
+  ): Promise<Record<string, unknown>> {
+    const limit = Math.max(1, Math.min(Number(limitRaw ?? 20) || 20, 100));
+    const status = statusRaw ?? 'open';
+    const failures = await this.evalFailureService.listFailures(limit, status);
+
+    return {
+      total: failures.length,
+      failures,
+    };
+  }
+
+  @Post('eval/failure/:failureId/resolve')
+  @RequireAdminOrOwner()
+  async resolveEvalFailure(@Param('failureId') failureId: string): Promise<Record<string, unknown>> {
+    const record = await this.evalFailureService.resolveFailure(failureId);
+    if (!record) {
+      throw new BadRequestException('Eval failure not found');
+    }
+
+    return {
+      id: record.id,
+      status: record.status,
+      resolvedAt: record.resolvedAt,
+    };
   }
 }

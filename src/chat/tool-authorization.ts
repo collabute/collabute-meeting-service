@@ -1,0 +1,323 @@
+import { Permission } from '../common/guards/permissions.guard';
+
+export interface ToolAuthorizationUserContext {
+  organizationId: string;
+  role?: string | null;
+  permissions?: string[];
+}
+
+export interface OrganizationToolSettings {
+  activeTaskProvider: 'LINEAR' | 'JIRA' | null;
+  hasSlackConnected: boolean;
+  hasVercelConnected: boolean;
+  hasInsightsFeature: boolean;
+  hasVercelBillingAccess: boolean;
+}
+
+export interface ToolAuthorizationResult {
+  allowed: boolean;
+  reason?: string;
+}
+
+const ROLE_ORDER = ['member', 'admin', 'owner'] as const;
+
+const TASK_READ_TOOLS = new Set([
+  'getTaskCreationContext',
+  'getMyTasks',
+  'getOverdueTasks',
+  'searchTasks',
+  'getProjectStatus',
+  'getRecentActivity',
+  'getTaskSuggestions',
+]);
+
+const TASK_WRITE_TOOLS = new Set([
+  'prepareCreateTask',
+  'prepareBulkCreateTasks',
+  'prepareUpdateTask',
+  'prepareAssignTask',
+]);
+
+const SLACK_READ_TOOLS = new Set([
+  'getSlackConversations',
+  'searchSlackMessages',
+  'listSlackChannels',
+  'getSlackChannelInfo',
+  'listSlackUsers',
+  'getSlackUserInfo',
+  'getSlackThreadReplies',
+]);
+
+const SLACK_WRITE_TOOLS = new Set(['prepareSendSlackMessage']);
+
+const LINEAR_READ_TOOLS = new Set(['findRelatedMeetings', 'getIssueContext']);
+const LINEAR_WRITE_TOOLS = new Set(['prepareCreateLinearSubIssue', 'prepareUpdateLinearIssue']);
+
+const JIRA_READ_TOOLS = new Set(['findRelatedMeetings', 'getJiraIssueContext']);
+const JIRA_WRITE_TOOLS = new Set(['prepareCreateJiraSubTask', 'prepareUpdateJiraIssue']);
+
+const VERCEL_READ_TOOLS = new Set([
+  'listVercelTeams',
+  'listVercelProjects',
+  'getVercelProject',
+  'listVercelDeployments',
+  'getVercelDeployment',
+  'getVercelDeploymentBuildLogs',
+  'getVercelRuntimeLogs',
+  'getVercelAccessLink',
+  'fetchVercelUrl',
+]);
+
+const VERCEL_BILLING_TOOLS = new Set([
+  'getVercelBillingCharges',
+  'summarizeVercelBilling',
+  'findVercelBillingOptimizationGaps',
+]);
+
+const INSIGHTS_TOOLS = new Set([
+  'getProductInsights',
+  'getBuildRecommendations',
+  'searchFeedback',
+  'getFeedbackItem',
+  'getPainPointDetails',
+  'getFeatureRequestDetails',
+]);
+
+const ALWAYS_ALLOWED_TOOLS = new Set([
+  'fetchWorkspaceContext',
+  'getUpcomingCalendarEvents',
+  'getCalendarEventsForDate',
+  'getRecentMeetings',
+  'getMeetingSummary',
+  'searchMeetings',
+]);
+
+const hasRoleAtLeast = (role: string | null | undefined, minimum: 'member' | 'admin' | 'owner'): boolean => {
+  const normalizedRole = (role ?? 'member').toLowerCase() as (typeof ROLE_ORDER)[number];
+  const roleIndex = ROLE_ORDER.indexOf(normalizedRole);
+  const minimumIndex = ROLE_ORDER.indexOf(minimum);
+  return roleIndex >= minimumIndex;
+};
+
+const hasAnyPermission = (
+  userContext: ToolAuthorizationUserContext,
+  requiredPermissions: string[],
+): boolean => {
+  const permissions = userContext.permissions ?? [];
+  if (permissions.length === 0) {
+    return false;
+  }
+  return requiredPermissions.some((permission) => permissions.includes(permission));
+};
+
+const canReadIntegrations = (userContext: ToolAuthorizationUserContext): boolean => {
+  const permissions = userContext.permissions ?? [];
+  if (permissions.length === 0) {
+    return true;
+  }
+
+  return (
+    hasRoleAtLeast(userContext.role, 'admin') ||
+    hasAnyPermission(userContext, [
+      Permission.INTEGRATION_VIEW,
+      Permission.INTEGRATION_CONFIGURE,
+      Permission.INTEGRATION_CONNECT,
+      Permission.INTEGRATION_DISCONNECT,
+    ])
+  );
+};
+
+const canWriteIntegrations = (userContext: ToolAuthorizationUserContext): boolean => {
+  const permissions = userContext.permissions ?? [];
+  if (permissions.length === 0) {
+    return true;
+  }
+
+  return (
+    hasRoleAtLeast(userContext.role, 'admin') ||
+    hasAnyPermission(userContext, [
+      Permission.INTEGRATION_CONFIGURE,
+      Permission.INTEGRATION_CONNECT,
+      Permission.INTEGRATION_DISCONNECT,
+    ])
+  );
+};
+
+const canReadTasks = (userContext: ToolAuthorizationUserContext): boolean => {
+  const permissions = userContext.permissions ?? [];
+  if (permissions.length === 0) {
+    return true;
+  }
+
+  return (
+    hasRoleAtLeast(userContext.role, 'admin') ||
+    hasAnyPermission(userContext, [Permission.TASK_VIEW, Permission.TASK_SYNC, Permission.TASK_CREATE])
+  );
+};
+
+const canWriteTasks = (userContext: ToolAuthorizationUserContext): boolean => {
+  const permissions = userContext.permissions ?? [];
+  if (permissions.length === 0) {
+    return true;
+  }
+
+  return (
+    hasRoleAtLeast(userContext.role, 'admin') ||
+    hasAnyPermission(userContext, [Permission.TASK_CREATE, Permission.TASK_SYNC])
+  );
+};
+
+const canReadInsights = (userContext: ToolAuthorizationUserContext): boolean => {
+  const permissions = userContext.permissions ?? [];
+  if (permissions.length === 0) {
+    return true;
+  }
+
+  return (
+    hasRoleAtLeast(userContext.role, 'admin') ||
+    hasAnyPermission(userContext, [Permission.MEETING_VIEW, Permission.ACTIVITY_VIEW, Permission.ORG_VIEW])
+  );
+};
+
+export function authorizeToolAccess(
+  toolName: string,
+  userContext: ToolAuthorizationUserContext,
+  orgSettings: OrganizationToolSettings,
+): ToolAuthorizationResult {
+  if (ALWAYS_ALLOWED_TOOLS.has(toolName)) {
+    return { allowed: true };
+  }
+
+  if (TASK_READ_TOOLS.has(toolName)) {
+    if (!orgSettings.activeTaskProvider) {
+      return { allowed: false, reason: 'No task provider is connected for this organization.' };
+    }
+    if (!canReadTasks(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to view tasks.' };
+    }
+    return { allowed: true };
+  }
+
+  if (TASK_WRITE_TOOLS.has(toolName)) {
+    if (!orgSettings.activeTaskProvider) {
+      return { allowed: false, reason: 'No task provider is connected for this organization.' };
+    }
+    if (!canWriteTasks(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to modify tasks.' };
+    }
+    return { allowed: true };
+  }
+
+  if (SLACK_READ_TOOLS.has(toolName)) {
+    if (!orgSettings.hasSlackConnected) {
+      return { allowed: false, reason: 'Slack is not connected for this organization.' };
+    }
+    if (!canReadIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access Slack tools.' };
+    }
+    return { allowed: true };
+  }
+
+  if (SLACK_WRITE_TOOLS.has(toolName)) {
+    if (!orgSettings.hasSlackConnected) {
+      return { allowed: false, reason: 'Slack is not connected for this organization.' };
+    }
+    if (!canWriteIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to send Slack messages.' };
+    }
+    return { allowed: true };
+  }
+
+  if (LINEAR_READ_TOOLS.has(toolName)) {
+    if (orgSettings.activeTaskProvider !== 'LINEAR') {
+      return { allowed: false, reason: 'Linear is not connected for this organization.' };
+    }
+    if (!canReadTasks(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access Linear issue data.' };
+    }
+    return { allowed: true };
+  }
+
+  if (LINEAR_WRITE_TOOLS.has(toolName)) {
+    if (orgSettings.activeTaskProvider !== 'LINEAR') {
+      return { allowed: false, reason: 'Linear is not connected for this organization.' };
+    }
+    if (!canWriteTasks(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to modify Linear issues.' };
+    }
+    return { allowed: true };
+  }
+
+  if (JIRA_READ_TOOLS.has(toolName)) {
+    if (orgSettings.activeTaskProvider !== 'JIRA') {
+      return { allowed: false, reason: 'Jira is not connected for this organization.' };
+    }
+    if (!canReadTasks(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access Jira issue data.' };
+    }
+    return { allowed: true };
+  }
+
+  if (JIRA_WRITE_TOOLS.has(toolName)) {
+    if (orgSettings.activeTaskProvider !== 'JIRA') {
+      return { allowed: false, reason: 'Jira is not connected for this organization.' };
+    }
+    if (!canWriteTasks(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to modify Jira issues.' };
+    }
+    return { allowed: true };
+  }
+
+  if (VERCEL_READ_TOOLS.has(toolName)) {
+    if (!orgSettings.hasVercelConnected) {
+      return { allowed: false, reason: 'Vercel is not connected for this organization.' };
+    }
+    if (!canReadIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access Vercel tools.' };
+    }
+    return { allowed: true };
+  }
+
+  if (VERCEL_BILLING_TOOLS.has(toolName)) {
+    if (!orgSettings.hasVercelConnected) {
+      return { allowed: false, reason: 'Vercel is not connected for this organization.' };
+    }
+    if (!orgSettings.hasVercelBillingAccess) {
+      return { allowed: false, reason: 'Vercel billing tools are disabled for this organization.' };
+    }
+    if (!canReadIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access Vercel billing tools.' };
+    }
+    return { allowed: true };
+  }
+
+  if (INSIGHTS_TOOLS.has(toolName)) {
+    if (!orgSettings.hasInsightsFeature) {
+      return { allowed: false, reason: 'Product insights tools are disabled for this organization.' };
+    }
+    if (!canReadInsights(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access product insights.' };
+    }
+    return { allowed: true };
+  }
+
+  if (toolName === 'confirmAction') {
+    const allowed =
+      (orgSettings.hasSlackConnected && canWriteIntegrations(userContext)) ||
+      (orgSettings.activeTaskProvider !== null && canWriteTasks(userContext));
+
+    return allowed
+      ? { allowed: true }
+      : { allowed: false, reason: 'You do not have permission to confirm pending actions.' };
+  }
+
+  return { allowed: true };
+}
+
+export function filterAuthorizedToolNames(
+  toolNames: string[],
+  userContext: ToolAuthorizationUserContext,
+  orgSettings: OrganizationToolSettings,
+): string[] {
+  return toolNames.filter((toolName) => authorizeToolAccess(toolName, userContext, orgSettings).allowed);
+}

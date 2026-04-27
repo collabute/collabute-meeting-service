@@ -25,6 +25,8 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json",
+    "evals": "bun run src/chat/evals/run-evals.ts",
+    "evals:failures": "bun run src/chat/evals/list-failures.ts",
     "drizzle:generate": "bunx drizzle-kit generate",
     "drizzle:migrate": "bunx drizzle-kit migrate",
     "drizzle:push": "bunx drizzle-kit push",

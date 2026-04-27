@@ -265,11 +265,13 @@ export class QaService {
         userEmail: userEmail ?? '',
         organizationId: organizationId ?? '',
         organizationName: null as string | null,
+        role: 'member',
+        permissions: [],
       };
 
       const tools =
         organizationId && userContext.organizationId
-          ? this.chatService.getTaskMutationTools(userContext, { meetingId })
+          ? await this.chatService.getTaskMutationTools(userContext, { meetingId })
           : {};
 
       const hasTools = Object.keys(tools).length > 0;

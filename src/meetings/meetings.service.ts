@@ -897,6 +897,7 @@ export class MeetingsService {
     actualStart: Date | null;
     actualEnd: Date | null;
     createdAt: Date;
+    mode?: 'STANDARD' | 'MEETING_ROOM' | null;
     participantCount?: number;
     taskCount?: number;
     hasTranscription?: boolean;
@@ -918,6 +919,7 @@ export class MeetingsService {
       participantCount: meeting.participantCount ?? 0,
       taskCount: meeting.taskCount ?? 0,
       hasTranscription: meeting.hasTranscription ?? false,
+      mode: meeting.mode ?? 'STANDARD',
       participantsPreview: meeting.participantsPreview ?? [],
       viewerAccess: meeting.viewerAccess ?? this.defaultViewerAccess(),
     };

@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createId } from '@paralleldrive/cuid2';
 import { PostHog } from 'posthog-node';
+import { redactPiiInUnknown } from '../chat/pii-redact';
 
 type TraceIdentifiers = {
   distinctId?: string;
@@ -143,33 +144,15 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
     return this.client !== null;
   }
 
-  private extractUserEmail(properties?: Record<string, unknown>): string | undefined {
-    const candidate =
-      (typeof properties?.userEmail === 'string' && properties.userEmail) ||
-      (typeof properties?.email === 'string' && properties.email) ||
-      undefined;
-
-    if (!candidate) return undefined;
-
-    const email = candidate.trim().toLowerCase();
-    if (!email || email === 'unknown@example.com') return undefined;
-    return email;
+  private sanitizeAnalyticsValue<T>(value: T): T {
+    return redactPiiInUnknown(value, { keepEmails: false });
   }
 
   private identifyDistinctId(
     distinctId: string | undefined,
-    properties?: Record<string, unknown>,
+    _properties?: Record<string, unknown>,
   ): void {
     if (!this.client || !distinctId) return;
-    const email = this.extractUserEmail(properties);
-    if (!email) return;
-    this.client.identify({
-      distinctId,
-      properties: {
-        email,
-        userEmail: email,
-      },
-    });
   }
 
   createTrace(options: {
@@ -182,18 +165,24 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
     if (!this.client) return null;
 
     const traceId = options.sessionId || createId();
-    this.identifyDistinctId(options.userId, options.metadata);
+    const sanitizedMetadata = this.sanitizeAnalyticsValue(options.metadata ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const sanitizedInput = this.sanitizeAnalyticsValue(options.input);
+
+    this.identifyDistinctId(options.userId, sanitizedMetadata);
     const identifiers: TraceIdentifiers = {
       distinctId: options.userId || 'system',
       traceId,
       groups:
-        typeof options.metadata?.organizationId === 'string'
-          ? { organization: options.metadata.organizationId }
+        typeof sanitizedMetadata.organizationId === 'string'
+          ? { organization: sanitizedMetadata.organizationId }
           : undefined,
-      properties: options.metadata,
+      properties: sanitizedMetadata,
     };
 
-    return new PosthogTraceHandle(this, identifiers, options.name, options.input);
+    return new PosthogTraceHandle(this, identifiers, options.name, sanitizedInput);
   }
 
   captureEvent(
@@ -208,23 +197,36 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
       ...identifiers.properties,
       ...properties,
     };
-    this.identifyDistinctId(distinctId, mergedProperties);
-    const email = this.extractUserEmail(mergedProperties);
+    const sanitizedProperties = this.sanitizeAnalyticsValue(mergedProperties) as Record<
+      string,
+      unknown
+    >;
+
+    this.identifyDistinctId(distinctId, sanitizedProperties);
 
     this.client.capture({
       event,
       distinctId,
-      properties: email
-        ? {
-            ...mergedProperties,
-            $set: {
-              email,
-              userEmail: email,
-            },
-          }
-        : mergedProperties,
+      properties: sanitizedProperties,
       groups: identifiers.groups,
     });
+  }
+
+  captureCustomEvent(options: {
+    event: string;
+    userId?: string;
+    organizationId?: string;
+    traceId?: string;
+    properties?: Record<string, unknown>;
+  }): void {
+    const identifiers: TraceIdentifiers = {
+      distinctId: options.userId || 'system',
+      traceId: options.traceId || createId(),
+      groups: options.organizationId ? { organization: options.organizationId } : undefined,
+      properties: options.organizationId ? { organizationId: options.organizationId } : undefined,
+    };
+
+    this.captureEvent(options.event, identifiers, options.properties);
   }
 
   async flush(): Promise<void> {

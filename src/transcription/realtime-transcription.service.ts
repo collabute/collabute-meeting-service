@@ -16,6 +16,7 @@ import type {
   RealtimeTranscriptPayload,
   SpeakerLabel,
 } from './transcription.types';
+import type { MeetingMode } from '../database/schema/enums';
 
 interface LiveSession {
   meetingId: string;
@@ -33,6 +34,8 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   private readonly client: DeepgramClient | null;
   private readonly sessions = new Map<string, LiveSession>();
   private readonly callbacks = new Map<string, TranscriptCallback>();
+  /** Per-meeting capture mode. Absent => STANDARD. */
+  private readonly meetingModes = new Map<string, MeetingMode>();
   private cleanupInterval: NodeJS.Timeout | null = null;
 
   constructor(
@@ -74,9 +77,24 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     return this.callbacks.has(meetingId);
   }
 
+  /** Called by the WS handler after it persists the mode to the DB. */
+  setMeetingMode(meetingId: string, mode: MeetingMode): void {
+    this.meetingModes.set(meetingId, mode);
+  }
+
+  getMeetingMode(meetingId: string): MeetingMode {
+    return this.meetingModes.get(meetingId) ?? 'STANDARD';
+  }
+
   processAudioChunk(chunk: AudioChunkPayload): void {
     if (!this.client) {
       this.logger.warn('Deepgram not available, skipping audio chunk');
+      return;
+    }
+
+    // Defense in depth: desktop should have stopped sending system chunks
+    // after mode lock, but drop them here too in case of stale buffers.
+    if (this.getMeetingMode(chunk.meetingId) === 'MEETING_ROOM' && chunk.source === 'system') {
       return;
     }
 
@@ -131,6 +149,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     this.closeSession(meetingId, 'system');
     this.closeSession(meetingId, 'microphone');
     this.unregisterCallback(meetingId);
+    this.meetingModes.delete(meetingId);
   }
 
   private createSession(meetingId: string, source: 'system' | 'microphone'): LiveSession | null {
@@ -204,10 +223,15 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       const startTime = words[0]?.start ?? 0;
       const endTime = words[words.length - 1]?.end ?? startTime;
 
-      // Determine speaker based on source and diarization
+      // Determine speaker based on source, mode, and diarization.
+      // In MEETING_ROOM mode (single mic in a physical room), we intentionally
+      // drop speaker labels and emit everything as "room".
       const speakerNum = words[0]?.speaker;
+      const mode = this.getMeetingMode(meetingId);
       let speaker: SpeakerLabel = 'unknown';
-      if (source === 'microphone') {
+      if (mode === 'MEETING_ROOM' && source === 'microphone') {
+        speaker = 'room';
+      } else if (source === 'microphone') {
         speaker = 'me';
       } else if (speakerNum !== undefined) {
         // Use diarization speaker number for system audio

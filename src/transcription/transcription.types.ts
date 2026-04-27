@@ -45,7 +45,7 @@ export interface DeepgramTranscriptionResult {
 }
 
 // Speaker label type matching frontend - supports diarization
-export type SpeakerLabel = 'me' | 'unknown' | `them-${number}`;
+export type SpeakerLabel = 'me' | 'unknown' | 'room' | `them-${number}`;
 
 // Live transcript types (real-time transcription)
 export interface LiveTranscriptChunk {
@@ -94,3 +94,27 @@ export interface RealtimeTranscriptPayload {
   isFinal: boolean;
   source: 'system' | 'microphone';
 }
+
+export type MeetingMode = 'STANDARD' | 'MEETING_ROOM';
+
+export type RealtimeTranscriptCallback = (payload: RealtimeTranscriptPayload) => void;
+
+/**
+ * Shared contract implemented by every live-transcription provider
+ * (currently Deepgram via {@link RealtimeTranscriptionService} and xAI via
+ * {@link XaiRealtimeTranscriptionService}). The WebSocket gateway injects the
+ * active provider through the `REALTIME_TRANSCRIPTION_ACTIVE` token.
+ */
+export interface LiveTranscriptionProvider {
+  isAvailable(): boolean;
+  registerCallback(meetingId: string, callback: RealtimeTranscriptCallback): void;
+  unregisterCallback(meetingId: string): void;
+  hasCallback(meetingId: string): boolean;
+  setMeetingMode(meetingId: string, mode: MeetingMode): void;
+  getMeetingMode(meetingId: string): MeetingMode;
+  processAudioChunk(chunk: AudioChunkPayload): void;
+  closeSession(meetingId: string, source: 'system' | 'microphone'): void;
+  closeAllSessions(meetingId: string): void;
+}
+
+export const REALTIME_TRANSCRIPTION_ACTIVE = 'REALTIME_TRANSCRIPTION_ACTIVE';

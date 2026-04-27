@@ -36,7 +36,7 @@ export class ShareGeneratorService {
         messages: [
           {
             role: 'system',
-            content: `You are a meeting summary formatter. Generate a concise, share-ready message from meeting data.
+            content: `You are Collabute's meeting communications copilot. Generate a concise, polished, share-ready message from meeting data.
 
 Output format (use exactly this structure):
 ## [Meeting Title]
@@ -60,7 +60,9 @@ Rules:
 - Use markdown formatting
 - Extract actual decisions and action items from the summary/transcript
 - If no decisions or action items, omit that section
-- Do NOT invent information not present in the source`,
+- Do NOT invent information not present in the source
+- Keep the tone professional, clear, and enterprise-ready
+- Do NOT mention confidence, internal reasoning, or analysis mechanics`,
           },
           {
             role: 'user',

@@ -1,5 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type {
+  AgentMemory,
+  AgentMemoryStoreRequest,
+  AgentMemoryUserContext,
+} from '../../chat/agent-memory.types';
 
 export type MemoryIntentType =
   | 'chat'
@@ -29,6 +34,8 @@ export interface MemoryInjectionResponse {
   structuredContext: Record<string, unknown>;
   confidence: number;
   sources: string[];
+  memories: AgentMemory[];
+  userContext: AgentMemoryUserContext | null;
 }
 
 export interface EmbedResponse {
@@ -83,7 +90,15 @@ export class GatewayMemoryClient {
   /** Fetch memory context for an AI intent */
   async getMemory(request: MemoryInjectionRequest): Promise<MemoryInjectionResponse> {
     try {
-      return await this.post<MemoryInjectionResponse>('/internal/context/memory', request);
+      const response = await this.post<Partial<MemoryInjectionResponse>>('/internal/context/memory', request);
+      return {
+        systemPromptAddendum: response.systemPromptAddendum ?? '',
+        structuredContext: response.structuredContext ?? {},
+        confidence: response.confidence ?? 0,
+        sources: response.sources ?? [],
+        memories: response.memories ?? [],
+        userContext: response.userContext ?? null,
+      };
     } catch (error) {
       this.logger.warn(`Memory injection failed for intent=${request.intentType}`, error);
       return {
@@ -91,7 +106,23 @@ export class GatewayMemoryClient {
         structuredContext: {},
         confidence: 0,
         sources: [],
+        memories: [],
+        userContext: null,
       };
+    }
+  }
+
+  async storeMemories(request: AgentMemoryStoreRequest): Promise<{ success: boolean }> {
+    if (request.memories.length === 0) {
+      return { success: true };
+    }
+
+    try {
+      await this.post('/internal/context/memory/store', request);
+      return { success: true };
+    } catch (error) {
+      this.logger.warn(`Memory store failed for user ${request.userId}`, error);
+      return { success: false };
     }
   }
 

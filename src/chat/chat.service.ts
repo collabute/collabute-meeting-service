@@ -12,9 +12,11 @@ import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import type { MeetingViewerContext } from '../meetings/services/meeting-access.service';
 import { RedisService } from '../redis';
+import { TranscriptStoreService } from '../transcript-store';
 import {
   CommunicationServiceClient,
   GatewayMemoryClient,
+  type MemoryInjectionResponse,
   TaskServiceClient,
   VercelMcpClient,
 } from '../common';
@@ -48,6 +50,41 @@ import {
 import { buildFallbackResponse, buildToolSummary, isGenericResponse } from './response-guard';
 import { buildToolPickerPrompt, parseToolPickerResponse } from './tool-router';
 import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
+import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
+import { EvidenceBuilder } from './evidence-builder';
+import type { EvidenceItem } from './evidence.types';
+import {
+  checkForInjection,
+  shouldBlockInjectionRouting,
+  type InjectionCheckResult,
+} from './injection-guard';
+import { redactPii, redactPiiInUnknown } from './pii-redact';
+import {
+  CONVERSATION_SCOPE_TTL_SECONDS,
+  extractScopeTopics,
+  getScopedIntentHints,
+  mergeConversationScope,
+} from './scope-memory';
+import {
+  CONVERSATION_SUMMARY_KEY_PREFIX,
+  CONVERSATION_SUMMARY_TTL_SECONDS,
+  SUMMARY_TRIGGER_MESSAGE_COUNT,
+  type ConversationSummary,
+  formatConversationSummaryForPrompt,
+  splitHistoryForSummary,
+  summarizeHistory,
+} from './conversation-summary';
+import {
+  extractAgentMemoriesFromConversation,
+} from './agent-memory';
+import type { AgentMemoryUserContext } from './agent-memory.types';
+import {
+  authorizeToolAccess,
+  type OrganizationToolSettings,
+} from './tool-authorization';
+import { checkToolRateLimit } from './tool-ratelimit';
+import { RunService } from './run.service';
+import type { ReplayRunResult, Run } from './run.types';
 import {
   type PendingTaskAction,
   type PendingAction,
@@ -56,6 +93,11 @@ import {
   type PendingCreateCalendarEvent,
   type PendingUpdateCalendarEvent,
   type PendingCreateEmail,
+  type PendingSendSlackMessage,
+  type PendingCreateLinearSubIssue,
+  type PendingUpdateLinearIssue,
+  type PendingCreateJiraSubTask,
+  type PendingUpdateJiraIssue,
   type TaskProviderType,
   PENDING_ACTION_TTL_SECONDS,
   PENDING_ACTION_KEY_PREFIX,
@@ -91,6 +133,7 @@ interface RoutedMessagePlan {
   selectedTools: string[];
   tools: Record<string, ToolDefinition>;
   detail: string;
+  mutationRiskSummary: ReturnType<typeof import('./tool-risk').getMutationToolsInPlan>;
 }
 
 interface IntentSignalSet {
@@ -109,12 +152,23 @@ interface CollectedStreamEvents {
   unavailableToolName?: string;
 }
 
-const TASK_MUTATION_TOOL_NAMES = new Set<string>([
+interface ReplayChatOptions {
+  model?: string;
+  intent?: ChatIntent;
+  replayOfRunId?: string;
+}
+
+const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
   'getTaskCreationContext',
   'prepareCreateTask',
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareSendSlackMessage',
+  'prepareCreateLinearSubIssue',
+  'prepareUpdateLinearIssue',
+  'prepareCreateJiraSubTask',
+  'prepareUpdateJiraIssue',
   'confirmAction',
 ]);
 
@@ -130,6 +184,9 @@ const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
   'bulk_task_preview',
   'calendar_event_preview',
   'email_preview',
+  'slack_message_preview',
+  'linear_issue_preview',
+  'jira_issue_preview',
   'disambiguation_prompt',
 ]);
 
@@ -141,11 +198,17 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'prepareCreateCalendarEvent',
   'prepareUpdateCalendarEvent',
   'prepareCreateEmail',
+  'prepareSendSlackMessage',
+  'prepareCreateLinearSubIssue',
+  'prepareUpdateLinearIssue',
+  'prepareCreateJiraSubTask',
+  'prepareUpdateJiraIssue',
   'requestDisambiguation',
   'resolveDisambiguationSelection',
 ]);
 
 const MAX_EXTRACTED_FILE_TEXT_CHARS = 100_000;
+const MAX_EVIDENCE_PROMPT_TOKENS = 1_200;
 
 @Injectable()
 export class ChatService {
@@ -159,11 +222,13 @@ export class ChatService {
     private readonly meetingsService: MeetingsService,
     private readonly fileProcessing: FileProcessingService,
     private readonly redis: RedisService,
+    private readonly transcriptStore: TranscriptStoreService,
     private readonly communicationService: CommunicationServiceClient,
     private readonly contextGraph: ContextGraphPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly taskService: TaskServiceClient,
     private readonly vercelMcp: VercelMcpClient,
+    private readonly runService: RunService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -187,6 +252,139 @@ export class ChatService {
         ...options.properties,
       },
     };
+  }
+
+  private isProductInsightsChatEnabled(): boolean {
+    const raw = (process.env.PRODUCT_INSIGHTS_CHAT_ENABLED ?? '').trim().toLowerCase();
+    if (!raw) {
+      return true;
+    }
+    if (raw === '0' || raw === 'false' || raw === 'no' || raw === 'off') {
+      return false;
+    }
+    return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+  }
+
+  private createToolAuthorizationErrorResult(toolName: string, reason?: string): Record<string, unknown> {
+    return {
+      type: 'tool_authorization_error',
+      toolName,
+      unauthorized: true,
+      error: reason ?? `You are not authorized to use ${toolName}.`,
+    };
+  }
+
+  private createToolRateLimitErrorResult(
+    toolName: string,
+    retryAfterMs?: number,
+  ): Record<string, unknown> {
+    const retryAfterSeconds = retryAfterMs ? Math.ceil(retryAfterMs / 1000) : undefined;
+    return {
+      type: 'tool_rate_limit_error',
+      toolName,
+      rateLimited: true,
+      retryAfterMs,
+      error:
+        retryAfterSeconds && retryAfterSeconds > 0
+          ? `Rate limit exceeded for ${toolName}. Please try again in ${retryAfterSeconds}s.`
+          : `Rate limit exceeded for ${toolName}. Please try again later.`,
+    };
+  }
+
+  private filterAuthorizedTools(
+    tools: Record<string, ToolDefinition>,
+    userContext: UserContext,
+    orgSettings?: OrganizationToolSettings,
+  ): Record<string, ToolDefinition> {
+    if (!orgSettings) {
+      return tools;
+    }
+
+    const authorizedEntries = Object.entries(tools).filter(([toolName]) =>
+      authorizeToolAccess(toolName, userContext, orgSettings).allowed,
+    );
+
+    return Object.fromEntries(authorizedEntries);
+  }
+
+  private async resolveOrganizationToolSettings(
+    userContext: UserContext,
+  ): Promise<OrganizationToolSettings> {
+    const [taskProvider, slack, vercel] = await Promise.all([
+      this.getActiveTaskProvider(userContext.organizationId),
+      this.checkSlackConnection(userContext.organizationId),
+      this.checkVercelConnection(userContext.organizationId),
+    ]);
+
+    return {
+      activeTaskProvider: taskProvider.provider,
+      hasSlackConnected: slack.isConnected,
+      hasVercelConnected: vercel.isConnected,
+      hasInsightsFeature: this.isProductInsightsChatEnabled(),
+      hasVercelBillingAccess: this.isVercelBillingChatEnabled(),
+    };
+  }
+
+  private getPendingActionAuthorizationToolName(action: PendingAction['action']): string {
+    switch (action) {
+      case 'create':
+        return 'prepareCreateTask';
+      case 'bulk_create':
+        return 'prepareBulkCreateTasks';
+      case 'update':
+        return 'prepareUpdateTask';
+      case 'assign':
+        return 'prepareAssignTask';
+      case 'send_slack_message':
+        return 'prepareSendSlackMessage';
+      case 'create_linear_sub_issue':
+        return 'prepareCreateLinearSubIssue';
+      case 'update_linear_issue':
+        return 'prepareUpdateLinearIssue';
+      case 'create_jira_sub_task':
+        return 'prepareCreateJiraSubTask';
+      case 'update_jira_issue':
+        return 'prepareUpdateJiraIssue';
+      case 'create_calendar_event':
+        return 'prepareCreateCalendarEvent';
+      case 'update_calendar_event':
+        return 'prepareUpdateCalendarEvent';
+      case 'create_email':
+        return 'prepareCreateEmail';
+      default:
+        return 'confirmAction';
+    }
+  }
+
+  private getPendingActionRateLimitToolName(action: PendingAction['action']): string {
+    switch (action) {
+      case 'create':
+        return 'createTask';
+      case 'bulk_create':
+        return 'bulkCreateTasks';
+      case 'update':
+        return 'updateTask';
+      case 'assign':
+        return 'assignTask';
+      case 'send_slack_message':
+        return 'sendSlackMessage';
+      case 'create_linear_sub_issue':
+        return 'createLinearSubIssue';
+      case 'update_linear_issue':
+        return 'updateLinearIssue';
+      case 'create_jira_sub_task':
+        return 'createJiraSubTask';
+      case 'update_jira_issue':
+        return 'updateJiraIssue';
+      case 'create_calendar_event':
+        return 'createCalendarEvent';
+      case 'update_calendar_event':
+        return 'updateCalendarEvent';
+      case 'create_email':
+        return 'createEmail';
+      default:
+        return 'confirmAction';
+    }
   }
 
   private toMeetingViewerContext(userContext: UserContext): MeetingViewerContext {
@@ -229,6 +427,7 @@ export class ChatService {
       getCalendarEventsForDate: 'Checking calendar events',
       getRecentMeetings: 'Finding your meetings',
       getMeetingSummary: 'Loading meeting summary',
+      getMeetingTranscript: 'Reading the transcript',
       searchMeetings: 'Searching meetings',
       getTaskSuggestions: 'Finding action items',
       getTaskCreationContext: 'Preparing task context',
@@ -255,6 +454,7 @@ export class ChatService {
     const normalized = message.toLowerCase();
     const has = (pattern: RegExp) => pattern.test(normalized);
     const hasTaskIdentifier = /\b[a-z][a-z0-9]+-\d+\b/i.test(message);
+    const scopedHints = getScopedIntentHints(message, conversationScope);
 
     const hasSlackContext =
       has(/\bslack\b|\bchannel\b|\bthread\b|\bdm\b|#[a-z0-9_-]+/) ||
@@ -265,28 +465,37 @@ export class ChatService {
       hasVercel:
         conversationScope.vercel?.projectId !== undefined ||
         conversationScope.vercel?.teamId !== undefined ||
+        conversationScope.vercel?.deploymentId !== undefined ||
         conversationScope.vercel?.logType !== undefined ||
+        scopedHints.hasVercel ||
         has(
           /\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/,
         ),
-      hasCalendar: has(
-        /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/,
-      ),
+      hasCalendar:
+        scopedHints.hasCalendar ||
+        has(
+          /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/,
+        ),
       hasTask:
         hasTaskIdentifier ||
+        scopedHints.hasTask ||
         has(
           /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\bjira\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
         ),
       hasTaskMutation: has(
         /\b(create|add|update|assign|reassign|make|set up|build|mark|close|complete|done|finish|move|rename|edit|change|status)\b/,
       ),
-      hasSlack: hasSlackContext,
-      hasInsights: has(
-        /\bfeedback\b|\binsights?\b|\busers?\b|\bcustomers?\b|\brecommend(?:ation|ations)?\b|\bwhat should we build\b/,
-      ),
-      hasMeeting: has(
-        /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b/,
-      ),
+      hasSlack: hasSlackContext || scopedHints.hasSlack,
+      hasInsights:
+        scopedHints.hasInsights ||
+        has(
+          /\bfeedback\b|\binsights?\b|\busers?\b|\bcustomers?\b|\brecommend(?:ation|ations)?\b|\bwhat should we build\b/,
+        ),
+      hasMeeting:
+        scopedHints.hasMeeting ||
+        has(
+          /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b/,
+        ),
     };
   }
 
@@ -437,7 +646,7 @@ export class ChatService {
     return undefined;
   }
 
-  private ensureTaskMutationSelection(
+  private ensureConfirmationToolSelection(
     message: string,
     candidateIntents: ChatIntent[],
     selectedNames: string[],
@@ -453,7 +662,7 @@ export class ChatService {
     }
 
     const hasTaskMutationTool = selectedNames.some((toolName) =>
-      TASK_MUTATION_TOOL_NAMES.has(toolName),
+      CONFIRMATION_REQUIRED_TOOLS.has(toolName),
     );
     if (hasTaskMutationTool) {
       return selectedNames;
@@ -505,6 +714,8 @@ export class ChatService {
       : routedEligibleTools;
     const selectedTools = Object.keys(tools);
 
+    const mutationRiskSummary = getMutationToolsInPlan(selectedTools);
+
     return {
       intent,
       primaryIntent,
@@ -519,6 +730,7 @@ export class ChatService {
         `${detail}, eligibleToolCount=${eligibleToolNames.length}, ` +
         `eligibleTools=${eligibleToolNames.join('|')}, ` +
         `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
+      mutationRiskSummary,
     };
   }
 
@@ -537,6 +749,164 @@ export class ChatService {
     };
   }
 
+  private logInjectionDetection(
+    result: InjectionCheckResult,
+    source: string,
+    userContext: UserContext,
+    traceId: string,
+  ): void {
+    if (result.detectedPatterns.length === 0) {
+      return;
+    }
+
+    this.logger.warn(
+      `[Chat] Potential prompt injection detected: source=${source}, confidence=${result.confidence.toFixed(2)}, patterns=${result.detectedPatterns.join('|')}`,
+    );
+    this.analytics.captureCustomEvent({
+      event: 'ai_injection_detected',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      traceId,
+      properties: {
+        source,
+        confidence: result.confidence,
+        detectedPatterns: result.detectedPatterns,
+        blocked: !result.safe,
+      },
+    });
+  }
+
+  private sanitizeUntrustedText(
+    value: string,
+    options?: {
+      source?: string;
+      userContext?: UserContext;
+      traceId?: string;
+      blockHighConfidence?: boolean;
+    },
+  ): string {
+    if (!value) return '';
+
+    const result = checkForInjection(value);
+    if (result.detectedPatterns.length > 0 && options?.userContext && options.traceId) {
+      this.logInjectionDetection(
+        result,
+        options.source ?? 'untrusted_text',
+        options.userContext,
+        options.traceId,
+      );
+    }
+
+    const cleaned = result.redactedText.trim();
+    if (options?.blockHighConfidence !== false && shouldBlockInjectionRouting(result)) {
+      return '[redacted suspicious content due to prompt-injection risk]';
+    }
+    const piiRedacted = redactPii(cleaned, { keepEmails: true }).redacted.trim();
+    if (options?.blockHighConfidence !== false && result.confidence >= 0.7) {
+      return piiRedacted && piiRedacted !== value.trim()
+        ? piiRedacted
+        : '[redacted suspicious content due to prompt-injection risk]';
+    }
+
+    return piiRedacted;
+  }
+
+  private redactPiiForLogs<T>(value: T): T {
+    return redactPiiInUnknown(value, { keepEmails: false });
+  }
+
+  private sanitizeUnknownForPrompt<T>(
+    value: T,
+    options?: {
+      source?: string;
+      userContext?: UserContext;
+      traceId?: string;
+      blockHighConfidence?: boolean;
+    },
+  ): T {
+    if (typeof value === 'string') {
+      return this.sanitizeUntrustedText(value, options) as T;
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => this.sanitizeUnknownForPrompt(item, options)) as T;
+    }
+    if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      return Object.fromEntries(
+        Object.entries(record).map(([key, entryValue]) => [
+          key,
+          this.sanitizeUnknownForPrompt(entryValue, options),
+        ]),
+      ) as T;
+    }
+    return value;
+  }
+
+  private sanitizeMemoryInjectionResponse(
+    memory: MemoryInjectionResponse,
+    userContext: UserContext,
+    traceId: string,
+    source = 'gateway_memory',
+  ): MemoryInjectionResponse {
+    const sanitizedMemories = memory.memories.map((item) => ({
+      ...item,
+      content: this.sanitizeUntrustedText(item.content, {
+        source: `${source}_memory`,
+        userContext,
+        traceId,
+      }),
+    }));
+    const sanitizedUserContext = memory.userContext
+      ? (this.sanitizeUnknownForPrompt(memory.userContext, {
+          source: `${source}_user_context`,
+          userContext,
+          traceId,
+          blockHighConfidence: false,
+        }) as AgentMemoryUserContext)
+      : null;
+
+    return {
+      ...memory,
+      systemPromptAddendum: this.sanitizeUntrustedText(memory.systemPromptAddendum, {
+        source,
+        userContext,
+        traceId,
+      }),
+      structuredContext: this.sanitizeUnknownForPrompt(memory.structuredContext, {
+        source: `${source}_structured_context`,
+        userContext,
+        traceId,
+      }) as Record<string, unknown>,
+      sources: memory.sources.map((item) =>
+        this.sanitizeUntrustedText(item, {
+          source: `${source}_source`,
+          userContext,
+          traceId,
+          blockHighConfidence: false,
+        }),
+      ),
+      memories: sanitizedMemories,
+      userContext: sanitizedUserContext,
+    };
+  }
+
+  private async appendEvidenceItemsToRun(run: Run | null, items: EvidenceItem[]): Promise<void> {
+    if (!run || items.length === 0) {
+      return;
+    }
+
+    try {
+      for (const item of items) {
+        await this.runService.appendEvidence(run.id, {
+          ...item,
+          used: false,
+        });
+      }
+    } catch (error) {
+      this.logger.warn(`[Chat] Failed to append evidence to run ${run.id}: ${error}`);
+    }
+  }
+
   /**
    * Stream chat response with AI-driven tool calling
    * Flow matches the diagram:
@@ -548,8 +918,10 @@ export class ChatService {
   async *streamChat(
     input: ChatMessageInput,
     userContext: UserContext,
+    replayOptions?: ReplayChatOptions,
   ): AsyncGenerator<ChatStreamEvent> {
     const requestStartedAt = Date.now();
+    const effectiveModel = replayOptions?.model ?? DEFAULT_CHAT_MODEL;
 
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
@@ -562,6 +934,12 @@ export class ChatService {
     const conversationId =
       input.conversationId || `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
+    // Surface the conversation id immediately so clients (mobile in particular)
+    // can store it before any other event arrives. The existing
+    // `{ type: 'done', content: conversationId }` is preserved below for
+    // back-compat with the desktop client which reads it from `done.content`.
+    yield { type: 'conversation_id', conversationId };
+
     yield this.createProgressStep(
       'load_history',
       'load_history',
@@ -569,7 +947,12 @@ export class ChatService {
       'started',
       'system',
     );
-    const history = await this.getConversationHistory(conversationId);
+    let history = await this.getConversationHistory(conversationId);
+    let conversationSummary: ConversationSummary | null = null;
+    ({ history, summary: conversationSummary } = await this.prepareConversationContext(
+      conversationId,
+      history,
+    ));
     yield this.createProgressStep(
       'load_history',
       'load_history',
@@ -635,6 +1018,11 @@ export class ChatService {
     if (selectionResolution.resolvedMessage) {
       textContent = selectionResolution.resolvedMessage;
     }
+    textContent = this.sanitizeUntrustedText(textContent, {
+      source: 'user_message',
+      userContext,
+      traceId: conversationId,
+    });
 
     if (!textContent) {
       yield { type: 'error', error: 'Message content is required' };
@@ -688,7 +1076,7 @@ export class ChatService {
       'started',
       'system',
     );
-    const conversationScope = await this.getConversationScopeMemory(conversationId);
+    let conversationScope = await this.getConversationScopeMemory(conversationId);
     yield this.createProgressStep(
       'load_scope',
       'load_scope',
@@ -704,13 +1092,26 @@ export class ChatService {
       'started',
       'system',
     );
+    const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
     const allToolsForRouting = this.buildTools(userContext, undefined, {
       meetingId: input.meetingId,
-    });
+    }, authorizationSettings);
     const routedPlan = await this.planToolsForMessage(
       textContent,
       conversationScope,
       allToolsForRouting,
+    );
+    const effectiveRoutedPlan = replayOptions?.intent
+      ? this.applyReplayIntentOverride(routedPlan, replayOptions.intent, allToolsForRouting)
+      : routedPlan;
+    conversationScope = await this.mergeAndSaveConversationScope(
+      conversationId,
+      conversationScope,
+      this.buildRouteScopePatch(
+        textContent,
+        effectiveRoutedPlan.primaryIntent,
+        effectiveRoutedPlan.selectedTools,
+      ),
     );
     yield this.createProgressStep(
       'classify_or_route',
@@ -718,7 +1119,7 @@ export class ChatService {
       'Routing your request',
       'complete',
       'system',
-      routedPlan.detail,
+      effectiveRoutedPlan.detail,
     );
 
     // Create PostHog trace for this conversation
@@ -728,24 +1129,83 @@ export class ChatService {
       sessionId: conversationId,
       input: { message: textContent },
       metadata: {
+          organizationId: userContext.organizationId,
+          userName: userContext.userName,
+          intent: effectiveRoutedPlan.intent,
+          primaryIntent: effectiveRoutedPlan.primaryIntent,
+          candidateIntents: effectiveRoutedPlan.candidateIntents,
+          routeReason: effectiveRoutedPlan.routeReason,
+          eligibleToolNames: effectiveRoutedPlan.eligibleToolNames,
+          selectedToolNames: effectiveRoutedPlan.selectedTools,
+          maxSteps: effectiveRoutedPlan.maxSteps,
+          replayOfRunId: replayOptions?.replayOfRunId,
+          requestedIntentOverride: replayOptions?.intent,
+          requestedModelOverride: replayOptions?.model,
+        },
+      });
+
+    // Create structured Run object for this interaction
+    let run: Run | null = null;
+    try {
+      run = await this.runService.createRun({
+        conversationId,
+        userId: userContext.userId,
         organizationId: userContext.organizationId,
+        message: textContent,
+        history: history.map((message) => ({ ...message })),
+        historyLength: history.length,
+        hasAttachments: !!(input.parts && input.parts.length > 0),
+        meetingId: input.meetingId,
         userName: userContext.userName,
-        intent: routedPlan.intent,
-        primaryIntent: routedPlan.primaryIntent,
-        candidateIntents: routedPlan.candidateIntents,
-        routeReason: routedPlan.routeReason,
-        eligibleToolNames: routedPlan.eligibleToolNames,
-        selectedToolNames: routedPlan.selectedTools,
-        maxSteps: routedPlan.maxSteps,
-      },
+        userEmail: userContext.userEmail,
+        organizationName: userContext.organizationName,
+        role: userContext.role,
+        permissions: userContext.permissions,
+        model: effectiveModel,
+        replayOfRunId: replayOptions?.replayOfRunId,
+        requestedIntentOverride: replayOptions?.intent,
+      });
+      await this.runService.updateRouting(run.id, {
+        primaryIntent: effectiveRoutedPlan.primaryIntent,
+        candidateIntents: effectiveRoutedPlan.candidateIntents,
+        routeReason: effectiveRoutedPlan.routeReason,
+        selectedTools: effectiveRoutedPlan.selectedTools,
+        retryMode: effectiveRoutedPlan.retryMode,
+      });
+      await this.runService.updateStatus(run.id, 'streaming');
+    } catch (runError) {
+      this.logger.warn(`[Chat] Failed to create run: ${runError}`);
+    }
+
+    const scopeEvidenceItems = new EvidenceBuilder()
+      .addFromScopeMemory(conversationScope)
+      .getCollection().items;
+    await this.appendEvidenceItemsToRun(run, scopeEvidenceItems);
+
+    const rawMemory = await this.gatewayMemory.getMemory({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      intentType: input.meetingId ? 'qa' : 'chat',
+      query: textContent,
+      meetingId: input.meetingId,
     });
+    const memory = this.sanitizeMemoryInjectionResponse(rawMemory, userContext, conversationId);
+    const memoryEvidenceBuilder = new EvidenceBuilder()
+      .addFromMemory(memory, textContent)
+      .addFromAgentMemories(memory, textContent, effectiveRoutedPlan.intent)
+      .addFromAgentUserContext(memory.userContext, userContext.userId)
+      .prune(MAX_EVIDENCE_PROMPT_TOKENS);
+    await this.appendEvidenceItemsToRun(run, memoryEvidenceBuilder.getCollection().items);
+    const evidenceSection = memoryEvidenceBuilder.buildPromptSection() || null;
 
     // Log conversation context for debugging
     const isExistingConversation = !!input.conversationId;
+    const ungatedMutations = hasUngatedMutations(effectiveRoutedPlan.selectedTools);
     this.logger.log(
-      `[Chat] ${isExistingConversation ? 'Continuing' : 'Starting'} conversation ${conversationId}, ` +
-        `history: ${history.length} messages, intent: ${routedPlan.intent}, routeReason: ${routedPlan.routeReason}, ` +
-        `candidates=${routedPlan.candidateIntents.join('|') || 'none'}, maxSteps: ${routedPlan.maxSteps}`,
+        `[Chat] ${isExistingConversation ? 'Continuing' : 'Starting'} conversation ${conversationId}, ` +
+        `history: ${history.length} messages, intent: ${effectiveRoutedPlan.intent}, routeReason: ${effectiveRoutedPlan.routeReason}, ` +
+        `candidates=${effectiveRoutedPlan.candidateIntents.join('|') || 'none'}, maxSteps: ${effectiveRoutedPlan.maxSteps}` +
+        (ungatedMutations ? ', UNGATED_MUTATIONS_PRESENT' : ''),
     );
 
     const userMessageContent = await this.buildFinalUserMessageContent(input, textContent);
@@ -762,15 +1222,15 @@ export class ChatService {
     history.push({ role: 'user', content: textContent });
 
     this.logger.debug(
-      `Chat request from user ${userContext.userId}: ${textContent.substring(0, 50)}...`,
+      `Chat request from user ${userContext.userId}: ${this.redactPiiForLogs(textContent.substring(0, 50))}...`,
     );
 
     // Step 3: Build all tools (26 total), then filter by intent
     const allTools = this.buildTools(userContext, trace, {
       meetingId: input.meetingId,
-    });
+    }, authorizationSettings);
     const tools: Record<string, ToolDefinition> = {};
-    for (const toolName of routedPlan.selectedTools) {
+    for (const toolName of effectiveRoutedPlan.selectedTools) {
       const tool = allTools[toolName];
       if (tool) {
         tools[toolName] = tool;
@@ -778,8 +1238,8 @@ export class ChatService {
     }
 
     this.logger.debug(
-      `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${routedPlan.intent}" ` +
-        `(reason=${routedPlan.routeReason}, eligible=${routedPlan.eligibleToolNames.length}, from ${Object.keys(allTools).length} total)`,
+        `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${effectiveRoutedPlan.intent}" ` +
+        `(reason=${effectiveRoutedPlan.routeReason}, eligible=${effectiveRoutedPlan.eligibleToolNames.length}, from ${Object.keys(allTools).length} total)`,
     );
 
     try {
@@ -800,8 +1260,12 @@ export class ChatService {
           plan.maxSteps,
           attemptTools,
         );
-        const systemPromptBase = this.buildSystemPrompt(userContext, attemptTools, null);
-        const attemptSystemPrompt = `${this.appendScopeContextToSystemPrompt(systemPromptBase, conversationScope)}${currentRetryCount > 0 && currentUnavailableToolName ? this.buildRetrySystemNote(currentUnavailableToolName) : ''}`;
+        const systemPromptBase = this.buildSystemPrompt(userContext, attemptTools, evidenceSection);
+        const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
+          systemPromptBase,
+          conversationSummary,
+        );
+        const attemptSystemPrompt = `${this.appendScopeContextToSystemPrompt(systemPromptWithSummary, conversationScope)}${currentRetryCount > 0 && currentUnavailableToolName ? this.buildRetrySystemNote(currentUnavailableToolName) : ''}`;
         const messages = [
           { role: 'system' as const, content: attemptSystemPrompt },
           ...historyMessages,
@@ -814,7 +1278,7 @@ export class ChatService {
         );
 
         return this.aiService.streamChatWithTools({
-          model: DEFAULT_CHAT_MODEL,
+          model: effectiveModel,
           messages,
           tools: attemptTools,
           maxSteps: effectiveMaxSteps,
@@ -840,19 +1304,19 @@ export class ChatService {
       // Create generation span for the LLM call
       const generation = trace?.generation({
         name: 'chat-completion',
-        model: DEFAULT_CHAT_MODEL,
+        model: effectiveModel,
         input: [...historyMessages, { role: 'user' as const, content: userMessageContent }],
         metadata: {
           toolCount: Object.keys(tools).length,
           totalToolCount: Object.keys(allTools).length,
-          intent: routedPlan.intent,
-          primaryIntent: routedPlan.primaryIntent,
-          candidateIntents: routedPlan.candidateIntents,
-          routeReason: routedPlan.routeReason,
-          eligibleToolNames: routedPlan.eligibleToolNames,
-          selectedToolNames: routedPlan.selectedTools,
-          maxSteps: routedPlan.maxSteps,
-          retryMode: routedPlan.retryMode,
+          intent: effectiveRoutedPlan.intent,
+          primaryIntent: effectiveRoutedPlan.primaryIntent,
+          candidateIntents: effectiveRoutedPlan.candidateIntents,
+          routeReason: effectiveRoutedPlan.routeReason,
+          eligibleToolNames: effectiveRoutedPlan.eligibleToolNames,
+          selectedToolNames: effectiveRoutedPlan.selectedTools,
+          maxSteps: effectiveRoutedPlan.maxSteps,
+          retryMode: effectiveRoutedPlan.retryMode,
         },
       });
 
@@ -863,7 +1327,7 @@ export class ChatService {
       const startTime = Date.now();
       let timeToFirstChunkMs: number | null = null;
       const llmStartedAt = Date.now();
-      let effectivePlan = routedPlan;
+      let effectivePlan = effectiveRoutedPlan;
       let effectiveTools = tools;
       let retryCount = 0;
       let unavailableToolName: string | undefined;
@@ -881,18 +1345,18 @@ export class ChatService {
       // blocking the UI until the full LLM response completes.
       let eventSource: Iterable<StreamEvent> | AsyncIterable<StreamEvent>;
 
-      if (routedPlan.retryMode !== 'none') {
+      if (effectiveRoutedPlan.retryMode !== 'none') {
         let collected = await this.collectStreamEvents(
           createAttemptStream(effectivePlan, effectiveTools, retryCount),
         );
         unavailableToolName = collected.unavailableToolName;
 
-        if (unavailableToolName && routedPlan.retryMode === 'broaden-on-unavailable-tool') {
+        if (unavailableToolName && effectiveRoutedPlan.retryMode === 'broaden-on-unavailable-tool') {
           this.logger.warn(
             `[Chat] Retrying conversation ${conversationId} with broader tool set after unavailable tool: ${unavailableToolName}`,
           );
           retryCount = 1;
-          effectivePlan = this.buildRetryPlan(allTools, routedPlan, unavailableToolName);
+          effectivePlan = this.buildRetryPlan(allTools, effectiveRoutedPlan, unavailableToolName);
           effectiveTools = effectivePlan.tools;
           collected = await this.collectStreamEvents(
             createAttemptStream(effectivePlan, effectiveTools, retryCount, unavailableToolName),
@@ -944,6 +1408,22 @@ export class ChatService {
             pendingToolArgs.delete(event.toolResult.id);
             // Extract context sources from tool results
             this.extractContextSources(result, contextSources);
+            await this.appendEvidenceItemsToRun(
+              run,
+              new EvidenceBuilder()
+                .addFromToolResult(
+                  toolName,
+                  event.toolResult.id,
+                  result,
+                  result.error ? 0.25 : 0.8,
+                )
+                .getCollection().items,
+            );
+            conversationScope = await this.mergeAndSaveConversationScope(
+              conversationId,
+              conversationScope,
+              this.buildScopePatchFromToolResult(toolName, result),
+            );
             yield this.createProgressStep(
               `tool-${event.toolResult.id}`,
               toolName,
@@ -984,6 +1464,13 @@ export class ChatService {
               'model',
               event.error,
             );
+            if (run) {
+              try {
+                await this.runService.updateStatus(run.id, 'failed', event.error);
+              } catch {
+                // Best-effort: run status update failures must not mask the original model error.
+              }
+            }
             trace?.update({
               output: {
                 error: event.error,
@@ -1050,6 +1537,11 @@ export class ChatService {
             if (fullResponse) {
               history.push({ role: 'assistant', content: fullResponse });
               await this.saveConversationHistory(conversationId, history);
+              this.extractAndStoreAgentMemories(
+                userContext,
+                conversationId,
+                history.slice(-12),
+              );
             }
 
             // Publish to context graph
@@ -1059,7 +1551,7 @@ export class ChatService {
                 conversationId,
                 userId: userContext.userId,
                 organizationId: userContext.organizationId,
-                model: DEFAULT_CHAT_MODEL,
+                model: effectiveModel,
                 input: textContent,
                 output: fullResponse,
                 duration: Date.now() - startTime,
@@ -1067,6 +1559,26 @@ export class ChatService {
                 contextSources,
               })
               .catch((err) => this.logger.error('Failed to publish chat.completed event', err));
+
+            // Finalize Run object
+            if (run) {
+              try {
+                const hasConfirmation = toolCalls.some(
+                  (tc) => tc.result?.requiresConfirmation === true,
+                );
+                await this.runService.finalizeRun(run.id, {
+                  response: fullResponse,
+                  requiresConfirmation: hasConfirmation || undefined,
+                });
+                if (timeToFirstChunkMs !== null) {
+                  await this.runService.updateMetadata(run.id, {
+                    firstTokenTime: requestStartedAt + timeToFirstChunkMs,
+                  });
+                }
+              } catch (runError) {
+                this.logger.warn(`[Chat] Failed to finalize run: ${runError}`);
+              }
+            }
 
             // Flush PostHog events
             this.analytics.flush().catch(() => {});
@@ -1096,11 +1608,12 @@ export class ChatService {
   /**
    * Get task mutation tools (prepare + confirm) for use in QA/meeting context
    */
-  getTaskMutationTools(
+  async getTaskMutationTools(
     userContext: UserContext,
     sessionContext?: { meetingId?: string },
-  ): Record<string, ToolDefinition> {
-    const all = this.buildTools(userContext, undefined, sessionContext);
+  ): Promise<Record<string, ToolDefinition>> {
+    const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
+    const all = this.buildTools(userContext, undefined, sessionContext, authorizationSettings);
     const keys = [
       'fetchWorkspaceContext',
       'prepareCreateTask',
@@ -1124,6 +1637,7 @@ export class ChatService {
     userContext: UserContext,
     trace?: ReturnType<PosthogAnalyticsService['createTrace']>,
     sessionContext?: { meetingId?: string },
+    authorizationSettings?: OrganizationToolSettings,
   ): Record<string, ToolDefinition> {
     // Helper to wrap tool execution with PostHog span
     const wrapWithSpan = <T>(toolName: string, fn: (args: unknown) => Promise<T>) => {
@@ -1133,7 +1647,33 @@ export class ChatService {
           input: args,
         });
         try {
-          const result = await fn(args);
+          if (authorizationSettings) {
+            const authorization = authorizeToolAccess(toolName, userContext, authorizationSettings);
+            if (!authorization.allowed) {
+              const unauthorizedResult = this.createToolAuthorizationErrorResult(
+                toolName,
+                authorization.reason,
+              ) as T;
+              span?.end({ output: unauthorizedResult, statusMessage: authorization.reason });
+              return unauthorizedResult;
+            }
+          }
+
+          const rateLimit = await checkToolRateLimit(toolName, userContext.userId, this.redis);
+          if (!rateLimit.allowed) {
+            const rateLimitedResult = this.createToolRateLimitErrorResult(
+              toolName,
+              rateLimit.retryAfterMs,
+            ) as T;
+            span?.end({ output: rateLimitedResult, statusMessage: 'rate_limited' });
+            return rateLimitedResult;
+          }
+
+          const result = this.sanitizeUnknownForPrompt(await fn(args), {
+            source: `tool_result:${toolName}`,
+            userContext,
+            traceId: trace?.id,
+          });
           span?.end({ output: result });
           return result;
         } catch (error) {
@@ -1143,7 +1683,7 @@ export class ChatService {
       };
     };
 
-    return {
+    const tools: Record<string, ToolDefinition> = {
       fetchWorkspaceContext: {
         description:
           'Load workspace-specific memory and organizational context for this request. Use this early when you need personalized context before answering or using other tools.',
@@ -1193,6 +1733,13 @@ export class ChatService {
               structuredContext: memory.structuredContext,
               sources: memory.sources,
               confidence: memory.confidence,
+              memories: memory.memories.map((item) => ({
+                type: item.type,
+                content: item.content,
+                source: item.source,
+                confidence: item.confidence,
+              })),
+              userContext: memory.userContext,
             };
           });
         }),
@@ -1262,6 +1809,27 @@ export class ChatService {
           const cacheKey = `tool:meeting:summary:${userContext.userId}:${meetingId || 'recent'}`;
           return this.getCachedOrExecute(cacheKey, 300, () =>
             this.executeMeetingSummaryTool(userContext, meetingId),
+          );
+        }),
+      },
+
+      getMeetingTranscript: {
+        description:
+          'Fetch the full transcript text of a specific meeting. Use when the brief/summary is insufficient and you need verbatim quotes, exact wording, or detail not present in the summary. Prefer the meetingId from the current scope when the user is on a meeting page.',
+        inputSchema: z.object({
+          meetingId: z
+            .string()
+            .optional()
+            .describe(
+              'Meeting ID to fetch the transcript for. If omitted, falls back to the meetingId from the current scope (set when the user is viewing a specific meeting).',
+            ),
+        }),
+        execute: wrapWithSpan('getMeetingTranscript', async (args: unknown) => {
+          const { meetingId } = args as { meetingId?: string };
+          const targetId = meetingId || sessionContext?.meetingId;
+          const cacheKey = `tool:meeting:transcript:${userContext.userId}:${targetId || 'none'}`;
+          return this.getCachedOrExecute(cacheKey, 300, () =>
+            this.executeMeetingTranscriptTool(userContext, targetId),
           );
         }),
       },
@@ -1416,7 +1984,7 @@ export class ChatService {
 
       prepareCreateTask: {
         description:
-          'Prepare a new Linear task for creation. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Still use this when the task title or description mentions Vercel, Slack, meetings, billing, deployments, logs, APIs, or other domains. Do NOT execute — user must confirm in UI.',
+          'Prepare a new Linear task for creation. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Still use this when the task title or description mentions Vercel, Slack, meetings, billing, deployments, logs, APIs, or other domains. Do NOT execute - user must confirm in UI.',
         inputSchema: z.object({
           title: z.string().min(1).max(200).describe('Task title'),
           description: z.string().optional().describe('Task description (markdown supported)'),
@@ -1490,9 +2058,91 @@ export class ChatService {
         ),
       },
 
+      prepareSendSlackMessage: {
+        description:
+          'Prepare a Slack message for sending. Returns a preview for user confirmation. Use when the user explicitly asks to send a message or reply in Slack. Do NOT execute directly.',
+        inputSchema: z.object({
+          channelId: z.string().describe('Slack channel ID to send to'),
+          text: z.string().min(1).max(4000).describe('Message text to send'),
+          threadTs: z.string().optional().describe('Optional: thread timestamp to reply to'),
+        }),
+        execute: wrapWithSpan('prepareSendSlackMessage', (args: unknown) =>
+          this.executePrepareSendSlackMessage(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareCreateLinearSubIssue: {
+        description:
+          'Prepare a Linear sub-issue under an existing issue. Returns a preview for user confirmation. Use when the user asks to break down an issue or create child work.',
+        inputSchema: z.object({
+          parentIssueId: z.string().describe('Parent issue ID to create sub-issue under'),
+          title: z.string().min(1).max(200).describe('Title for the new sub-issue'),
+          description: z.string().optional().describe('Description for the sub-issue'),
+          priority: z
+            .number()
+            .min(0)
+            .max(4)
+            .optional()
+            .describe('Priority (0=no priority, 1=urgent, 2=high, 3=medium, 4=low)'),
+        }),
+        execute: wrapWithSpan('prepareCreateLinearSubIssue', (args: unknown) =>
+          this.executePrepareCreateLinearSubIssue(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareUpdateLinearIssue: {
+        description:
+          'Prepare changes to an existing Linear issue. Returns a preview for user confirmation. Use when the user asks to modify issue fields or add a comment.',
+        inputSchema: z.object({
+          issueId: z.string().describe('Issue ID to update'),
+          title: z.string().optional().describe('New title for the issue'),
+          description: z.string().optional().describe('New description'),
+          priority: z.number().min(0).max(4).optional().describe('New priority'),
+          addComment: z.string().optional().describe('Comment to add to the issue'),
+        }),
+        execute: wrapWithSpan('prepareUpdateLinearIssue', (args: unknown) =>
+          this.executePrepareUpdateLinearIssue(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareCreateJiraSubTask: {
+        description:
+          'Prepare a Jira sub-task under an existing issue. Returns a preview for user confirmation. Use when the user asks to break down a Jira issue into child work.',
+        inputSchema: z.object({
+          parentIssueId: z.string().describe('Parent Jira issue ID to create sub-task under'),
+          summary: z.string().min(1).max(200).describe('Summary/title for the new sub-task'),
+          description: z.string().optional().describe('Description for the sub-task'),
+          priorityName: z
+            .string()
+            .optional()
+            .describe('Priority name (Highest, High, Medium, Low, Lowest)'),
+        }),
+        execute: wrapWithSpan('prepareCreateJiraSubTask', (args: unknown) =>
+          this.executePrepareCreateJiraSubTask(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareUpdateJiraIssue: {
+        description:
+          'Prepare changes to an existing Jira issue. Returns a preview for user confirmation. Use when the user asks to modify issue fields or add a comment.',
+        inputSchema: z.object({
+          issueId: z.string().describe('Jira issue ID to update'),
+          summary: z.string().optional().describe('New summary for the issue'),
+          description: z.string().optional().describe('New description'),
+          priorityName: z
+            .string()
+            .optional()
+            .describe('New priority name (Highest, High, Medium, Low, Lowest)'),
+          addComment: z.string().optional().describe('Comment to add to the issue'),
+        }),
+        execute: wrapWithSpan('prepareUpdateJiraIssue', (args: unknown) =>
+          this.executePrepareUpdateJiraIssue(userContext, args as Record<string, unknown>),
+        ),
+      },
+
       confirmAction: {
         description:
-          'Execute a previously prepared task or calendar event action after user confirmation. ONLY call when user explicitly confirms (e.g., "yes", "confirm", "create it"). Never call without user saying they want to proceed.',
+          'Execute a previously prepared action after user confirmation. ONLY call when user explicitly confirms (e.g., "yes", "confirm", "create it", "send it"). Never call without the user saying they want to proceed.',
         inputSchema: z.object({
           pendingId: z.string().describe('The pendingId from the prepare step'),
           confirmed: z.boolean().describe('True if user confirmed, false if cancelled'),
@@ -1612,24 +2262,6 @@ export class ChatService {
             limit: number;
           };
           return this.executeSlackThreadRepliesTool(userContext, channelId, threadTs, limit);
-        }),
-      },
-
-      sendSlackMessage: {
-        description:
-          'Send a message to a Slack channel or DM. Only use when the user explicitly asks to send a message.',
-        inputSchema: z.object({
-          channelId: z.string().describe('Slack channel ID to send to'),
-          text: z.string().min(1).max(4000).describe('Message text to send'),
-          threadTs: z.string().optional().describe('Optional: thread timestamp to reply to'),
-        }),
-        execute: wrapWithSpan('sendSlackMessage', async (args: unknown) => {
-          const { channelId, text, threadTs } = args as {
-            channelId: string;
-            text: string;
-            threadTs?: string;
-          };
-          return this.executeSlackSendMessageTool(userContext, channelId, text, threadTs);
         }),
       },
 
@@ -2084,66 +2716,6 @@ export class ChatService {
       },
 
       // Linear Agent Tools - for issue management from Linear
-      createLinearSubIssue: {
-        description:
-          'Create a sub-issue under a Linear issue. Use when the user asks to break down an issue or create child tasks.',
-        inputSchema: z.object({
-          parentIssueId: z.string().describe('Parent issue ID to create sub-issue under'),
-          title: z.string().describe('Title for the new sub-issue'),
-          description: z.string().optional().describe('Description for the sub-issue'),
-          priority: z
-            .number()
-            .min(0)
-            .max(4)
-            .optional()
-            .describe('Priority (0=no priority, 1=urgent, 2=high, 3=medium, 4=low)'),
-        }),
-        execute: wrapWithSpan('createLinearSubIssue', async (args: unknown) => {
-          const { parentIssueId, title, description, priority } = args as {
-            parentIssueId: string;
-            title: string;
-            description?: string;
-            priority?: number;
-          };
-          return this.executeCreateSubIssueTool(
-            userContext,
-            parentIssueId,
-            title,
-            description,
-            priority,
-          );
-        }),
-      },
-
-      updateLinearIssue: {
-        description:
-          'Update a Linear issue (title, description, status, priority, or add comment). Use when the user asks to modify an issue.',
-        inputSchema: z.object({
-          issueId: z.string().describe('Issue ID to update'),
-          title: z.string().optional().describe('New title for the issue'),
-          description: z.string().optional().describe('New description'),
-          priority: z.number().min(0).max(4).optional().describe('New priority'),
-          addComment: z.string().optional().describe('Comment to add to the issue'),
-        }),
-        execute: wrapWithSpan('updateLinearIssue', async (args: unknown) => {
-          const { issueId, title, description, priority, addComment } = args as {
-            issueId: string;
-            title?: string;
-            description?: string;
-            priority?: number;
-            addComment?: string;
-          };
-          return this.executeUpdateIssueTool(
-            userContext,
-            issueId,
-            title,
-            description,
-            priority,
-            addComment,
-          );
-        }),
-      },
-
       findRelatedMeetings: {
         description:
           'Find meetings related to a topic, issue, or keyword. Use when looking for meeting context for an issue.',
@@ -2170,67 +2742,6 @@ export class ChatService {
       },
 
       // Jira Agent Tools - for issue management from Jira
-      createJiraSubTask: {
-        description:
-          'Create a sub-task under a Jira issue. Use when the user asks to break down an issue or create child tasks.',
-        inputSchema: z.object({
-          parentIssueId: z.string().describe('Parent Jira issue ID to create sub-task under'),
-          summary: z.string().describe('Summary/title for the new sub-task'),
-          description: z.string().optional().describe('Description for the sub-task'),
-          priorityName: z
-            .string()
-            .optional()
-            .describe('Priority name (Highest, High, Medium, Low, Lowest)'),
-        }),
-        execute: wrapWithSpan('createJiraSubTask', async (args: unknown) => {
-          const { parentIssueId, summary, description, priorityName } = args as {
-            parentIssueId: string;
-            summary: string;
-            description?: string;
-            priorityName?: string;
-          };
-          return this.executeCreateJiraSubTaskTool(
-            userContext,
-            parentIssueId,
-            summary,
-            description,
-            priorityName,
-          );
-        }),
-      },
-
-      updateJiraIssue: {
-        description:
-          'Update a Jira issue (summary, description, priority, or add comment). Use when the user asks to modify an issue.',
-        inputSchema: z.object({
-          issueId: z.string().describe('Jira issue ID to update'),
-          summary: z.string().optional().describe('New summary for the issue'),
-          description: z.string().optional().describe('New description'),
-          priorityName: z
-            .string()
-            .optional()
-            .describe('New priority name (Highest, High, Medium, Low, Lowest)'),
-          addComment: z.string().optional().describe('Comment to add to the issue'),
-        }),
-        execute: wrapWithSpan('updateJiraIssue', async (args: unknown) => {
-          const { issueId, summary, description, priorityName, addComment } = args as {
-            issueId: string;
-            summary?: string;
-            description?: string;
-            priorityName?: string;
-            addComment?: string;
-          };
-          return this.executeUpdateJiraIssueTool(
-            userContext,
-            issueId,
-            summary,
-            description,
-            priorityName,
-            addComment,
-          );
-        }),
-      },
-
       getJiraIssueContext: {
         description:
           'Get full context for a Jira issue (sub-tasks, parent issue). Use to understand issue context and relationships.',
@@ -2243,20 +2754,20 @@ export class ChatService {
         }),
       },
     };
+
+    return this.filterAuthorizedTools(tools, userContext, authorizationSettings);
   }
 
   /**
    * Execute calendar tool - fetches upcoming events
    */
   private async executeCalendarTool(userContext: UserContext, hoursAhead: unknown) {
-    // Defensive validation - ensure hoursAhead is a valid positive number
     const validHours =
       typeof hoursAhead === 'number' && !isNaN(hoursAhead) && hoursAhead > 0
         ? Math.min(hoursAhead, 168)
         : 48;
 
     try {
-      // Sync calendar first to get fresh data
       let syncError: string | null = null;
       try {
         const syncResult = await this.calendarService.syncUserCalendar(
@@ -2264,7 +2775,6 @@ export class ChatService {
           userContext.organizationId,
         );
 
-        // Check if sync had errors (like no connection)
         if (syncResult.errors.length > 0) {
           syncError = syncResult.errors.join('; ');
           this.logger.warn(`Calendar sync had errors: ${syncError}`);
@@ -2274,7 +2784,6 @@ export class ChatService {
         this.logger.warn(`Calendar sync failed: ${syncError}`);
       }
 
-      // If sync failed due to no connection, return helpful message
       if (syncError) {
         const notConnectedErrors = ['No valid access token', 'not_installed', 'not_connected'];
         const isNotConnected = notConnectedErrors.some((e) => syncError!.includes(e));
@@ -2296,7 +2805,6 @@ export class ChatService {
         validHours * 60,
       );
 
-      // If no events found, try a full sync (incremental sync might have missed events)
       if (events.length === 0) {
         this.logger.debug('No events found, forcing full sync');
         await this.calendarService.forceFullSync(userContext.userId);
@@ -2305,8 +2813,6 @@ export class ChatService {
       }
 
       const toValidDate = this.toValidDate;
-
-      // Safely serialize dates with validation
       const serializedEvents = events
         .map((e) => {
           const startTime = toValidDate(e.startTime);
@@ -2371,7 +2877,6 @@ export class ChatService {
     try {
       const date = this.parseRelativeDate(dateStr);
 
-      // Validate date if provided but invalid
       if (dateStr && !date) {
         return {
           type: 'calendar_events',
@@ -2382,8 +2887,6 @@ export class ChatService {
       }
 
       const events = await this.calendarService.getEventsForDate(userContext.userId, date);
-
-      // Helper to safely parse and validate dates
       const toValidDate = (value: unknown): Date | null => {
         if (!value) return null;
         const d = value instanceof Date ? value : new Date(value as string);
@@ -2435,7 +2938,6 @@ export class ChatService {
         limit,
       });
 
-      // Helper to safely serialize dates
       const safeISOString = (date: Date | null | undefined): string | null => {
         if (!date || !(date instanceof Date) || isNaN(date.getTime())) {
           return null;
@@ -2470,7 +2972,6 @@ export class ChatService {
    * Execute meeting summary tool - fetches meeting details with summary
    */
   private async executeMeetingSummaryTool(userContext: UserContext, meetingId?: string) {
-    // Helper to safely serialize dates
     const safeISOString = (date: Date | null | undefined): string | null => {
       if (!date || !(date instanceof Date) || isNaN(date.getTime())) {
         return null;
@@ -2481,12 +2982,11 @@ export class ChatService {
     try {
       let targetMeetingId = meetingId;
 
-      // If no meeting ID provided, get the most recent meeting
       if (!targetMeetingId) {
-        const result = await this.meetingsService.findAll(
-          this.toMeetingViewerContext(userContext),
-          { page: 1, limit: 1 },
-        );
+        const result = await this.meetingsService.findAll(this.toMeetingViewerContext(userContext), {
+          page: 1,
+          limit: 1,
+        });
 
         if (result.meetings.length === 0) {
           return {
@@ -2529,11 +3029,74 @@ export class ChatService {
   }
 
   /**
+   * Execute meeting transcript tool — returns the meeting's full transcript
+   * (timestamps stripped). Capped to keep tool-result size bounded; the LLM
+   * is informed when truncation occurs and can re-request a different scope.
+   */
+  private async executeMeetingTranscriptTool(userContext: UserContext, meetingId?: string) {
+    const MAX_TRANSCRIPT_CHARS = 60_000;
+
+    if (!meetingId) {
+      return {
+        type: 'meeting_transcript',
+        meeting: null,
+        error:
+          'No meetingId provided and no current-meeting scope is set. Ask the user which meeting they mean, or call searchMeetings/getRecentMeetings first.',
+      };
+    }
+
+    try {
+      // Authorize the user can read this meeting before pulling the transcript.
+      const meeting = await this.meetingsService.findById(
+        meetingId,
+        this.toMeetingViewerContext(userContext),
+      );
+
+      const transcript = await this.transcriptStore.getTranscriptForAi(meetingId);
+
+      if (!transcript) {
+        return {
+          type: 'meeting_transcript',
+          meeting: {
+            id: meeting.id,
+            title: meeting.title || 'Untitled Meeting',
+          },
+          transcript: null,
+          truncated: false,
+          error: 'No transcript is available for this meeting yet.',
+        };
+      }
+
+      const truncated = transcript.length > MAX_TRANSCRIPT_CHARS;
+      // When truncating prefer the tail (closing remarks usually carry decisions
+      // and action items). Caller is told it was truncated.
+      const text = truncated ? transcript.slice(-MAX_TRANSCRIPT_CHARS) : transcript;
+
+      return {
+        type: 'meeting_transcript',
+        meeting: {
+          id: meeting.id,
+          title: meeting.title || 'Untitled Meeting',
+        },
+        transcript: text,
+        truncated,
+        totalLength: transcript.length,
+      };
+    } catch (error) {
+      this.logger.error(`Meeting transcript tool error: ${error}`);
+      return {
+        type: 'meeting_transcript',
+        meeting: null,
+        error: 'Failed to fetch meeting transcript',
+      };
+    }
+  }
+
+  /**
    * Execute search meetings tool - searches meetings by title keyword
    */
   private async executeSearchMeetingsTool(userContext: UserContext, query: string, limit: number) {
     try {
-      // Fetch a larger set and filter by title keyword
       const result = await this.meetingsService.findAll(this.toMeetingViewerContext(userContext), {
         page: 1,
         limit: 20,
@@ -2579,7 +3142,6 @@ export class ChatService {
    * Execute Gmail tool - searches emails
    */
   private async executeGmailTool(userContext: UserContext, query: string, maxResults: number) {
-    // Check if Gmail is connected first
     const connectionStatus = await this.checkGmailConnection(userContext.userId);
     if (!connectionStatus.isConnected) {
       return this.createNotConnectedResponse('emails', 'GMAIL');
@@ -2672,7 +3234,6 @@ export class ChatService {
     }
 
     try {
-      // Build query params
       const params = new URLSearchParams({
         organizationId: userContext.organizationId,
         status: 'PENDING',
@@ -2701,7 +3262,6 @@ export class ChatService {
 
       const suggestions = await response.json();
 
-      // Get meeting title if meetingId provided
       let meetingTitle: string | null = null;
       if (meetingId) {
         try {
@@ -2711,7 +3271,7 @@ export class ChatService {
           );
           meetingTitle = meeting.title || null;
         } catch {
-          // Meeting not found, continue without title
+          // Ignore lookup failures for optional meeting title enrichment.
         }
       }
 
@@ -3043,7 +3603,6 @@ export class ChatService {
         limit: String(options.limit),
       });
 
-      // Normalize status to uppercase (LLM might send "Done" instead of "DONE")
       if (options.status) {
         params.append('status', options.status.toUpperCase());
       }
@@ -3068,8 +3627,6 @@ export class ChatService {
       }
 
       const data = await response.json();
-
-      // Filter by priority in-memory if specified (endpoint doesn't support it)
       let tasks = data.tasks as Array<Record<string, unknown>>;
       if (options.priority) {
         const normalizedPriority = options.priority.toUpperCase();
@@ -3161,7 +3718,6 @@ export class ChatService {
     const trimmed = taskIdentifier.trim();
     if (!trimmed) return null;
 
-    // If it looks like internal UUID (no hyphen in typical format or CUID)
     const isLikelyInternalId = /^[a-z0-9]{20,}$/i.test(trimmed) || /^[0-9a-f-]{36}$/i.test(trimmed);
     if (isLikelyInternalId) {
       try {
@@ -3182,12 +3738,11 @@ export class ChatService {
           }
         }
       } catch {
-        /* ignore */
+        // Ignore lookup failures and fall through to null.
       }
       return null;
     }
 
-    // Likely external key (e.g. ENG-123) - search and find
     try {
       const params = new URLSearchParams({ limit: '50' });
       const res = await fetch(`${taskServiceUrl}/external-tasks?${params}`, {
@@ -3841,6 +4396,335 @@ export class ChatService {
     };
   }
 
+  private async executePrepareSendSlackMessage(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const channelId = String(args.channelId ?? '').trim();
+    const text = String(args.text ?? '').trim();
+    const threadTs = String(args.threadTs ?? '').trim() || undefined;
+
+    if (!channelId || !text) {
+      return {
+        type: 'slack_message_preview',
+        error: 'Channel ID and message text are required',
+      };
+    }
+
+    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
+    const unavailable = this.createSlackUnavailableResponse(
+      {
+        type: 'slack_message_preview',
+        channelId,
+        message: null,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    const pendingId = createId();
+    const payload: PendingSendSlackMessage['payload'] = {
+      channelId,
+      text,
+      threadTs,
+    };
+
+    const pending: PendingSendSlackMessage = {
+      action: 'send_slack_message',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'slack_message_preview',
+      action: 'send',
+      pendingId,
+      message: payload,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareCreateLinearSubIssue(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const parentIssueId = String(args.parentIssueId ?? '').trim();
+    const title = String(args.title ?? '').trim();
+    if (!parentIssueId || !title) {
+      return {
+        type: 'linear_issue_preview',
+        error: 'Parent issue ID and title are required',
+      };
+    }
+
+    const description = String(args.description ?? '').trim() || undefined;
+    const priority = typeof args.priority === 'number' ? args.priority : undefined;
+    const pendingId = createId();
+    const payload: PendingCreateLinearSubIssue['payload'] = {
+      parentIssueId,
+      title,
+      description,
+      priority,
+    };
+
+    const pending: PendingCreateLinearSubIssue = {
+      action: 'create_linear_sub_issue',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'linear_issue_preview',
+      action: 'create',
+      pendingId,
+      issue: payload,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareUpdateLinearIssue(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const issueId = String(args.issueId ?? '').trim();
+    if (!issueId) {
+      return {
+        type: 'linear_issue_preview',
+        error: 'Issue ID is required',
+      };
+    }
+
+    const proposedChanges: Record<string, unknown> = {};
+    if (args.title !== undefined) proposedChanges.title = String(args.title ?? '').trim();
+    if (args.description !== undefined) {
+      proposedChanges.description = String(args.description ?? '').trim();
+    }
+    if (args.priority !== undefined) proposedChanges.priority = args.priority;
+    if (args.addComment !== undefined) {
+      proposedChanges.addComment = String(args.addComment ?? '').trim();
+    }
+
+    if (Object.keys(proposedChanges).length === 0) {
+      return {
+        type: 'linear_issue_preview',
+        error: 'No changes specified',
+      };
+    }
+
+    const context = await this.taskService.getIssueContext(
+      {
+        organizationId: userContext.organizationId,
+        userId: userContext.userId,
+      },
+      issueId,
+    );
+    if (!context.success || !context.issue) {
+      return {
+        type: 'linear_issue_preview',
+        error: context.error ?? `Issue "${issueId}" not found`,
+      };
+    }
+
+    const currentValues: Record<string, unknown> = {
+      id: context.issue.id,
+      identifier: context.issue.identifier,
+      title: context.issue.title,
+      description: context.issue.description,
+      priority: context.issue.priority,
+      url: context.issue.url,
+    };
+
+    const pendingId = createId();
+    const pending: PendingUpdateLinearIssue = {
+      action: 'update_linear_issue',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: {
+        issueId,
+        title: proposedChanges.title as string | undefined,
+        description: proposedChanges.description as string | undefined,
+        priority: proposedChanges.priority as number | undefined,
+        addComment: proposedChanges.addComment as string | undefined,
+      },
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'linear_issue_preview',
+      action: 'update',
+      pendingId,
+      currentValues,
+      proposedChanges,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareCreateJiraSubTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const parentIssueId = String(args.parentIssueId ?? '').trim();
+    const summary = String(args.summary ?? '').trim();
+    if (!parentIssueId || !summary) {
+      return {
+        type: 'jira_issue_preview',
+        error: 'Parent issue ID and summary are required',
+      };
+    }
+
+    const description = String(args.description ?? '').trim() || undefined;
+    const priorityName = String(args.priorityName ?? '').trim() || undefined;
+    const pendingId = createId();
+    const payload: PendingCreateJiraSubTask['payload'] = {
+      parentIssueId,
+      summary,
+      description,
+      priorityName,
+    };
+
+    const pending: PendingCreateJiraSubTask = {
+      action: 'create_jira_sub_task',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'jira_issue_preview',
+      action: 'create',
+      pendingId,
+      issue: payload,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareUpdateJiraIssue(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const issueId = String(args.issueId ?? '').trim();
+    if (!issueId) {
+      return {
+        type: 'jira_issue_preview',
+        error: 'Issue ID is required',
+      };
+    }
+
+    const proposedChanges: Record<string, unknown> = {};
+    if (args.summary !== undefined) proposedChanges.summary = String(args.summary ?? '').trim();
+    if (args.description !== undefined) {
+      proposedChanges.description = String(args.description ?? '').trim();
+    }
+    if (args.priorityName !== undefined) {
+      proposedChanges.priorityName = String(args.priorityName ?? '').trim();
+    }
+    if (args.addComment !== undefined) {
+      proposedChanges.addComment = String(args.addComment ?? '').trim();
+    }
+
+    if (Object.keys(proposedChanges).length === 0) {
+      return {
+        type: 'jira_issue_preview',
+        error: 'No changes specified',
+      };
+    }
+
+    const context = await this.taskService.getJiraIssueContext(
+      {
+        organizationId: userContext.organizationId,
+        userId: userContext.userId,
+      },
+      issueId,
+    );
+    if (!context.success || !context.issue) {
+      return {
+        type: 'jira_issue_preview',
+        error: context.error ?? `Issue "${issueId}" not found`,
+      };
+    }
+
+    const currentValues: Record<string, unknown> = {
+      id: context.issue.id,
+      key: context.issue.key,
+      summary: context.issue.summary,
+      description: typeof context.issue.description === 'string' ? context.issue.description : undefined,
+      priority: context.issue.priority,
+      status: context.issue.status,
+      url: context.issue.url,
+    };
+
+    const pendingId = createId();
+    const pending: PendingUpdateJiraIssue = {
+      action: 'update_jira_issue',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: {
+        issueId,
+        summary: proposedChanges.summary as string | undefined,
+        description: proposedChanges.description as string | undefined,
+        priorityName: proposedChanges.priorityName as string | undefined,
+        addComment: proposedChanges.addComment as string | undefined,
+      },
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'jira_issue_preview',
+      action: 'update',
+      pendingId,
+      currentValues,
+      proposedChanges,
+      requiresConfirmation: true,
+    };
+  }
+
   /**
    * Public entry point for confirm-action API (desktop calls when user confirms)
    */
@@ -3900,6 +4784,19 @@ export class ChatService {
     if (!confirmed) {
       return { type: 'task_cancelled', message: 'Action cancelled by user' };
     }
+
+    const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
+    const requiredToolName = this.getPendingActionAuthorizationToolName(pending.action);
+    const rateLimitedToolName = this.getPendingActionRateLimitToolName(pending.action);
+    const authorization = authorizeToolAccess(requiredToolName, userContext, authorizationSettings);
+    if (!authorization.allowed) {
+      return this.createToolAuthorizationErrorResult(requiredToolName, authorization.reason);
+    }
+    const rateLimit = await checkToolRateLimit(rateLimitedToolName, userContext.userId, this.redis);
+    if (!rateLimit.allowed) {
+      return this.createToolRateLimitErrorResult(rateLimitedToolName, rateLimit.retryAfterMs);
+    }
+
     // Calendar event creation/update are intentionally disabled (read-only integration).
     if (pending.action === 'create_calendar_event') {
       return {
@@ -4180,6 +5077,92 @@ export class ChatService {
         };
       }
 
+      // --- Slack message send ---
+      if (pending.action === 'send_slack_message') {
+        const p = (pending as PendingSendSlackMessage).payload;
+        const result = await this.executeSlackSendMessageTool(
+          userContext,
+          p.channelId,
+          p.text,
+          p.threadTs,
+        );
+        return {
+          ...result,
+          type: 'slack_message_sent',
+          action: 'send',
+        };
+      }
+
+      // --- Linear sub-issue create ---
+      if (pending.action === 'create_linear_sub_issue') {
+        const p = (pending as PendingCreateLinearSubIssue).payload;
+        const result = await this.executeCreateSubIssueTool(
+          userContext,
+          p.parentIssueId,
+          p.title,
+          p.description,
+          p.priority,
+        );
+        return {
+          ...result,
+          type: 'linear_sub_issue_created',
+          action: 'create',
+        };
+      }
+
+      // --- Linear issue update ---
+      if (pending.action === 'update_linear_issue') {
+        const p = (pending as PendingUpdateLinearIssue).payload;
+        const result = await this.executeUpdateIssueTool(
+          userContext,
+          p.issueId,
+          p.title,
+          p.description,
+          p.priority,
+          p.addComment,
+        );
+        return {
+          ...result,
+          type: 'linear_issue_updated',
+          action: 'update',
+        };
+      }
+
+      // --- Jira sub-task create ---
+      if (pending.action === 'create_jira_sub_task') {
+        const p = (pending as PendingCreateJiraSubTask).payload;
+        const result = await this.executeCreateJiraSubTaskTool(
+          userContext,
+          p.parentIssueId,
+          p.summary,
+          p.description,
+          p.priorityName,
+        );
+        return {
+          ...result,
+          type: 'jira_sub_task_created',
+          action: 'create',
+        };
+      }
+
+      // --- Jira issue update ---
+      if (pending.action === 'update_jira_issue') {
+        const p = (pending as PendingUpdateJiraIssue).payload;
+        const result = await this.executeUpdateJiraIssueTool(
+          userContext,
+          p.issueId,
+          p.summary,
+          p.description,
+          p.priorityName,
+          p.addComment,
+        );
+        return {
+          ...result,
+          type: 'jira_issue_updated',
+          action: 'update',
+        };
+      }
+
       return { type: 'task_cancelled', message: 'Unknown action' };
     } catch (error) {
       this.logger.error(`Confirm action error: ${error}`);
@@ -4226,6 +5209,40 @@ export class ChatService {
     // Generate or use existing conversation ID
     const conversationId = existingConversationId || `conv_${crypto.randomUUID()}`;
 
+    // Up-front conversation id (mobile parses this; desktop ignores unknown
+    // types and continues to read the id from `done.content` below).
+    yield { type: 'conversation_id', conversationId };
+
+    const safeMessage =
+      this.sanitizeUntrustedText(message, {
+        source: 'agent_user_message',
+        userContext,
+        traceId: conversationId,
+      }) || message.trim();
+    let conversationScope = await this.getConversationScopeMemory(conversationId);
+    if (linearContext) {
+      conversationScope = await this.mergeAndSaveConversationScope(conversationId, conversationScope, {
+        linear: {
+          teamId: linearContext.teamId,
+          issueId: linearContext.issueId,
+          issueKey: linearContext.issueIdentifier,
+          issueTitle: linearContext.issueTitle,
+        },
+        topics: extractScopeTopics(safeMessage, 'linearAgent'),
+      });
+    }
+    if (jiraContext) {
+      conversationScope = await this.mergeAndSaveConversationScope(conversationId, conversationScope, {
+        jira: {
+          issueId: jiraContext.issueId,
+          issueKey: jiraContext.issueKey,
+          issueSummary: jiraContext.issueSummary,
+          projectKey: jiraContext.projectKey,
+        },
+        topics: extractScopeTopics(safeMessage, 'jiraAgent'),
+      });
+    }
+
     // Determine source and intent based on context
     const isLinearAgent = Boolean(linearContext);
     const isJiraAgent = Boolean(jiraContext);
@@ -4236,7 +5253,7 @@ export class ChatService {
       name: 'agent-chat',
       userId: userContext.userId,
       sessionId: conversationId,
-      input: { message, historyLength: history.length, linearContext, jiraContext },
+      input: { message: safeMessage, historyLength: history.length, linearContext, jiraContext },
       metadata: {
         organizationId: userContext.organizationId,
         userName: userContext.userName,
@@ -4244,28 +5261,38 @@ export class ChatService {
       },
     });
 
+    let preparedHistory = history;
+    let conversationSummary: ConversationSummary | null = null;
+    ({ history: preparedHistory, summary: conversationSummary } = await this.prepareConversationContext(
+      conversationId,
+      history,
+    ));
+
     // Fetch memory-enriched context
-    const memory = await this.gatewayMemory.getMemory({
+    const rawMemory = await this.gatewayMemory.getMemory({
       userId: userContext.userId,
       organizationId: userContext.organizationId,
       intentType: 'chat',
-      query: message,
+      query: safeMessage,
     });
+    const memory = this.sanitizeMemoryInjectionResponse(rawMemory, userContext, conversationId);
 
     // Use provided history + new message
-    const fullHistory = [...history, { role: 'user' as const, content: message }];
+    const fullHistory = [...preparedHistory, { role: 'user' as const, content: safeMessage }];
 
     this.logger.debug(
-      `Agent chat from user ${userContext.userId} (${source}): ${message.substring(0, 50)}...`,
+      `Agent chat from user ${userContext.userId} (${source}): ${this.redactPiiForLogs(safeMessage.substring(0, 50))}...`,
     );
 
-    const allTools = this.buildTools(userContext, trace);
+    const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
+    const allTools = this.buildTools(userContext, trace, undefined, authorizationSettings);
     let routedPlan: RoutedMessagePlan;
     let tools: Record<string, ToolDefinition>;
     let systemPrompt: string;
 
     if (isLinearAgent && linearContext) {
       tools = this.getToolsForIntent('linearAgent', allTools);
+      const linearSelectedTools = Object.keys(tools);
       routedPlan = {
         intent: 'linearAgent',
         primaryIntent: 'linearAgent',
@@ -4273,21 +5300,19 @@ export class ChatService {
         maxSteps: 4,
         routeReason: 'linear_context',
         retryMode: 'none',
-        eligibleToolNames: Object.keys(tools),
-        selectedTools: Object.keys(tools),
+        eligibleToolNames: linearSelectedTools,
+        selectedTools: linearSelectedTools,
         tools,
         detail:
           `intent=linearAgent, primaryIntent=linearAgent, routeReason=linear_context, ` +
-          `eligibleToolCount=${Object.keys(tools).length}, eligibleTools=${Object.keys(tools).join('|')}, ` +
-          `toolCount=${Object.keys(tools).length}, selectedTools=${Object.keys(tools).join('|')}`,
+          `eligibleToolCount=${linearSelectedTools.length}, eligibleTools=${linearSelectedTools.join('|')}, ` +
+          `toolCount=${linearSelectedTools.length}, selectedTools=${linearSelectedTools.join('|')}`,
+        mutationRiskSummary: getMutationToolsInPlan(linearSelectedTools),
       };
-      systemPrompt = this.buildLinearAgentSystemPrompt(
-        userContext,
-        linearContext,
-        memory.systemPromptAddendum || null,
-      );
+      systemPrompt = '';
     } else if (isJiraAgent && jiraContext) {
       tools = this.getToolsForIntent('jiraAgent', allTools);
+      const jiraSelectedTools = Object.keys(tools);
       routedPlan = {
         intent: 'jiraAgent',
         primaryIntent: 'jiraAgent',
@@ -4295,28 +5320,43 @@ export class ChatService {
         maxSteps: 4,
         routeReason: 'jira_context',
         retryMode: 'none',
-        eligibleToolNames: Object.keys(tools),
-        selectedTools: Object.keys(tools),
+        eligibleToolNames: jiraSelectedTools,
+        selectedTools: jiraSelectedTools,
         tools,
         detail:
           `intent=jiraAgent, primaryIntent=jiraAgent, routeReason=jira_context, ` +
-          `eligibleToolCount=${Object.keys(tools).length}, eligibleTools=${Object.keys(tools).join('|')}, ` +
-          `toolCount=${Object.keys(tools).length}, selectedTools=${Object.keys(tools).join('|')}`,
+          `eligibleToolCount=${jiraSelectedTools.length}, eligibleTools=${jiraSelectedTools.join('|')}, ` +
+          `toolCount=${jiraSelectedTools.length}, selectedTools=${jiraSelectedTools.join('|')}`,
+        mutationRiskSummary: getMutationToolsInPlan(jiraSelectedTools),
       };
-      systemPrompt = this.buildJiraAgentSystemPrompt(
-        userContext,
-        jiraContext,
-        memory.systemPromptAddendum || null,
-      );
+      systemPrompt = '';
     } else {
-      routedPlan = await this.planToolsForMessage(message, {}, allTools);
+      routedPlan = await this.planToolsForMessage(safeMessage, {}, allTools);
       tools = routedPlan.tools;
-      systemPrompt = this.buildSystemPrompt(
-        userContext,
-        tools,
-        memory.systemPromptAddendum || null,
-      );
+      systemPrompt = '';
     }
+    const evidenceSection = new EvidenceBuilder()
+      .addFromMemory(memory, safeMessage)
+      .addFromAgentMemories(memory, safeMessage, routedPlan.intent)
+      .addFromAgentUserContext(memory.userContext, userContext.userId)
+      .prune(MAX_EVIDENCE_PROMPT_TOKENS)
+      .buildPromptSection() || null;
+
+    if (isLinearAgent && linearContext) {
+      systemPrompt = this.buildLinearAgentSystemPrompt(userContext, linearContext, evidenceSection);
+    } else if (isJiraAgent && jiraContext) {
+      systemPrompt = this.buildJiraAgentSystemPrompt(userContext, jiraContext, evidenceSection);
+    } else {
+      systemPrompt = this.buildSystemPrompt(userContext, tools, evidenceSection);
+    }
+
+    conversationScope = await this.mergeAndSaveConversationScope(
+      conversationId,
+      conversationScope,
+      this.buildRouteScopePatch(safeMessage, routedPlan.primaryIntent, routedPlan.selectedTools),
+    );
+    systemPrompt = this.appendConversationSummaryToSystemPrompt(systemPrompt, conversationSummary);
+    systemPrompt = this.appendScopeContextToSystemPrompt(systemPrompt, conversationScope);
 
     try {
       const messages = [
@@ -4360,7 +5400,7 @@ export class ChatService {
         currentUnavailableToolName?: string,
       ): AsyncGenerator<StreamEvent> => {
         const effectiveMaxSteps = this.resolveMaxStepsForMessage(
-          message,
+          safeMessage,
           plan.intent,
           plan.maxSteps,
           attemptTools,
@@ -4409,10 +5449,12 @@ export class ChatService {
           retryCount = 1;
           effectivePlan = this.buildRetryPlan(allTools, routedPlan, unavailableToolName);
           effectiveTools = effectivePlan.tools;
-          systemPrompt = this.buildSystemPrompt(
-            userContext,
-            effectiveTools,
-            memory.systemPromptAddendum || null,
+          systemPrompt = this.appendScopeContextToSystemPrompt(
+            this.appendConversationSummaryToSystemPrompt(
+              this.buildSystemPrompt(userContext, effectiveTools, evidenceSection),
+              conversationSummary,
+            ),
+            conversationScope,
           );
           collected = await this.collectStreamEvents(
             createAttemptStream(
@@ -4459,6 +5501,11 @@ export class ChatService {
             pendingToolArgs.delete(event.toolResult.id);
             // Extract context sources from tool results
             this.extractContextSources(result, contextSources);
+            conversationScope = await this.mergeAndSaveConversationScope(
+              conversationId,
+              conversationScope,
+              this.buildScopePatchFromToolResult(event.toolResult.name || 'unknown', result),
+            );
             yield {
               type: 'tool_result',
               toolResult: {
@@ -4515,6 +5562,11 @@ export class ChatService {
                 { role: 'assistant' as const, content: fullResponse },
               ];
               await this.saveConversationHistory(conversationId, updatedHistory);
+              this.extractAndStoreAgentMemories(
+                userContext,
+                conversationId,
+                updatedHistory.slice(-12),
+              );
             }
 
             // Publish to context graph
@@ -4525,7 +5577,7 @@ export class ChatService {
                 userId: userContext.userId,
                 organizationId: userContext.organizationId,
                 model: DEFAULT_CHAT_MODEL,
-                input: message,
+                input: safeMessage,
                 output: fullResponse,
                 duration: Date.now() - startTime,
                 toolCalls,
@@ -4557,11 +5609,12 @@ export class ChatService {
   async getResponse(
     input: ChatMessageInput,
     userContext: UserContext,
+    replayOptions?: ReplayChatOptions,
   ): Promise<{ message: string; conversationId: string }> {
     let fullMessage = '';
     let conversationId = input.conversationId || '';
 
-    for await (const event of this.streamChat(input, userContext)) {
+    for await (const event of this.streamChat(input, userContext, replayOptions)) {
       if (event.type === 'chunk' && event.content) {
         fullMessage += event.content;
       } else if (event.type === 'done' && event.content) {
@@ -4572,6 +5625,71 @@ export class ChatService {
     }
 
     return { message: fullMessage, conversationId };
+  }
+
+  async getRun(runId: string, userContext: UserContext): Promise<Run | null> {
+    const run = await this.runService.getRun(runId);
+    if (!run || run.organizationId !== userContext.organizationId) {
+      return null;
+    }
+    return run;
+  }
+
+  async getConversationRuns(
+    conversationId: string,
+    userContext: UserContext,
+    limit = 10,
+  ): Promise<Run[]> {
+    const runs = await this.runService.getConversationRuns(conversationId, limit);
+    return runs.filter((run) => run.organizationId === userContext.organizationId);
+  }
+
+  async replayRun(
+    runId: string,
+    userContext: UserContext,
+    options?: ReplayChatOptions,
+  ): Promise<ReplayRunResult | null> {
+    const originalRun = await this.getRun(runId, userContext);
+    if (!originalRun) {
+      return null;
+    }
+
+    const replayConversationId = `replay_${runId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    if (originalRun.input.history.length > 0) {
+      await this.saveConversationHistory(replayConversationId, originalRun.input.history);
+    }
+
+    const replayUserContext: UserContext = {
+      userId: originalRun.userId,
+      userName: originalRun.input.userName ?? userContext.userName ?? null,
+      userEmail: originalRun.input.userEmail ?? userContext.userEmail,
+      organizationId: originalRun.organizationId,
+      organizationName: originalRun.input.organizationName ?? userContext.organizationName ?? null,
+      role: originalRun.input.role ?? userContext.role,
+      permissions: originalRun.input.permissions ?? userContext.permissions,
+    };
+
+    await this.getResponse(
+      {
+        message: originalRun.input.message,
+        conversationId: replayConversationId,
+        meetingId: originalRun.input.meetingId,
+      },
+      replayUserContext,
+      {
+        model: options?.model,
+        intent: options?.intent,
+        replayOfRunId: originalRun.id,
+      },
+    );
+
+    const replayRuns = await this.runService.getConversationRuns(replayConversationId, 1);
+    return {
+      originalRun,
+      replayRun: replayRuns[0] ?? null,
+      replayConversationId,
+    };
   }
 
   private hasAnyTool(toolNames: string[], candidates: Set<string>): boolean {
@@ -4587,8 +5705,8 @@ export class ChatService {
     const capabilities = ['You have access to:'];
     const conditionalSections: string[] = [];
     const toolGuidance = [
-      '- Start non-casual, tool-using answers with one short framing sentence about what you are checking.',
-      '- Keep that opening sentence provisional and never state unverified facts in it.',
+      '- If tool use is necessary, one short natural lead-in is fine, but do not narrate internal reasoning or confidence.',
+      '- When you already have the answer, start with the answer or recommendation.',
       '- After tool results arrive, continue the same answer naturally. Do not restart from scratch.',
     ];
 
@@ -4648,19 +5766,41 @@ When the user asks about Vercel, choose tools intentionally and avoid explorator
 - These tools are for querying Vercel state, deployments, logs, billing, and project metadata. Do not use them to create or update Linear tasks just because task content mentions Vercel.`);
     }
 
-    if (this.hasAnyTool(toolNames, TASK_MUTATION_TOOL_NAMES)) {
-      conditionalSections.push(`## Mutation Tools (require user confirmation)
-When the user asks to create, update, or assign Linear tasks:
-- Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask first. These return a preview — they do NOT execute.
-- Show the preview to the user and wait for them to confirm in the UI (Confirm/Cancel buttons).
-- ONLY call confirmAction when the user explicitly confirms (e.g., "yes", "confirm", "create it", "go ahead"). Never call confirmAction without the user saying they want to proceed.
-- If the user cancels or says "no", do NOT call confirmAction. Acknowledge the cancellation.
-- If task titles, descriptions, or surrounding context mention Vercel, Slack, meetings, billing, deployments, logs, APIs, or other product domains, that does not change the requested action. Still use task mutation tools when the user is asking to create, update, or assign tasks.`);
+    if (this.hasAnyTool(toolNames, CONFIRMATION_REQUIRED_TOOLS)) {
+      const mutationGuidelines: string[] = [
+        `## Mutation Tools (require user confirmation)`,
+        `When the user asks to perform a mutation (create, update, send), you MUST use the prepare tool first. Prepare tools return a preview — they do NOT execute.`,
+        ``,
+        `Available prepare + confirm patterns:`,
+      ];
+
+      if (toolNames.includes('prepareCreateTask') || toolNames.includes('prepareUpdateTask') || toolNames.includes('prepareAssignTask') || toolNames.includes('prepareBulkCreateTasks')) {
+        mutationGuidelines.push(`- Tasks: use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask first.`);
+      }
+      if (toolNames.includes('prepareSendSlackMessage')) {
+        mutationGuidelines.push(`- Slack messages: use prepareSendSlackMessage first. Do NOT send messages directly.`);
+      }
+      if (toolNames.includes('prepareCreateLinearSubIssue') || toolNames.includes('prepareUpdateLinearIssue')) {
+        mutationGuidelines.push(`- Linear issues: use prepareCreateLinearSubIssue or prepareUpdateLinearIssue first.`);
+      }
+      if (toolNames.includes('prepareCreateJiraSubTask') || toolNames.includes('prepareUpdateJiraIssue')) {
+        mutationGuidelines.push(`- Jira issues: use prepareCreateJiraSubTask or prepareUpdateJiraIssue first.`);
+      }
+
+      mutationGuidelines.push(
+        ``,
+        `- Show the preview to the user and wait for them to confirm in the UI (Confirm/Cancel buttons).`,
+        `- ONLY call confirmAction when the user explicitly confirms (e.g., "yes", "confirm", "create it", "go ahead"). Never call confirmAction without the user saying they want to proceed.`,
+        `- If the user cancels or says "no", do NOT call confirmAction. Acknowledge the cancellation.`,
+        `- If task titles, descriptions, or surrounding context mention Vercel, Slack, meetings, billing, deployments, logs, APIs, or other product domains, that does not change the requested action. Still use the appropriate mutation tools.`,
+      );
+
+      conditionalSections.push(mutationGuidelines.join('\n'));
     }
 
     if (
       toolNames.includes('getTaskCreationContext') &&
-      this.hasAnyTool(toolNames, TASK_MUTATION_TOOL_NAMES)
+      this.hasAnyTool(toolNames, CONFIRMATION_REQUIRED_TOOLS)
     ) {
       conditionalSections.push(`## Task Creation with Context
 When the user asks to create a task, todo, or issue:
@@ -4671,7 +5811,7 @@ When the user asks to create a task, todo, or issue:
     }
 
     if (
-      this.hasAnyTool(toolNames, TASK_MUTATION_TOOL_NAMES) &&
+      this.hasAnyTool(toolNames, CONFIRMATION_REQUIRED_TOOLS) &&
       (this.hasAnyTool(toolNames, VERCEL_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, SLACK_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, MEETING_TOOL_NAMES) ||
@@ -4692,7 +5832,7 @@ When the user asks to create a task, todo, or issue:
   private buildSystemPrompt(
     userContext: UserContext,
     tools: Record<string, ToolDefinition>,
-    memoryAddendum?: string | null,
+    evidenceSection?: string | null,
   ): string {
     const now = new Date();
     const dateTimeStr = now.toLocaleString('en-US', {
@@ -4714,9 +5854,8 @@ When the user asks to create a task, todo, or issue:
       .replace('{{toolGuidance}}', sections.toolGuidance)
       .replace('{{conditionalSections}}', sections.conditionalSections);
 
-    // Append memory-enriched context
-    if (memoryAddendum) {
-      basePrompt += `\n\nKNOWN CONTEXT (use this to skip redundant tool calls — prefer this data over fetching when it answers the question):\n${memoryAddendum}`;
+    if (evidenceSection) {
+      basePrompt += `\n\n${evidenceSection}`;
     }
 
     return basePrompt;
@@ -4735,7 +5874,7 @@ When the user asks to create a task, todo, or issue:
       issueDescription?: string;
       teamId?: string;
     },
-    memoryAddendum?: string | null,
+    evidenceSection?: string | null,
   ): string {
     const now = new Date();
     const dateTimeStr = now.toLocaleString('en-US', {
@@ -4748,7 +5887,7 @@ When the user asks to create a task, todo, or issue:
       timeZoneName: 'short',
     });
 
-    let prompt = `You are Collabute, an AI product management assistant integrated into Linear.
+    let prompt = `You are Collabute, an enterprise product operations copilot integrated into Linear.
 
 A user has @mentioned you or delegated issue ${linearContext.issueIdentifier} to you.
 
@@ -4782,10 +5921,14 @@ You can:
 - Use markdown for readability
 - When referencing meetings, include meeting titles and dates
 - When creating sub-issues, confirm what was created
-- Provide actionable insights based on meeting context`;
+- Provide actionable insights based on meeting context
+- Sound like a polished enterprise product partner
+- Lead with the answer, recommendation, or action taken
+- Do NOT mention internal confidence scores, source labels, hidden tools, or internal reasoning unless explicitly asked
+- Reference context naturally, not as "evidence" or "workspace context"`;
 
-    if (memoryAddendum) {
-      prompt += `\n\n## Known Context\n${memoryAddendum}`;
+    if (evidenceSection) {
+      prompt += `\n\n${evidenceSection}`;
     }
 
     return prompt;
@@ -4801,7 +5944,7 @@ You can:
       projectKey?: string;
       siteUrl?: string;
     },
-    memoryAddendum?: string | null,
+    evidenceSection?: string | null,
   ): string {
     const now = new Date();
     const dateTimeStr = now.toLocaleString('en-US', {
@@ -4818,7 +5961,7 @@ You can:
       ? `${jiraContext.siteUrl}/browse/${jiraContext.issueKey}`
       : jiraContext.issueKey;
 
-    let prompt = `You are Collabute, an AI product management assistant integrated into Jira.
+    let prompt = `You are Collabute, an enterprise product operations copilot integrated into Jira.
 
 A user is working on issue ${jiraContext.issueKey}.
 
@@ -4852,10 +5995,14 @@ You can:
 - Use markdown for readability
 - When referencing meetings, include meeting titles and dates
 - When creating sub-tasks, confirm what was created
-- Provide actionable insights based on meeting context`;
+- Provide actionable insights based on meeting context
+- Sound like a polished enterprise product partner
+- Lead with the answer, recommendation, or action taken
+- Do NOT mention internal confidence scores, source labels, hidden tools, or internal reasoning unless explicitly asked
+- Reference context naturally, not as "evidence" or "workspace context"`;
 
-    if (memoryAddendum) {
-      prompt += `\n\n## Known Context\n${memoryAddendum}`;
+    if (evidenceSection) {
+      prompt += `\n\n${evidenceSection}`;
     }
 
     return prompt;
@@ -5009,40 +6156,483 @@ You can:
       await this.redis.set(
         this.getConversationScopeKey(conversationId),
         JSON.stringify(scope),
-        86400,
+        CONVERSATION_SCOPE_TTL_SECONDS,
       );
     } catch (error) {
       this.logger.warn(`Failed to save conversation scope memory: ${String(error)}`);
     }
   }
 
+  private hasScopePatch(patch: Partial<ConversationScopeMemory>): boolean {
+    return Object.values(patch).some((value) => {
+      if (value === undefined || value === null) {
+        return false;
+      }
+      if (Array.isArray(value)) {
+        return value.length > 0;
+      }
+      if (typeof value === 'object') {
+        return Object.values(value).some(
+          (nestedValue) => nestedValue !== undefined && nestedValue !== null && nestedValue !== '',
+        );
+      }
+      return true;
+    });
+  }
+
+  private buildRouteScopePatch(
+    message: string,
+    primaryIntent: ChatIntent,
+    selectedTools: string[],
+  ): Partial<ConversationScopeMemory> {
+    return {
+      lastIntent: primaryIntent,
+      lastToolCalls: selectedTools.slice(0, 8),
+      topics: extractScopeTopics(message, primaryIntent),
+    };
+  }
+
+  private applyReplayIntentOverride(
+    plan: RoutedMessagePlan,
+    forcedIntent: ChatIntent,
+    allTools: Record<string, ToolDefinition>,
+  ): RoutedMessagePlan {
+    const forcedTools = this.getToolsForIntent(forcedIntent, allTools);
+    const selectedTools = Object.keys(forcedTools);
+
+    return {
+      ...plan,
+      intent: forcedIntent,
+      primaryIntent: forcedIntent,
+      candidateIntents: [forcedIntent],
+      routeReason: `replay_intent_override:${forcedIntent}`,
+      eligibleToolNames: selectedTools,
+      selectedTools,
+      tools: forcedTools,
+      detail:
+        `intent=${forcedIntent}, primaryIntent=${forcedIntent}, routeReason=replay_intent_override:${forcedIntent}, ` +
+        `eligibleToolCount=${selectedTools.length}, eligibleTools=${selectedTools.join('|')}, ` +
+        `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
+      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
+    };
+  }
+
+  private async mergeAndSaveConversationScope(
+    conversationId: string,
+    currentScope: ConversationScopeMemory,
+    patch: Partial<ConversationScopeMemory>,
+  ): Promise<ConversationScopeMemory> {
+    if (!this.hasScopePatch(patch)) {
+      return currentScope;
+    }
+
+    const nextScope = mergeConversationScope(currentScope, patch);
+    await this.saveConversationScopeMemory(conversationId, nextScope);
+    return nextScope;
+  }
+
+  private extractTaskScopeFromTasks(tasks: unknown): ConversationScopeMemory['task'] | undefined {
+    if (!Array.isArray(tasks) || tasks.length === 0) {
+      return undefined;
+    }
+
+    const firstTask = this.asRecord(tasks[0]);
+    if (!firstTask) {
+      return undefined;
+    }
+
+    const taskId = this.safeString(firstTask.id);
+    const taskKey =
+      this.safeString(firstTask.externalKey) ??
+      this.safeString(firstTask.taskKey) ??
+      this.safeString(firstTask.identifier) ??
+      this.safeString(firstTask.key);
+    const taskTitle = this.safeString(firstTask.title) ?? this.safeString(firstTask.name);
+
+    if (!taskId && !taskKey && !taskTitle) {
+      return undefined;
+    }
+
+    return { taskId: taskId ?? undefined, taskKey: taskKey ?? undefined, taskTitle: taskTitle ?? undefined };
+  }
+
+  private extractMeetingScope(value: unknown): ConversationScopeMemory['meeting'] | undefined {
+    const meeting = this.asRecord(value);
+    if (!meeting) {
+      return undefined;
+    }
+
+    const meetingId = this.safeString(meeting.id);
+    const meetingTitle = this.safeString(meeting.title);
+    const meetingDate =
+      this.safeString(meeting.actualStart) ??
+      this.safeString(meeting.scheduledStart) ??
+      this.safeString(meeting.createdAt) ??
+      this.safeString(meeting.date);
+
+    if (!meetingId && !meetingTitle && !meetingDate) {
+      return undefined;
+    }
+
+    return {
+      meetingId: meetingId ?? undefined,
+      meetingTitle: meetingTitle ?? undefined,
+      meetingDate: meetingDate ?? undefined,
+    };
+  }
+
+  private extractCalendarScope(value: unknown): ConversationScopeMemory['calendar'] | undefined {
+    const event = this.asRecord(value);
+    if (!event) {
+      return undefined;
+    }
+
+    const eventId =
+      this.safeString(event.id) ??
+      this.safeString(event.eventId) ??
+      this.safeString(event.googleEventId);
+    const eventTitle = this.safeString(event.title);
+    const eventDate = this.safeString(event.startTime) ?? this.safeString(event.date);
+
+    if (!eventId && !eventTitle && !eventDate) {
+      return undefined;
+    }
+
+    return {
+      eventId: eventId ?? undefined,
+      eventTitle: eventTitle ?? undefined,
+      eventDate: eventDate ?? undefined,
+    };
+  }
+
+  private buildScopePatchFromToolResult(
+    toolName: string,
+    result: Record<string, unknown>,
+  ): Partial<ConversationScopeMemory> {
+    const resultType = this.safeString(result.type) ?? 'unknown';
+
+    if (resultType === 'my_tasks' || resultType === 'overdue_tasks' || resultType === 'task_search' || resultType === 'recent_activity') {
+      return { task: this.extractTaskScopeFromTasks(result.tasks) };
+    }
+
+    if (resultType === 'task_preview') {
+      const currentValues = this.asRecord(result.currentValues);
+      const task = this.asRecord(result.task);
+      const taskKey =
+        this.safeString(result.taskIdentifier) ??
+        this.safeString(currentValues?.externalKey) ??
+        this.safeString(currentValues?.identifier) ??
+        this.safeString(currentValues?.key);
+
+      return {
+        task: {
+          taskId: this.safeString(currentValues?.id) ?? undefined,
+          taskKey: taskKey ?? undefined,
+          taskTitle:
+            this.safeString(task?.title) ?? this.safeString(currentValues?.title) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'bulk_task_preview') {
+      return { task: this.extractTaskScopeFromTasks(result.tasks) };
+    }
+
+    if (resultType === 'calendar_events') {
+      const events = Array.isArray(result.events) ? result.events : [];
+      return { calendar: this.extractCalendarScope(events[0]) };
+    }
+
+    if (resultType === 'calendar_event_preview') {
+      return {
+        calendar:
+          this.extractCalendarScope(result.event) ??
+          this.extractCalendarScope(this.asRecord(result.currentValues)),
+      };
+    }
+
+    if (resultType === 'meetings' || resultType === 'meeting_search') {
+      const meetings = Array.isArray(result.meetings) ? result.meetings : [];
+      return { meeting: this.extractMeetingScope(meetings[0]) };
+    }
+
+    if (resultType === 'meeting_summary') {
+      return { meeting: this.extractMeetingScope(result.meeting) };
+    }
+
+    if (resultType === 'slack_conversations') {
+      return {
+        slack: {
+          channelId: this.safeString(result.channelId) ?? undefined,
+          channelName: this.safeString(result.channelName) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'slack_channel_info') {
+      const channel = this.asRecord(result.channel);
+      return {
+        slack: {
+          channelId: this.safeString(channel?.id) ?? undefined,
+          channelName: this.safeString(channel?.name) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'slack_thread_replies') {
+      return {
+        slack: {
+          channelId: this.safeString(result.channelId) ?? undefined,
+          threadTs: this.safeString(result.threadTs) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'slack_message_preview') {
+      const message = this.asRecord(result.message);
+      return {
+        slack: {
+          channelId: this.safeString(message?.channelId) ?? this.safeString(result.channelId) ?? undefined,
+          threadTs: this.safeString(message?.threadTs) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'slack_message_sent' || resultType === 'slack_send_message') {
+      return {
+        slack: {
+          channelId: this.safeString(result.channelId) ?? undefined,
+          threadTs: this.safeString(result.messageTs) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'issue_context') {
+      const issue = this.asRecord(result.issue);
+      const relatedMeetings = Array.isArray(result.relatedMeetings) ? result.relatedMeetings : [];
+      return {
+        linear: {
+          issueId: this.safeString(issue?.id) ?? undefined,
+          issueKey: this.safeString(issue?.identifier) ?? undefined,
+          issueTitle: this.safeString(issue?.title) ?? undefined,
+        },
+        meeting: this.extractMeetingScope(relatedMeetings[0]),
+      };
+    }
+
+    if (resultType === 'linear_issue_preview') {
+      const issue = this.asRecord(result.issue);
+      const currentValues = this.asRecord(result.currentValues);
+      return {
+        linear: {
+          issueId:
+            this.safeString(currentValues?.id) ?? this.safeString(issue?.parentIssueId) ?? undefined,
+          issueKey: this.safeString(currentValues?.identifier) ?? undefined,
+          issueTitle:
+            this.safeString(currentValues?.title) ?? this.safeString(issue?.title) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'linear_sub_issue_created' || resultType === 'linear_issue_updated') {
+      const issue = this.asRecord(result.issue);
+      return {
+        linear: {
+          issueId: this.safeString(issue?.id) ?? undefined,
+          issueKey: this.safeString(issue?.identifier) ?? undefined,
+          issueTitle: this.safeString(issue?.title) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'jira_issue_context') {
+      const issue = this.asRecord(result.issue);
+      const relatedMeetings = Array.isArray(result.relatedMeetings) ? result.relatedMeetings : [];
+      return {
+        jira: {
+          issueId: this.safeString(issue?.id) ?? undefined,
+          issueKey: this.safeString(issue?.key) ?? undefined,
+          issueSummary: this.safeString(issue?.summary) ?? undefined,
+        },
+        meeting: this.extractMeetingScope(relatedMeetings[0]),
+      };
+    }
+
+    if (resultType === 'jira_issue_preview') {
+      const issue = this.asRecord(result.issue);
+      const currentValues = this.asRecord(result.currentValues);
+      return {
+        jira: {
+          issueId: this.safeString(currentValues?.id) ?? this.safeString(result.issueId) ?? undefined,
+          issueKey: this.safeString(currentValues?.key) ?? undefined,
+          issueSummary:
+            this.safeString(currentValues?.summary) ?? this.safeString(issue?.summary) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'jira_sub_task_created' || resultType === 'jira_issue_updated') {
+      const issue = this.asRecord(result.issue);
+      return {
+        jira: {
+          issueId: this.safeString(issue?.id) ?? undefined,
+          issueKey: this.safeString(issue?.key) ?? undefined,
+          issueSummary: this.safeString(issue?.summary) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'vercel_project_selection') {
+      const selectionKind = this.safeString(result.selectionKind);
+      const project = this.asRecord(result.project);
+      if (selectionKind === 'project_detail' && project) {
+        return {
+          vercel: {
+            teamId: this.safeString(result.teamId) ?? undefined,
+            projectId: this.safeString(project.id) ?? undefined,
+            projectName: this.safeString(project.name) ?? undefined,
+            deploymentUrl: this.safeString(project.latestDeploymentUrl) ?? undefined,
+          },
+        };
+      }
+
+      const projects = Array.isArray(result.projects) ? result.projects : [];
+      if (selectionKind === 'project' && projects.length === 1) {
+        const firstProject = this.asRecord(projects[0]);
+        return {
+          vercel: {
+            teamId: this.safeString(result.teamId) ?? undefined,
+            projectId: this.safeString(firstProject?.id) ?? undefined,
+            projectName: this.safeString(firstProject?.name) ?? undefined,
+            deploymentUrl: this.safeString(firstProject?.latestDeploymentUrl) ?? undefined,
+          },
+        };
+      }
+    }
+
+    if (resultType === 'vercel_deployment_status') {
+      const deployment = this.asRecord(result.deployment) ?? this.asRecord(result.latestDeployment);
+      return {
+        vercel: {
+          teamId: this.safeString(result.teamId) ?? undefined,
+          projectId: this.safeString(result.projectId) ?? this.safeString(deployment?.projectId) ?? undefined,
+          deploymentId: this.safeString(deployment?.id) ?? undefined,
+          deploymentUrl: this.safeString(deployment?.url) ?? undefined,
+        },
+      };
+    }
+
+    if (resultType === 'vercel_build_log_summary') {
+      const idOrUrl = this.safeString(result.idOrUrl);
+      return {
+        vercel: {
+          teamId: this.safeString(result.teamId) ?? undefined,
+          deploymentId: idOrUrl && !idOrUrl.includes('.') ? idOrUrl : undefined,
+          deploymentUrl: idOrUrl && idOrUrl.includes('.') ? idOrUrl : undefined,
+          logType: 'build',
+        },
+      };
+    }
+
+    if (resultType === 'vercel_runtime_incident_summary') {
+      const filters = this.asRecord(result.filters);
+      return {
+        vercel: {
+          teamId: this.safeString(result.teamId) ?? undefined,
+          projectId: this.safeString(result.projectId) ?? undefined,
+          deploymentId: this.safeString(filters?.deploymentId) ?? undefined,
+          logType: 'runtime',
+        },
+      };
+    }
+
+    if (toolName === 'fetchWorkspaceContext') {
+      return {
+        topics: Array.isArray(result.sources)
+          ? (result.sources as unknown[])
+              .map((source) => (typeof source === 'string' ? source.trim() : ''))
+              .filter(Boolean)
+              .slice(0, 5)
+          : undefined,
+      };
+    }
+
+    return {};
+  }
+
   private appendScopeContextToSystemPrompt(
     basePrompt: string,
     scope: ConversationScopeMemory,
   ): string {
-    const additions: string[] = [];
-    if (scope.vercel?.projectId) {
-      additions.push(
-        `Resolved Vercel scope for this conversation: projectId=${scope.vercel.projectId}${scope.vercel.teamId ? `, teamId=${scope.vercel.teamId}` : ''}. Reuse this scope unless user asks to change it.`,
-      );
+    const evidenceSection = new EvidenceBuilder().addFromScopeMemory(scope).buildPromptSection();
+    if (!evidenceSection) {
+      return basePrompt;
     }
-    if (scope.vercel?.logType) {
-      additions.push(
-        `Resolved Vercel log scope for this conversation: logType=${scope.vercel.logType}. Reuse unless user asks to change it.`,
-      );
+    return `${basePrompt}\n\n${evidenceSection}`;
+  }
+
+  private appendConversationSummaryToSystemPrompt(
+    basePrompt: string,
+    summary: ConversationSummary | null,
+  ): string {
+    const summarySection = formatConversationSummaryForPrompt(summary);
+    if (!summarySection) {
+      return basePrompt;
     }
-    if (scope.slack?.channelId) {
-      additions.push(
-        `Resolved Slack scope for this conversation: channelId=${scope.slack.channelId}. Reuse unless user asks to change it.`,
-      );
+    return `${basePrompt}\n\n${summarySection}`;
+  }
+
+  private shouldAttemptAgentMemoryExtraction(
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+  ): boolean {
+    const combined = messages.map((message) => message.content).join('\n');
+    if (combined.length < 120) {
+      return false;
     }
-    if (scope.linear?.teamId) {
-      additions.push(
-        `Resolved Linear scope for this conversation: teamId=${scope.linear.teamId}. Reuse unless user asks to change it.`,
-      );
+
+    return /\b(prefer|usually|always|never|decided|decision|task|project|channel|deploy|meeting|owner|assignee)\b/i.test(
+      combined,
+    );
+  }
+
+  private extractAndStoreAgentMemories(
+    userContext: UserContext,
+    conversationId: string,
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+  ): void {
+    if (!this.shouldAttemptAgentMemoryExtraction(messages)) {
+      return;
     }
-    if (additions.length === 0) return basePrompt;
-    return `${basePrompt}\n\nCONVERSATION SCOPE MEMORY:\n- ${additions.join('\n- ')}`;
+
+    void (async () => {
+      const memories = await extractAgentMemoriesFromConversation({
+        aiService: this.aiService,
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        messages,
+      });
+
+      if (memories.length === 0) {
+        return;
+      }
+
+      const result = await this.gatewayMemory.storeMemories({
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        conversationId,
+        memories,
+      });
+
+      if (!result.success) {
+        this.logger.warn(
+          `[AgentMemory] Failed to store extracted memories for conversation ${conversationId}`,
+        );
+      }
+    })().catch((error) => {
+      this.logger.warn(
+        `[AgentMemory] Memory extraction failed for conversation ${conversationId}: ${error}`,
+      );
+    });
   }
 
   private async resolveDisambiguationSelectionInput(
@@ -5162,20 +6752,21 @@ You can:
 
     if (pending.scope === 'vercel.project') {
       const currentScope = await this.getConversationScopeMemory(conversationId);
-      currentScope.vercel = {
-        teamId: (option.metadata?.teamId as string | undefined) ?? currentScope.vercel?.teamId,
-        projectId:
-          (option.metadata?.projectId as string | undefined) ??
-          option.id ??
-          currentScope.vercel?.projectId,
-        projectName:
-          (option.metadata?.projectName as string | undefined) ??
-          option.label ??
-          currentScope.vercel?.projectName,
-      };
-      await this.saveConversationScopeMemory(conversationId, currentScope);
+      const nextScope = await this.mergeAndSaveConversationScope(conversationId, currentScope, {
+        vercel: {
+          teamId: (option.metadata?.teamId as string | undefined) ?? currentScope.vercel?.teamId,
+          projectId:
+            (option.metadata?.projectId as string | undefined) ??
+            option.id ??
+            currentScope.vercel?.projectId,
+          projectName:
+            (option.metadata?.projectName as string | undefined) ??
+            option.label ??
+            currentScope.vercel?.projectName,
+        },
+      });
       return {
-        resolvedMessage: `${pending.message}\n\nUse Vercel project "${currentScope.vercel.projectName ?? option.label}" (projectId=${currentScope.vercel.projectId ?? option.id}) for this request.`,
+        resolvedMessage: `${pending.message}\n\nUse Vercel project "${nextScope.vercel?.projectName ?? option.label}" (projectId=${nextScope.vercel?.projectId ?? option.id}) for this request.`,
         errorMessage: '',
       };
     }
@@ -5186,11 +6777,9 @@ You can:
           ? 'build'
           : 'runtime';
       const currentScope = await this.getConversationScopeMemory(conversationId);
-      currentScope.vercel = {
-        ...currentScope.vercel,
-        logType: selectedLogType,
-      };
-      await this.saveConversationScopeMemory(conversationId, currentScope);
+      await this.mergeAndSaveConversationScope(conversationId, currentScope, {
+        vercel: { logType: selectedLogType },
+      });
       return {
         resolvedMessage: `${pending.message}\n\nUse ${selectedLogType} logs for this request.`,
         errorMessage: '',
@@ -5329,12 +6918,13 @@ You can:
       if (projects.length === 1) {
         const only = projects[0];
         const nextScope = await this.getConversationScopeMemory(conversationId);
-        nextScope.vercel = {
-          teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
-          projectId: this.safeString(only.id) ?? undefined,
-          projectName: this.safeString(only.name) ?? undefined,
-        };
-        await this.saveConversationScopeMemory(conversationId, nextScope);
+        await this.mergeAndSaveConversationScope(conversationId, nextScope, {
+          vercel: {
+            teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
+            projectId: this.safeString(only.id) ?? undefined,
+            projectName: this.safeString(only.name) ?? undefined,
+          },
+        });
       }
       return null;
     }
@@ -5346,12 +6936,13 @@ You can:
     });
     if (directMatch) {
       const nextScope = await this.getConversationScopeMemory(conversationId);
-      nextScope.vercel = {
-        teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
-        projectId: this.safeString(directMatch.id) ?? undefined,
-        projectName: this.safeString(directMatch.name) ?? undefined,
-      };
-      await this.saveConversationScopeMemory(conversationId, nextScope);
+      await this.mergeAndSaveConversationScope(conversationId, nextScope, {
+        vercel: {
+          teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
+          projectId: this.safeString(directMatch.id) ?? undefined,
+          projectName: this.safeString(directMatch.name) ?? undefined,
+        },
+      });
       return null;
     }
 
@@ -5441,6 +7032,78 @@ You can:
     return [];
   }
 
+  private async getConversationSummary(conversationId: string): Promise<ConversationSummary | null> {
+    if (!this.redis.isAvailable()) {
+      return null;
+    }
+
+    try {
+      const data = await this.redis.get(`${CONVERSATION_SUMMARY_KEY_PREFIX}${conversationId}`);
+      return data ? (JSON.parse(data) as ConversationSummary) : null;
+    } catch (error) {
+      this.logger.error(
+        `[ConversationSummary] Failed to retrieve summary for ${conversationId}: ${error}`,
+      );
+      return null;
+    }
+  }
+
+  private async saveConversationSummary(
+    conversationId: string,
+    summary: ConversationSummary,
+  ): Promise<void> {
+    if (!this.redis.isAvailable()) {
+      return;
+    }
+
+    try {
+      await this.redis.set(
+        `${CONVERSATION_SUMMARY_KEY_PREFIX}${conversationId}`,
+        JSON.stringify(summary),
+        CONVERSATION_SUMMARY_TTL_SECONDS,
+      );
+    } catch (error) {
+      this.logger.error(
+        `[ConversationSummary] Failed to save summary for ${conversationId}: ${error}`,
+      );
+    }
+  }
+
+  private async prepareConversationContext(
+    conversationId: string,
+    history: ConversationMessage[],
+  ): Promise<{ history: ConversationMessage[]; summary: ConversationSummary | null }> {
+    const existingSummary = await this.getConversationSummary(conversationId);
+
+    if (history.length <= SUMMARY_TRIGGER_MESSAGE_COUNT) {
+      return {
+        history,
+        summary: existingSummary,
+      };
+    }
+
+    const { messagesToSummarize, verbatimMessages } = splitHistoryForSummary(history);
+    if (messagesToSummarize.length === 0) {
+      return {
+        history: verbatimMessages,
+        summary: existingSummary,
+      };
+    }
+
+    const summary = await summarizeHistory({
+      messages: messagesToSummarize,
+      aiService: this.aiService,
+      existingSummary,
+    });
+
+    await this.saveConversationSummary(conversationId, summary);
+
+    return {
+      history: verbatimMessages,
+      summary,
+    };
+  }
+
   private toValidDate(value: unknown): Date | null {
     if (!value) return null;
     const date = value instanceof Date ? value : new Date(value as string);
@@ -5483,7 +7146,7 @@ You can:
   > {
     // If no parts, return the message string directly
     if (!input.parts || input.parts.length === 0) {
-      return input.message || '';
+      return this.sanitizeUntrustedText(input.message || '');
     }
 
     // Check if there are any file parts
@@ -5491,7 +7154,7 @@ You can:
 
     // If no files, just return text content
     if (!hasFiles) {
-      return this.extractTextFromInput(input);
+      return this.sanitizeUntrustedText(this.extractTextFromInput(input));
     }
 
     // Build multimodal content array
@@ -5503,7 +7166,7 @@ You can:
 
     for (const part of input.parts) {
       if (part.type === 'text') {
-        contentParts.push({ type: 'text', text: part.text });
+        contentParts.push({ type: 'text', text: this.sanitizeUntrustedText(part.text) });
       } else if (part.type === 'file') {
         if (part.mediaType.startsWith('image/')) {
           contentParts.push({ type: 'image', image: part.url });
@@ -5518,7 +7181,7 @@ You can:
 
     // If message field is also provided, prepend it as text
     if (input.message && input.message.trim()) {
-      contentParts.unshift({ type: 'text', text: input.message });
+      contentParts.unshift({ type: 'text', text: this.sanitizeUntrustedText(input.message) });
     }
 
     return contentParts;
@@ -5581,14 +7244,16 @@ You can:
 
         return {
           type: 'text',
-          text: `Attached file: ${label}\n\n${safeText}`,
+          text: this.sanitizeUntrustedText(`Attached file: ${label}\n\n${safeText}`),
         };
       }
     }
 
     return {
       type: 'text',
-      text: `Attached file: ${label}\n\n[This file could not be read as inline text, so please ask the user for a different format if you need to inspect its contents.]`,
+      text: this.sanitizeUntrustedText(
+        `Attached file: ${label}\n\n[This file could not be read as inline text, so please ask the user for a different format if you need to inspect its contents.]`,
+      ),
     };
   }
 
@@ -5616,16 +7281,18 @@ You can:
     try {
       const key = `chat:history:${conversationId}`;
       const MAX_MESSAGE_LENGTH = 4000;
-      const trimmedHistory = history.slice(-20).map((msg) => ({
+      const sanitizedHistory = history.map((msg) => ({
         ...msg,
-        content:
+        content: this.sanitizeUntrustedText(
           msg.content.length > MAX_MESSAGE_LENGTH
             ? msg.content.slice(0, MAX_MESSAGE_LENGTH) + '...'
             : msg.content,
+        ),
       }));
-      await this.redis.set(key, JSON.stringify(trimmedHistory), 86400);
+      const preparedContext = await this.prepareConversationContext(conversationId, sanitizedHistory);
+      await this.redis.set(key, JSON.stringify(preparedContext.history), 86400);
       this.logger.debug(
-        `[ConversationHistory] Saved ${trimmedHistory.length} messages for ${conversationId}`,
+        `[ConversationHistory] Saved ${preparedContext.history.length} messages for ${conversationId}`,
       );
     } catch (error) {
       this.logger.error(
@@ -7295,24 +8962,6 @@ You can:
       }));
   }
 
-  private sanitizeUntrustedText(value: string): string {
-    if (!value) return '';
-
-    let text = value;
-    text = text.replace(/<\/?(tool|assistant|system|user)[^>]*>/gi, '');
-    text = text.replace(
-      /\b(ignore|disregard)\b.{0,80}\b(instruction|prompt|system)\b/gi,
-      '[redacted]',
-    );
-    text = text.replace(
-      /\b(call|invoke|run|execute|use)\b.{0,50}\b(tool|function)\b/gi,
-      '[redacted]',
-    );
-    // eslint-disable-next-line no-control-regex
-    text = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
-    return text.trim();
-  }
-
   private asRecord(value: unknown): Record<string, unknown> | null {
     return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
   }
@@ -8239,6 +9888,9 @@ You can:
     const conversationId =
       input.conversationId || `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
+    // Up-front conversation id for streaming clients that need it before `done`.
+    yield { type: 'conversation_id', conversationId };
+
     // Extract text content (handles optional message field)
     const textContent = this.extractTextFromInput(input);
     if (!textContent) {
@@ -8261,8 +9913,8 @@ You can:
       },
     });
 
-    const casualPrompt = `You are a friendly assistant. The user sent a casual greeting or acknowledgment.
-Respond naturally and briefly (1-2 sentences). Be warm but not over-the-top.
+    const casualPrompt = `You are Collabute, a polished enterprise AI assistant. The user sent a casual greeting or acknowledgment.
+Respond naturally and briefly (1-2 sentences). Be warm, calm, and professional without sounding stiff.
 User name: ${userContext.userName || 'User'}`;
 
     try {
@@ -8296,6 +9948,7 @@ User name: ${userContext.userName || 'User'}`;
       history.push({ role: 'user', content: textContent });
       history.push({ role: 'assistant', content: fullResponse });
       await this.saveConversationHistory(conversationId, history);
+      this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
 
       // Update trace
       trace?.update({
@@ -8593,14 +10246,14 @@ Result summary: ${params.resultSummary}`;
       };
     }
 
-    if (toolNames.length <= maxTools) {
-      return tools;
-    }
+      if (toolNames.length <= maxTools) {
+        return tools;
+      }
 
-    const prompt = buildToolPickerPrompt(message, intent, tools, maxTools, {
-      candidateIntents,
-      mixedIntent,
-    });
+      const prompt = buildToolPickerPrompt(message, intent, tools, maxTools, {
+        candidateIntents,
+        mixedIntent,
+      });
 
     try {
       const response = await this.aiService.generateChatText({
@@ -8608,7 +10261,7 @@ Result summary: ${params.resultSummary}`;
         messages: [{ role: 'user', content: prompt }],
       });
 
-      const selectedNames = this.ensureTaskMutationSelection(
+      const selectedNames = this.ensureConfirmationToolSelection(
         message,
         candidateIntents,
         parseToolPickerResponse(response, toolNames),
@@ -8673,6 +10326,7 @@ Result summary: ${params.resultSummary}`;
         `intent=${retryIntent}, routeReason=${routeReason}, unavailableToolName=${unavailableToolName}, ` +
         `eligibleToolCount=${retryEligibleToolNames.length}, eligibleTools=${retryEligibleToolNames.join('|')}, ` +
         `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
+      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
     };
   }
 

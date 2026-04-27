@@ -6,6 +6,7 @@ export const ServerEvents = {
   MEETING_STARTED: 'meeting:started',
   MEETING_ENDED: 'meeting:ended',
   MEETING_STATUS_CHANGED: 'meeting:status-changed',
+  MEETING_MODE_CHANGED: 'meeting:mode-changed',
   AUDIO_CHUNK_RECEIVED: 'audio:chunk_received',
   TRANSCRIPTION_PROGRESS: 'transcription:progress',
   TRANSCRIPTION_COMPLETE: 'transcription:complete',
@@ -32,6 +33,7 @@ export const ClientEvents = {
   AUTHENTICATE: 'authenticate',
   AUDIO_CHUNK: 'audio:chunk',
   AUDIO_END: 'audio:end',
+  MEETING_MODE_DETECTED: 'meeting:mode-detected',
   SPEECH_INPUT_START: 'speech-input:start',
   SPEECH_INPUT_CHUNK: 'speech-input:chunk',
   SPEECH_INPUT_STOP: 'speech-input:stop',
@@ -72,6 +74,23 @@ export const AudioEndSchema = z.object({
 });
 
 export type AudioEndPayload = z.infer<typeof AudioEndSchema>;
+
+// Desktop-detected meeting mode change
+export const MeetingModeDetectedSchema = z.object({
+  meetingId: z.string(),
+  mode: z.enum(['STANDARD', 'MEETING_ROOM']),
+  confidence: z.number().min(0).max(1),
+  detectedAt: z.string(),
+});
+
+export type MeetingModeDetectedPayload = z.infer<typeof MeetingModeDetectedSchema>;
+
+export interface MeetingModeChangedPayload {
+  meetingId: string;
+  mode: 'STANDARD' | 'MEETING_ROOM';
+  confidence: number;
+  detectedAt: string;
+}
 
 export const SpeechInputStartSchema = z.object({}).passthrough();
 
