@@ -23,6 +23,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       emitAudioChunkReceived: jest.fn(),
     };
     const realtimeTranscription = {
+      providerName: 'deepgram',
       isAvailable: jest.fn().mockReturnValue(true),
       hasCallback: jest.fn().mockReturnValue(false),
       registerCallback: jest.fn(),
@@ -91,6 +92,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       emitSpeechInputError: jest.fn(),
     };
     const realtimeTranscription = {
+      providerName: 'deepgram',
       isAvailable: jest.fn().mockReturnValue(true),
       hasCallback: jest.fn().mockReturnValue(false),
       registerCallback: jest.fn(),

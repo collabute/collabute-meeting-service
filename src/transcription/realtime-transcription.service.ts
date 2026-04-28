@@ -30,6 +30,7 @@ type TranscriptCallback = (payload: RealtimeTranscriptPayload) => void;
 
 @Injectable()
 export class RealtimeTranscriptionService implements OnModuleDestroy {
+  readonly providerName = 'deepgram' as const;
   private readonly logger = new Logger(RealtimeTranscriptionService.name);
   private readonly client: DeepgramClient | null;
   private readonly sessions = new Map<string, LiveSession>();

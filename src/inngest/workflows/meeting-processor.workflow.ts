@@ -8,10 +8,7 @@ import {
 import { eq } from 'drizzle-orm';
 import type { MeetingProcessingResult } from '../inngest.types';
 import type { InngestDependencies } from '../inngest.functions';
-import {
-  MEETING_ANALYTICS_EVENTS,
-  trackMeetingEvent,
-} from '../../analytics/collabute-analytics';
+import { MEETING_ANALYTICS_EVENTS, trackMeetingEvent } from '../../analytics/collabute-analytics';
 import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
 import type { BriefResult, EnrichmentResult } from '../../ai';
 
@@ -287,6 +284,13 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               previousStatus: 'PROCESSING',
               newStatus: 'COMPLETED',
             });
+          }
+
+          if (transcription.wordCount === 0) {
+            console.log(
+              `Meeting ${meetingId} completed with empty transcript; skipping TRANSCRIPT_READY notification`,
+            );
+            return;
           }
 
           // Create inbox entry + emit for desktop app

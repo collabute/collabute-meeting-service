@@ -106,6 +106,7 @@ export type RealtimeTranscriptCallback = (payload: RealtimeTranscriptPayload) =>
  * active provider through the `REALTIME_TRANSCRIPTION_ACTIVE` token.
  */
 export interface LiveTranscriptionProvider {
+  readonly providerName: 'deepgram' | 'xai';
   isAvailable(): boolean;
   registerCallback(meetingId: string, callback: RealtimeTranscriptCallback): void;
   unregisterCallback(meetingId: string): void;
