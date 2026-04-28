@@ -67,9 +67,8 @@ const XAI_WS_URL =
   'wss://api.x.ai/v1/stt?sample_rate=16000&encoding=pcm&interim_results=true&diarize=true';
 
 @Injectable()
-export class XaiRealtimeTranscriptionService
-  implements LiveTranscriptionProvider, OnModuleDestroy
-{
+export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvider, OnModuleDestroy {
+  readonly providerName = 'xai' as const;
   private readonly logger = new Logger(XaiRealtimeTranscriptionService.name);
   private readonly apiKey: string | null;
   private readonly sessions = new Map<string, XaiSession>();
@@ -209,10 +208,7 @@ export class XaiRealtimeTranscriptionService
 
   // --- Internals ---
 
-  private createSession(
-    meetingId: string,
-    source: 'system' | 'microphone',
-  ): XaiSession | null {
+  private createSession(meetingId: string, source: 'system' | 'microphone'): XaiSession | null {
     if (!this.apiKey) return null;
 
     const sessionKey = this.getSessionKey(meetingId, source);
@@ -377,9 +373,7 @@ export class XaiRealtimeTranscriptionService
     // duplicates reappear. Includes both flags explicitly so we can tell
     // chunk-final from utterance-final in the log stream.
     if (isUtteranceFinal) {
-      this.logger.log(
-        `[xAI] speech_final=true (${session.source}/${speaker}) text="${text}"`,
-      );
+      this.logger.log(`[xAI] speech_final=true (${session.source}/${speaker}) text="${text}"`);
       this.capture(session.meetingId, 'xai_utterance_final', {
         source: session.source,
         speaker,
@@ -387,9 +381,7 @@ export class XaiRealtimeTranscriptionService
         textPreview: text.slice(0, 200),
       });
     } else if (isFinal) {
-      this.logger.log(
-        `[xAI] is_final=true speech_final=false (${session.source}) text="${text}"`,
-      );
+      this.logger.log(`[xAI] is_final=true speech_final=false (${session.source}) text="${text}"`);
     } else {
       this.logger.debug(`[xAI] interim (${session.source}): "${text}"`);
     }
@@ -521,11 +513,7 @@ export class XaiRealtimeTranscriptionService
     }
   }
 
-  private capture(
-    meetingId: string,
-    event: string,
-    properties?: Record<string, unknown>,
-  ): void {
+  private capture(meetingId: string, event: string, properties?: Record<string, unknown>): void {
     const mergedContext = { meetingId, provider: 'xai', event, ...properties };
 
     if (this.analytics.isEnabled()) {

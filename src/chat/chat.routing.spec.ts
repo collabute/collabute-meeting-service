@@ -111,8 +111,18 @@ describe('ChatService smart routing', () => {
       }),
       flush: jest.fn().mockResolvedValue(undefined),
     };
+    service.redis = {
+      isAvailable: jest.fn().mockReturnValue(false),
+    };
     service.gatewayMemory = {
-      getMemory: jest.fn().mockResolvedValue({ systemPromptAddendum: null }),
+      getMemory: jest.fn().mockResolvedValue({
+        systemPromptAddendum: '',
+        structuredContext: {},
+        confidence: 0,
+        sources: [],
+        memories: [],
+        userContext: null,
+      }),
     };
     service.fileProcessing = {
       isSupportedFileType: jest.fn().mockReturnValue(false),
@@ -184,8 +194,8 @@ describe('ChatService smart routing', () => {
 
     expect(prompt).toContain('Task management (Linear)');
     expect(prompt).toContain('prepareCreateTask');
-    expect(prompt).not.toContain('Slack conversations');
-    expect(prompt).not.toContain('Use Slack tools');
+    expect(prompt).toContain('Context: User (user@example.com) at Org.');
+    expect(prompt).not.toContain('{{userName}}');
     expect(prompt).not.toContain('sendSlackMessage');
   });
 
@@ -292,11 +302,13 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
     const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
       tools: Record<string, ToolDefinition>;
+      toolChoice?: string;
     };
 
     expect(Object.keys(firstCall.tools)).toEqual(
       expect.arrayContaining(['prepareCreateTask', 'prepareBulkCreateTasks']),
     );
+    expect(firstCall.toolChoice).toBe('required');
     expect(events).toEqual(
       expect.arrayContaining([{ type: 'chunk', content: 'Prepared the tasks.' }]),
     );

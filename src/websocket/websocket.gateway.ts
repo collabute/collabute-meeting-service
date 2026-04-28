@@ -109,6 +109,8 @@ function getAllowedOrigins(): string[] {
 export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(AppWebSocketGateway.name);
   private readonly clientSpeechSessions = new Map<string, Set<string>>();
+  private readonly audioChunkProviderLoggedMeetings = new Set<string>();
+  private readonly firstAcceptedAudioChunkLoggedMeetings = new Set<string>();
 
   @WebSocketServer()
   private _server?: Server;
@@ -219,15 +221,26 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     @MessageBody() data: unknown,
   ): Promise<{ success: boolean; error?: string }> {
     if (!client.data.authenticated) {
+      this.logger.warn(`Audio chunk rejected: unauthenticated client ${client.id}`);
       return { success: false, error: 'Not authenticated' };
     }
 
     if (!this.realtimeTranscription.isAvailable()) {
+      this.logger.error(
+        `Audio chunk rejected: realtime transcription provider ${this.realtimeTranscription.providerName} is unavailable`,
+      );
       return { success: false, error: 'Real-time transcription not available' };
     }
 
     try {
       const chunk = AudioChunkSchema.parse(data);
+
+      if (!this.audioChunkProviderLoggedMeetings.has(chunk.meetingId)) {
+        this.audioChunkProviderLoggedMeetings.add(chunk.meetingId);
+        this.logger.log(
+          `Audio chunks for meeting ${chunk.meetingId} will use realtime provider ${this.realtimeTranscription.providerName}`,
+        );
+      }
 
       const [meeting] = await this.drizzle.db
         .select()
@@ -236,10 +249,16 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
         .limit(1);
 
       if (!meeting || meeting.organizationId !== client.data.organizationId) {
+        this.logger.warn(
+          `Audio chunk rejected for meeting ${chunk.meetingId}: meeting not found or organization mismatch`,
+        );
         return { success: false, error: 'Meeting not found' };
       }
 
       if (meeting.status !== 'IN_PROGRESS') {
+        this.logger.warn(
+          `Audio chunk rejected for meeting ${chunk.meetingId}: status is ${meeting.status}`,
+        );
         return { success: false, error: 'Meeting is not in progress' };
       }
 
@@ -251,6 +270,13 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
 
       this.ensureCallbackRegistered(chunk.meetingId);
       this.realtimeTranscription.processAudioChunk(chunk);
+
+      if (!this.firstAcceptedAudioChunkLoggedMeetings.has(chunk.meetingId)) {
+        this.firstAcceptedAudioChunkLoggedMeetings.add(chunk.meetingId);
+        this.logger.log(
+          `Accepted first audio chunk for meeting ${chunk.meetingId} via ${this.realtimeTranscription.providerName} (source=${chunk.source}, sequence=${chunk.sequenceNumber})`,
+        );
+      }
 
       // Calculate elapsed seconds from meeting actualStart
       const totalDuration = meeting.actualStart

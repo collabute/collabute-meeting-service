@@ -1,0 +1,96 @@
+import { TranscriptionService } from './transcription.service';
+
+function createDbMock() {
+  const selectLimit = jest.fn().mockResolvedValue([
+    {
+      id: 'meeting-1',
+      organizationId: 'org-1',
+    },
+  ]);
+  const select = jest.fn().mockReturnValue({
+    from: jest.fn().mockReturnValue({
+      where: jest.fn().mockReturnValue({
+        limit: selectLimit,
+      }),
+    }),
+  });
+  const insertValues = jest.fn().mockReturnValue({
+    returning: jest.fn().mockResolvedValue([
+      {
+        id: 'transcription-1',
+      },
+    ]),
+  });
+  const insert = jest.fn().mockReturnValue({
+    values: insertValues,
+  });
+
+  return {
+    db: {
+      select,
+      insert,
+    },
+    insertValues,
+  };
+}
+
+describe('TranscriptionService', () => {
+  it('retries an initially empty transcript before saving', async () => {
+    const drizzle = createDbMock();
+    const transcriptStore = {
+      getTranscript: jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('[00:00:01] Me: hello'),
+      getMetadata: jest.fn().mockResolvedValue({ startedAt: 1000, lastUpdatedAt: 2000 }),
+      clearTranscript: jest.fn(),
+    };
+    const service = new TranscriptionService(
+      drizzle as unknown as ConstructorParameters<typeof TranscriptionService>[0],
+      transcriptStore as unknown as ConstructorParameters<typeof TranscriptionService>[1],
+    );
+    (service as unknown as { emptyTranscriptRetryAttempts: number }).emptyTranscriptRetryAttempts =
+      1;
+    (service as unknown as { emptyTranscriptRetryDelayMs: number }).emptyTranscriptRetryDelayMs = 1;
+
+    const result = await service.processMeeting('meeting-1', 'org-1');
+
+    expect(result.wordCount).toBe(1);
+    expect(transcriptStore.getTranscript).toHaveBeenCalledTimes(2);
+    expect(drizzle.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fullText: '[00:00:01] Me: hello',
+        wordCount: 1,
+      }),
+    );
+  });
+
+  it('saves an empty transcription after retry exhaustion', async () => {
+    const drizzle = createDbMock();
+    const transcriptStore = {
+      getTranscript: jest.fn().mockResolvedValue(null),
+      getMetadata: jest.fn().mockResolvedValue(null),
+      clearTranscript: jest.fn(),
+    };
+    const service = new TranscriptionService(
+      drizzle as unknown as ConstructorParameters<typeof TranscriptionService>[0],
+      transcriptStore as unknown as ConstructorParameters<typeof TranscriptionService>[1],
+    );
+    (service as unknown as { emptyTranscriptRetryAttempts: number }).emptyTranscriptRetryAttempts =
+      1;
+    (service as unknown as { emptyTranscriptRetryDelayMs: number }).emptyTranscriptRetryDelayMs = 1;
+
+    const result = await service.processMeeting('meeting-1', 'org-1');
+
+    expect(result.wordCount).toBe(0);
+    expect(transcriptStore.getTranscript).toHaveBeenCalledTimes(2);
+    expect(drizzle.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fullText: '',
+        wordCount: 0,
+        modelUsed: 'none',
+      }),
+    );
+    expect(transcriptStore.clearTranscript).not.toHaveBeenCalled();
+  });
+});

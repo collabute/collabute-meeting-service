@@ -676,6 +676,25 @@ export class ChatService {
     return [preferredTool, ...selectedNames.filter((toolName) => toolName !== preferredTool)];
   }
 
+  private shouldRequireToolCallForPlan(
+    message: string,
+    plan: Pick<RoutedMessagePlan, 'candidateIntents' | 'selectedTools'>,
+    tools: Record<string, ToolDefinition>,
+  ): boolean {
+    if (!plan.candidateIntents.includes('task')) {
+      return false;
+    }
+
+    const signals = this.getIntentSignals(message, {});
+    if (!signals.hasTaskMutation) {
+      return false;
+    }
+
+    return plan.selectedTools.some(
+      (toolName) => toolName in tools && CONFIRMATION_REQUIRED_TOOLS.has(toolName),
+    );
+  }
+
   private async planToolsForMessage(
     message: string,
     conversationScope: ConversationScopeMemory,
@@ -1282,6 +1301,9 @@ export class ChatService {
           messages,
           tools: attemptTools,
           maxSteps: effectiveMaxSteps,
+          toolChoice: this.shouldRequireToolCallForPlan(textContent, plan, attemptTools)
+            ? 'required'
+            : 'auto',
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
             surface: 'homepage-chat',
@@ -5415,6 +5437,9 @@ export class ChatService {
               : currentSystemPrompt,
           tools: attemptTools,
           maxSteps: effectiveMaxSteps,
+          toolChoice: this.shouldRequireToolCallForPlan(safeMessage, plan, attemptTools)
+            ? 'required'
+            : 'auto',
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
             surface: isLinearAgent ? 'homepage-agent-linear' : 'homepage-agent',
@@ -5846,13 +5871,13 @@ When the user asks to create a task, todo, or issue:
     });
 
     const sections = this.buildSystemPromptSections(tools);
-    let basePrompt = CHAT_SYSTEM_PROMPT.replace('{{userName}}', userContext.userName || 'User')
-      .replace('{{userEmail}}', userContext.userEmail)
-      .replace('{{organizationName}}', userContext.organizationName || 'Unknown')
-      .replace('{{currentDateTime}}', dateTimeStr)
-      .replace('{{capabilities}}', sections.capabilities)
-      .replace('{{toolGuidance}}', sections.toolGuidance)
-      .replace('{{conditionalSections}}', sections.conditionalSections);
+    let basePrompt = CHAT_SYSTEM_PROMPT.replaceAll('{{userName}}', userContext.userName || 'User')
+      .replaceAll('{{userEmail}}', userContext.userEmail)
+      .replaceAll('{{organizationName}}', userContext.organizationName || 'Unknown')
+      .replaceAll('{{currentDateTime}}', dateTimeStr)
+      .replaceAll('{{capabilities}}', sections.capabilities)
+      .replaceAll('{{toolGuidance}}', sections.toolGuidance)
+      .replaceAll('{{conditionalSections}}', sections.conditionalSections);
 
     if (evidenceSection) {
       basePrompt += `\n\n${evidenceSection}`;

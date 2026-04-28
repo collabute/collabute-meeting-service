@@ -46,6 +46,7 @@ export interface LlmAnalyticsContext {
 export interface ChatWithToolsRequest extends ChatCompletionRequest {
   tools: Record<string, ToolDefinition>;
   maxSteps?: number;
+  toolChoice?: 'auto' | 'none' | 'required';
 }
 
 export interface StreamEvent {
@@ -306,6 +307,7 @@ export class VercelAiService implements OnModuleDestroy {
         messages: sanitizedMessages as ModelMessage[],
         system: request.system,
         tools: aiTools,
+        toolChoice: request.toolChoice,
         providerOptions,
         stopWhen: stepCountIs(request.maxSteps ?? 3),
       });
