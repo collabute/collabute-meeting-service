@@ -75,6 +75,14 @@ export const EnvSchema = z.object({
     .url()
     .default('http://localhost:3000')
     .transform((url) => url.toString()),
+}).superRefine((env, ctx) => {
+  if (env.NODE_ENV === 'production' && !env.INTERNAL_SERVICE_KEY) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['INTERNAL_SERVICE_KEY'],
+      message: 'INTERNAL_SERVICE_KEY is required in production',
+    });
+  }
 });
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -86,6 +94,9 @@ export function validateEnv(): Env {
     console.error('Environment validation warnings:');
     for (const issue of result.error.issues) {
       console.error(`  - ${issue.path.join('.')}: ${issue.message}`);
+    }
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('Invalid environment variables');
     }
     console.warn('Continuing with partial configuration...');
     return process.env as unknown as Env;

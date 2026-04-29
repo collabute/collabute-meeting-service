@@ -8,6 +8,7 @@ import {
   Param,
   Query,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { MeetingsService } from './meetings.service';
 import { TranscriptionService } from '../transcription';
@@ -139,11 +140,13 @@ export class MeetingsController {
   }
 
   @Patch(':id')
+  @RequirePermissions(Permission.MEETING_SHARE)
   async update(
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
     @Body(new ZodValidationPipe(UpdateMeetingSchema)) input: UpdateMeetingInput,
   ) {
+    await this.assertMeetingWriteAccess(user, meetingId, 'update');
     return this.meetingsService.update(meetingId, user.organizationId, input);
   }
 
@@ -154,27 +157,52 @@ export class MeetingsController {
   }
 
   @Post(':id/start')
+  @RequirePermissions(Permission.MEETING_SHARE)
   async startMeeting(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    await this.assertMeetingWriteAccess(user, meetingId, 'start');
     return this.meetingsService.startMeeting(meetingId, user.organizationId);
   }
 
   @Post(':id/end')
+  @RequirePermissions(Permission.MEETING_SHARE)
   async endMeeting(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    await this.assertMeetingWriteAccess(user, meetingId, 'end');
     return this.meetingsService.endMeeting(meetingId, user.organizationId);
   }
 
   @Post(':id/participants')
+  @RequirePermissions(Permission.MEETING_SHARE)
   async addParticipant(
     @CurrentUser() user: RequestUser,
     @Param('id') meetingId: string,
     @Body(new ZodValidationPipe(AddParticipantSchema))
     input: AddParticipantInput,
   ) {
+    await this.assertMeetingWriteAccess(user, meetingId, 'add participants');
     return this.meetingsService.addParticipant(meetingId, user.organizationId, input);
   }
 
   @Post(':id/regenerate-summary')
+  @RequirePermissions(Permission.MEETING_SHARE)
   async regenerateSummary(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    await this.assertMeetingWriteAccess(user, meetingId, 'regenerate summary');
     return this.meetingsService.regenerateSummary(meetingId, user.organizationId);
+  }
+
+  private async assertMeetingWriteAccess(
+    user: RequestUser,
+    meetingId: string,
+    action: string,
+  ): Promise<void> {
+    if (this.accessService.isAdminOrOwner(user.role)) return;
+    const access = await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+    if (!access.canShare && !access.canRegenerateSummary) {
+      throw new ForbiddenException(`Cannot ${action} this meeting`);
+    }
   }
 }
