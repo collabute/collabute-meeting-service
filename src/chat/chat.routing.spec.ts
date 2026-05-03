@@ -352,10 +352,9 @@ describe('ChatService smart routing', () => {
   });
 
   it('streams deterministic task routes without buffering for retry', async () => {
-    service.aiService.streamChatWithTools
-      .mockReturnValueOnce(
-        makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the tasks.' }, { type: 'done' }]),
-      );
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the tasks.' }, { type: 'done' }]),
+    );
 
     const events: Array<{ type: string; content?: string }> = [];
     for await (const event of service.streamAgentChat(
@@ -379,6 +378,36 @@ describe('ChatService smart routing', () => {
     expect(events).toEqual(
       expect.arrayContaining([{ type: 'chunk', content: 'Prepared the tasks.' }]),
     );
+  });
+
+  it('persists the user turn and stops when the model stream errors', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([
+        { type: 'error', error: 'AI_GATEWAY: upstream stream failed' },
+        { type: 'done' },
+      ]),
+    );
+
+    const events: Array<{ type: string; error?: string; content?: string }> = [];
+    for await (const event of service.streamAgentChat(
+      'are we ahead or we behind?',
+      [],
+      userContext,
+      'conv_existing',
+    )) {
+      events.push({ type: event.type, error: event.error, content: event.content });
+    }
+
+    expect(service.saveConversationHistory).toHaveBeenCalledWith('conv_existing', [
+      { role: 'user', content: 'are we ahead or we behind?' },
+    ]);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        { type: 'conversation_id', content: undefined, error: undefined },
+        { type: 'error', error: 'AI_GATEWAY: upstream stream failed', content: undefined },
+      ]),
+    );
+    expect(events).not.toEqual(expect.arrayContaining([{ type: 'done' }]));
   });
 
   it('retries mixed-intent requests with the eligible mixed pool before all tools', async () => {
@@ -454,7 +483,9 @@ describe('ChatService smart routing', () => {
       confidence: 0.95,
     });
 
-    const result = await (service as unknown as { buildFinalUserMessageContent: Function }).buildFinalUserMessageContent(
+    const result = await (
+      service as unknown as { buildFinalUserMessageContent: Function }
+    ).buildFinalUserMessageContent(
       {
         message: "what's your take on this CV",
         parts: [
@@ -479,10 +510,6 @@ describe('ChatService smart routing', () => {
         },
       ]),
     );
-    expect(result).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ type: 'file' }),
-      ]),
-    );
+    expect(result).not.toEqual(expect.arrayContaining([expect.objectContaining({ type: 'file' })]));
   });
 });
