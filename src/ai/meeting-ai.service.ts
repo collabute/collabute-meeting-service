@@ -45,6 +45,12 @@ export interface BriefResult {
   aiModel: string;
 }
 
+export interface BriefStreamResult {
+  textStream: AsyncGenerator<string>;
+  titlePromise: Promise<string>;
+  aiModel: string;
+}
+
 /** Result from background enrichment processing (Phase 2) */
 export interface EnrichmentResult {
   cleanedText: string;
@@ -58,6 +64,7 @@ export class MeetingAiService {
   private readonly logger = new Logger(MeetingAiService.name);
   private readonly model = DEFAULT_CHAT_MODEL;
   private readonly embeddingModel = DEFAULT_EMBEDDING_MODEL;
+  private readonly briefMemoryTimeoutMs = 1500;
 
   constructor(
     private readonly vercelAi: VercelAiService,
@@ -114,26 +121,7 @@ export class MeetingAiService {
     });
 
     try {
-      // Fetch memory context for summary and title in parallel
-      const memoryContext = { summary: '', title: '' };
-      if (userId && organizationId) {
-        const [summaryMem, titleMem] = await Promise.all([
-          this.gatewayMemory.getMemory({
-            userId,
-            organizationId,
-            intentType: 'summary',
-            meetingId,
-          }),
-          this.gatewayMemory.getMemory({
-            userId,
-            organizationId,
-            intentType: 'title',
-            meetingId,
-          }),
-        ]);
-        memoryContext.summary = summaryMem.systemPromptAddendum;
-        memoryContext.title = titleMem.systemPromptAddendum;
-      }
+      const memoryContext = await this.getBriefMemoryContext(userId, organizationId, meetingId);
 
       const summarySpan = trace?.span({ name: 'generate-summary' });
       const titleSpan = trace?.span({ name: 'generate-title' });
@@ -177,6 +165,111 @@ export class MeetingAiService {
       trace?.update({ output: { error: message } });
       this.analytics.flush().catch(() => {});
       throw error;
+    }
+  }
+
+  /**
+   * Fast path streaming brief. Title generation is started in parallel and does
+   * not block the summary text stream.
+   */
+  async streamBrief(
+    rawTranscript: string,
+    calendarEventTitle?: string,
+    meetingId?: string,
+    userId?: string,
+    organizationId?: string,
+  ): Promise<BriefStreamResult> {
+    if (!this.vercelAi.isAvailable()) {
+      throw new Error('AI service not configured');
+    }
+
+    const memoryContext = await this.getBriefMemoryContext(userId, organizationId, meetingId);
+    const titlePromise = this.generateTitle(
+      rawTranscript,
+      calendarEventTitle,
+      memoryContext.title,
+      this.buildMeetingAnalyticsContext('brief_title_stream', meetingId, userId, organizationId),
+    );
+
+    return {
+      textStream: this.streamSummary(
+        rawTranscript,
+        memoryContext.summary,
+        this.buildMeetingAnalyticsContext('brief_summary_stream', meetingId, userId, organizationId),
+      ),
+      titlePromise,
+      aiModel: this.model,
+    };
+  }
+
+  private async getBriefMemoryContext(
+    userId?: string,
+    organizationId?: string,
+    meetingId?: string,
+  ): Promise<{ summary: string; title: string }> {
+    const empty = { summary: '', title: '' };
+    if (!userId || !organizationId) {
+      return empty;
+    }
+
+    const loadMemory = Promise.all([
+      this.gatewayMemory.getMemory({
+        userId,
+        organizationId,
+        intentType: 'summary',
+        meetingId,
+      }),
+      this.gatewayMemory.getMemory({
+        userId,
+        organizationId,
+        intentType: 'title',
+        meetingId,
+      }),
+    ]).then(([summaryMem, titleMem]) => ({
+      summary: summaryMem.systemPromptAddendum,
+      title: titleMem.systemPromptAddendum,
+    }));
+
+    return this.withTimeoutFallback(
+      loadMemory,
+      this.briefMemoryTimeoutMs,
+      empty,
+      'brief memory context',
+    );
+  }
+
+  private async withTimeoutFallback<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    fallback: T,
+    label: string,
+  ): Promise<T> {
+    let didTimeout = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+    const guarded = promise.catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Failed to load ${label}: ${message}`);
+      return fallback;
+    });
+
+    const timeout = new Promise<T>((resolve) => {
+      timeoutId = setTimeout(() => {
+        didTimeout = true;
+        this.logger.warn(`Timed out loading ${label} after ${timeoutMs}ms`);
+        resolve(fallback);
+      }, timeoutMs);
+    });
+
+    try {
+      return await Promise.race([guarded, timeout]);
+    } finally {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
+      if (didTimeout) {
+        guarded.catch(() => fallback);
+      }
     }
   }
 
@@ -274,6 +367,13 @@ export class MeetingAiService {
       this.analytics.flush().catch(() => {});
       throw error;
     }
+  }
+
+  async generateSearchEmbedding(text: string): Promise<number[]> {
+    return this.generateEmbedding(
+      text,
+      this.buildMeetingAnalyticsContext('meeting_search_embedding'),
+    );
   }
 
   async processTranscript(
@@ -456,12 +556,74 @@ ${rawTranscript}`;
     memoryAddendum?: string,
     analytics?: LlmAnalyticsContext,
   ): Promise<string> {
+    const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum);
+
+    try {
+      const summary = await this.vercelAi.generateChatText({
+        model: this.model,
+        messages: [{ role: 'user', content: prompt }],
+        analytics,
+      });
+      return summary;
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorStack = error instanceof Error ? error.stack : '';
+      this.logger.error(`Failed to generate summary: ${errorMessage}`);
+      this.logger.error(`Summary error stack: ${errorStack}`);
+      return 'Summary generation failed.';
+    }
+  }
+
+  private async *streamSummary(
+    rawTranscript: string,
+    memoryAddendum?: string,
+    analytics?: LlmAnalyticsContext,
+  ): AsyncGenerator<string> {
+    const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum);
+    const stream = this.vercelAi.streamChatText({
+      model: this.model,
+      messages: [{ role: 'user', content: prompt }],
+      analytics,
+    });
+
+    for await (const chunk of stream) {
+      yield chunk;
+    }
+  }
+
+  private async generateTitle(
+    rawTranscript: string,
+    calendarEventTitle?: string,
+    memoryAddendum?: string,
+    analytics?: LlmAnalyticsContext,
+  ): Promise<string> {
+    const prompt = this.buildTitlePrompt(rawTranscript, calendarEventTitle, memoryAddendum);
+
+    try {
+      const title = await this.vercelAi.generateChatText({
+        model: this.model,
+        messages: [{ role: 'user', content: prompt }],
+        analytics,
+      });
+      // Clean up: remove quotes, trim, ensure reasonable length
+      const cleanedTitle = title
+        .replace(/^["']|["']$/g, '')
+        .trim()
+        .slice(0, 100);
+      return cleanedTitle || calendarEventTitle || 'Untitled Meeting';
+    } catch (error) {
+      this.logger.error('Failed to generate title:', error);
+      return calendarEventTitle || 'Untitled Meeting';
+    }
+  }
+
+  private buildSummaryPrompt(rawTranscript: string, memoryAddendum?: string): string {
     let contextSection = '';
     if (memoryAddendum) {
       contextSection = `\n\nORGANIZATIONAL CONTEXT (use to align terminology and reference past meetings):\n${memoryAddendum}\n`;
     }
 
-    const prompt = `Summarize this meeting transcript into a structured brief.${contextSection}
+    return `Summarize this meeting transcript into a structured brief.${contextSection}
 
 FORMAT (use markdown):
 
@@ -493,35 +655,19 @@ RULES:
 
 Transcript:
 ${rawTranscript}`;
-
-    try {
-      const summary = await this.vercelAi.generateChatText({
-        model: this.model,
-        messages: [{ role: 'user', content: prompt }],
-        analytics,
-      });
-      return summary;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      const errorStack = error instanceof Error ? error.stack : '';
-      this.logger.error(`Failed to generate summary: ${errorMessage}`);
-      this.logger.error(`Summary error stack: ${errorStack}`);
-      return 'Summary generation failed.';
-    }
   }
 
-  private async generateTitle(
+  private buildTitlePrompt(
     rawTranscript: string,
     calendarEventTitle?: string,
     memoryAddendum?: string,
-    analytics?: LlmAnalyticsContext,
-  ): Promise<string> {
+  ): string {
     let contextSection = '';
     if (memoryAddendum) {
       contextSection = `\nRECENT MEETING TITLES (maintain naming consistency):\n${memoryAddendum}\n`;
     }
 
-    const prompt = `Generate a concise, descriptive title for this meeting.
+    return `Generate a concise, descriptive title for this meeting.
 
 RULES:
 1. 3-6 words maximum
@@ -536,23 +682,6 @@ OUTPUT: Only the title. No quotes, no explanation, no punctuation at the end.
 
 Transcript:
 ${rawTranscript.slice(0, 8000)}`;
-
-    try {
-      const title = await this.vercelAi.generateChatText({
-        model: this.model,
-        messages: [{ role: 'user', content: prompt }],
-        analytics,
-      });
-      // Clean up: remove quotes, trim, ensure reasonable length
-      const cleanedTitle = title
-        .replace(/^["']|["']$/g, '')
-        .trim()
-        .slice(0, 100);
-      return cleanedTitle || calendarEventTitle || 'Untitled Meeting';
-    } catch (error) {
-      this.logger.error('Failed to generate title:', error);
-      return calendarEventTitle || 'Untitled Meeting';
-    }
   }
 
   private async generateEmbedding(

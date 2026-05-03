@@ -1,0 +1,447 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { z } from 'zod';
+import type { ToolDefinition } from '../../ai';
+
+export interface McpBridgeContext {
+  userId: string;
+  organizationId: string;
+  posthogProjectId?: string;
+}
+
+export interface PosthogBridgeProject {
+  id: string;
+  name: string;
+  organizationId?: string | null;
+  organizationName?: string | null;
+}
+
+type McpToolName =
+  | 'posthog.list_projects'
+  | 'posthog.project_status'
+  | 'posthog.list_dashboards'
+  | 'posthog.get_dashboard'
+  | 'posthog.list_insights'
+  | 'posthog.get_insight'
+  | 'posthog.ask_analytics'
+  | 'posthog.validate_query'
+  | 'posthog.run_query'
+  | 'posthog.list_errors'
+  | 'posthog.get_error'
+  | 'posthog.web_analytics_digest'
+  | 'posthog.llm_cost_summary'
+  | 'posthog.search_docs';
+
+const PROJECT_SCOPED_POSTHOG_TOOLS = new Set<McpToolName>([
+  'posthog.project_status',
+  'posthog.list_dashboards',
+  'posthog.get_dashboard',
+  'posthog.list_insights',
+  'posthog.get_insight',
+  'posthog.ask_analytics',
+  'posthog.validate_query',
+  'posthog.run_query',
+  'posthog.list_errors',
+  'posthog.get_error',
+  'posthog.web_analytics_digest',
+  'posthog.llm_cost_summary',
+]);
+
+@Injectable()
+export class McpToolBridgeClient {
+  private readonly logger = new Logger(McpToolBridgeClient.name);
+  private readonly gatewayUrl: string | undefined;
+  private readonly internalKey: string | undefined;
+  private readonly discoveryCache = new Map<string, { expiresAt: number; tools: Set<string> }>();
+
+  constructor(private readonly config: ConfigService) {
+    this.gatewayUrl = this.config.get<string>('API_GATEWAY_URL');
+    this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY');
+  }
+
+  buildPosthogTools(ctx: McpBridgeContext): Record<string, ToolDefinition> {
+    const projectIdSchema = this.projectIdSchema(ctx);
+    return {
+      posthogListProjects: this.tool(
+        'List PostHog projects available to the connected account. Use this before project-scoped PostHog tools when no projectId is known.',
+        z.object({}),
+        ctx,
+        'posthog.list_projects',
+      ),
+      posthogProjectStatus: this.tool(
+        'Verify PostHog project metadata/access. This is not a product-health or latest-status signal; for project health use web analytics, errors, insights, and analytics query tools.',
+        z.object({ projectId: projectIdSchema }),
+        ctx,
+        'posthog.project_status',
+      ),
+      posthogListDashboards: this.tool(
+        'List PostHog dashboards.',
+        z.object({
+          projectId: projectIdSchema,
+          limit: z.number().int().min(1).max(100).default(20).optional(),
+        }),
+        ctx,
+        'posthog.list_dashboards',
+      ),
+      posthogGetDashboard: this.tool(
+        'Get one PostHog dashboard.',
+        z.object({
+          projectId: projectIdSchema,
+          dashboardId: z.union([z.string(), z.number()]),
+        }),
+        ctx,
+        'posthog.get_dashboard',
+      ),
+      posthogListInsights: this.tool(
+        'List PostHog saved insights.',
+        z.object({
+          projectId: projectIdSchema,
+          limit: z.number().int().min(1).max(100).default(20).optional(),
+        }),
+        ctx,
+        'posthog.list_insights',
+      ),
+      posthogGetInsight: this.tool(
+        'Get one PostHog saved insight.',
+        z.object({
+          projectId: projectIdSchema,
+          insightId: z.union([z.string(), z.number()]),
+        }),
+        ctx,
+        'posthog.get_insight',
+      ),
+      posthogAskAnalytics: this.tool(
+        'Ask an analytics question against one PostHog project. For precise source/referrer week-over-week comparisons, prefer posthogRunQuery with a WebStatsTableQuery or HogQL query.',
+        z.object({ projectId: projectIdSchema, question: z.string().min(1) }),
+        ctx,
+        'posthog.ask_analytics',
+      ),
+      posthogValidateQuery: this.tool(
+        'Validate a HogQL query without executing it.',
+        z.object({ projectId: projectIdSchema, query: z.string().min(1) }),
+        ctx,
+        'posthog.validate_query',
+      ),
+      posthogRunQuery: this.tool(
+        'Run a read-only PostHog query. Use this for precise source/referrer, week-over-week, breakdown, and comparison questions when exact numbers are needed.',
+        z.object({
+          projectId: projectIdSchema,
+          query: z.union([z.string(), z.record(z.string(), z.unknown())]),
+        }),
+        ctx,
+        'posthog.run_query',
+      ),
+      posthogListErrors: this.tool(
+        'List PostHog error tracking issues.',
+        z.object({
+          projectId: projectIdSchema,
+          limit: z.number().int().min(1).max(100).default(20).optional(),
+        }),
+        ctx,
+        'posthog.list_errors',
+      ),
+      posthogGetError: this.tool(
+        'Get one PostHog error tracking issue.',
+        z.object({
+          projectId: projectIdSchema,
+          issueId: z.union([z.string(), z.number()]),
+        }),
+        ctx,
+        'posthog.get_error',
+      ),
+      posthogWebAnalyticsDigest: this.tool(
+        'Get PostHog web analytics digest.',
+        z.object({ projectId: projectIdSchema }),
+        ctx,
+        'posthog.web_analytics_digest',
+      ),
+      posthogLlmCostSummary: this.tool(
+        'Get PostHog LLM analytics cost summary.',
+        z.object({
+          projectId: projectIdSchema,
+          days: z.number().int().min(1).max(90).default(7).optional(),
+        }),
+        ctx,
+        'posthog.llm_cost_summary',
+      ),
+      posthogSearchDocs: this.tool(
+        'Search PostHog documentation.',
+        z.object({ query: z.string().min(1) }),
+        ctx,
+        'posthog.search_docs',
+      ),
+    };
+  }
+
+  private projectIdSchema(ctx: McpBridgeContext): z.ZodType<string | undefined> {
+    const schema = z.string().min(1);
+    return ctx.posthogProjectId ? schema.optional() : schema;
+  }
+
+  async getPosthogStatus(
+    organizationId: string,
+  ): Promise<{ isConnected: boolean; status?: string; error?: string }> {
+    if (!this.gatewayUrl || !this.internalKey) {
+      return { isConnected: false, error: 'PostHog bridge is not configured' };
+    }
+
+    try {
+      const response = await fetch(`${this.gatewayUrl}/internal/posthog/status`, {
+        method: 'GET',
+        headers: {
+          'x-internal-key': this.internalKey,
+          'x-organization-id': organizationId,
+        },
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        status?: string;
+        error?: string;
+      };
+      if (!response.ok) {
+        return {
+          isConnected: false,
+          status: payload.status,
+          error: payload.error ?? `PostHog status failed with ${response.status}`,
+        };
+      }
+      return { isConnected: payload.status === 'connected', status: payload.status };
+    } catch (error) {
+      this.logger.warn(`Failed to check PostHog status: ${String(error)}`);
+      return { isConnected: false, error: 'Failed to check PostHog status' };
+    }
+  }
+
+  async listPosthogProjects(ctx: McpBridgeContext): Promise<PosthogBridgeProject[]> {
+    const result = await this.callTool(ctx, 'posthog.list_projects', {});
+    const projects = this.extractProjects(result);
+    return projects.sort((a, b) => {
+      const left = `${a.organizationName ?? ''}/${a.name}`.toLowerCase();
+      const right = `${b.organizationName ?? ''}/${b.name}`.toLowerCase();
+      return left.localeCompare(right);
+    });
+  }
+
+  private tool(
+    description: string,
+    inputSchema: z.ZodType<unknown>,
+    ctx: McpBridgeContext,
+    mcpName: McpToolName,
+  ): ToolDefinition {
+    return {
+      description,
+      inputSchema,
+      execute: async (args: unknown) =>
+        this.callTool(ctx, mcpName, this.withPosthogProjectContext(ctx, mcpName, args)),
+    };
+  }
+
+  private withPosthogProjectContext(
+    ctx: McpBridgeContext,
+    toolName: McpToolName,
+    args: unknown,
+  ): Record<string, unknown> {
+    const normalizedArgs = this.normalizeToolArgs(args);
+    if (
+      PROJECT_SCOPED_POSTHOG_TOOLS.has(toolName) &&
+      ctx.posthogProjectId &&
+      !normalizedArgs.projectId
+    ) {
+      return { ...normalizedArgs, projectId: ctx.posthogProjectId };
+    }
+    return normalizedArgs;
+  }
+
+  private normalizeToolArgs(args: unknown): Record<string, unknown> {
+    if (args && typeof args === 'object' && !Array.isArray(args)) {
+      return args as Record<string, unknown>;
+    }
+    return {};
+  }
+
+  private async callTool(
+    ctx: McpBridgeContext,
+    toolName: McpToolName,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (!this.gatewayUrl || !this.internalKey) {
+      return this.connectPrompt('PostHog tools are not configured for this environment.');
+    }
+
+    const token = await this.mintToken(ctx);
+    const availableTools = await this.discoverTools(ctx, token);
+    if (!availableTools.has(toolName)) {
+      return this.connectPrompt('Connect PostHog in Settings.');
+    }
+
+    const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: `posthog_${Date.now()}`,
+        method: 'tools/call',
+        params: { name: toolName, arguments: args },
+      }),
+    });
+    const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok || payload.error) {
+      this.logger.warn(`PostHog MCP tool call failed: ${JSON.stringify(payload).slice(0, 500)}`);
+      return this.toolError(toolName, payload.error ?? payload, response.status);
+    }
+    return (payload.result as Record<string, unknown> | undefined) ?? payload;
+  }
+
+  private async discoverTools(ctx: McpBridgeContext, token: string): Promise<Set<string>> {
+    const cacheKey = `${ctx.organizationId}:${ctx.userId}:posthog`;
+    const cached = this.discoveryCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.tools;
+
+    const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: `tools_${Date.now()}`,
+        method: 'tools/list',
+        params: {},
+      }),
+    });
+    const payload = (await response.json().catch(() => ({}))) as {
+      result?: { tools?: Array<{ name?: string }> };
+    };
+    const tools = new Set(
+      (payload.result?.tools ?? [])
+        .map((tool) => tool.name)
+        .filter((name): name is string => Boolean(name?.startsWith('posthog.'))),
+    );
+    this.discoveryCache.set(cacheKey, { expiresAt: Date.now() + 60_000, tools });
+    return tools;
+  }
+
+  private extractProjects(result: unknown): PosthogBridgeProject[] {
+    const payload = this.unwrapMcpResult(result);
+    const candidates = Array.isArray(payload)
+      ? payload
+      : payload && typeof payload === 'object' && Array.isArray((payload as { projects?: unknown }).projects)
+        ? ((payload as { projects: unknown[] }).projects ?? [])
+        : [];
+
+    const seen = new Set<string>();
+    const projects: PosthogBridgeProject[] = [];
+    for (const candidate of candidates) {
+      if (!candidate || typeof candidate !== 'object') continue;
+      const record = candidate as Record<string, unknown>;
+      const id = this.safeString(record.id ?? record.projectId ?? record.project_id);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      projects.push({
+        id,
+        name:
+          this.safeString(record.name ?? record.projectName ?? record.project_name) ?? 'Unnamed project',
+        organizationId: this.safeString(
+          record.organizationId ?? record.organization_id ?? record.orgId ?? record.org_id,
+        ),
+        organizationName: this.safeString(
+          record.organizationName ??
+            record.organization_name ??
+            record.orgName ??
+            record.org_name,
+        ),
+      });
+    }
+    return projects;
+  }
+
+  private unwrapMcpResult(result: unknown): unknown {
+    if (!result || typeof result !== 'object') return result;
+    const record = result as Record<string, unknown>;
+    if ('structuredContent' in record) return record.structuredContent;
+    if ('content' in record && Array.isArray(record.content)) {
+      for (const item of record.content) {
+        if (!item || typeof item !== 'object') continue;
+        const text = (item as { text?: unknown }).text;
+        if (typeof text !== 'string') continue;
+        try {
+          return JSON.parse(text);
+        } catch {
+          return result;
+        }
+      }
+    }
+    return result;
+  }
+
+  private safeString(value: unknown): string | undefined {
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  }
+
+  private async mintToken(ctx: McpBridgeContext): Promise<string> {
+    const response = await fetch(`${this.gatewayUrl}/internal/mcp/token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-internal-key': this.internalKey!,
+      },
+      body: JSON.stringify({
+        userId: ctx.userId,
+        organizationId: ctx.organizationId,
+        scopes: ['posthog:read'],
+        clientId: 'collabute-meeting-service',
+        clientName: 'Collabute Meeting Service',
+      }),
+    });
+    if (!response.ok) {
+      throw new Error('Failed to mint internal MCP token');
+    }
+    const data = (await response.json()) as { accessToken?: string };
+    if (!data.accessToken) throw new Error('Missing internal MCP token');
+    return data.accessToken;
+  }
+
+  private connectPrompt(message: string): Record<string, unknown> {
+    return {
+      type: 'connect_prompt',
+      integrationType: 'posthog',
+      integrationName: 'PostHog',
+      message,
+    };
+  }
+
+  private toolError(
+    toolName: McpToolName,
+    error: unknown,
+    httpStatus?: number,
+  ): Record<string, unknown> {
+    return {
+      type: 'tool_error',
+      integrationType: 'posthog',
+      integrationName: 'PostHog',
+      toolName,
+      retryable: true,
+      httpStatus,
+      message: this.providerErrorMessage(error),
+    };
+  }
+
+  private providerErrorMessage(error: unknown): string {
+    if (error && typeof error === 'object') {
+      const record = error as Record<string, unknown>;
+      const nested = record.error;
+      if (
+        nested &&
+        typeof nested === 'object' &&
+        typeof (nested as { message?: unknown }).message === 'string'
+      ) {
+        return (nested as { message: string }).message;
+      }
+      if (typeof record.message === 'string') return record.message;
+    }
+    return 'PostHog returned an error while running this tool.';
+  }
+}

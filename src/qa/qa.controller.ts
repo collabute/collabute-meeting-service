@@ -227,8 +227,8 @@ export class QaController {
       throw new NotFoundException('Meeting not found');
     }
 
-    // Allow Q&A for in-progress or completed meetings
-    const allowedStatuses = ['IN_PROGRESS', 'COMPLETED', 'PROCESSING'];
+    // Allow Q&A once a meeting is active or its transcript is available.
+    const allowedStatuses = ['IN_PROGRESS', 'PROCESSING', 'TRANSCRIPT_READY', 'COMPLETED'];
     if (!allowedStatuses.includes(meeting.status)) {
       throw new ForbiddenException(
         `Q&A is not available for meetings with status: ${meeting.status}`,

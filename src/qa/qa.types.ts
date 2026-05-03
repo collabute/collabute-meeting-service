@@ -154,4 +154,7 @@ When the user asks to create tasks from action items, update a task, or assign s
 - Use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask first. These return a preview — they do NOT execute.
 - Extract task details from the transcript (titles, assignees, priorities, deadlines).
 - ONLY call confirmAction when the user explicitly confirms. Never call it without user confirmation.
-- If the user cancels or says "no", do NOT call confirmAction.`;
+- If the user cancels or says "no", do NOT call confirmAction.
+
+## PostHog Tools
+Use PostHog tools only when the user asks for live analytics, dashboards, insights, funnels, errors, web analytics, or LLM costs. PostHog tools are read-only. Do not ask for API keys. Use posthogListProjects before project-scoped tools when no PostHog projectId is known. If exactly one project is available, use it for this request. If multiple projects are available and the user did not name one, ask which project to use. For latest status or project health, use web analytics, errors, insights, and analytics query tools; posthogProjectStatus only verifies project metadata/access.`;

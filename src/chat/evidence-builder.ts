@@ -191,6 +191,25 @@ export class EvidenceBuilder {
       });
     }
 
+    if (scope.posthog?.projectId || scope.posthog?.projectName || scope.posthog?.organizationId) {
+      this.items.push({
+        id: createId(),
+        type: 'scope_memory',
+        source: { kind: 'scope', key: 'posthog' },
+        content: buildScopeContent('Resolved PostHog scope', {
+          organizationId: scope.posthog?.organizationId,
+          organizationName: scope.posthog?.organizationName,
+          projectId: scope.posthog?.projectId,
+          projectName: scope.posthog?.projectName,
+        }),
+        confidence: 1,
+        timestamp: Date.now(),
+        metadata: {
+          scope: 'posthog',
+        },
+      });
+    }
+
     if (scope.slack?.channelId || scope.slack?.channelName || scope.slack?.threadTs) {
       this.items.push({
         id: createId(),

@@ -20,6 +20,10 @@ export const ServerEvents = {
   NOTIFICATION_SENT: 'notification:sent',
   CALENDAR_EVENT_REMINDER: 'calendar:event-reminder',
   SUGGESTION_READY: 'suggestion:ready',
+  MEETING_OVERVIEW_STARTED: 'meeting:overview-started',
+  MEETING_OVERVIEW_DELTA: 'meeting:overview-delta',
+  MEETING_OVERVIEW_COMPLETED: 'meeting:overview-completed',
+  MEETING_OVERVIEW_FAILED: 'meeting:overview-failed',
   MEETING_SHARE_READY: 'meeting:share-ready',
   INBOX_NOTIFICATION: 'inbox:notification',
   ERROR: 'error',
@@ -230,6 +234,28 @@ export interface MeetingStatusChangedPayload {
   title: string;
   previousStatus: string;
   newStatus: string;
+}
+
+export interface MeetingOverviewStartedPayload {
+  meetingId: string;
+}
+
+export interface MeetingOverviewDeltaPayload {
+  meetingId: string;
+  sequence: number;
+  text: string;
+}
+
+export interface MeetingOverviewCompletedPayload {
+  meetingId: string;
+  title: string;
+  brief: string;
+  aiModel: string;
+}
+
+export interface MeetingOverviewFailedPayload {
+  meetingId: string;
+  message: string;
 }
 
 // Slack suggestion ready notification (from communication-service)
