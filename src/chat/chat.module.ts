@@ -13,6 +13,7 @@ import { FileProcessingModule } from '../file-processing/file-processing.module'
 import {
   CommunicationServiceClient,
   GatewayMemoryClient,
+  McpToolBridgeClient,
   TaskServiceClient,
   VercelMcpClient,
 } from '../common';
@@ -34,6 +35,7 @@ import {
     RunService,
     CommunicationServiceClient,
     GatewayMemoryClient,
+    McpToolBridgeClient,
     TaskServiceClient,
     VercelMcpClient,
   ],

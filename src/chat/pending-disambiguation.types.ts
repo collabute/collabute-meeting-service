@@ -44,6 +44,12 @@ export interface ConversationScopeMemory {
     deploymentUrl?: string;
     logType?: 'runtime' | 'build';
   };
+  posthog?: {
+    organizationId?: string;
+    organizationName?: string;
+    projectId?: string;
+    projectName?: string;
+  };
   slack?: {
     channelId?: string;
     channelName?: string;

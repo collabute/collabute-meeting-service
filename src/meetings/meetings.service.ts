@@ -28,6 +28,7 @@ import type {
   MeetingParticipantPreview,
   MeetingQueryInput,
   MeetingResponse,
+  MeetingSearchResult,
   PaginatedMeetingsResponse,
   ParticipantResponse,
   MeetingViewerAccess,
@@ -35,6 +36,7 @@ import type {
   UpdateMeetingInput,
 } from './meetings.types';
 import { type MeetingViewerContext, MeetingAccessService } from './services/meeting-access.service';
+import { MeetingSearchService } from './services/meeting-search.service';
 
 @Injectable()
 export class MeetingsService {
@@ -47,6 +49,7 @@ export class MeetingsService {
     private readonly meetingAi: MeetingAiService,
     private readonly wsService: WebSocketService,
     private readonly accessService: MeetingAccessService,
+    private readonly searchService: MeetingSearchService,
   ) {}
 
   async create(
@@ -520,70 +523,13 @@ export class MeetingsService {
     };
   }
 
-  /**
-   * Search meetings by title
-   */
   async search(
     viewer: MeetingViewerContext,
     query: string,
     limit = 10,
-  ): Promise<
-    Array<{
-      id: string;
-      title: string | null;
-      startTime: Date | null;
-      createdAt: Date;
-      participants: { id: string; name: string | null; email: string | null }[];
-    }>
-  > {
-    const searchPattern = `%${query}%`;
-
-    const results = await this.drizzle.db
-      .select({
-        id: meetings.id,
-        title: meetings.title,
-        startTime: meetings.scheduledStart,
-        createdAt: meetings.createdAt,
-      })
-      .from(meetings)
-      .where(
-        and(
-          this.accessService.buildAccessibleMeetingWhere(viewer),
-          ilike(meetings.title, searchPattern),
-        ),
-      )
-      .orderBy(desc(meetings.createdAt))
-      .limit(limit);
-
-    if (results.length === 0) {
-      return [];
-    }
-
-    const meetingIds = results.map((m) => m.id);
-    const participantsList = await this.drizzle.db
-      .select({
-        meetingId: meetingParticipants.meetingId,
-        id: meetingParticipants.id,
-        name: meetingParticipants.displayName,
-        email: meetingParticipants.email,
-      })
-      .from(meetingParticipants)
-      .where(inArray(meetingParticipants.meetingId, meetingIds));
-
-    const participantsByMeeting = new Map<
-      string,
-      { id: string; name: string | null; email: string | null }[]
-    >();
-    for (const p of participantsList) {
-      const list = participantsByMeeting.get(p.meetingId) ?? [];
-      list.push({ id: p.id, name: p.name, email: p.email });
-      participantsByMeeting.set(p.meetingId, list);
-    }
-
-    return results.map((m) => ({
-      ...m,
-      participants: participantsByMeeting.get(m.id) ?? [],
-    }));
+  ): Promise<MeetingSearchResult[]> {
+    const result = await this.searchService.search(viewer, query, limit);
+    return result.meetings;
   }
 
   async update(
@@ -879,6 +825,12 @@ export class MeetingsService {
       .update(meetings)
       .set({ title: result.title })
       .where(eq(meetings.id, meetingId));
+
+    try {
+      await this.searchService.rebuildMeetingIndex(meetingId);
+    } catch (error) {
+      this.logger.warn(`Failed to rebuild search index after summary regeneration: ${error}`);
+    }
 
     this.logger.log(`Summary and title regenerated for meeting ${meetingId}`);
 

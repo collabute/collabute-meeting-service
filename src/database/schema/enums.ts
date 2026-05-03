@@ -7,6 +7,7 @@ export const meetingStatusEnum = pgEnum('MeetingStatus', [
   'SCHEDULED',
   'IN_PROGRESS',
   'PROCESSING',
+  'TRANSCRIPT_READY',
   'COMPLETED',
   'FAILED',
 ]);

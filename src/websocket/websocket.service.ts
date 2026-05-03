@@ -17,6 +17,10 @@ import {
   type NotificationSentPayload,
   type CalendarEventReminderPayload,
   type SuggestionReadyPayload,
+  type MeetingOverviewStartedPayload,
+  type MeetingOverviewDeltaPayload,
+  type MeetingOverviewCompletedPayload,
+  type MeetingOverviewFailedPayload,
   type MeetingShareReadyPayload,
   type InboxNotificationPayload,
   type MeetingModeChangedPayload,
@@ -111,6 +115,22 @@ export class WebSocketService {
   // Slack suggestion events (from communication-service via Inngest)
   emitSuggestionReady(userId: string, payload: SuggestionReadyPayload): void {
     this.emitToUser(userId, ServerEvents.SUGGESTION_READY, payload);
+  }
+
+  emitMeetingOverviewStarted(userId: string, payload: MeetingOverviewStartedPayload): void {
+    this.emitToUser(userId, ServerEvents.MEETING_OVERVIEW_STARTED, payload);
+  }
+
+  emitMeetingOverviewDelta(userId: string, payload: MeetingOverviewDeltaPayload): void {
+    this.emitToUser(userId, ServerEvents.MEETING_OVERVIEW_DELTA, payload);
+  }
+
+  emitMeetingOverviewCompleted(userId: string, payload: MeetingOverviewCompletedPayload): void {
+    this.emitToUser(userId, ServerEvents.MEETING_OVERVIEW_COMPLETED, payload);
+  }
+
+  emitMeetingOverviewFailed(userId: string, payload: MeetingOverviewFailedPayload): void {
+    this.emitToUser(userId, ServerEvents.MEETING_OVERVIEW_FAILED, payload);
   }
 
   // Post-meeting share content ready
