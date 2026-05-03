@@ -1329,6 +1329,7 @@ export class ChatService {
 
     // Add user message to history (text only for history storage)
     history.push({ role: 'user', content: textContent });
+    await this.saveConversationHistory(conversationId, history);
 
     this.logger.debug(
       `Chat request from user ${userContext.userId}: ${this.redactPiiForLogs(textContent.substring(0, 50))}...`,
@@ -1598,7 +1599,7 @@ export class ChatService {
             this.analytics.flush().catch(() => {});
             this.aiService.flushLlmAnalytics().catch(() => {});
             yield { type: 'error', error: event.error };
-            break;
+            return;
 
           case 'done': {
             // Fallback: if tools ran but response is empty/generic, synthesize a summary
@@ -5418,6 +5419,7 @@ export class ChatService {
 
     // Use provided history + new message
     const fullHistory = [...preparedHistory, { role: 'user' as const, content: safeMessage }];
+    await this.saveConversationHistory(conversationId, fullHistory);
 
     this.logger.debug(
       `Agent chat from user ${userContext.userId} (${source}): ${this.redactPiiForLogs(safeMessage.substring(0, 50))}...`,
@@ -5677,7 +5679,7 @@ export class ChatService {
               output: { error: event.error, retryCount, unavailableToolName },
             });
             yield { type: 'error', error: event.error };
-            break;
+            return;
 
           case 'done':
             // Fallback: if tools ran but model returned no text, yield a fallback message
@@ -10239,6 +10241,10 @@ Respond naturally and briefly (1-2 sentences). Be warm, calm, and professional w
 User name: ${userContext.userName || 'User'}`;
 
     try {
+      const history = await this.getConversationHistory(conversationId);
+      history.push({ role: 'user', content: textContent });
+      await this.saveConversationHistory(conversationId, history);
+
       // Use fast model for casual responses to reduce latency
       const stream = this.aiService.streamChatText({
         model: FAST_CLASSIFY_MODEL,
@@ -10265,8 +10271,6 @@ User name: ${userContext.userName || 'User'}`;
       }
 
       // Get existing history and append new messages
-      const history = await this.getConversationHistory(conversationId);
-      history.push({ role: 'user', content: textContent });
       history.push({ role: 'assistant', content: fullResponse });
       await this.saveConversationHistory(conversationId, history);
       this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
