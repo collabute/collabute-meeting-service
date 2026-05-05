@@ -5,6 +5,7 @@ import { MeetingsService } from './meetings.service';
 import { QualityAnalyzerService } from './services/quality-analyzer.service';
 import { MeetingAccessService } from './services/meeting-access.service';
 import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
+import { MeetingSearchService } from './services/meeting-search.service';
 import { ShareGeneratorService } from './services/share-generator.service';
 import { ShareLinkService } from './services/share-link.service';
 import { InngestModule } from '../inngest';
@@ -19,6 +20,7 @@ import { WebSocketModule } from '../websocket/websocket.module';
     MeetingsService,
     MeetingAccessService,
     MeetingInternalSharesService,
+    MeetingSearchService,
     QualityAnalyzerService,
     ShareGeneratorService,
     ShareLinkService,
@@ -27,6 +29,7 @@ import { WebSocketModule } from '../websocket/websocket.module';
     MeetingsService,
     MeetingAccessService,
     MeetingInternalSharesService,
+    MeetingSearchService,
     QualityAnalyzerService,
     ShareGeneratorService,
     ShareLinkService,

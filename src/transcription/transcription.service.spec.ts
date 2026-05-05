@@ -93,4 +93,74 @@ describe('TranscriptionService', () => {
     );
     expect(transcriptStore.clearTranscript).not.toHaveBeenCalled();
   });
+
+  it('returns an existing transcription when a workflow retry hits the unique meeting row', async () => {
+    const meetingLimit = jest.fn().mockResolvedValue([
+      {
+        id: 'meeting-1',
+        organizationId: 'org-1',
+      },
+    ]);
+    const existingLimit = jest.fn().mockResolvedValue([
+      {
+        transcriptions: {
+          id: 'transcription-existing',
+          meetingId: 'meeting-1',
+          fullText: '[00:00:01] Me: already saved',
+          language: 'en',
+          confidence: null,
+          wordCount: 2,
+          durationSeconds: 1,
+        },
+        meetings: {
+          organizationId: 'org-1',
+        },
+      },
+    ]);
+    const select = jest
+      .fn()
+      .mockReturnValueOnce({
+        from: jest.fn().mockReturnValue({
+          where: jest.fn().mockReturnValue({
+            limit: meetingLimit,
+          }),
+        }),
+      })
+      .mockReturnValueOnce({
+        from: jest.fn().mockReturnValue({
+          innerJoin: jest.fn().mockReturnValue({
+            where: jest.fn().mockReturnValue({
+              limit: existingLimit,
+            }),
+          }),
+        }),
+      });
+    const insertValues = jest.fn().mockReturnValue({
+      returning: jest.fn().mockRejectedValue({ code: '23505' }),
+    });
+    const drizzle = {
+      db: {
+        select,
+        insert: jest.fn().mockReturnValue({
+          values: insertValues,
+        }),
+      },
+    };
+    const transcriptStore = {
+      getTranscript: jest.fn().mockResolvedValue('[00:00:01] Me: already saved'),
+      getMetadata: jest.fn().mockResolvedValue({ startedAt: 1000, lastUpdatedAt: 2000 }),
+      clearTranscript: jest.fn(),
+    };
+    const service = new TranscriptionService(
+      drizzle as unknown as ConstructorParameters<typeof TranscriptionService>[0],
+      transcriptStore as unknown as ConstructorParameters<typeof TranscriptionService>[1],
+    );
+
+    const result = await service.processMeeting('meeting-1', 'org-1');
+
+    expect(result.id).toBe('transcription-existing');
+    expect(result.fullText).toBe('[00:00:01] Me: already saved');
+    expect(result.wordCount).toBe(2);
+    expect(transcriptStore.clearTranscript).toHaveBeenCalledWith('meeting-1');
+  });
 });

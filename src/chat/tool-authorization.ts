@@ -10,6 +10,7 @@ export interface OrganizationToolSettings {
   activeTaskProvider: 'LINEAR' | 'JIRA' | null;
   hasSlackConnected: boolean;
   hasVercelConnected: boolean;
+  hasPosthogConnected: boolean;
   hasInsightsFeature: boolean;
   hasVercelBillingAccess: boolean;
 }
@@ -72,6 +73,23 @@ const VERCEL_BILLING_TOOLS = new Set([
   'getVercelBillingCharges',
   'summarizeVercelBilling',
   'findVercelBillingOptimizationGaps',
+]);
+
+const POSTHOG_READ_TOOLS = new Set([
+  'posthogListProjects',
+  'posthogProjectStatus',
+  'posthogListDashboards',
+  'posthogGetDashboard',
+  'posthogListInsights',
+  'posthogGetInsight',
+  'posthogAskAnalytics',
+  'posthogValidateQuery',
+  'posthogRunQuery',
+  'posthogListErrors',
+  'posthogGetError',
+  'posthogWebAnalyticsDigest',
+  'posthogLlmCostSummary',
+  'posthogSearchDocs',
 ]);
 
 const INSIGHTS_TOOLS = new Set([
@@ -287,6 +305,16 @@ export function authorizeToolAccess(
     }
     if (!canReadIntegrations(userContext)) {
       return { allowed: false, reason: 'You do not have permission to access Vercel billing tools.' };
+    }
+    return { allowed: true };
+  }
+
+  if (POSTHOG_READ_TOOLS.has(toolName)) {
+    if (!orgSettings.hasPosthogConnected) {
+      return { allowed: false, reason: 'PostHog is not connected for this organization.' };
+    }
+    if (!canReadIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access PostHog tools.' };
     }
     return { allowed: true };
   }

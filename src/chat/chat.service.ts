@@ -16,6 +16,7 @@ import { TranscriptStoreService } from '../transcript-store';
 import {
   CommunicationServiceClient,
   GatewayMemoryClient,
+  McpToolBridgeClient,
   type MemoryInjectionResponse,
   TaskServiceClient,
   VercelMcpClient,
@@ -138,6 +139,7 @@ interface RoutedMessagePlan {
 
 interface IntentSignalSet {
   hasVercel: boolean;
+  hasPosthog: boolean;
   hasCalendar: boolean;
   hasTask: boolean;
   hasTaskMutation: boolean;
@@ -177,6 +179,21 @@ const SLACK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.slack);
 const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
 const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
 const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
+const POSTHOG_TOOL_NAMES = new Set<string>(TOOL_GROUPS.posthog);
+const POSTHOG_PROJECT_SCOPED_TOOL_NAMES = new Set<string>([
+  'posthogProjectStatus',
+  'posthogListDashboards',
+  'posthogGetDashboard',
+  'posthogListInsights',
+  'posthogGetInsight',
+  'posthogAskAnalytics',
+  'posthogValidateQuery',
+  'posthogRunQuery',
+  'posthogListErrors',
+  'posthogGetError',
+  'posthogWebAnalyticsDigest',
+  'posthogLlmCostSummary',
+]);
 const CALENDAR_TOOL_NAMES = new Set<string>(TOOL_GROUPS.calendar);
 
 const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
@@ -228,6 +245,7 @@ export class ChatService {
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly taskService: TaskServiceClient,
     private readonly vercelMcp: VercelMcpClient,
+    private readonly mcpToolBridge: McpToolBridgeClient,
     private readonly runService: RunService,
   ) {}
 
@@ -310,16 +328,18 @@ export class ChatService {
   private async resolveOrganizationToolSettings(
     userContext: UserContext,
   ): Promise<OrganizationToolSettings> {
-    const [taskProvider, slack, vercel] = await Promise.all([
+    const [taskProvider, slack, vercel, posthog] = await Promise.all([
       this.getActiveTaskProvider(userContext.organizationId),
       this.checkSlackConnection(userContext.organizationId),
       this.checkVercelConnection(userContext.organizationId),
+      this.mcpToolBridge.getPosthogStatus(userContext.organizationId),
     ]);
 
     return {
       activeTaskProvider: taskProvider.provider,
       hasSlackConnected: slack.isConnected,
       hasVercelConnected: vercel.isConnected,
+      hasPosthogConnected: posthog.isConnected,
       hasInsightsFeature: this.isProductInsightsChatEnabled(),
       hasVercelBillingAccess: this.isVercelBillingChatEnabled(),
     };
@@ -438,6 +458,20 @@ export class ChatService {
       getRecentActivity: 'Getting recent activity',
       getSlackConversations: 'Fetching Slack messages',
       searchSlackMessages: 'Searching Slack',
+      posthogListProjects: 'Loading PostHog projects',
+      posthogProjectStatus: 'Checking PostHog project',
+      posthogListDashboards: 'Loading PostHog dashboards',
+      posthogGetDashboard: 'Loading PostHog dashboard',
+      posthogListInsights: 'Loading PostHog insights',
+      posthogGetInsight: 'Loading PostHog insight',
+      posthogAskAnalytics: 'Querying PostHog analytics',
+      posthogValidateQuery: 'Validating PostHog query',
+      posthogRunQuery: 'Running PostHog query',
+      posthogListErrors: 'Checking PostHog errors',
+      posthogGetError: 'Loading PostHog error',
+      posthogWebAnalyticsDigest: 'Loading PostHog web analytics',
+      posthogLlmCostSummary: 'Loading PostHog LLM costs',
+      posthogSearchDocs: 'Searching PostHog docs',
       getProductInsights: 'Loading product insights',
       getBuildRecommendations: 'Generating build recommendations',
       requestDisambiguation: 'Waiting for your selection',
@@ -470,6 +504,11 @@ export class ChatService {
         scopedHints.hasVercel ||
         has(
           /\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/,
+        ),
+      hasPosthog:
+        scopedHints.hasPosthog ||
+        has(
+          /\bposthog\b|\banalytics\b|\bfunnel\b|\bfunnels\b|\bdashboard\b|\bdashboards\b|\bhogql\b|\binsight\b|\binsights\b|\bweb analytics\b|\bllm costs?\b|\bsignup drop\b|\bsign\s*up drop\b|\bconversion\b|\bretention\b|\bcohort\b|\berror tracking\b/,
         ),
       hasCalendar:
         scopedHints.hasCalendar ||
@@ -519,6 +558,7 @@ export class ChatService {
     };
 
     if (signals.hasVercel) addCandidate('vercel');
+    if (signals.hasPosthog) addCandidate('posthog');
     if (signals.hasCalendar) addCandidate('calendar');
     if (signals.hasTask) addCandidate('task');
     if (signals.hasSlack) addCandidate('slack');
@@ -552,7 +592,7 @@ export class ChatService {
     const maxSteps =
       intent === 'task'
         ? 5
-        : intent === 'general' || intent === 'vercel' || candidates.length > 1
+        : intent === 'general' || intent === 'vercel' || intent === 'posthog' || candidates.length > 1
           ? 4
           : 2;
     const detail =
@@ -1096,6 +1136,14 @@ export class ChatService {
       'system',
     );
     let conversationScope = await this.getConversationScopeMemory(conversationId);
+    const requestedPosthogProjectId = input.providerContext?.posthog?.projectId?.trim();
+    if (requestedPosthogProjectId) {
+      conversationScope = await this.mergeAndSaveConversationScope(
+        conversationId,
+        conversationScope,
+        { posthog: { projectId: requestedPosthogProjectId } },
+      );
+    }
     yield this.createProgressStep(
       'load_scope',
       'load_scope',
@@ -1114,6 +1162,7 @@ export class ChatService {
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
     const allToolsForRouting = this.buildTools(userContext, undefined, {
       meetingId: input.meetingId,
+      posthogProjectId: conversationScope.posthog?.projectId,
     }, authorizationSettings);
     const routedPlan = await this.planToolsForMessage(
       textContent,
@@ -1132,6 +1181,47 @@ export class ChatService {
         effectiveRoutedPlan.selectedTools,
       ),
     );
+    const posthogProjectPrompt = await this.maybeBuildPosthogProjectDisambiguationPrompt(
+      textContent,
+      userContext,
+      conversationId,
+      effectiveRoutedPlan,
+      conversationScope,
+    );
+    conversationScope = await this.getConversationScopeMemory(conversationId);
+    if (posthogProjectPrompt) {
+      yield this.createProgressStep(
+        'classify_or_route',
+        'classify_or_route',
+        'Routing your request',
+        'complete',
+        'system',
+        effectiveRoutedPlan.detail,
+      );
+      const toolId = createId();
+      yield {
+        type: 'tool_call',
+        toolCall: {
+          id: toolId,
+          name: 'requestDisambiguation',
+          arguments: { scope: posthogProjectPrompt.scope },
+        },
+      };
+      yield {
+        type: 'tool_result',
+        toolResult: {
+          id: toolId,
+          name: 'requestDisambiguation',
+          result: posthogProjectPrompt,
+        },
+      };
+      yield {
+        type: 'chunk',
+        content: 'Choose a PostHog project to continue.',
+      };
+      yield { type: 'done', content: conversationId };
+      return;
+    }
     yield this.createProgressStep(
       'classify_or_route',
       'classify_or_route',
@@ -1239,6 +1329,7 @@ export class ChatService {
 
     // Add user message to history (text only for history storage)
     history.push({ role: 'user', content: textContent });
+    await this.saveConversationHistory(conversationId, history);
 
     this.logger.debug(
       `Chat request from user ${userContext.userId}: ${this.redactPiiForLogs(textContent.substring(0, 50))}...`,
@@ -1247,6 +1338,7 @@ export class ChatService {
     // Step 3: Build all tools (26 total), then filter by intent
     const allTools = this.buildTools(userContext, trace, {
       meetingId: input.meetingId,
+      posthogProjectId: conversationScope.posthog?.projectId,
     }, authorizationSettings);
     const tools: Record<string, ToolDefinition> = {};
     for (const toolName of effectiveRoutedPlan.selectedTools) {
@@ -1507,7 +1599,7 @@ export class ChatService {
             this.analytics.flush().catch(() => {});
             this.aiService.flushLlmAnalytics().catch(() => {});
             yield { type: 'error', error: event.error };
-            break;
+            return;
 
           case 'done': {
             // Fallback: if tools ran but response is empty/generic, synthesize a summary
@@ -1632,7 +1724,7 @@ export class ChatService {
    */
   async getTaskMutationTools(
     userContext: UserContext,
-    sessionContext?: { meetingId?: string },
+    sessionContext?: { meetingId?: string; posthogProjectId?: string },
   ): Promise<Record<string, ToolDefinition>> {
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
     const all = this.buildTools(userContext, undefined, sessionContext, authorizationSettings);
@@ -1644,6 +1736,20 @@ export class ChatService {
       'prepareAssignTask',
       'confirmAction',
       'getTaskSuggestions',
+      'posthogListProjects',
+      'posthogProjectStatus',
+      'posthogListDashboards',
+      'posthogGetDashboard',
+      'posthogListInsights',
+      'posthogGetInsight',
+      'posthogAskAnalytics',
+      'posthogValidateQuery',
+      'posthogRunQuery',
+      'posthogListErrors',
+      'posthogGetError',
+      'posthogWebAnalyticsDigest',
+      'posthogLlmCostSummary',
+      'posthogSearchDocs',
     ] as const;
     const out: Record<string, ToolDefinition> = {};
     for (const k of keys) {
@@ -1658,7 +1764,7 @@ export class ChatService {
   private buildTools(
     userContext: UserContext,
     trace?: ReturnType<PosthogAnalyticsService['createTrace']>,
-    sessionContext?: { meetingId?: string },
+    sessionContext?: { meetingId?: string; posthogProjectId?: string },
     authorizationSettings?: OrganizationToolSettings,
   ): Record<string, ToolDefinition> {
     // Helper to wrap tool execution with PostHog span
@@ -1704,6 +1810,18 @@ export class ChatService {
         }
       };
     };
+
+    const rawPosthogTools = this.mcpToolBridge.buildPosthogTools({
+      ...userContext,
+      posthogProjectId: sessionContext?.posthogProjectId,
+    });
+    const posthogTools: Record<string, ToolDefinition> = {};
+    for (const [toolName, tool] of Object.entries(rawPosthogTools)) {
+      posthogTools[toolName] = {
+        ...tool,
+        execute: wrapWithSpan(toolName, tool.execute),
+      };
+    }
 
     const tools: Record<string, ToolDefinition> = {
       fetchWorkspaceContext: {
@@ -2629,6 +2747,8 @@ export class ChatService {
         }),
       },
 
+      ...posthogTools,
+
       // Product Manager Tools
       getProductInsights: {
         description:
@@ -3119,15 +3239,11 @@ export class ChatService {
    */
   private async executeSearchMeetingsTool(userContext: UserContext, query: string, limit: number) {
     try {
-      const result = await this.meetingsService.findAll(this.toMeetingViewerContext(userContext), {
-        page: 1,
-        limit: 20,
-      });
-
-      const queryLower = query.toLowerCase();
-      const matched = result.meetings
-        .filter((m) => m.title?.toLowerCase().includes(queryLower))
-        .slice(0, limit);
+      const result = await this.meetingsService.search(
+        this.toMeetingViewerContext(userContext),
+        query,
+        limit,
+      );
 
       const safeISOString = (date: Date | null | undefined): string | null => {
         if (!date || !(date instanceof Date) || isNaN(date.getTime())) return null;
@@ -3137,7 +3253,7 @@ export class ChatService {
       return {
         type: 'meeting_search',
         query,
-        meetings: matched.map((m) => ({
+        meetings: result.map((m) => ({
           id: m.id,
           title: m.title || 'Untitled Meeting',
           status: m.status,
@@ -3145,8 +3261,10 @@ export class ChatService {
           createdAt: safeISOString(m.createdAt) || new Date().toISOString(),
           participantCount: m.participantCount || 0,
           hasTranscription: m.hasTranscription || false,
+          snippet: 'search' in m ? m.search?.snippet : undefined,
+          matchType: 'search' in m ? m.search?.matchType : undefined,
         })),
-        total: matched.length,
+        total: result.length,
       };
     } catch (error) {
       this.logger.error(`Search meetings tool error: ${error}`);
@@ -5301,13 +5419,19 @@ export class ChatService {
 
     // Use provided history + new message
     const fullHistory = [...preparedHistory, { role: 'user' as const, content: safeMessage }];
+    await this.saveConversationHistory(conversationId, fullHistory);
 
     this.logger.debug(
       `Agent chat from user ${userContext.userId} (${source}): ${this.redactPiiForLogs(safeMessage.substring(0, 50))}...`,
     );
 
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
-    const allTools = this.buildTools(userContext, trace, undefined, authorizationSettings);
+    const allTools = this.buildTools(
+      userContext,
+      trace,
+      { posthogProjectId: conversationScope.posthog?.projectId },
+      authorizationSettings,
+    );
     let routedPlan: RoutedMessagePlan;
     let tools: Record<string, ToolDefinition>;
     let systemPrompt: string;
@@ -5555,7 +5679,7 @@ export class ChatService {
               output: { error: event.error, retryCount, unavailableToolName },
             });
             yield { type: 'error', error: event.error };
-            break;
+            return;
 
           case 'done':
             // Fallback: if tools ran but model returned no text, yield a fallback message
@@ -5791,6 +5915,28 @@ When the user asks about Vercel, choose tools intentionally and avoid explorator
 - These tools are for querying Vercel state, deployments, logs, billing, and project metadata. Do not use them to create or update Linear tasks just because task content mentions Vercel.`);
     }
 
+    if (this.hasAnyTool(toolNames, POSTHOG_TOOL_NAMES)) {
+      capabilities.push(
+        '- PostHog product analytics, dashboards, errors, web analytics, and LLM cost evidence',
+      );
+      toolGuidance.push(
+        '- For live product analytics or PostHog evidence: call fetchWorkspaceContext first when workspace context matters, then use PostHog tools for current data.',
+      );
+      conditionalSections.push(`## PostHog Interaction Rules
+PostHog tools are read-only and require a PostHog projectId for project data.
+- If the user's message does not clearly name a project or the current conversation has no PostHog project context, use 'posthogListProjects' first.
+- If one project is available, use that project's id for the current request. If multiple projects are available and the user did not name one, ask the user to choose one by name; do not invent a projectId.
+	- For broad analytics questions, use 'posthogAskAnalytics' after a projectId is known.
+	- For source/referrer traffic comparisons such as "oss.now this week vs last week", prefer 'posthogRunQuery' over 'posthogAskAnalytics' so the answer comes from exact query results. Use 'posthogWebAnalyticsDigest' only as supporting context.
+	- For "latest status", "project health", or "what changed" requests, do not rely on 'posthogProjectStatus'; it only verifies project metadata/access. Use 'posthogWebAnalyticsDigest', 'posthogListErrors', 'posthogListInsights', and 'posthogAskAnalytics' to build the answer from live product signals.
+	- For dashboards and saved insights, use list tools before fetching a specific dashboard or insight.
+- For HogQL, validate with 'posthogValidateQuery' before 'posthogRunQuery' when the query is model-generated.
+- For errors, use 'posthogListErrors' before 'posthogGetError' unless the user provides a specific issue id.
+- If PostHog is not connected, surface the connect prompt returned by the tool. Do not ask the user for API keys.
+- If a PostHog tool returns a tool_error, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.
+- Do not claim PostHog mutations were made; this integration is read-only.`);
+    }
+
     if (this.hasAnyTool(toolNames, CONFIRMATION_REQUIRED_TOOLS)) {
       const mutationGuidelines: string[] = [
         `## Mutation Tools (require user confirmation)`,
@@ -5838,12 +5984,13 @@ When the user asks to create a task, todo, or issue:
     if (
       this.hasAnyTool(toolNames, CONFIRMATION_REQUIRED_TOOLS) &&
       (this.hasAnyTool(toolNames, VERCEL_TOOL_NAMES) ||
+        this.hasAnyTool(toolNames, POSTHOG_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, SLACK_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, MEETING_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES))
     ) {
       conditionalSections.push(`## Mixed-domain Requests
-- If the user asks to create, update, or assign a task, keep task tools available even when the task content references another domain such as Vercel, Slack, meetings, deployments, billing, or APIs.
+- If the user asks to create, update, or assign a task, keep task tools available even when the task content references another domain such as Vercel, PostHog, Slack, meetings, deployments, billing, or APIs.
 - Mentions of another product inside task content describe the subject of the task. They do not automatically change the tool family that should be used.`);
     }
 
@@ -6811,6 +6958,32 @@ You can:
       };
     }
 
+    if (pending.scope === 'posthog.project') {
+      const currentScope = await this.getConversationScopeMemory(conversationId);
+      const nextScope = await this.mergeAndSaveConversationScope(conversationId, currentScope, {
+        posthog: {
+          organizationId:
+            (option.metadata?.organizationId as string | undefined) ??
+            currentScope.posthog?.organizationId,
+          organizationName:
+            (option.metadata?.organizationName as string | undefined) ??
+            currentScope.posthog?.organizationName,
+          projectId:
+            (option.metadata?.projectId as string | undefined) ??
+            option.id ??
+            currentScope.posthog?.projectId,
+          projectName:
+            (option.metadata?.projectName as string | undefined) ??
+            option.label ??
+            currentScope.posthog?.projectName,
+        },
+      });
+      return {
+        resolvedMessage: `${pending.message}\n\nUse PostHog project "${nextScope.posthog?.projectName ?? option.label}" (projectId=${nextScope.posthog?.projectId ?? option.id}) for this request.`,
+        errorMessage: '',
+      };
+    }
+
     return { resolvedMessage: pending.message, errorMessage: '' };
   }
 
@@ -7024,6 +7197,129 @@ You can:
       expiresAt,
       conversationId,
       originTool: 'listVercelProjects',
+    };
+  }
+
+  private async maybeBuildPosthogProjectDisambiguationPrompt(
+    message: string,
+    userContext: UserContext,
+    conversationId: string,
+    routedPlan: RoutedMessagePlan,
+    scopeMemory: ConversationScopeMemory,
+  ): Promise<DisambiguationPromptResult | null> {
+    if (routedPlan.primaryIntent !== 'posthog') {
+      return null;
+    }
+    if (!routedPlan.selectedTools.some((toolName) => POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName))) {
+      return null;
+    }
+    if (scopeMemory.posthog?.projectId) {
+      return null;
+    }
+
+    const projects: Array<{
+      id: string;
+      name: string;
+      organizationId?: string | null;
+      organizationName?: string | null;
+    }> = await this.mcpToolBridge
+      .listPosthogProjects(userContext)
+      .catch((error) => {
+        this.logger.warn(`Failed to list PostHog projects for disambiguation: ${String(error)}`);
+        return [];
+      });
+    if (projects.length <= 1) {
+      if (projects.length === 1) {
+        const only = projects[0];
+        const currentScope = await this.getConversationScopeMemory(conversationId);
+        await this.mergeAndSaveConversationScope(conversationId, currentScope, {
+          posthog: {
+            organizationId: only.organizationId ?? undefined,
+            organizationName: only.organizationName ?? undefined,
+            projectId: only.id,
+            projectName: only.name,
+          },
+        });
+      }
+      return null;
+    }
+
+    const normalizedMessage = message.toLowerCase();
+    const directMatch = projects.find((project) => {
+      const projectName = project.name.toLowerCase();
+      const orgName = project.organizationName?.toLowerCase();
+      return normalizedMessage.includes(projectName) || (!!orgName && normalizedMessage.includes(orgName));
+    });
+    if (directMatch) {
+      const currentScope = await this.getConversationScopeMemory(conversationId);
+      await this.mergeAndSaveConversationScope(conversationId, currentScope, {
+        posthog: {
+          organizationId: directMatch.organizationId ?? undefined,
+          organizationName: directMatch.organizationName ?? undefined,
+          projectId: directMatch.id,
+          projectName: directMatch.name,
+        },
+      });
+      return null;
+    }
+
+    const options: DisambiguationOption[] = projects
+      .map((project) => ({
+        id: project.id,
+        label: project.name,
+        description: project.organizationName
+          ? `Organization: ${project.organizationName}`
+          : undefined,
+        metadata: {
+          organizationId: project.organizationId ?? undefined,
+          organizationName: project.organizationName ?? undefined,
+          projectId: project.id,
+          projectName: project.name,
+        },
+      }))
+      .filter((option) => option.id)
+      .slice(0, 30);
+
+    if (options.length === 0) {
+      return null;
+    }
+
+    const pendingId = createId();
+    const expiresAt = new Date(
+      Date.now() + PENDING_DISAMBIGUATION_TTL_SECONDS * 1000,
+    ).toISOString();
+    const pendingPayload: PendingDisambiguation = {
+      id: pendingId,
+      status: 'pending',
+      intent: 'posthog',
+      scope: 'posthog.project',
+      orgId: userContext.organizationId,
+      userId: userContext.userId,
+      conversationId,
+      message,
+      options,
+      createdAt: new Date().toISOString(),
+      expiresAt,
+    };
+    if (this.redis.isAvailable()) {
+      await this.redis.set(
+        `${PENDING_DISAMBIGUATION_KEY_PREFIX}${pendingId}`,
+        JSON.stringify(pendingPayload),
+        PENDING_DISAMBIGUATION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'disambiguation_prompt',
+      pendingId,
+      scope: 'posthog.project',
+      title: 'Select a PostHog project',
+      description: 'Choose the project to use for this analytics query.',
+      options,
+      required: true,
+      expiresAt,
+      conversationId,
+      originTool: 'posthogListProjects',
     };
   }
 
@@ -9451,8 +9747,10 @@ You can:
         meetings: meetings.map((m) => ({
           id: m.id,
           title: m.title,
-          date: m.startTime?.toISOString() ?? m.createdAt.toISOString(),
-          participants: m.participants?.length ?? 0,
+          date: (m.actualStart ?? m.scheduledStart ?? m.createdAt).toISOString(),
+          participants: m.participantCount ?? 0,
+          snippet: m.search.snippet,
+          matchType: m.search.matchType,
         })),
       };
     } catch (error) {
@@ -9943,6 +10241,10 @@ Respond naturally and briefly (1-2 sentences). Be warm, calm, and professional w
 User name: ${userContext.userName || 'User'}`;
 
     try {
+      const history = await this.getConversationHistory(conversationId);
+      history.push({ role: 'user', content: textContent });
+      await this.saveConversationHistory(conversationId, history);
+
       // Use fast model for casual responses to reduce latency
       const stream = this.aiService.streamChatText({
         model: FAST_CLASSIFY_MODEL,
@@ -9969,8 +10271,6 @@ User name: ${userContext.userName || 'User'}`;
       }
 
       // Get existing history and append new messages
-      const history = await this.getConversationHistory(conversationId);
-      history.push({ role: 'user', content: textContent });
       history.push({ role: 'assistant', content: fullResponse });
       await this.saveConversationHistory(conversationId, history);
       this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
@@ -10021,7 +10321,7 @@ User name: ${userContext.userName || 'User'}`;
     const classifyPrompt = `Analyze this user message and respond with JSON:
 {
   "isCasual": true/false,
-  "intent": "calendar" | "meeting" | "task" | "slack" | "vercel" | "insights" | "general"
+  "intent": "calendar" | "meeting" | "task" | "slack" | "vercel" | "posthog" | "insights" | "general"
 }
 
 Rules:
@@ -10032,6 +10332,7 @@ Rules:
   - task: Tasks, todos, Linear, project status, overdue, priorities, or explicit requests to create/update/assign tasks
   - slack: Slack messages, channels, conversations
   - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
+  - posthog: Product analytics, funnels, dashboards, insights, HogQL, web analytics, error tracking, LLM costs in PostHog
   - insights: Product feedback, user feedback, what to build, recommendations
   - general: Unclear or multiple categories
 - If the user is explicitly asking to create, update, assign, or confirm a task, classify as task even when the task title or description mentions another domain such as Vercel, Slack, meetings, billing, deployments, APIs, or logs.
@@ -10067,12 +10368,18 @@ Respond with ONLY valid JSON:`;
         'task',
         'slack',
         'vercel',
+        'posthog',
         'insights',
         'general',
       ];
 
       const intent = validIntents.includes(intentStr) ? intentStr : 'general';
-      const maxSteps = intent === 'task' ? 5 : intent === 'general' || intent === 'vercel' ? 4 : 2;
+      const maxSteps =
+        intent === 'task'
+          ? 5
+          : intent === 'general' || intent === 'vercel' || intent === 'posthog'
+            ? 4
+            : 2;
 
       this.logger.debug(
         `[Chat] Classification: isCasual=${isCasual}, intent=${intent}, maxSteps=${maxSteps}`,
@@ -10271,14 +10578,21 @@ Result summary: ${params.resultSummary}`;
       };
     }
 
-      if (toolNames.length <= maxTools) {
-        return tools;
-      }
+    if (intent === 'posthog' && !mixedIntent) {
+      return {
+        ...this.applyPosthogToolRouting(message, tools),
+        ...alwaysInclude,
+      };
+    }
 
-      const prompt = buildToolPickerPrompt(message, intent, tools, maxTools, {
-        candidateIntents,
-        mixedIntent,
-      });
+    if (toolNames.length <= maxTools) {
+      return tools;
+    }
+
+    const prompt = buildToolPickerPrompt(message, intent, tools, maxTools, {
+      candidateIntents,
+      mixedIntent,
+    });
 
     try {
       const response = await this.aiService.generateChatText({
@@ -10451,12 +10765,82 @@ Result summary: ${params.resultSummary}`;
     return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeployment']);
   }
 
+  private applyPosthogToolRouting(
+    message: string,
+    tools: Record<string, ToolDefinition>,
+  ): Record<string, ToolDefinition> {
+    const normalized = message.toLowerCase();
+    const pick = (names: string[]): Record<string, ToolDefinition> => {
+      const selected: Record<string, ToolDefinition> = {};
+      for (const name of names) {
+        if (tools[name]) selected[name] = tools[name];
+      }
+      return Object.keys(selected).length > 0 ? selected : tools;
+    };
+
+	    if (/dashboard|board|saved\s+chart|saved\s+report/i.test(normalized)) {
+	      return pick(['posthogListProjects', 'posthogListDashboards', 'posthogGetDashboard']);
+	    }
+
+	    if (/latest|status|health|what\s+changed|how\s+is\s+.*doing|current\s+state/i.test(normalized)) {
+	      return pick([
+	        'posthogListProjects',
+	        'posthogWebAnalyticsDigest',
+	        'posthogListErrors',
+	        'posthogListInsights',
+	        'posthogAskAnalytics',
+	      ]);
+	    }
+
+    if (/insight|saved\s+insight|trend|funnel|path|retention|cohort/i.test(normalized)) {
+      return pick(['posthogListProjects', 'posthogListInsights', 'posthogGetInsight', 'posthogAskAnalytics']);
+    }
+
+    if (
+      /source|referrer|refer(?:er|rer)|utm|campaign|traffic|visitor|pageview|session|week\s*over\s*week|wow|last\s+week|this\s+week|compare|comparison|that\s+would\s+help|yes\b|please\s+do|do\s+that/i.test(normalized)
+    ) {
+      return pick([
+        'posthogListProjects',
+        'posthogWebAnalyticsDigest',
+        'posthogAskAnalytics',
+        'posthogValidateQuery',
+        'posthogRunQuery',
+      ]);
+    }
+
+    if (/hogql|sql|query|breakdown|segment|conversion|drop|dropped|dropoff|sign\s*up|signup/i.test(normalized)) {
+      return pick(['posthogListProjects', 'posthogAskAnalytics', 'posthogValidateQuery', 'posthogRunQuery']);
+    }
+
+    if (/error|exception|issue|crash|stack|trace|bug/i.test(normalized)) {
+      return pick(['posthogListProjects', 'posthogListErrors', 'posthogGetError']);
+    }
+
+    if (/llm|token|model|cost|spend|generation|trace/i.test(normalized)) {
+      return pick(['posthogListProjects', 'posthogLlmCostSummary']);
+    }
+
+    if (/web\s+analytics|traffic|pageview|visitor|referrer|utm|bounce/i.test(normalized)) {
+      return pick(['posthogListProjects', 'posthogWebAnalyticsDigest']);
+    }
+
+    if (/docs?|how\s+to|posthog\s+documentation|reference/i.test(normalized)) {
+      return pick(['posthogSearchDocs']);
+    }
+
+	    return pick(['posthogListProjects', 'posthogAskAnalytics', 'posthogListInsights']);
+	  }
+
   private resolveMaxStepsForMessage(
     message: string,
     intent: ChatIntent,
     defaultMaxSteps: number,
     tools: Record<string, ToolDefinition>,
   ): number {
+    if (intent === 'posthog') {
+      return Math.max(defaultMaxSteps, 4);
+    }
+
     if (intent !== 'vercel') {
       return defaultMaxSteps;
     }

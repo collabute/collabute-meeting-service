@@ -19,6 +19,7 @@ import {
   AddParticipantSchema,
   CreateMeetingInternalSharesSchema,
   MeetingQuerySchema,
+  MeetingSearchQuerySchema,
   RevokeMeetingInternalShareSchema,
   type CreateMeetingInput,
   type QuickStartMeetingInput,
@@ -26,12 +27,14 @@ import {
   type AddParticipantInput,
   type CreateMeetingInternalSharesInput,
   type MeetingQueryInput,
+  type MeetingSearchQueryInput,
   type RevokeMeetingInternalShareInput,
 } from './meetings.types';
 import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
 import { RequirePermissions, Permission } from '../common/guards/permissions.guard';
 import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
 import { MeetingAccessService } from './services/meeting-access.service';
+import { MeetingSearchService } from './services/meeting-search.service';
 
 @Controller('meetings')
 export class MeetingsController {
@@ -40,6 +43,7 @@ export class MeetingsController {
     private readonly transcriptionService: TranscriptionService,
     private readonly internalSharesService: MeetingInternalSharesService,
     private readonly accessService: MeetingAccessService,
+    private readonly searchService: MeetingSearchService,
   ) {}
 
   @Post()
@@ -75,6 +79,24 @@ export class MeetingsController {
         role: user.role,
       },
       query,
+    );
+  }
+
+  @Get('search')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async search(
+    @CurrentUser() user: RequestUser,
+    @Query(new ZodValidationPipe(MeetingSearchQuerySchema)) query: MeetingSearchQueryInput,
+  ) {
+    return this.searchService.search(
+      {
+        userId: user.id,
+        organizationId: user.organizationId,
+        email: user.email,
+        role: user.role,
+      },
+      query.q,
+      query.limit,
     );
   }
 

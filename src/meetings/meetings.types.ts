@@ -34,6 +34,11 @@ export const MeetingQuerySchema = z.object({
   status: z.enum(meetingStatusEnum.enumValues).optional(),
 });
 
+export const MeetingSearchQuerySchema = z.object({
+  q: sanitizedStr(1, 300),
+  limit: z.coerce.number().min(1).max(50).default(20),
+});
+
 export const QuickStartMeetingSchema = z.object({
   title: sanitizedStr(1, 200).optional(),
   source: z.enum(meetingSourceEnum.enumValues).default('MANUAL'),
@@ -65,6 +70,7 @@ export type QuickStartMeetingInput = z.infer<typeof QuickStartMeetingSchema>;
 export type UpdateMeetingInput = z.infer<typeof UpdateMeetingSchema>;
 export type AddParticipantInput = z.infer<typeof AddParticipantSchema>;
 export type MeetingQueryInput = z.infer<typeof MeetingQuerySchema>;
+export type MeetingSearchQueryInput = z.infer<typeof MeetingSearchQuerySchema>;
 export type CreateMeetingInternalSharesInput = z.infer<typeof CreateMeetingInternalSharesSchema>;
 export type RevokeMeetingInternalShareInput = z.infer<typeof RevokeMeetingInternalShareSchema>;
 
@@ -133,6 +139,25 @@ export interface MeetingDetailResponse extends MeetingResponse {
   participants: ParticipantResponse[];
   brief: string | null;
   topics: MeetingTopic[];
+}
+
+export interface MeetingSearchMetadata {
+  snippet: string;
+  matchType: 'title' | 'summary' | 'transcript' | 'semantic';
+  score: number;
+  startTime?: number | null;
+  endTime?: number | null;
+  speakerLabel?: string | null;
+}
+
+export interface MeetingSearchResult extends MeetingResponse {
+  search: MeetingSearchMetadata;
+}
+
+export interface MeetingSearchResponse {
+  query: string;
+  meetings: MeetingSearchResult[];
+  total: number;
 }
 
 export interface MeetingInternalDirectShareEntry {

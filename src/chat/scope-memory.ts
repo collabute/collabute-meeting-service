@@ -8,6 +8,7 @@ const MAX_TOOL_CALLS = 8;
 
 type ScopedIntentHints = {
   hasVercel: boolean;
+  hasPosthog: boolean;
   hasCalendar: boolean;
   hasTask: boolean;
   hasSlack: boolean;
@@ -60,6 +61,7 @@ export function mergeConversationScope(
 ): ConversationScopeMemory {
   return {
     vercel: compactSection({ ...current.vercel, ...patch.vercel }),
+    posthog: compactSection({ ...current.posthog, ...patch.posthog }),
     slack: compactSection({ ...current.slack, ...patch.slack }),
     linear: compactSection({ ...current.linear, ...patch.linear }),
     jira: compactSection({ ...current.jira, ...patch.jira }),
@@ -87,6 +89,8 @@ export function extractScopeTopics(message: string, intent?: ChatIntent): string
 
   const keywordTopics: Array<[string, RegExp]> = [
     ['vercel', /\bvercel\b/],
+    ['posthog', /\bposthog\b/],
+    ['analytics', /\banalytics|funnel|conversion|retention|cohort|hogql\b/],
     ['deployment', /\bdeploy(?:ment)?s?\b/],
     ['runtime', /\bruntime\b/],
     ['build', /\bbuild\b/],
@@ -135,6 +139,7 @@ export function getScopedIntentHints(
   const hasVercelScope = Boolean(
     scope.vercel?.projectId || scope.vercel?.teamId || scope.vercel?.deploymentId,
   );
+  const hasPosthogScope = Boolean(scope.posthog?.projectId || scope.posthog?.projectName);
 
   return {
     hasTask:
@@ -163,6 +168,12 @@ export function getScopedIntentHints(
         normalized,
       ) ||
         (hasPronounReference && scope.lastIntent === 'vercel')),
+    hasPosthog:
+      (hasPosthogScope || scope.lastIntent === 'posthog') &&
+      (/(\bposthog\b|\banalytics\b|\bfunnel\b|\bdashboard\b|\binsight\b|\bhogql\b|\bconversion\b|\berror\b|\bllm\b|\bcost\b)/.test(
+        normalized,
+      ) ||
+        hasPronounReference),
     hasInsights:
       scope.lastIntent === 'insights' &&
       (/(\bfeedback\b|\bcustomer\b|\buser\b|\bfeature\b|\bpain point\b)/.test(normalized) ||

@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { inspect } from 'node:util';
 import { streamText, generateText, createGateway, stepCountIs, type ModelMessage } from 'ai';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
@@ -177,6 +178,51 @@ export class VercelAiService implements OnModuleDestroy {
     return content.every((part) => this.isContentPartEmpty(part));
   }
 
+  private formatStreamError(error: unknown): string {
+    if (error instanceof Error) {
+      return error.message || error.name;
+    }
+
+    if (typeof error === 'string') {
+      return error;
+    }
+
+    if (error && typeof error === 'object') {
+      const record = error as Record<string, unknown>;
+      const message =
+        typeof record.message === 'string'
+          ? record.message
+          : typeof record.error === 'string'
+            ? record.error
+            : undefined;
+      const code =
+        typeof record.code === 'string' || typeof record.code === 'number'
+          ? String(record.code)
+          : undefined;
+
+      if (message && code) {
+        return `${code}: ${message}`;
+      }
+
+      if (message) {
+        return message;
+      }
+
+      try {
+        const json = JSON.stringify(error);
+        if (json && json !== '{}') {
+          return json;
+        }
+      } catch {
+        // Fall through to inspect for circular or non-serializable values.
+      }
+
+      return inspect(error, { depth: 3, breakLength: 160 });
+    }
+
+    return 'Unknown stream error';
+  }
+
   private sanitizeMessages(
     messages: ChatCompletionRequest['messages'],
   ): ChatCompletionRequest['messages'] {
@@ -231,7 +277,10 @@ export class VercelAiService implements OnModuleDestroy {
     const model = this.getLanguageModel(request.model, request.analytics);
 
     const sanitizedMessages = this.sanitizeMessages(request.messages);
-    const providerOptions = this.buildStreamingProviderOptions(request.model, request.providerOptions);
+    const providerOptions = this.buildStreamingProviderOptions(
+      request.model,
+      request.providerOptions,
+    );
     const { textStream } = streamText({
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
@@ -300,7 +349,10 @@ export class VercelAiService implements OnModuleDestroy {
 
     try {
       const sanitizedMessages = this.sanitizeMessages(request.messages);
-      const providerOptions = this.buildStreamingProviderOptions(request.model, request.providerOptions);
+      const providerOptions = this.buildStreamingProviderOptions(
+        request.model,
+        request.providerOptions,
+      );
       const result = streamText({
         model,
         // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
@@ -349,13 +401,15 @@ export class VercelAiService implements OnModuleDestroy {
             break;
 
           case 'tool-error':
-            this.logger.error(`Tool error: ${part.toolName} - ${String(part.error)}`);
+            this.logger.error(
+              `Tool error: ${part.toolName} - ${this.formatStreamError(part.error)}`,
+            );
             yield {
               type: 'tool_result',
               toolResult: {
                 id: part.toolCallId,
                 name: part.toolName,
-                result: { error: String(part.error) },
+                result: { error: this.formatStreamError(part.error) },
               },
             };
             break;
@@ -367,9 +421,14 @@ export class VercelAiService implements OnModuleDestroy {
             break;
 
           case 'error':
-            this.logger.error(`Stream error event: ${JSON.stringify(part)}`);
-            yield { type: 'error', error: String(part.error) };
-            break;
+            this.logger.error(`Stream error event: ${this.formatStreamError(part.error)}`);
+            yield { type: 'error', error: this.formatStreamError(part.error) };
+            return;
+
+          case 'abort':
+            this.logger.warn('Stream aborted before completion');
+            yield { type: 'error', error: 'The AI response was interrupted before it finished.' };
+            return;
 
           case 'start':
           case 'start-step':
@@ -396,7 +455,7 @@ export class VercelAiService implements OnModuleDestroy {
       this.logger.log(`fullStream completed: ${eventCount} events total`);
       yield { type: 'done' };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
+      const message = this.formatStreamError(error);
       const stack = error instanceof Error ? error.stack : '';
       this.logger.error(`Stream with tools error: ${message}`);
       this.logger.error(`Stream error stack: ${stack}`);

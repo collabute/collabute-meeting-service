@@ -17,6 +17,7 @@ const baseSettings = (overrides: Partial<OrganizationToolSettings> = {}): Organi
   activeTaskProvider: 'LINEAR',
   hasSlackConnected: true,
   hasVercelConnected: true,
+  hasPosthogConnected: true,
   hasInsightsFeature: true,
   hasVercelBillingAccess: true,
   ...overrides,
@@ -64,6 +65,17 @@ describe('authorizeToolAccess', () => {
 
     expect(result.allowed).toBe(false);
     expect(result.reason).toMatch(/Vercel is not connected/i);
+  });
+
+  it('denies PostHog access when the org is not connected', () => {
+    const result = authorizeToolAccess(
+      'posthogAskAnalytics',
+      baseUser({ permissions: [Permission.INTEGRATION_VIEW] }),
+      baseSettings({ hasPosthogConnected: false }),
+    );
+
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toMatch(/PostHog is not connected/i);
   });
 
   it('denies insights tools when the feature is disabled', () => {

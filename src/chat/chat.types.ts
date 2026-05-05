@@ -30,6 +30,14 @@ export const DisambiguationSelectionSchema = z.object({
 
 export type DisambiguationSelection = z.infer<typeof DisambiguationSelectionSchema>;
 
+export const ProviderContextSchema = z.object({
+  posthog: z
+    .object({
+      projectId: z.string().min(1).optional(),
+    })
+    .optional(),
+}).optional();
+
 // Request validation schema for web client
 export const ChatMessageSchema = z
   .object({
@@ -37,6 +45,7 @@ export const ChatMessageSchema = z
     parts: z.array(MessagePartSchema).optional(), // Multimodal message parts
     conversationId: z.string().optional(), // For conversation continuity
     meetingId: z.string().optional(), // Meeting context when in meeting view
+    providerContext: ProviderContextSchema,
     selection: DisambiguationSelectionSchema.optional(), // Structured selection for disambiguation prompts
   })
   .refine(
@@ -158,6 +167,7 @@ export type ChatIntent =
   | 'task' // Linear tasks, project status
   | 'slack' // Slack messages, channels
   | 'vercel' // Vercel deployments and runtime logs
+  | 'posthog' // PostHog analytics, dashboards, errors, and LLM costs
   | 'insights' // Product feedback, insights
   | 'linearAgent' // Linear Agent context (issue management + meeting context)
   | 'jiraAgent' // Jira Agent context (issue management + meeting context)
@@ -211,6 +221,22 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getVercelAccessLink',
     'fetchVercelUrl',
   ],
+  posthog: [
+    'posthogListProjects',
+    'posthogProjectStatus',
+    'posthogListDashboards',
+    'posthogGetDashboard',
+    'posthogListInsights',
+    'posthogGetInsight',
+    'posthogAskAnalytics',
+    'posthogValidateQuery',
+    'posthogRunQuery',
+    'posthogListErrors',
+    'posthogGetError',
+    'posthogWebAnalyticsDigest',
+    'posthogLlmCostSummary',
+    'posthogSearchDocs',
+  ],
   insights: [
     'getProductInsights',
     'getBuildRecommendations',
@@ -256,7 +282,7 @@ export const AVAILABLE_TOOLS = {
     description: 'Get recent meetings with optional status filter',
     parameters: z.object({
       limit: z.number().min(1).max(20).default(5),
-      status: z.enum(['COMPLETED', 'PROCESSING', 'IN_PROGRESS']).optional(),
+      status: z.enum(['COMPLETED', 'TRANSCRIPT_READY', 'PROCESSING', 'IN_PROGRESS']).optional(),
     }),
   },
   getMeetingSummary: {

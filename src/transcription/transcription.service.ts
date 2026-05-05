@@ -50,16 +50,19 @@ export class TranscriptionService {
           processedAt: new Date(),
           modelUsed: 'none',
         })
-        .returning();
+        .returning()
+        .catch((error: unknown) =>
+          this.getExistingTranscriptionAfterDuplicate(meetingId, organizationId, error),
+        );
 
       return {
         id: transcription.id,
         meetingId,
-        fullText: '',
-        language: 'en',
-        confidence: null,
-        wordCount: 0,
-        durationSeconds: null,
+        fullText: transcription.fullText,
+        language: transcription.language || 'en',
+        confidence: transcription.confidence,
+        wordCount: transcription.wordCount || 0,
+        durationSeconds: transcription.durationSeconds,
         segments: [],
       };
     }
@@ -94,7 +97,10 @@ export class TranscriptionService {
         processedAt: new Date(),
         modelUsed: 'deepgram-nova-3',
       })
-      .returning();
+      .returning()
+      .catch((error: unknown) =>
+        this.getExistingTranscriptionAfterDuplicate(meetingId, organizationId, error),
+      );
 
     // Clear transcript from Redis after saving to DB
     await this.transcriptStore.clearTranscript(meetingId);
@@ -111,13 +117,49 @@ export class TranscriptionService {
     return {
       id: transcription.id,
       meetingId,
-      fullText: rawTranscript,
-      language: 'en',
-      confidence: null,
-      wordCount,
-      durationSeconds,
+      fullText: transcription.fullText,
+      language: transcription.language || 'en',
+      confidence: transcription.confidence,
+      wordCount: transcription.wordCount ?? wordCount,
+      durationSeconds: transcription.durationSeconds,
       segments: [],
     };
+  }
+
+  private async getExistingTranscriptionAfterDuplicate(
+    meetingId: string,
+    organizationId: string,
+    error: unknown,
+  ): Promise<Array<typeof transcriptions.$inferSelect>> {
+    if (!this.isDuplicateTranscriptionError(error)) {
+      throw error;
+    }
+
+    this.logger.warn(
+      `Transcription already exists for meeting ${meetingId}; returning existing row for idempotent retry`,
+    );
+
+    const [existing] = await this.drizzle.db
+      .select()
+      .from(transcriptions)
+      .innerJoin(meetings, eq(transcriptions.meetingId, meetings.id))
+      .where(eq(transcriptions.meetingId, meetingId))
+      .limit(1);
+
+    if (!existing || existing.meetings.organizationId !== organizationId) {
+      throw error;
+    }
+
+    return [existing.transcriptions];
+  }
+
+  private isDuplicateTranscriptionError(error: unknown): boolean {
+    const err = error as { code?: string; message?: string };
+    return Boolean(
+      err?.code === '23505' ||
+        err?.message?.includes('duplicate key') ||
+        err?.message?.includes('unique constraint'),
+    );
   }
 
   private async getTranscriptWithEmptyRetry(meetingId: string): Promise<string | null> {
