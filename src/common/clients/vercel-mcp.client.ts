@@ -1,9 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 
 const TIMEOUT = 20_000;
 const PREVIEW_FETCH_TIMEOUT = 15_000;
 const DEFAULT_VERCEL_API_BASE = 'https://api.vercel.com';
+const MAX_PREVIEW_RESPONSE_BYTES = 100_000;
+const MAX_PREVIEW_CONTENT_CHARS = 50_000;
+const MAX_PREVIEW_REDIRECTS = 3;
 
 export interface VercelToolContext {
   organizationId: string;
@@ -520,27 +525,114 @@ export class VercelMcpClient {
     const token = await this.getAccessToken(ctx.organizationId);
     if (!token) throw new Error('Vercel is not connected');
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), PREVIEW_FETCH_TIMEOUT);
+    let targetUrl = await this.validatePreviewFetchUrl(input.url);
     try {
-      const response = await fetch(input.url, {
-        method: 'GET',
-        headers: {
-          Accept: 'text/html, application/json;q=0.9, */*;q=0.5',
-          'User-Agent': 'Collabute-Vercel-Integration/1.0',
-        },
-        signal: controller.signal,
-      });
+      let response: Response | null = null;
+      for (let redirectCount = 0; redirectCount <= MAX_PREVIEW_REDIRECTS; redirectCount++) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), PREVIEW_FETCH_TIMEOUT);
+        try {
+          response = await fetch(targetUrl.toString(), {
+            method: 'GET',
+            headers: {
+              Accept: 'text/html, application/json;q=0.9, */*;q=0.5',
+              'User-Agent': 'Collabute-Vercel-Integration/1.0',
+            },
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeoutId);
+        }
 
-      const text = await response.text().catch(() => '');
+        if (![301, 302, 303, 307, 308].includes(response.status)) {
+          break;
+        }
+        const location = response.headers.get('location');
+        if (!location) break;
+        targetUrl = await this.validatePreviewFetchUrl(new URL(location, targetUrl).toString());
+      }
+
+      if (!response) throw new Error('No response from Vercel URL');
+
+      const text = await this.readCappedResponse(response);
       return {
-        url: input.url,
+        url: targetUrl.toString(),
         statusCode: response.status,
-        content: text.slice(0, 50_000),
+        content: text.slice(0, MAX_PREVIEW_CONTENT_CHARS),
       };
-    } finally {
-      clearTimeout(timeoutId);
+    } catch (error) {
+      this.logger.warn(`Blocked or failed Vercel web fetch for ${input.url}: ${String(error)}`);
+      throw error;
     }
+  }
+
+  private async validatePreviewFetchUrl(input: string): Promise<URL> {
+    const url = new URL(input);
+    if (url.protocol !== 'https:') {
+      throw new Error('Only HTTPS Vercel preview URLs can be fetched');
+    }
+    if (!this.isAllowedVercelHost(url.hostname)) {
+      throw new Error('Only Vercel deployment domains can be fetched');
+    }
+    const addresses = await lookup(url.hostname, { all: true, verbatim: false });
+    if (addresses.length === 0 || addresses.some((entry) => this.isBlockedAddress(entry.address))) {
+      throw new Error('Vercel preview URL resolved to a blocked address');
+    }
+    return url;
+  }
+
+  private isAllowedVercelHost(hostname: string): boolean {
+    const normalized = hostname.toLowerCase();
+    return (
+      normalized === 'vercel.app' ||
+      normalized.endsWith('.vercel.app') ||
+      normalized === 'vercel.sh' ||
+      normalized.endsWith('.vercel.sh')
+    );
+  }
+
+  private isBlockedAddress(address: string): boolean {
+    const family = isIP(address);
+    if (family === 4) {
+      const parts = address.split('.').map(Number);
+      const [a, b] = parts;
+      return (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) ||
+        a >= 224
+      );
+    }
+    if (family === 6) {
+      const normalized = address.toLowerCase();
+      return (
+        normalized === '::1' ||
+        normalized === '::' ||
+        normalized.startsWith('fc') ||
+        normalized.startsWith('fd') ||
+        normalized.startsWith('fe80:')
+      );
+    }
+    return true;
+  }
+
+  private async readCappedResponse(response: Response): Promise<string> {
+    const reader = response.body?.getReader();
+    if (!reader) return '';
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (total < MAX_PREVIEW_RESPONSE_BYTES) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const remaining = MAX_PREVIEW_RESPONSE_BYTES - total;
+      chunks.push(value.byteLength > remaining ? value.slice(0, remaining) : value);
+      total += Math.min(value.byteLength, remaining);
+    }
+    return new TextDecoder().decode(Buffer.concat(chunks));
   }
 
   private async getAccessToken(organizationId: string): Promise<string | null> {
