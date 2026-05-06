@@ -186,7 +186,7 @@ export class MeetingsController {
   }
 
   @Post(':id/end')
-  @RequirePermissions(Permission.MEETING_SHARE)
+  @RequirePermissions(Permission.MEETING_CREATE)
   async endMeeting(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     await this.assertMeetingWriteAccess(user, meetingId, 'end');
     return this.meetingsService.endMeeting(meetingId, user.organizationId);
