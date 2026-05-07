@@ -1,3 +1,4 @@
+import { createHmac } from 'crypto';
 import { inngest } from '../inngest.client';
 import {
   meetings,
@@ -11,6 +12,17 @@ import type { InngestDependencies } from '../inngest.functions';
 import { MEETING_ANALYTICS_EVENTS, trackMeetingEvent } from '../../analytics/collabute-analytics';
 import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
 import type { BriefResult, EnrichmentResult } from '../../ai';
+
+const INTERNAL_CONTEXT_TTL_MS = 60_000;
+
+function signInternalContext(
+  payload: Record<string, unknown>,
+  secret: string,
+): string {
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = createHmac('sha256', secret).update(encodedPayload).digest('base64url');
+  return `${encodedPayload}.${signature}`;
+}
 
 function detectBlockerSignal(input: {
   summary?: string | null;
@@ -431,8 +443,12 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
         // Step 9: Generate task suggestions via Task Service
         await step.run('generate-suggestions', async () => {
           const taskServiceUrl = process.env.TASK_SERVICE_URL;
-          if (!taskServiceUrl || !transcription.fullText) {
-            console.log('Task service URL not configured or no transcript, skipping suggestions');
+          const internalServiceKey = process.env.INTERNAL_SERVICE_KEY;
+          const userId = backgroundMeetingInfo?.createdBy;
+          if (!taskServiceUrl || !transcription.fullText || !internalServiceKey || !userId) {
+            console.log(
+              'Task suggestion generation prerequisites missing, skipping suggestions',
+            );
             return;
           }
 
@@ -467,19 +483,28 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
 
             const meetingStartTime =
               meetingDetails?.actualStart || meetingDetails?.scheduledStart || new Date();
+            const now = Date.now();
+            const internalContext = signInternalContext(
+              {
+                userId,
+                organizationId,
+                userRole: 'member',
+                iat: now,
+                exp: now + INTERNAL_CONTEXT_TTL_MS,
+              },
+              internalServiceKey,
+            );
 
             const response = await fetch(`${taskServiceUrl}/suggestions/generate`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                'x-internal-service-key': process.env.INTERNAL_SERVICE_KEY || '',
-                'x-user-id': backgroundMeetingInfo?.createdBy || '',
-                'x-organization-id': organizationId,
+                'x-collabute-internal-context': internalContext,
               },
               body: JSON.stringify({
                 meetingId,
                 organizationId,
-                userId: backgroundMeetingInfo?.createdBy,
+                userId,
                 transcriptSummary: briefResult?.summary || transcription.fullText,
                 participants: participants.map((p) => ({
                   displayName: p.displayName,
