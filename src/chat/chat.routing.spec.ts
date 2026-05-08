@@ -410,69 +410,58 @@ describe('ChatService smart routing', () => {
     expect(events).not.toEqual(expect.arrayContaining([{ type: 'done' }]));
   });
 
-  it('retries mixed-intent requests with the eligible mixed pool before all tools', async () => {
+  it('streams mixed-intent requests with the eligible mixed pool without buffering retry', async () => {
     service.aiService.generateChatText
       .mockResolvedValueOnce(JSON.stringify({ isCasual: false, intent: 'task' }))
       .mockResolvedValueOnce(JSON.stringify({ tools: ['listVercelProjects'] }));
-    service.aiService.streamChatWithTools
-      .mockReturnValueOnce(
-        makeAsyncGenerator([
-          {
-            type: 'tool_result',
-            toolResult: {
-              id: 'tool-1',
-              name: 'listVercelProjects',
-              result: {
-                error:
-                  "Model tried to call unavailable tool 'prepareBulkCreateTasks'. Available tools: listVercelProjects.",
-              },
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([
+        {
+          type: 'tool_result',
+          toolResult: {
+            id: 'tool-1',
+            name: 'listVercelProjects',
+            result: {
+              error:
+                "Model tried to call unavailable tool 'prepareBulkCreateTasks'. Available tools: listVercelProjects.",
             },
           },
-          { type: 'done' },
-        ]),
-      )
-      .mockReturnValueOnce(
-        makeAsyncGenerator([
-          { type: 'chunk', content: 'Prepared the mixed-domain tasks.' },
-          { type: 'done' },
-        ]),
-      );
+        },
+        { type: 'done' },
+      ]),
+    );
 
-    const events: Array<{ type: string; content?: string }> = [];
+    const events: Array<{ type: string; content?: string; toolResultName?: string }> = [];
     for await (const event of service.streamAgentChat(
       'create these tasks: 1. Collabute merchandise options research, 2. Collabute Vercel AI Gateway API feature for AI agents',
       [],
       userContext,
     )) {
-      events.push({ type: event.type, content: event.content });
+      events.push({
+        type: event.type,
+        content: event.content,
+        toolResultName: event.toolResult?.name,
+      });
     }
 
-    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(2);
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
     const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
       tools: Record<string, ToolDefinition>;
-    };
-    const secondCall = service.aiService.streamChatWithTools.mock.calls[1][0] as {
-      tools: Record<string, ToolDefinition>;
-      system?: string;
     };
 
     expect(Object.keys(firstCall.tools)).toEqual(
       expect.arrayContaining(['prepareBulkCreateTasks', 'listVercelProjects']),
     );
-    expect(Object.keys(secondCall.tools)).toEqual(
-      expect.arrayContaining([
-        'prepareCreateTask',
-        'prepareBulkCreateTasks',
-        'getTaskCreationContext',
-        'listVercelProjects',
-        'listVercelDeployments',
-        'getVercelDeployment',
-      ]),
-    );
-    expect(Object.keys(secondCall.tools)).not.toEqual(expect.arrayContaining(['sendSlackMessage']));
-    expect(secondCall.system).toContain('RETRY INSTRUCTION');
     expect(events).toEqual(
-      expect.arrayContaining([{ type: 'chunk', content: 'Prepared the mixed-domain tasks.' }]),
+      expect.arrayContaining([
+        { type: 'tool_result', content: undefined, toolResultName: 'listVercelProjects' },
+        {
+          type: 'chunk',
+          content:
+            "I'm having trouble connecting to some services right now. Please try again in a moment.",
+          toolResultName: undefined,
+        },
+      ]),
     );
   });
 

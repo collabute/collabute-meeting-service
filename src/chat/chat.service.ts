@@ -148,12 +148,6 @@ interface IntentSignalSet {
   hasMeeting: boolean;
 }
 
-interface CollectedStreamEvents {
-  events: StreamEvent[];
-  timeToFirstChunkMs: number | null;
-  unavailableToolName?: string;
-}
-
 interface ReplayChatOptions {
   model?: string;
   intent?: ChatIntent;
@@ -1454,33 +1448,11 @@ export class ChatService {
         'model',
       );
 
-      // When retry is possible, buffer all events so we can discard and retry on
-      // unavailable-tool errors. When retryMode is 'none', stream directly to avoid
-      // blocking the UI until the full LLM response completes.
-      let eventSource: Iterable<StreamEvent> | AsyncIterable<StreamEvent>;
-
-      if (effectiveRoutedPlan.retryMode !== 'none') {
-        let collected = await this.collectStreamEvents(
-          createAttemptStream(effectivePlan, effectiveTools, retryCount),
-        );
-        unavailableToolName = collected.unavailableToolName;
-
-        if (unavailableToolName && effectiveRoutedPlan.retryMode === 'broaden-on-unavailable-tool') {
-          this.logger.warn(
-            `[Chat] Retrying conversation ${conversationId} with broader tool set after unavailable tool: ${unavailableToolName}`,
-          );
-          retryCount = 1;
-          effectivePlan = this.buildRetryPlan(allTools, effectiveRoutedPlan, unavailableToolName);
-          effectiveTools = effectivePlan.tools;
-          collected = await this.collectStreamEvents(
-            createAttemptStream(effectivePlan, effectiveTools, retryCount, unavailableToolName),
-          );
-        }
-
-        eventSource = collected.events;
-      } else {
-        eventSource = createAttemptStream(effectivePlan, effectiveTools, retryCount);
-      }
+      // Stream directly from the AI SDK. The previous retry path collected the
+      // entire `fullStream` before yielding, which made mobile receive all text
+      // at the end of the model/tool run. Live SSE delivery is more important
+      // than invisible retries; unavailable-tool failures are surfaced in-stream.
+      const eventSource = createAttemptStream(effectivePlan, effectiveTools, retryCount);
 
       for await (const event of eventSource) {
         switch (event.type) {
@@ -1519,6 +1491,8 @@ export class ChatService {
               result,
               success: !result.error,
             });
+            unavailableToolName =
+              unavailableToolName || this.getUnavailableToolName(result.error, toolName);
             pendingToolArgs.delete(event.toolResult.id);
             // Extract context sources from tool results
             this.extractContextSources(result, contextSources);
@@ -5583,43 +5557,9 @@ export class ChatService {
         });
       };
 
-      // When retry is possible, buffer all events so we can discard and retry on
-      // unavailable-tool errors. When retryMode is 'none', stream directly to avoid
-      // blocking the UI until the full LLM response completes.
-      let eventSource: Iterable<StreamEvent> | AsyncIterable<StreamEvent>;
-
-      if (routedPlan.retryMode !== 'none') {
-        let collected = await this.collectStreamEvents(
-          createAttemptStream(effectivePlan, effectiveTools, systemPrompt, retryCount),
-        );
-        unavailableToolName = collected.unavailableToolName;
-
-        if (unavailableToolName && routedPlan.retryMode === 'broaden-on-unavailable-tool') {
-          retryCount = 1;
-          effectivePlan = this.buildRetryPlan(allTools, routedPlan, unavailableToolName);
-          effectiveTools = effectivePlan.tools;
-          systemPrompt = this.appendScopeContextToSystemPrompt(
-            this.appendConversationSummaryToSystemPrompt(
-              this.buildSystemPrompt(userContext, effectiveTools, evidenceSection),
-              conversationSummary,
-            ),
-            conversationScope,
-          );
-          collected = await this.collectStreamEvents(
-            createAttemptStream(
-              effectivePlan,
-              effectiveTools,
-              systemPrompt,
-              retryCount,
-              unavailableToolName,
-            ),
-          );
-        }
-
-        eventSource = collected.events;
-      } else {
-        eventSource = createAttemptStream(effectivePlan, effectiveTools, systemPrompt, retryCount);
-      }
+      // Stream directly from the AI SDK. Pre-collecting for retry hides every
+      // token/tool event from the client until the model run is finished.
+      const eventSource = createAttemptStream(effectivePlan, effectiveTools, systemPrompt, retryCount);
 
       for await (const event of eventSource) {
         switch (event.type) {
@@ -5639,27 +5579,30 @@ export class ChatService {
           case 'tool_result': {
             if (!event.toolResult) break;
             const result = event.toolResult.result as Record<string, unknown>;
-            const uiResult = this.buildUiToolResult(event.toolResult.name || 'unknown', result);
+            const toolName = event.toolResult.name || 'unknown';
+            const uiResult = this.buildUiToolResult(toolName, result);
             toolCalls.push({
               id: event.toolResult.id,
-              toolName: event.toolResult.name || 'unknown',
+              toolName,
               arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
               result,
               success: !result.error,
             });
+            unavailableToolName =
+              unavailableToolName || this.getUnavailableToolName(result.error, toolName);
             pendingToolArgs.delete(event.toolResult.id);
             // Extract context sources from tool results
             this.extractContextSources(result, contextSources);
             conversationScope = await this.mergeAndSaveConversationScope(
               conversationId,
               conversationScope,
-              this.buildScopePatchFromToolResult(event.toolResult.name || 'unknown', result),
+              this.buildScopePatchFromToolResult(toolName, result),
             );
             yield {
               type: 'tool_result',
               toolResult: {
                 id: event.toolResult.id,
-                name: event.toolResult.name || 'unknown',
+                name: toolName,
                 result: uiResult,
               },
             };
@@ -10684,37 +10627,6 @@ Result summary: ${params.resultSummary}`;
 
     const matchedTool = errorValue.match(/unavailable tool ['"]([^'"]+)['"]/i)?.[1];
     return matchedTool || toolName;
-  }
-
-  private async collectStreamEvents(
-    stream: AsyncGenerator<StreamEvent>,
-  ): Promise<CollectedStreamEvents> {
-    const events: StreamEvent[] = [];
-    const startedAt = Date.now();
-    let timeToFirstChunkMs: number | null = null;
-    let unavailableToolName: string | undefined;
-
-    for await (const event of stream) {
-      events.push(event);
-      if (event.type === 'chunk' && event.content && timeToFirstChunkMs === null) {
-        timeToFirstChunkMs = Date.now() - startedAt;
-      }
-      if (event.type === 'tool_result' && event.toolResult) {
-        const result = event.toolResult.result as Record<string, unknown> | undefined;
-        const toolError =
-          result && typeof result === 'object' && typeof result.error === 'string'
-            ? result.error
-            : undefined;
-        unavailableToolName =
-          unavailableToolName || this.getUnavailableToolName(toolError, event.toolResult.name);
-      }
-      if (event.type === 'error') {
-        unavailableToolName =
-          unavailableToolName || this.getUnavailableToolName(event.error, undefined);
-      }
-    }
-
-    return { events, timeToFirstChunkMs, unavailableToolName };
   }
 
   private applyVercelToolRouting(
