@@ -7,6 +7,7 @@ export interface TranscriptSegmentData {
   id: string;
   text: string;
   speakerLabel?: string;
+  speakerId?: string;
   startTime: number;
   endTime: number;
 }

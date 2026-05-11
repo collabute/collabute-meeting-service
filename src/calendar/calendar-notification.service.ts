@@ -126,6 +126,7 @@ export class CalendarNotificationService {
       meetingUrl: event.meetingUrl,
       minutesUntil,
       reminderType,
+      attendees: event.attendees ?? [],
       contextNotes,
     };
 
@@ -190,7 +191,7 @@ export class CalendarNotificationService {
       .where(
         and(
           eq(calendarEvents.userId, userId),
-          gte(calendarEvents.startTime, now),
+          gte(calendarEvents.endTime, now),
           lte(calendarEvents.startTime, cutoff),
           eq(calendarEvents.isDismissed, false),
         ),

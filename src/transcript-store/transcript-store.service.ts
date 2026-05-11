@@ -8,6 +8,7 @@ import {
   TRANSCRIPT_TTL,
   type TranscriptChunk,
   type TranscriptMetadata,
+  type StoredTranscriptChunk,
 } from './transcript-store.types';
 
 @Injectable()
@@ -34,6 +35,7 @@ export class TranscriptStoreService {
 
     const textKey = TRANSCRIPT_KEYS.text(chunk.meetingId);
     const metaKey = TRANSCRIPT_KEYS.meta(chunk.meetingId);
+    const chunksKey = TRANSCRIPT_KEYS.chunks(chunk.meetingId);
 
     const speaker = this.formatSpeaker(chunk.speaker);
     const time = this.formatTimestamp(chunk.timestamp);
@@ -41,6 +43,16 @@ export class TranscriptStoreService {
 
     await this.redis.append(textKey, line);
     await this.redis.expire(textKey, TRANSCRIPT_TTL);
+    await this.redis.lpushJSON<StoredTranscriptChunk>(chunksKey, {
+      text: chunk.text,
+      speaker: chunk.speaker,
+      startTime: chunk.startTime ?? 0,
+      endTime: chunk.endTime ?? chunk.startTime ?? 0,
+      confidence: chunk.confidence,
+      source: chunk.source,
+      timestamp: chunk.timestamp,
+    });
+    await this.redis.expire(chunksKey, TRANSCRIPT_TTL);
 
     // Update metadata
     const now = Date.now();
@@ -141,15 +153,23 @@ export class TranscriptStoreService {
     };
   }
 
+  async getStructuredChunks(meetingId: string): Promise<StoredTranscriptChunk[]> {
+    const chunksKey = TRANSCRIPT_KEYS.chunks(meetingId);
+    const chunks = await this.redis.lrangeJSON<StoredTranscriptChunk>(chunksKey, 0, -1);
+    return chunks.reverse();
+  }
+
   /**
    * Clear transcript for a meeting
    */
   async clearTranscript(meetingId: string): Promise<void> {
     const textKey = TRANSCRIPT_KEYS.text(meetingId);
     const metaKey = TRANSCRIPT_KEYS.meta(meetingId);
+    const chunksKey = TRANSCRIPT_KEYS.chunks(meetingId);
 
     await this.redis.del(textKey);
     await this.redis.del(metaKey);
+    await this.redis.del(chunksKey);
 
     this.logger.debug(`Cleared transcript for meeting ${meetingId}`);
   }
