@@ -878,7 +878,6 @@ export class CalendarSyncService {
 
     if (
       syncState.watchVerificationToken &&
-      headers.channelToken &&
       syncState.watchVerificationToken !== headers.channelToken
     ) {
       this.logger.warn(`Google Calendar webhook token mismatch for user ${syncState.userId}`);

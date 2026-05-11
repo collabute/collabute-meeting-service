@@ -218,6 +218,39 @@ describe('CalendarSyncService watch flow', () => {
     expect(syncSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects a webhook that omits the registered channel token', async () => {
+    const { service, db } = buildService();
+
+    db.select.mockReturnValue({
+      from: jest.fn().mockReturnValue({
+        where: jest.fn().mockReturnValue({
+          limit: jest.fn().mockResolvedValue([
+            {
+              userId: 'user-1',
+              organizationId: 'org-1',
+              watchChannelId: 'channel-1',
+              watchResourceId: 'resource-1',
+              watchVerificationToken: 'token-1',
+              watchResourceUri: 'https://resource.example',
+            },
+          ]),
+        }),
+      }),
+    });
+
+    const updateSpy = jest.spyOn(service as never, 'updateSyncState');
+    const syncSpy = jest.spyOn(service, 'syncUserCalendar');
+
+    const result = await service.handleGoogleWebhookNotification({
+      channelId: 'channel-1',
+      resourceId: 'resource-1',
+    });
+
+    expect(result).toEqual({ accepted: false, queued: false });
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(syncSpy).not.toHaveBeenCalled();
+  });
+
   it('renews when the calendar is stale and watch renewal is requested', async () => {
     const { service } = buildService();
     const staleSyncState = {
