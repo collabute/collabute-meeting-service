@@ -4,6 +4,7 @@ export const shouldUseCasualRouting = (isCasual: boolean, historyLength: number)
 
 const GREETING_PATTERNS = [
   /^(hi|hey|hello|yo|hiya|heya)(?:[!.?\s]+(?:there|collabute))?[!.?\s]*$/,
+  /^(hi|hey|hello|yo|hiya|heya)[!.?\s]+(what'?s up|whats up|wassup|sup)[!.?\s]*$/,
   /^(what'?s up|whats up|wassup|sup)[!.?\s]*$/,
   /^(how('?s| is) it going|how are you)[!.?\s]*$/,
   /^(good morning|good afternoon|good evening)[!.?\s]*$/,

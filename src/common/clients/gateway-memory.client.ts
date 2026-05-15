@@ -145,7 +145,7 @@ export class GatewayMemoryClient {
     return results[0] ?? null;
   }
 
-  /** Fetch user context from Neo4j (recent meetings, pending tasks, decisions, topics) */
+  /** Fetch user context from the memory graph (recent meetings, pending tasks, decisions, topics) */
   async getUserContext(userId: string, organizationId: string): Promise<UserContextResponse> {
     try {
       return await this.post<UserContextResponse>('/internal/context/user', {

@@ -30,7 +30,18 @@ export const DisambiguationSelectionSchema = z.object({
 
 export type DisambiguationSelection = z.infer<typeof DisambiguationSelectionSchema>;
 
+const IntegrationMentionProviderSchema = z.enum([
+  'google_calendar',
+  'linear',
+  'jira',
+  'slack',
+  'vercel',
+  'github',
+  'posthog',
+]);
+
 export const ProviderContextSchema = z.object({
+  mentionedIntegrations: z.array(IntegrationMentionProviderSchema).optional(),
   posthog: z
     .object({
       projectId: z.string().min(1).optional(),

@@ -112,6 +112,9 @@ export function extractScopeTopics(message: string, intent?: ChatIntent): string
   }
 
   const keyMatches = message.match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [];
+  if (keyMatches.length > 0) {
+    addTopic('task');
+  }
   for (const key of keyMatches) {
     addTopic(key);
   }
