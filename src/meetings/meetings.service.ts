@@ -7,7 +7,7 @@ import {
   NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import { and, count, desc, eq, ilike, inArray } from 'drizzle-orm';
+import { and, count, desc, eq, inArray } from 'drizzle-orm';
 import {
   DrizzleService,
   calendarEvents,
@@ -37,6 +37,13 @@ import type {
 } from './meetings.types';
 import { type MeetingViewerContext, MeetingAccessService } from './services/meeting-access.service';
 import { MeetingSearchService } from './services/meeting-search.service';
+
+const ENDED_MEETING_STATUSES = new Set<MeetingStatus>([
+  'PROCESSING',
+  'TRANSCRIPT_READY',
+  'COMPLETED',
+  'FAILED',
+]);
 
 @Injectable()
 export class MeetingsService {
@@ -655,7 +662,11 @@ export class MeetingsService {
     });
   }
 
-  async endMeeting(meetingId: string, organizationId: string): Promise<MeetingResponse> {
+  async endMeeting(
+    meetingId: string,
+    organizationId: string,
+    options: { source?: 'api' | 'audio_end' } = {},
+  ): Promise<MeetingResponse> {
     const [meeting] = await this.drizzle.db
       .select()
       .from(meetings)
@@ -671,38 +682,69 @@ export class MeetingsService {
     }
 
     if (meeting.status !== 'IN_PROGRESS') {
+      if (ENDED_MEETING_STATUSES.has(meeting.status)) {
+        this.logger.log(
+          `Meeting ${meetingId} is already ended with status ${meeting.status}; returning current state`,
+        );
+        return this.buildMeetingResponse(meeting);
+      }
+
       throw new BadRequestException('Meeting is not in progress');
     }
 
-    this.logger.log(`Ending meeting ${meetingId}, triggering processing`);
+    const source = options.source ?? 'api';
+    this.logger.log(`Ending meeting ${meetingId} from ${source}, triggering processing`);
     const [updated] = await this.drizzle.db
       .update(meetings)
       .set({
         status: 'PROCESSING',
         actualEnd: new Date(),
       })
-      .where(eq(meetings.id, meetingId))
+      .where(and(eq(meetings.id, meetingId), eq(meetings.status, 'IN_PROGRESS')))
       .returning();
+
+    if (!updated) {
+      const [current] = await this.drizzle.db
+        .select()
+        .from(meetings)
+        .where(eq(meetings.id, meetingId))
+        .limit(1);
+
+      if (current && ENDED_MEETING_STATUSES.has(current.status)) {
+        this.logger.log(
+          `Meeting ${meetingId} was ended concurrently with status ${current.status}; returning current state`,
+        );
+        return this.buildMeetingResponse(current);
+      }
+
+      throw new BadRequestException('Meeting is not in progress');
+    }
 
     await this.inngest.triggerMeetingProcessing({
       meetingId,
       organizationId,
     });
 
+    return this.buildMeetingResponse(updated);
+  }
+
+  private async buildMeetingResponse(
+    meeting: typeof meetings.$inferSelect,
+  ): Promise<MeetingResponse> {
     const [[{ participantCount }], [transcription]] = await Promise.all([
       this.drizzle.db
         .select({ participantCount: count() })
         .from(meetingParticipants)
-        .where(eq(meetingParticipants.meetingId, meetingId)),
+        .where(eq(meetingParticipants.meetingId, meeting.id)),
       this.drizzle.db
         .select({ id: transcriptions.id })
         .from(transcriptions)
-        .where(eq(transcriptions.meetingId, meetingId))
+        .where(eq(transcriptions.meetingId, meeting.id))
         .limit(1),
     ]);
 
     return this.mapToMeetingResponse({
-      ...updated,
+      ...meeting,
       participantCount,
       taskCount: 0,
       hasTranscription: Boolean(transcription),
