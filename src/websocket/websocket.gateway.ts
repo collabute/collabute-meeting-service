@@ -32,6 +32,7 @@ import {
   type LiveTranscriptionProvider,
 } from '../transcription/transcription.types';
 import { WebSocketService } from './websocket.service';
+import { MeetingsService } from '../meetings/meetings.service';
 
 const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
@@ -141,6 +142,8 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     private readonly realtimeTranscription: LiveTranscriptionProvider,
     private readonly speechInputTranscription: SpeechInputTranscriptionService,
     private readonly configService: ConfigService,
+    @Inject(forwardRef(() => MeetingsService))
+    private readonly meetingsService: MeetingsService,
   ) {}
 
   async handleConnection(client: AuthenticatedSocket): Promise<void> {
@@ -337,6 +340,9 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
 
       this.realtimeTranscription.closeAllSessions(meetingId);
       this.realtimeTranscription.unregisterCallback(meetingId);
+      await this.meetingsService.endMeeting(meetingId, meeting.organizationId, {
+        source: 'audio_end',
+      });
 
       this.logger.log(`Audio stream ended for meeting ${meetingId}`);
       return { success: true };
