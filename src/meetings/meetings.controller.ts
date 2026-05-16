@@ -62,7 +62,7 @@ export class MeetingsController {
     @Body(new ZodValidationPipe(QuickStartMeetingSchema))
     input: QuickStartMeetingInput,
   ) {
-    return this.meetingsService.quickStart(user.organizationId, user.id, input);
+    return this.meetingsService.quickStart(user, input);
   }
 
   @Get()

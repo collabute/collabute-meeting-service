@@ -130,7 +130,7 @@ const formatCurrency = (amount: number, currency: string): string => {
 
 const buildVercelBillingSummary = (result: Record<string, unknown>): string | null => {
   if (result.notConnected === true) {
-    return 'Vercel is not connected for this organization. Connect it in Integrations, then retry this request.';
+    return 'Vercel is not connected for this organization. Connect Vercel, then retry this request.';
   }
 
   if (typeof result.error === 'string' && result.error.trim()) {

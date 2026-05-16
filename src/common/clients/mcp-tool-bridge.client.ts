@@ -270,7 +270,7 @@ export class McpToolBridgeClient {
     const token = await this.mintToken(ctx);
     const availableTools = await this.discoverTools(ctx, token);
     if (!availableTools.has(toolName)) {
-      return this.connectPrompt('Connect PostHog in Settings.');
+      return this.connectPrompt('Connect PostHog to continue.');
     }
 
     const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
@@ -289,9 +289,14 @@ export class McpToolBridgeClient {
     const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok || payload.error) {
       this.logger.warn(`PostHog MCP tool call failed: ${JSON.stringify(payload).slice(0, 500)}`);
+      const connectPrompt = this.connectPromptFromMcpPayload(payload.error ?? payload, toolName);
+      if (connectPrompt) return connectPrompt;
       return this.toolError(toolName, payload.error ?? payload, response.status);
     }
-    return (payload.result as Record<string, unknown> | undefined) ?? payload;
+    const result = (payload.result as Record<string, unknown> | undefined) ?? payload;
+    const connectPrompt = this.connectPromptFromMcpPayload(result, toolName);
+    if (connectPrompt) return connectPrompt;
+    return result;
   }
 
   private async discoverTools(ctx: McpBridgeContext, token: string): Promise<Set<string>> {
@@ -404,12 +409,50 @@ export class McpToolBridgeClient {
     return data.accessToken;
   }
 
-  private connectPrompt(message: string): Record<string, unknown> {
+  private connectPrompt(message: string, toolName?: McpToolName): Record<string, unknown> {
     return {
       type: 'connect_prompt',
+      notConnected: true,
       integrationType: 'posthog',
       integrationName: 'PostHog',
+      reason: 'not_connected',
+      requiredAction: 'connect',
+      scope: 'posthog:read',
+      toolName,
       message,
+    };
+  }
+
+  private connectPromptFromMcpPayload(
+    payload: unknown,
+    toolName: McpToolName,
+  ): Record<string, unknown> | null {
+    const unwrapped = this.unwrapMcpResult(payload);
+    if (!unwrapped || typeof unwrapped !== 'object') return null;
+
+    const record = unwrapped as Record<string, unknown>;
+    const data =
+      record.data && typeof record.data === 'object'
+        ? (record.data as Record<string, unknown>)
+        : record;
+    const code = this.safeString(data.code ?? record.code);
+    const type = this.safeString(data.type ?? record.type);
+    const notConnected = data.notConnected === true || record.notConnected === true;
+    if (code !== 'MCP_NOT_CONNECTED' && type !== 'connect_prompt' && !notConnected) {
+      return null;
+    }
+
+    return {
+      type: 'connect_prompt',
+      notConnected: true,
+      integrationType: this.safeString(data.integrationType) ?? 'posthog',
+      integrationName: this.safeString(data.integrationName) ?? 'PostHog',
+      reason: this.safeString(data.reason) ?? 'not_connected',
+      requiredAction: this.safeString(data.requiredAction) ?? 'connect',
+      scope: this.safeString(data.scope) ?? 'posthog:read',
+      toolName,
+      message:
+        this.safeString(data.message ?? record.message) ?? 'Connect PostHog to continue.',
     };
   }
 

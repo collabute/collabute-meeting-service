@@ -207,9 +207,6 @@ export function authorizeToolAccess(
   }
 
   if (TASK_READ_TOOLS.has(toolName)) {
-    if (!orgSettings.activeTaskProvider) {
-      return { allowed: false, reason: 'No task provider is connected for this organization.' };
-    }
     if (!canReadTasks(userContext)) {
       return { allowed: false, reason: 'You do not have permission to view tasks.' };
     }
@@ -217,9 +214,6 @@ export function authorizeToolAccess(
   }
 
   if (TASK_WRITE_TOOLS.has(toolName)) {
-    if (!orgSettings.activeTaskProvider) {
-      return { allowed: false, reason: 'No task provider is connected for this organization.' };
-    }
     if (!canWriteTasks(userContext)) {
       return { allowed: false, reason: 'You do not have permission to modify tasks.' };
     }
@@ -227,9 +221,6 @@ export function authorizeToolAccess(
   }
 
   if (SLACK_READ_TOOLS.has(toolName)) {
-    if (!orgSettings.hasSlackConnected) {
-      return { allowed: false, reason: 'Slack is not connected for this organization.' };
-    }
     if (!canReadIntegrations(userContext)) {
       return { allowed: false, reason: 'You do not have permission to access Slack tools.' };
     }
@@ -237,9 +228,6 @@ export function authorizeToolAccess(
   }
 
   if (SLACK_WRITE_TOOLS.has(toolName)) {
-    if (!orgSettings.hasSlackConnected) {
-      return { allowed: false, reason: 'Slack is not connected for this organization.' };
-    }
     if (!canWriteIntegrations(userContext)) {
       return { allowed: false, reason: 'You do not have permission to send Slack messages.' };
     }
@@ -287,9 +275,6 @@ export function authorizeToolAccess(
   }
 
   if (VERCEL_READ_TOOLS.has(toolName)) {
-    if (!orgSettings.hasVercelConnected) {
-      return { allowed: false, reason: 'Vercel is not connected for this organization.' };
-    }
     if (!canReadIntegrations(userContext)) {
       return { allowed: false, reason: 'You do not have permission to access Vercel tools.' };
     }
@@ -297,9 +282,6 @@ export function authorizeToolAccess(
   }
 
   if (VERCEL_BILLING_TOOLS.has(toolName)) {
-    if (!orgSettings.hasVercelConnected) {
-      return { allowed: false, reason: 'Vercel is not connected for this organization.' };
-    }
     if (!orgSettings.hasVercelBillingAccess) {
       return { allowed: false, reason: 'Vercel billing tools are disabled for this organization.' };
     }
@@ -310,9 +292,6 @@ export function authorizeToolAccess(
   }
 
   if (POSTHOG_READ_TOOLS.has(toolName)) {
-    if (!orgSettings.hasPosthogConnected) {
-      return { allowed: false, reason: 'PostHog is not connected for this organization.' };
-    }
     if (!canReadIntegrations(userContext)) {
       return { allowed: false, reason: 'You do not have permission to access PostHog tools.' };
     }

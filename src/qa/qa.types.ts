@@ -63,7 +63,12 @@ export interface RetrievalItemV1 {
   type: 'meeting' | 'decision' | 'topic' | 'task' | 'outcome' | 'feedback' | 'insight';
   text: string;
   score: number;
-  source: 'neo4j_memory' | 'meeting_transcript' | 'task_service' | 'feedback_store';
+  source:
+    | 'graph_memory'
+    | 'neo4j_memory'
+    | 'meeting_transcript'
+    | 'task_service'
+    | 'feedback_store';
   timestamp?: string;
   metadata?: Record<string, unknown>;
 }

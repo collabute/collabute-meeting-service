@@ -111,6 +111,17 @@ export const calendarSyncState = pgTable(
     // Next scheduled sync
     nextSyncAt: timestamp('next_sync_at', { withTimezone: true }),
 
+    // Watch/webhook state
+    lastWebhookAt: timestamp('last_webhook_at', { withTimezone: true }),
+    watchChannelId: text('watch_channel_id'),
+    watchResourceId: text('watch_resource_id'),
+    watchResourceUri: text('watch_resource_uri'),
+    watchVerificationToken: text('watch_verification_token'),
+    watchStatus: text('watch_status'),
+    watchExpiresAt: timestamp('watch_expires_at', { withTimezone: true }),
+    watchLastRenewedAt: timestamp('watch_last_renewed_at', { withTimezone: true }),
+    watchLastError: text('watch_last_error'),
+
     // Error tracking
     lastError: text('last_error'),
     consecutiveErrors: text('consecutive_errors').default('0'),

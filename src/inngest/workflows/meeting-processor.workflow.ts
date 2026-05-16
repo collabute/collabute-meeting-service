@@ -12,6 +12,7 @@ import type { InngestDependencies } from '../inngest.functions';
 import { MEETING_ANALYTICS_EVENTS, trackMeetingEvent } from '../../analytics/collabute-analytics';
 import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
 import type { BriefResult, EnrichmentResult } from '../../ai';
+import { buildSpeakerUserMapping } from '../../transcription/speaker-attribution.util';
 
 const INTERNAL_CONTEXT_TTL_MS = 60_000;
 
@@ -400,25 +401,16 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 startTime: transcriptionSegments.startTime,
                 endTime: transcriptionSegments.endTime,
                 speakerLabel: transcriptionSegments.speakerLabel,
+                speakerId: transcriptionSegments.speakerId,
               })
               .from(transcriptionSegments)
               .where(eq(transcriptionSegments.transcriptionId, transcription.id));
-
-            const participants = await deps.drizzle.db
-              .select({
-                displayName: meetingParticipants.displayName,
-                matchedUserId: meetingParticipants.matchedUserId,
-              })
-              .from(meetingParticipants)
-              .where(eq(meetingParticipants.meetingId, meetingId));
-
-            const participantMapping = participants
-              .filter((p) => p.matchedUserId)
-              .map((p, index) => ({
-                speakerLabel: `Speaker ${index + 1}`,
-                userId: p.matchedUserId!,
-                displayName: p.displayName || undefined,
-              }));
+            const participantMapping = buildSpeakerUserMapping(
+              segments.map((segment) => ({
+                speakerLabel: segment.speakerLabel,
+                speakerId: segment.speakerId,
+              })),
+            );
 
             const result = await deps.decisionExtractor.extractDecisions(
               meetingId,
@@ -468,6 +460,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 startTime: transcriptionSegments.startTime,
                 endTime: transcriptionSegments.endTime,
                 speakerLabel: transcriptionSegments.speakerLabel,
+                speakerId: transcriptionSegments.speakerId,
               })
               .from(transcriptionSegments)
               .where(eq(transcriptionSegments.transcriptionId, transcription.id))
@@ -516,6 +509,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                   startTime: s.startTime,
                   endTime: s.endTime,
                   speakerLabel: s.speakerLabel,
+                  speakerId: s.speakerId,
                 })),
                 meetingStartTime: meetingStartTime.toISOString(),
               }),
@@ -566,6 +560,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 startTime: transcriptionSegments.startTime,
                 endTime: transcriptionSegments.endTime,
                 speakerLabel: transcriptionSegments.speakerLabel,
+                speakerId: transcriptionSegments.speakerId,
               })
               .from(transcriptionSegments)
               .where(eq(transcriptionSegments.transcriptionId, transcription.id))
@@ -592,6 +587,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 startTime: s.startTime,
                 endTime: s.endTime,
                 speakerLabel: s.speakerLabel || undefined,
+                speakerId: s.speakerId || undefined,
               })),
             });
 

@@ -351,6 +351,69 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
+  it('uses explicit provider mentions as routing signals for generic text', async () => {
+    service.aiService.generateChatText.mockResolvedValueOnce(
+      JSON.stringify({ isCasual: false, intent: 'general' }),
+    );
+
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage('show me the latest status', {}, allTools, ['posthog']);
+
+    expect(plan.intent).toBe('posthog');
+    expect(plan.primaryIntent).toBe('posthog');
+    expect(plan.routeReason).toContain('provider_mentions:posthog');
+    expect(plan.candidateIntents).toEqual(['posthog']);
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['posthogListProjects', 'posthogAskAnalytics']),
+    );
+    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepareCreateTask']));
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps task tools available when a task request mentions another provider', async () => {
+    service.aiService.generateChatText.mockResolvedValueOnce(
+      JSON.stringify({
+        tools: ['prepareCreateTask', 'getTaskCreationContext', 'listVercelProjects'],
+      }),
+    );
+
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage('create a task to investigate API latency', {}, allTools, ['vercel']);
+
+    expect(plan.intent).toBe('task');
+    expect(plan.primaryIntent).toBe('task');
+    expect(plan.routeReason).toContain('provider_mentions:vercel');
+    expect(plan.candidateIntents).toEqual(expect.arrayContaining(['task', 'vercel']));
+    expect(plan.eligibleToolNames).toEqual(
+      expect.arrayContaining(['prepareCreateTask', 'getTaskCreationContext', 'listVercelProjects']),
+    );
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['prepareCreateTask', 'getTaskCreationContext', 'listVercelProjects']),
+    );
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a provider-specific task connect prompt when a Jira mention drives the task tools', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: null });
+    const tools = (ChatService.prototype as unknown as { buildTools: Function }).buildTools.call(
+      service,
+      userContext,
+      undefined,
+      { preferredTaskProvider: 'JIRA' },
+    );
+
+    const result = await tools.prepareCreateTask.execute({ title: 'Draft the runbook' });
+
+    expect(result).toMatchObject({
+      type: 'connect_prompt',
+      integrationType: 'jira',
+      integrationName: 'Jira',
+      toolName: 'task_preview',
+    });
+  });
+
   it('streams deterministic task routes without buffering for retry', async () => {
     service.aiService.streamChatWithTools.mockReturnValueOnce(
       makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the tasks.' }, { type: 'done' }]),
@@ -408,6 +471,86 @@ describe('ChatService smart routing', () => {
       ]),
     );
     expect(events).not.toEqual(expect.arrayContaining([{ type: 'done' }]));
+  });
+
+  it('terminates cleanly after a missing integration connect prompt tool result', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([
+        {
+          type: 'tool_call',
+          toolCall: {
+            id: 'tool-1',
+            name: 'getMyTasks',
+            arguments: { limit: 10 },
+          },
+        },
+        {
+          type: 'tool_result',
+          toolResult: {
+            id: 'tool-1',
+            name: 'getMyTasks',
+            result: {
+              type: 'connect_prompt',
+              notConnected: true,
+              integrationType: 'linear',
+              integrationName: 'Linear or Jira',
+              reason: 'setup_required',
+              requiredAction: 'open_settings',
+              toolName: 'my_tasks',
+              message: 'Connect Linear or Jira to continue.',
+            },
+          },
+        },
+        { type: 'error', error: 'server_error: upstream second step failed' },
+      ]),
+    );
+
+    const events: Array<{
+      type: string;
+      content?: string;
+      error?: string;
+      toolResultName?: string;
+    }> = [];
+    for await (const event of service.streamAgentChat(
+      'what tasks do I have this week?',
+      [],
+      userContext,
+      'conv_existing',
+    )) {
+      events.push({
+        type: event.type,
+        content: event.content,
+        error: event.error,
+        toolResultName: event.toolResult?.name,
+      });
+    }
+
+    expect(events).toEqual(
+      expect.arrayContaining([
+        { type: 'tool_result', content: undefined, error: undefined, toolResultName: 'getMyTasks' },
+        {
+          type: 'chunk',
+          content: 'Connect Linear or Jira to continue.',
+          error: undefined,
+          toolResultName: undefined,
+        },
+        { type: 'done', content: 'conv_existing', error: undefined, toolResultName: undefined },
+      ]),
+    );
+    expect(events).not.toEqual(
+      expect.arrayContaining([
+        {
+          type: 'error',
+          content: undefined,
+          error: 'server_error: upstream second step failed',
+          toolResultName: undefined,
+        },
+      ]),
+    );
+    expect(service.saveConversationHistory).toHaveBeenCalledWith('conv_existing', [
+      { role: 'user', content: 'what tasks do I have this week?' },
+      { role: 'assistant', content: 'Connect Linear or Jira to continue.' },
+    ]);
   });
 
   it('streams mixed-intent requests with the eligible mixed pool without buffering retry', async () => {
