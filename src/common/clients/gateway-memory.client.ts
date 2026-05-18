@@ -67,7 +67,85 @@ export interface UserContextResponse {
   }>;
 }
 
+export type TrustOutcome = 'accepted' | 'edited' | 'dismissed';
+export type TrustLevel = 'learning' | 'low' | 'medium' | 'high';
+export type TrustPolicy = 'ask_first' | 'confirm_preview' | 'auto_execute_reversible';
+export type TrustToolRisk = 'read' | 'mutate_internal' | 'mutate_external' | 'destructive';
+
+export interface TrustProfile {
+  score: number;
+  level: TrustLevel;
+  policy: TrustPolicy;
+  reasons: string[];
+  outcomes: {
+    accepted: number;
+    edited: number;
+    dismissed: number;
+    total: number;
+    windowDays: number;
+  };
+  requirements: {
+    minOutcomesRequired: number;
+    minActiveDaysRequired: number;
+  };
+}
+
+export interface AutonomyDecision {
+  allowed: boolean;
+  mode: 'ask_first' | 'confirm_preview' | 'auto_execute';
+  reason: string;
+  reasons: string[];
+  trust: TrustProfile;
+}
+
+export interface TrustOutcomeRecordRequest {
+  userId: string;
+  organizationId: string;
+  outcome: TrustOutcome;
+  actionKind: string;
+  surface: string;
+  toolRisk?: TrustToolRisk;
+  provider?: string;
+  targetType?: string;
+  targetId?: string;
+  autoExecuted?: boolean;
+  metadata?: Record<string, unknown>;
+  occurredAt?: string;
+}
+
+export interface TrustEvaluationRequest {
+  userId: string;
+  organizationId: string;
+  actionKind: string;
+  surface: string;
+  toolRisk: TrustToolRisk;
+  provider?: string;
+  reversible: boolean;
+  destructive?: boolean;
+  bulk?: boolean;
+  ambiguous?: boolean;
+  confidence?: number;
+}
+
 const TIMEOUT = 5000;
+
+const TRUST_UNAVAILABLE_PROFILE: TrustProfile = {
+  score: 54,
+  level: 'learning',
+  policy: 'ask_first',
+  reasons: ['Trust evaluation is unavailable, so confirmation is required.'],
+  outcomes: {
+    accepted: 0,
+    edited: 0,
+    dismissed: 0,
+    total: 0,
+    windowDays: 30,
+  },
+  requirements: {
+    minOutcomesRequired: 6,
+    minActiveDaysRequired: 2,
+  },
+};
 
 /**
  * Client for gateway memory + embedding endpoints.
@@ -159,6 +237,40 @@ export class GatewayMemoryClient {
         pendingTasks: [],
         recentDecisions: [],
         frequentTopics: [],
+      };
+    }
+  }
+
+  /** Record a canonical suggestion outcome for trust scoring. */
+  async recordTrustOutcome(
+    request: TrustOutcomeRecordRequest,
+  ): Promise<{ recorded: number; trust?: TrustProfile }> {
+    try {
+      return await this.post<{ recorded: number; trust: TrustProfile }>(
+        '/internal/context/trust/outcome',
+        request,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Trust outcome recording failed for action=${request.actionKind} outcome=${request.outcome}`,
+        error,
+      );
+      return { recorded: 0 };
+    }
+  }
+
+  /** Evaluate whether a prepared action may auto-execute. */
+  async evaluateTrust(request: TrustEvaluationRequest): Promise<AutonomyDecision> {
+    try {
+      return await this.post<AutonomyDecision>('/internal/context/trust/evaluate', request);
+    } catch (error) {
+      this.logger.warn(`Trust evaluation failed for action=${request.actionKind}`, error);
+      return {
+        allowed: false,
+        mode: 'ask_first',
+        reason: 'Trust evaluation is unavailable.',
+        reasons: [...TRUST_UNAVAILABLE_PROFILE.reasons],
+        trust: TRUST_UNAVAILABLE_PROFILE,
       };
     }
   }

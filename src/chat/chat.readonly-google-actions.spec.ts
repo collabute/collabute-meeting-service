@@ -1,3 +1,11 @@
+jest.mock('@paralleldrive/cuid2', () => ({
+  createId: () => 'mock-id',
+  init: () => () => 'mock-id',
+  getConstants: () => ({}),
+  isCuid: () => true,
+}));
+jest.mock('nanoid', () => ({ nanoid: () => 'mock-nanoid' }));
+
 import { ChatService } from './chat.service';
 import type { UserContext } from './chat.types';
 
