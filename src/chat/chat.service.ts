@@ -8505,8 +8505,11 @@ You can:
           id: c.id,
           name: c.name,
           isPrivate: c.isPrivate,
+          isMember: c.isMember,
         })),
-        channelCount: result.channels.length,
+        channelCount: result.channelCount ?? result.channels.length,
+        readableChannelCount: result.readableChannelCount ?? result.channels.length,
+        skippedChannelCount: result.skippedChannelCount ?? 0,
       };
     } catch (error) {
       this.logger.error(`Slack list channels tool error: ${error}`);

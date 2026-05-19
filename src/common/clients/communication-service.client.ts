@@ -79,6 +79,9 @@ export interface SlackSearchResponse {
 export interface SlackChannelsResponse {
   type: 'slack_channels';
   channels: SlackChannel[];
+  channelCount?: number;
+  readableChannelCount?: number;
+  skippedChannelCount?: number;
   error?: string;
 }
 
