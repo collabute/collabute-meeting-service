@@ -446,7 +446,7 @@ export class ChatService {
       label,
       status,
       source,
-      detail,
+      detail: detail ? this.sanitizePublicOutput(detail) : undefined,
       toolCallId,
     });
   }
@@ -882,10 +882,13 @@ export class ChatService {
 
   public buildUiToolResult(toolName: string, result: unknown): Record<string, unknown> {
     if (!result || typeof result !== 'object' || Array.isArray(result)) {
-      return { type: 'unknown', value: result };
+      return {
+        type: 'unknown',
+        value: this.sanitizePublicUnknown(result),
+      };
     }
 
-    const record = result as Record<string, unknown>;
+    const record = this.sanitizePublicUnknown(result) as Record<string, unknown>;
     const resultType = typeof record.type === 'string' ? record.type : 'unknown';
     return {
       ...record,
@@ -955,6 +958,38 @@ export class ChatService {
     }
 
     return piiRedacted;
+  }
+
+  private sanitizePublicOutput(value: string): string {
+    if (!value) return '';
+
+    return value
+      .replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, 'an internal configuration setting')
+      .replace(
+        /\b(?:collabute-)?(?:meeting|communication|task-management|task|gateway|inbox|calendar|graph|context-graph)-service\b/gi,
+        'an internal Collabute service',
+      )
+      .replace(/\bservice-to-service\b/gi, 'internal')
+      .replace(/\binternal service(?:s)?\b/gi, 'internal systems');
+  }
+
+  private sanitizePublicUnknown<T>(value: T): T {
+    if (typeof value === 'string') {
+      return this.sanitizePublicOutput(value) as T;
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => this.sanitizePublicUnknown(item)) as T;
+    }
+    if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      return Object.fromEntries(
+        Object.entries(record).map(([key, entryValue]) => [
+          key,
+          this.sanitizePublicUnknown(entryValue),
+        ]),
+      ) as T;
+    }
+    return value;
   }
 
   private redactPiiForLogs<T>(value: T): T {
@@ -1148,7 +1183,7 @@ export class ChatService {
           result: selectionResolution.errorEvent,
         },
       };
-      yield { type: 'chunk', content: selectionResolution.errorMessage };
+      yield { type: 'chunk', content: this.sanitizePublicOutput(selectionResolution.errorMessage) };
       yield { type: 'done', content: conversationId };
       return;
     }
@@ -1210,7 +1245,7 @@ export class ChatService {
       trace?.end();
       this.analytics.flush().catch(() => {});
 
-      yield { type: 'chunk', content: instantCasualResponse };
+      yield { type: 'chunk', content: this.sanitizePublicOutput(instantCasualResponse) };
       yield { type: 'done', content: conversationId };
       return;
     }
@@ -1697,7 +1732,7 @@ export class ChatService {
               },
             };
             if (result.type === 'connect_prompt' && result.notConnected === true) {
-              const fallback = buildFallbackResponse(toolCalls, false);
+              const fallback = this.sanitizePublicOutput(buildFallbackResponse(toolCalls, false));
               if (fallback && !fullResponse) {
                 fullResponse = fallback;
                 yield { type: 'chunk', content: fallback };
@@ -1721,8 +1756,9 @@ export class ChatService {
               if (timeToFirstChunkMs === null) {
                 timeToFirstChunkMs = Date.now() - requestStartedAt;
               }
-              fullResponse += event.content;
-              yield { type: 'chunk', content: event.content };
+              const publicContent = this.sanitizePublicOutput(event.content);
+              fullResponse += publicContent;
+              yield { type: 'chunk', content: publicContent };
             }
             break;
 
@@ -1756,7 +1792,10 @@ export class ChatService {
             trace?.end(event.error);
             this.analytics.flush().catch(() => {});
             this.aiService.flushLlmAnalytics().catch(() => {});
-            yield { type: 'error', error: event.error };
+            yield {
+              type: 'error',
+              error: this.sanitizePublicOutput(event.error ?? 'Failed to generate response'),
+            };
             return;
 
           case 'done': {
@@ -1767,11 +1806,13 @@ export class ChatService {
               const summary = buildToolSummary(toolCalls);
 
               if (!fullResponse) {
-                const fallback = buildFallbackResponse(toolCalls, allToolsFailed);
+                const fallback = this.sanitizePublicOutput(
+                  buildFallbackResponse(toolCalls, allToolsFailed),
+                );
                 yield { type: 'chunk', content: fallback };
                 fullResponse = fallback;
               } else if (summary && isGenericResponse(fullResponse)) {
-                const appended = `\n\n${summary}`;
+                const appended = this.sanitizePublicOutput(`\n\n${summary}`);
                 yield { type: 'chunk', content: appended };
                 fullResponse = `${fullResponse}${appended}`;
               }
@@ -6311,7 +6352,7 @@ export class ChatService {
               },
             };
             if (result.type === 'connect_prompt' && result.notConnected === true) {
-              const fallback = buildFallbackResponse(toolCalls, false);
+              const fallback = this.sanitizePublicOutput(buildFallbackResponse(toolCalls, false));
               if (fallback && !fullResponse) {
                 fullResponse = fallback;
                 yield { type: 'chunk', content: fallback };
@@ -6325,8 +6366,9 @@ export class ChatService {
 
           case 'chunk':
             if (event.content) {
-              fullResponse += event.content;
-              yield { type: 'chunk', content: event.content };
+              const publicContent = this.sanitizePublicOutput(event.content);
+              fullResponse += publicContent;
+              yield { type: 'chunk', content: publicContent };
             }
             break;
 
@@ -6335,7 +6377,10 @@ export class ChatService {
             trace?.update({
               output: { error: event.error, retryCount, unavailableToolName },
             });
-            yield { type: 'error', error: event.error };
+            yield {
+              type: 'error',
+              error: this.sanitizePublicOutput(event.error ?? 'Failed to generate response'),
+            };
             return;
 
           case 'done':
@@ -6345,9 +6390,11 @@ export class ChatService {
               const failedTools = toolCalls.filter((t) => t.result && 'error' in t.result);
               const allToolsFailed = failedTools.length === toolCalls.length;
 
-              const fallback = allToolsFailed
-                ? "I'm having trouble connecting to some services right now. Please try again in a moment."
-                : "I found some information but need more context. Could you be more specific about what you'd like to know?";
+              const fallback = this.sanitizePublicOutput(
+                allToolsFailed
+                  ? "I'm having trouble connecting to some services right now. Please try again in a moment."
+                  : "I found some information but need more context. Could you be more specific about what you'd like to know?",
+              );
               fullResponse = fallback;
               yield { type: 'chunk', content: fallback };
             }
@@ -10818,10 +10865,10 @@ You can:
 
   private formatSlackConnectionError(error: string): string {
     if (error.includes('401')) {
-      return 'Slack is connected, but Collabute could not verify the Slack integration internally. Check INTERNAL_SERVICE_KEY between meeting-service and communication-service.';
+      return 'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
     }
 
-    return `Failed to verify Slack connection: ${error}`;
+    return 'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
   }
 
   /**
@@ -11014,8 +11061,9 @@ User name: ${userContext.userName || 'User'}`;
         if (timeToFirstChunkMs === null) {
           timeToFirstChunkMs = Date.now() - requestStartedAt;
         }
-        fullResponse += chunk;
-        yield { type: 'chunk', content: chunk };
+        const publicChunk = this.sanitizePublicOutput(chunk);
+        fullResponse += publicChunk;
+        yield { type: 'chunk', content: publicChunk };
       }
 
       // Get existing history and append new messages

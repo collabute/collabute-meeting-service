@@ -246,6 +246,39 @@ describe('ChatService smart routing', () => {
     expect(prompt).toContain('keep task tools available');
   });
 
+  it('redacts internal operational details from user-visible output', () => {
+    const sanitized = (
+      service as unknown as { sanitizePublicOutput: Function }
+    ).sanitizePublicOutput(
+      'Check INTERNAL_SERVICE_KEY between meeting-service and communication-service.',
+    );
+
+    expect(sanitized).not.toContain('INTERNAL_SERVICE_KEY');
+    expect(sanitized).not.toContain('meeting-service');
+    expect(sanitized).not.toContain('communication-service');
+    expect(sanitized).toContain('internal configuration setting');
+    expect(sanitized).toContain('internal Collabute service');
+  });
+
+  it('does not expose internal Slack verification failures', () => {
+    const message = (
+      service as unknown as { formatSlackConnectionError: Function }
+    ).formatSlackConnectionError(
+      '401 Unauthorized: INTERNAL_SERVICE_KEY mismatch between meeting-service and communication-service',
+    );
+    const uiResult = service.buildUiToolResult('listSlackChannels', {
+      type: 'slack_channels',
+      error: message,
+    });
+
+    expect(message).toBe(
+      'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.',
+    );
+    expect(JSON.stringify(uiResult)).not.toContain('INTERNAL_SERVICE_KEY');
+    expect(JSON.stringify(uiResult)).not.toContain('meeting-service');
+    expect(JSON.stringify(uiResult)).not.toContain('communication-service');
+  });
+
   it('routes mixed task creation requests mentioning Vercel to a mixed eligible tool pool', async () => {
     service.aiService.generateChatText
       .mockResolvedValueOnce(JSON.stringify({ isCasual: false, intent: 'task' }))
@@ -493,7 +526,11 @@ describe('ChatService smart routing', () => {
     expect(events).toEqual(
       expect.arrayContaining([
         { type: 'conversation_id', content: undefined, error: undefined },
-        { type: 'error', error: 'AI_GATEWAY: upstream stream failed', content: undefined },
+        {
+          type: 'error',
+          error: 'an internal configuration setting: upstream stream failed',
+          content: undefined,
+        },
       ]),
     );
     expect(events).not.toEqual(expect.arrayContaining([{ type: 'done' }]));
