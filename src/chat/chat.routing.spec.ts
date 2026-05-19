@@ -98,6 +98,12 @@ describe('ChatService smart routing', () => {
     posthogSearchDocs: makeTool(),
     getSlackConversations: makeTool(),
     searchSlackMessages: makeTool(),
+    listSlackChannels: makeTool(),
+    getSlackChannelInfo: makeTool(),
+    listSlackUsers: makeTool(),
+    getSlackUserInfo: makeTool(),
+    getSlackThreadReplies: makeTool(),
+    prepareSendSlackMessage: makeTool(),
     sendSlackMessage: makeTool(),
   };
 
@@ -300,6 +306,26 @@ describe('ChatService smart routing', () => {
       ]),
     );
     expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepareCreateTask']));
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('routes broad Slack observation requests to Slack reads without workspace memory', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage('what are your observations from my slack channel?', {}, allTools);
+
+    expect(plan.intent).toBe('slack');
+    expect(plan.primaryIntent).toBe('slack');
+    expect(plan.routeReason).toBe('rule:single_candidate:slack');
+    expect(plan.maxSteps).toBe(4);
+    expect(plan.retryMode).toBe('none');
+    expect(plan.candidateIntents).toEqual(['slack']);
+    expect(plan.eligibleToolNames).not.toContain('fetchWorkspaceContext');
+    expect(plan.selectedTools).toEqual([
+      'listSlackChannels',
+      'getSlackConversations',
+      'searchSlackMessages',
+    ]);
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 

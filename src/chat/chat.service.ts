@@ -77,14 +77,9 @@ import {
   splitHistoryForSummary,
   summarizeHistory,
 } from './conversation-summary';
-import {
-  extractAgentMemoriesFromConversation,
-} from './agent-memory';
+import { extractAgentMemoriesFromConversation } from './agent-memory';
 import type { AgentMemoryUserContext } from './agent-memory.types';
-import {
-  authorizeToolAccess,
-  type OrganizationToolSettings,
-} from './tool-authorization';
+import { authorizeToolAccess, type OrganizationToolSettings } from './tool-authorization';
 import { checkToolRateLimit } from './tool-ratelimit';
 import { RunService } from './run.service';
 import type { ReplayRunResult, Run } from './run.types';
@@ -279,7 +274,10 @@ export class ChatService {
     return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
   }
 
-  private createToolAuthorizationErrorResult(toolName: string, reason?: string): Record<string, unknown> {
+  private createToolAuthorizationErrorResult(
+    toolName: string,
+    reason?: string,
+  ): Record<string, unknown> {
     return {
       type: 'tool_authorization_error',
       toolName,
@@ -314,8 +312,8 @@ export class ChatService {
       return tools;
     }
 
-    const authorizedEntries = Object.entries(tools).filter(([toolName]) =>
-      authorizeToolAccess(toolName, userContext, orgSettings).allowed,
+    const authorizedEntries = Object.entries(tools).filter(
+      ([toolName]) => authorizeToolAccess(toolName, userContext, orgSettings).allowed,
     );
 
     return Object.fromEntries(authorizedEntries);
@@ -588,7 +586,11 @@ export class ChatService {
     const maxSteps =
       intent === 'task'
         ? 5
-        : intent === 'general' || intent === 'vercel' || intent === 'posthog' || candidates.length > 1
+        : intent === 'slack' ||
+            intent === 'general' ||
+            intent === 'vercel' ||
+            intent === 'posthog' ||
+            candidates.length > 1
           ? 4
           : 2;
     const detail =
@@ -751,12 +753,14 @@ export class ChatService {
           >)
         : {};
     const routedEligibleTools =
-      primaryIntent === 'vercel' && candidateIntents.length === 1
-        ? {
-            ...this.applyVercelToolRouting(message, eligibleTools),
-            ...alwaysInclude,
-          }
-        : eligibleTools;
+      primaryIntent === 'slack' && candidateIntents.length === 1
+        ? this.applySlackToolRouting(message, eligibleTools)
+        : primaryIntent === 'vercel' && candidateIntents.length === 1
+          ? {
+              ...this.applyVercelToolRouting(message, eligibleTools),
+              ...alwaysInclude,
+            }
+          : eligibleTools;
     const eligibleToolNames = Object.keys(routedEligibleTools);
     const useToolPicker = routeReason.startsWith('llm_classifier:') || candidateIntents.length > 1;
     const tools = useToolPicker
@@ -1156,10 +1160,15 @@ export class ChatService {
       'system',
     );
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
-    const allToolsForRouting = this.buildTools(userContext, undefined, {
-      meetingId: input.meetingId,
-      posthogProjectId: conversationScope.posthog?.projectId,
-    }, authorizationSettings);
+    const allToolsForRouting = this.buildTools(
+      userContext,
+      undefined,
+      {
+        meetingId: input.meetingId,
+        posthogProjectId: conversationScope.posthog?.projectId,
+      },
+      authorizationSettings,
+    );
     const routedPlan = await this.planToolsForMessage(
       textContent,
       conversationScope,
@@ -1234,20 +1243,20 @@ export class ChatService {
       sessionId: conversationId,
       input: { message: textContent },
       metadata: {
-          organizationId: userContext.organizationId,
-          userName: userContext.userName,
-          intent: effectiveRoutedPlan.intent,
-          primaryIntent: effectiveRoutedPlan.primaryIntent,
-          candidateIntents: effectiveRoutedPlan.candidateIntents,
-          routeReason: effectiveRoutedPlan.routeReason,
-          eligibleToolNames: effectiveRoutedPlan.eligibleToolNames,
-          selectedToolNames: effectiveRoutedPlan.selectedTools,
-          maxSteps: effectiveRoutedPlan.maxSteps,
-          replayOfRunId: replayOptions?.replayOfRunId,
-          requestedIntentOverride: replayOptions?.intent,
-          requestedModelOverride: replayOptions?.model,
-        },
-      });
+        organizationId: userContext.organizationId,
+        userName: userContext.userName,
+        intent: effectiveRoutedPlan.intent,
+        primaryIntent: effectiveRoutedPlan.primaryIntent,
+        candidateIntents: effectiveRoutedPlan.candidateIntents,
+        routeReason: effectiveRoutedPlan.routeReason,
+        eligibleToolNames: effectiveRoutedPlan.eligibleToolNames,
+        selectedToolNames: effectiveRoutedPlan.selectedTools,
+        maxSteps: effectiveRoutedPlan.maxSteps,
+        replayOfRunId: replayOptions?.replayOfRunId,
+        requestedIntentOverride: replayOptions?.intent,
+        requestedModelOverride: replayOptions?.model,
+      },
+    });
 
     // Create structured Run object for this interaction
     let run: Run | null = null;
@@ -1307,7 +1316,7 @@ export class ChatService {
     const isExistingConversation = !!input.conversationId;
     const ungatedMutations = hasUngatedMutations(effectiveRoutedPlan.selectedTools);
     this.logger.log(
-        `[Chat] ${isExistingConversation ? 'Continuing' : 'Starting'} conversation ${conversationId}, ` +
+      `[Chat] ${isExistingConversation ? 'Continuing' : 'Starting'} conversation ${conversationId}, ` +
         `history: ${history.length} messages, intent: ${effectiveRoutedPlan.intent}, routeReason: ${effectiveRoutedPlan.routeReason}, ` +
         `candidates=${effectiveRoutedPlan.candidateIntents.join('|') || 'none'}, maxSteps: ${effectiveRoutedPlan.maxSteps}` +
         (ungatedMutations ? ', UNGATED_MUTATIONS_PRESENT' : ''),
@@ -1332,10 +1341,15 @@ export class ChatService {
     );
 
     // Step 3: Build all tools (26 total), then filter by intent
-    const allTools = this.buildTools(userContext, trace, {
-      meetingId: input.meetingId,
-      posthogProjectId: conversationScope.posthog?.projectId,
-    }, authorizationSettings);
+    const allTools = this.buildTools(
+      userContext,
+      trace,
+      {
+        meetingId: input.meetingId,
+        posthogProjectId: conversationScope.posthog?.projectId,
+      },
+      authorizationSettings,
+    );
     const tools: Record<string, ToolDefinition> = {};
     for (const toolName of effectiveRoutedPlan.selectedTools) {
       const tool = allTools[toolName];
@@ -1345,7 +1359,7 @@ export class ChatService {
     }
 
     this.logger.debug(
-        `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${effectiveRoutedPlan.intent}" ` +
+      `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${effectiveRoutedPlan.intent}" ` +
         `(reason=${effectiveRoutedPlan.routeReason}, eligible=${effectiveRoutedPlan.eligibleToolNames.length}, from ${Object.keys(allTools).length} total)`,
     );
 
@@ -1501,12 +1515,7 @@ export class ChatService {
             await this.appendEvidenceItemsToRun(
               run,
               new EvidenceBuilder()
-                .addFromToolResult(
-                  toolName,
-                  event.toolResult.id,
-                  result,
-                  result.error ? 0.25 : 0.8,
-                )
+                .addFromToolResult(toolName, event.toolResult.id, result, result.error ? 0.25 : 0.8)
                 .getCollection().items,
             );
             conversationScope = await this.mergeAndSaveConversationScope(
@@ -1627,11 +1636,7 @@ export class ChatService {
             if (fullResponse) {
               history.push({ role: 'assistant', content: fullResponse });
               await this.saveConversationHistory(conversationId, history);
-              this.extractAndStoreAgentMemories(
-                userContext,
-                conversationId,
-                history.slice(-12),
-              );
+              this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
             }
 
             // Publish to context graph
@@ -3101,10 +3106,13 @@ export class ChatService {
       let targetMeetingId = meetingId;
 
       if (!targetMeetingId) {
-        const result = await this.meetingsService.findAll(this.toMeetingViewerContext(userContext), {
-          page: 1,
-          limit: 1,
-        });
+        const result = await this.meetingsService.findAll(
+          this.toMeetingViewerContext(userContext),
+          {
+            page: 1,
+            limit: 1,
+          },
+        );
 
         if (result.meetings.length === 0) {
           return {
@@ -4859,7 +4867,8 @@ export class ChatService {
       id: context.issue.id,
       key: context.issue.key,
       summary: context.issue.summary,
-      description: typeof context.issue.description === 'string' ? context.issue.description : undefined,
+      description:
+        typeof context.issue.description === 'string' ? context.issue.description : undefined,
       priority: context.issue.priority,
       status: context.issue.status,
       url: context.issue.url,
@@ -5464,7 +5473,9 @@ export class ChatService {
   }
 
   private isReversibleTrustAction(pending: PendingTaskAction): boolean {
-    return pending.action === 'create' || pending.action === 'update' || pending.action === 'assign';
+    return (
+      pending.action === 'create' || pending.action === 'update' || pending.action === 'assign'
+    );
   }
 
   private getTrustOutcomeForPending(
@@ -5784,26 +5795,34 @@ export class ChatService {
       }) || message.trim();
     let conversationScope = await this.getConversationScopeMemory(conversationId);
     if (linearContext) {
-      conversationScope = await this.mergeAndSaveConversationScope(conversationId, conversationScope, {
-        linear: {
-          teamId: linearContext.teamId,
-          issueId: linearContext.issueId,
-          issueKey: linearContext.issueIdentifier,
-          issueTitle: linearContext.issueTitle,
+      conversationScope = await this.mergeAndSaveConversationScope(
+        conversationId,
+        conversationScope,
+        {
+          linear: {
+            teamId: linearContext.teamId,
+            issueId: linearContext.issueId,
+            issueKey: linearContext.issueIdentifier,
+            issueTitle: linearContext.issueTitle,
+          },
+          topics: extractScopeTopics(safeMessage, 'linearAgent'),
         },
-        topics: extractScopeTopics(safeMessage, 'linearAgent'),
-      });
+      );
     }
     if (jiraContext) {
-      conversationScope = await this.mergeAndSaveConversationScope(conversationId, conversationScope, {
-        jira: {
-          issueId: jiraContext.issueId,
-          issueKey: jiraContext.issueKey,
-          issueSummary: jiraContext.issueSummary,
-          projectKey: jiraContext.projectKey,
+      conversationScope = await this.mergeAndSaveConversationScope(
+        conversationId,
+        conversationScope,
+        {
+          jira: {
+            issueId: jiraContext.issueId,
+            issueKey: jiraContext.issueKey,
+            issueSummary: jiraContext.issueSummary,
+            projectKey: jiraContext.projectKey,
+          },
+          topics: extractScopeTopics(safeMessage, 'jiraAgent'),
         },
-        topics: extractScopeTopics(safeMessage, 'jiraAgent'),
-      });
+      );
     }
 
     // Determine source and intent based on context
@@ -5826,10 +5845,8 @@ export class ChatService {
 
     let preparedHistory = history;
     let conversationSummary: ConversationSummary | null = null;
-    ({ history: preparedHistory, summary: conversationSummary } = await this.prepareConversationContext(
-      conversationId,
-      history,
-    ));
+    ({ history: preparedHistory, summary: conversationSummary } =
+      await this.prepareConversationContext(conversationId, history));
 
     // Fetch memory-enriched context
     const rawMemory = await this.gatewayMemory.getMemory({
@@ -5904,12 +5921,13 @@ export class ChatService {
       tools = routedPlan.tools;
       systemPrompt = '';
     }
-    const evidenceSection = new EvidenceBuilder()
-      .addFromMemory(memory, safeMessage)
-      .addFromAgentMemories(memory, safeMessage, routedPlan.intent)
-      .addFromAgentUserContext(memory.userContext, userContext.userId)
-      .prune(MAX_EVIDENCE_PROMPT_TOKENS)
-      .buildPromptSection() || null;
+    const evidenceSection =
+      new EvidenceBuilder()
+        .addFromMemory(memory, safeMessage)
+        .addFromAgentMemories(memory, safeMessage, routedPlan.intent)
+        .addFromAgentUserContext(memory.userContext, userContext.userId)
+        .prune(MAX_EVIDENCE_PROMPT_TOKENS)
+        .buildPromptSection() || null;
 
     if (isLinearAgent && linearContext) {
       systemPrompt = this.buildLinearAgentSystemPrompt(userContext, linearContext, evidenceSection);
@@ -6008,7 +6026,12 @@ export class ChatService {
 
       // Stream directly from the AI SDK. Pre-collecting for retry hides every
       // token/tool event from the client until the model run is finished.
-      const eventSource = createAttemptStream(effectivePlan, effectiveTools, systemPrompt, retryCount);
+      const eventSource = createAttemptStream(
+        effectivePlan,
+        effectiveTools,
+        systemPrompt,
+        retryCount,
+      );
 
       for await (const event of eventSource) {
         switch (event.type) {
@@ -6268,6 +6291,13 @@ export class ChatService {
     if (this.hasAnyTool(toolNames, SLACK_TOOL_NAMES)) {
       capabilities.push('- Slack conversations');
       toolGuidance.push('- For communication: Use Slack tools');
+      conditionalSections.push(`## Slack Interaction Rules
+When the user asks to check, read, summarize, or observe Slack directly, use Slack tools first.
+- Do not answer Slack-read requests from workspace memory or meeting transcripts when Slack tools are available.
+- If the channel is unknown, call 'listSlackChannels' first, then use 'getSlackConversations' for the relevant channel.
+- For broad Slack observations, inspect recent Slack messages directly before synthesizing themes.
+- Use 'searchSlackMessages' when the user provides a topic, keyword, person, or phrase, or after Slack results provide concrete terms to search.
+- If a Slack tool fails, say the specific Slack operation failed and whether Slack returned a connect prompt or an access/error message.`);
     }
     if (this.hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES)) {
       capabilities.push('- User feedback and product insights');
@@ -6337,17 +6367,36 @@ PostHog tools are read-only and require a PostHog projectId for project data.
         `Available prepare + confirm patterns:`,
       ];
 
-      if (toolNames.includes('prepareCreateTask') || toolNames.includes('prepareUpdateTask') || toolNames.includes('prepareAssignTask') || toolNames.includes('prepareBulkCreateTasks')) {
-        mutationGuidelines.push(`- Tasks: use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask first.`);
+      if (
+        toolNames.includes('prepareCreateTask') ||
+        toolNames.includes('prepareUpdateTask') ||
+        toolNames.includes('prepareAssignTask') ||
+        toolNames.includes('prepareBulkCreateTasks')
+      ) {
+        mutationGuidelines.push(
+          `- Tasks: use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask first.`,
+        );
       }
       if (toolNames.includes('prepareSendSlackMessage')) {
-        mutationGuidelines.push(`- Slack messages: use prepareSendSlackMessage first. Do NOT send messages directly.`);
+        mutationGuidelines.push(
+          `- Slack messages: use prepareSendSlackMessage first. Do NOT send messages directly.`,
+        );
       }
-      if (toolNames.includes('prepareCreateLinearSubIssue') || toolNames.includes('prepareUpdateLinearIssue')) {
-        mutationGuidelines.push(`- Linear issues: use prepareCreateLinearSubIssue or prepareUpdateLinearIssue first.`);
+      if (
+        toolNames.includes('prepareCreateLinearSubIssue') ||
+        toolNames.includes('prepareUpdateLinearIssue')
+      ) {
+        mutationGuidelines.push(
+          `- Linear issues: use prepareCreateLinearSubIssue or prepareUpdateLinearIssue first.`,
+        );
       }
-      if (toolNames.includes('prepareCreateJiraSubTask') || toolNames.includes('prepareUpdateJiraIssue')) {
-        mutationGuidelines.push(`- Jira issues: use prepareCreateJiraSubTask or prepareUpdateJiraIssue first.`);
+      if (
+        toolNames.includes('prepareCreateJiraSubTask') ||
+        toolNames.includes('prepareUpdateJiraIssue')
+      ) {
+        mutationGuidelines.push(
+          `- Jira issues: use prepareCreateJiraSubTask or prepareUpdateJiraIssue first.`,
+        );
       }
 
       mutationGuidelines.push(
@@ -6817,7 +6866,11 @@ You can:
       return undefined;
     }
 
-    return { taskId: taskId ?? undefined, taskKey: taskKey ?? undefined, taskTitle: taskTitle ?? undefined };
+    return {
+      taskId: taskId ?? undefined,
+      taskKey: taskKey ?? undefined,
+      taskTitle: taskTitle ?? undefined,
+    };
   }
 
   private extractMeetingScope(value: unknown): ConversationScopeMemory['meeting'] | undefined {
@@ -6875,7 +6928,12 @@ You can:
   ): Partial<ConversationScopeMemory> {
     const resultType = this.safeString(result.type) ?? 'unknown';
 
-    if (resultType === 'my_tasks' || resultType === 'overdue_tasks' || resultType === 'task_search' || resultType === 'recent_activity') {
+    if (
+      resultType === 'my_tasks' ||
+      resultType === 'overdue_tasks' ||
+      resultType === 'task_search' ||
+      resultType === 'recent_activity'
+    ) {
       return { task: this.extractTaskScopeFromTasks(result.tasks) };
     }
 
@@ -6956,7 +7014,8 @@ You can:
       const message = this.asRecord(result.message);
       return {
         slack: {
-          channelId: this.safeString(message?.channelId) ?? this.safeString(result.channelId) ?? undefined,
+          channelId:
+            this.safeString(message?.channelId) ?? this.safeString(result.channelId) ?? undefined,
           threadTs: this.safeString(message?.threadTs) ?? undefined,
         },
       };
@@ -6990,7 +7049,9 @@ You can:
       return {
         linear: {
           issueId:
-            this.safeString(currentValues?.id) ?? this.safeString(issue?.parentIssueId) ?? undefined,
+            this.safeString(currentValues?.id) ??
+            this.safeString(issue?.parentIssueId) ??
+            undefined,
           issueKey: this.safeString(currentValues?.identifier) ?? undefined,
           issueTitle:
             this.safeString(currentValues?.title) ?? this.safeString(issue?.title) ?? undefined,
@@ -7027,7 +7088,8 @@ You can:
       const currentValues = this.asRecord(result.currentValues);
       return {
         jira: {
-          issueId: this.safeString(currentValues?.id) ?? this.safeString(result.issueId) ?? undefined,
+          issueId:
+            this.safeString(currentValues?.id) ?? this.safeString(result.issueId) ?? undefined,
           issueKey: this.safeString(currentValues?.key) ?? undefined,
           issueSummary:
             this.safeString(currentValues?.summary) ?? this.safeString(issue?.summary) ?? undefined,
@@ -7079,7 +7141,10 @@ You can:
       return {
         vercel: {
           teamId: this.safeString(result.teamId) ?? undefined,
-          projectId: this.safeString(result.projectId) ?? this.safeString(deployment?.projectId) ?? undefined,
+          projectId:
+            this.safeString(result.projectId) ??
+            this.safeString(deployment?.projectId) ??
+            undefined,
           deploymentId: this.safeString(deployment?.id) ?? undefined,
           deploymentUrl: this.safeString(deployment?.url) ?? undefined,
         },
@@ -7510,7 +7575,8 @@ You can:
         const nextScope = await this.getConversationScopeMemory(conversationId);
         await this.mergeAndSaveConversationScope(conversationId, nextScope, {
           vercel: {
-            teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
+            teamId:
+              (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
             projectId: this.safeString(only.id) ?? undefined,
             projectName: this.safeString(only.name) ?? undefined,
           },
@@ -7602,7 +7668,9 @@ You can:
     if (routedPlan.primaryIntent !== 'posthog') {
       return null;
     }
-    if (!routedPlan.selectedTools.some((toolName) => POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName))) {
+    if (
+      !routedPlan.selectedTools.some((toolName) => POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName))
+    ) {
       return null;
     }
     if (scopeMemory.posthog?.projectId) {
@@ -7614,12 +7682,10 @@ You can:
       name: string;
       organizationId?: string | null;
       organizationName?: string | null;
-    }> = await this.mcpToolBridge
-      .listPosthogProjects(userContext)
-      .catch((error) => {
-        this.logger.warn(`Failed to list PostHog projects for disambiguation: ${String(error)}`);
-        return [];
-      });
+    }> = await this.mcpToolBridge.listPosthogProjects(userContext).catch((error) => {
+      this.logger.warn(`Failed to list PostHog projects for disambiguation: ${String(error)}`);
+      return [];
+    });
     if (projects.length <= 1) {
       if (projects.length === 1) {
         const only = projects[0];
@@ -7640,7 +7706,10 @@ You can:
     const directMatch = projects.find((project) => {
       const projectName = project.name.toLowerCase();
       const orgName = project.organizationName?.toLowerCase();
-      return normalizedMessage.includes(projectName) || (!!orgName && normalizedMessage.includes(orgName));
+      return (
+        normalizedMessage.includes(projectName) ||
+        (!!orgName && normalizedMessage.includes(orgName))
+      );
     });
     if (directMatch) {
       const currentScope = await this.getConversationScopeMemory(conversationId);
@@ -7745,7 +7814,9 @@ You can:
     return [];
   }
 
-  private async getConversationSummary(conversationId: string): Promise<ConversationSummary | null> {
+  private async getConversationSummary(
+    conversationId: string,
+  ): Promise<ConversationSummary | null> {
     if (!this.redis.isAvailable()) {
       return null;
     }
@@ -7910,7 +7981,8 @@ You can:
         | { type: 'image'; image: string }
         | { type: 'file'; data: string; mediaType: string }
       >
-    | null> {
+    | null
+  > {
     const normalizedInput: ChatMessageInput = {
       ...input,
       message: resolvedText,
@@ -7946,7 +8018,11 @@ You can:
     const buffer = this.decodeDataUrl(part.url);
 
     if (buffer && this.fileProcessing.isSupportedFileType(part.mediaType)) {
-      const extracted = await this.fileProcessing.extractText(buffer, part.mediaType, part.filename);
+      const extracted = await this.fileProcessing.extractText(
+        buffer,
+        part.mediaType,
+        part.filename,
+      );
       const trimmed = extracted.text.trim();
 
       if (trimmed) {
@@ -8002,7 +8078,10 @@ You can:
             : msg.content,
         ),
       }));
-      const preparedContext = await this.prepareConversationContext(conversationId, sanitizedHistory);
+      const preparedContext = await this.prepareConversationContext(
+        conversationId,
+        sanitizedHistory,
+      );
       await this.redis.set(key, JSON.stringify(preparedContext.history), 86400);
       this.logger.debug(
         `[ConversationHistory] Saved ${preparedContext.history.length} messages for ${conversationId}`,
@@ -10936,7 +11015,7 @@ Result summary: ${params.resultSummary}`;
         filtered[name] = allTools[name];
       }
     }
-    if (allTools.fetchWorkspaceContext) {
+    if (intent !== 'slack' && allTools.fetchWorkspaceContext) {
       filtered.fetchWorkspaceContext = allTools.fetchWorkspaceContext;
     }
 
@@ -11126,6 +11205,48 @@ Result summary: ${params.resultSummary}`;
     return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeployment']);
   }
 
+  private applySlackToolRouting(
+    message: string,
+    tools: Record<string, ToolDefinition>,
+  ): Record<string, ToolDefinition> {
+    const normalized = message.toLowerCase();
+    const pick = (names: string[]): Record<string, ToolDefinition> => {
+      const selected: Record<string, ToolDefinition> = {};
+      for (const name of names) {
+        if (tools[name]) selected[name] = tools[name];
+      }
+      return Object.keys(selected).length > 0 ? selected : tools;
+    };
+
+    if (/\b(send|post|reply|dm)\b/.test(normalized)) {
+      return pick([
+        'listSlackChannels',
+        'listSlackUsers',
+        'getSlackConversations',
+        'prepareSendSlackMessage',
+        'confirmAction',
+      ]);
+    }
+
+    if (/\bthread|replies|reply chain\b/.test(normalized)) {
+      return pick(['listSlackChannels', 'getSlackConversations', 'getSlackThreadReplies']);
+    }
+
+    if (/\b(user|member|person|who is|teammate)\b/.test(normalized)) {
+      return pick(['listSlackUsers', 'getSlackUserInfo', 'searchSlackMessages']);
+    }
+
+    if (
+      /\b(search|find|look for|mentions?|said about|talking about|topic|keyword|phrase)\b/.test(
+        normalized,
+      )
+    ) {
+      return pick(['listSlackChannels', 'searchSlackMessages', 'getSlackConversations']);
+    }
+
+    return pick(['listSlackChannels', 'getSlackConversations', 'searchSlackMessages']);
+  }
+
   private applyPosthogToolRouting(
     message: string,
     tools: Record<string, ToolDefinition>,
@@ -11139,26 +11260,35 @@ Result summary: ${params.resultSummary}`;
       return Object.keys(selected).length > 0 ? selected : tools;
     };
 
-	    if (/dashboard|board|saved\s+chart|saved\s+report/i.test(normalized)) {
-	      return pick(['posthogListProjects', 'posthogListDashboards', 'posthogGetDashboard']);
-	    }
-
-	    if (/latest|status|health|what\s+changed|how\s+is\s+.*doing|current\s+state/i.test(normalized)) {
-	      return pick([
-	        'posthogListProjects',
-	        'posthogWebAnalyticsDigest',
-	        'posthogListErrors',
-	        'posthogListInsights',
-	        'posthogAskAnalytics',
-	      ]);
-	    }
-
-    if (/insight|saved\s+insight|trend|funnel|path|retention|cohort/i.test(normalized)) {
-      return pick(['posthogListProjects', 'posthogListInsights', 'posthogGetInsight', 'posthogAskAnalytics']);
+    if (/dashboard|board|saved\s+chart|saved\s+report/i.test(normalized)) {
+      return pick(['posthogListProjects', 'posthogListDashboards', 'posthogGetDashboard']);
     }
 
     if (
-      /source|referrer|refer(?:er|rer)|utm|campaign|traffic|visitor|pageview|session|week\s*over\s*week|wow|last\s+week|this\s+week|compare|comparison|that\s+would\s+help|yes\b|please\s+do|do\s+that/i.test(normalized)
+      /latest|status|health|what\s+changed|how\s+is\s+.*doing|current\s+state/i.test(normalized)
+    ) {
+      return pick([
+        'posthogListProjects',
+        'posthogWebAnalyticsDigest',
+        'posthogListErrors',
+        'posthogListInsights',
+        'posthogAskAnalytics',
+      ]);
+    }
+
+    if (/insight|saved\s+insight|trend|funnel|path|retention|cohort/i.test(normalized)) {
+      return pick([
+        'posthogListProjects',
+        'posthogListInsights',
+        'posthogGetInsight',
+        'posthogAskAnalytics',
+      ]);
+    }
+
+    if (
+      /source|referrer|refer(?:er|rer)|utm|campaign|traffic|visitor|pageview|session|week\s*over\s*week|wow|last\s+week|this\s+week|compare|comparison|that\s+would\s+help|yes\b|please\s+do|do\s+that/i.test(
+        normalized,
+      )
     ) {
       return pick([
         'posthogListProjects',
@@ -11169,8 +11299,17 @@ Result summary: ${params.resultSummary}`;
       ]);
     }
 
-    if (/hogql|sql|query|breakdown|segment|conversion|drop|dropped|dropoff|sign\s*up|signup/i.test(normalized)) {
-      return pick(['posthogListProjects', 'posthogAskAnalytics', 'posthogValidateQuery', 'posthogRunQuery']);
+    if (
+      /hogql|sql|query|breakdown|segment|conversion|drop|dropped|dropoff|sign\s*up|signup/i.test(
+        normalized,
+      )
+    ) {
+      return pick([
+        'posthogListProjects',
+        'posthogAskAnalytics',
+        'posthogValidateQuery',
+        'posthogRunQuery',
+      ]);
     }
 
     if (/error|exception|issue|crash|stack|trace|bug/i.test(normalized)) {
@@ -11189,8 +11328,8 @@ Result summary: ${params.resultSummary}`;
       return pick(['posthogSearchDocs']);
     }
 
-	    return pick(['posthogListProjects', 'posthogAskAnalytics', 'posthogListInsights']);
-	  }
+    return pick(['posthogListProjects', 'posthogAskAnalytics', 'posthogListInsights']);
+  }
 
   private resolveMaxStepsForMessage(
     message: string,
