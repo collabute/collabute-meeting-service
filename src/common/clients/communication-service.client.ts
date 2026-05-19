@@ -129,6 +129,11 @@ export interface ServiceCallContext {
 export interface SlackStatusResponse {
   isConnected: boolean;
   workspaceName?: string;
+  capabilities?: {
+    canReadPublicChannels: boolean;
+    canReadPrivateChannels: boolean;
+  } | null;
+  warnings?: string[];
   error?: string;
 }
 
@@ -163,6 +168,13 @@ export class CommunicationServiceClient {
       });
 
       if (!response.ok) {
+        this.logger.warn('Slack internal status check returned non-OK response', {
+          organizationId: ctx.organizationId,
+          status: response.status,
+          statusText: response.statusText,
+          hasInternalServiceKey: Boolean(this.serviceKey),
+        });
+
         if (response.status === 404) {
           return { isConnected: false };
         }
@@ -173,10 +185,21 @@ export class CommunicationServiceClient {
       }
 
       const data = (await response.json()) as SlackStatusResponse;
+      this.logger.log('Slack internal status check completed', {
+        organizationId: ctx.organizationId,
+        isConnected: data.isConnected,
+        hasError: Boolean(data.error),
+        warningCount: data.warnings?.length ?? 0,
+        canReadPublicChannels: data.capabilities?.canReadPublicChannels ?? null,
+        canReadPrivateChannels: data.capabilities?.canReadPrivateChannels ?? null,
+      });
       return data;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.error(`Failed to check Slack connection status: ${message}`);
+      this.logger.error('Failed to check Slack connection status', {
+        organizationId: ctx.organizationId,
+        message,
+      });
       return { isConnected: false, error: message };
     }
   }
