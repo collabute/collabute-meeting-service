@@ -1,4 +1,24 @@
-import { AppWebSocketGateway } from './websocket.gateway';
+import { createHmac } from 'crypto';
+import type { AppWebSocketGateway as AppWebSocketGatewayType } from './websocket.gateway';
+
+jest.mock('../meetings/meetings.service', () => ({
+  MeetingsService: class {},
+}));
+
+const { AppWebSocketGateway } = require('./websocket.gateway') as {
+  AppWebSocketGateway: typeof AppWebSocketGatewayType;
+};
+
+const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
+const INTERNAL_SERVICE_KEY = 'test-internal-service-key-32-bytes-minimum';
+
+function signContext(payload: Record<string, unknown>): string {
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = createHmac('sha256', INTERNAL_SERVICE_KEY)
+    .update(encodedPayload)
+    .digest('base64url');
+  return `${encodedPayload}.${signature}`;
+}
 
 describe('AppWebSocketGateway audio chunk rejections', () => {
   it('rejects chunk with org mismatch', async () => {
@@ -41,6 +61,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       unregisterCallback: jest.fn(),
       processAudioChunk: jest.fn(),
     };
+    const meetingsService = { endMeeting: jest.fn() };
 
     const gateway = new AppWebSocketGateway(
       drizzle as unknown as ConstructorParameters<typeof AppWebSocketGateway>[0],
@@ -48,6 +69,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       realtimeTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[2],
       speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[4],
+      meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
     );
 
     const client = {
@@ -81,6 +103,81 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
     expect(wsService.emitAudioChunkReceived).not.toHaveBeenCalled();
   });
 
+  it('finalizes a meeting when the authenticated audio stream ends', async () => {
+    const select = jest.fn().mockReturnValue({
+      from: jest.fn().mockReturnValue({
+        where: jest.fn().mockReturnValue({
+          limit: jest.fn().mockResolvedValue([
+            {
+              id: 'meeting-1',
+              organizationId: 'org-1',
+              status: 'IN_PROGRESS',
+              actualStart: new Date(),
+            },
+          ]),
+        }),
+      }),
+    });
+
+    const drizzle = { db: { select } };
+    const wsService = {
+      emitRealtimeTranscript: jest.fn(),
+      emitAudioChunkReceived: jest.fn(),
+    };
+    const realtimeTranscription = {
+      providerName: 'deepgram',
+      isAvailable: jest.fn().mockReturnValue(true),
+      hasCallback: jest.fn().mockReturnValue(false),
+      registerCallback: jest.fn(),
+      processAudioChunk: jest.fn(),
+      closeAllSessions: jest.fn(),
+      unregisterCallback: jest.fn(),
+    };
+    const speechInputTranscription = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      hasSession: jest.fn().mockReturnValue(false),
+      startSession: jest.fn().mockReturnValue(true),
+      stopSession: jest.fn(),
+      registerCallback: jest.fn(),
+      registerErrorCallback: jest.fn(),
+      unregisterCallback: jest.fn(),
+      processAudioChunk: jest.fn(),
+    };
+    const meetingsService = { endMeeting: jest.fn().mockResolvedValue({ id: 'meeting-1' }) };
+
+    const gateway = new AppWebSocketGateway(
+      drizzle as unknown as ConstructorParameters<typeof AppWebSocketGateway>[0],
+      wsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[1],
+      realtimeTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[2],
+      speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[4],
+      meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
+    );
+
+    const client = {
+      id: 'socket-2',
+      data: {
+        authenticated: true,
+        userId: 'user-2',
+        organizationId: 'org-1',
+      },
+      rooms: new Set<string>(),
+      join: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const result = await gateway.handleAudioEnd(
+      client as unknown as Parameters<typeof gateway.handleAudioEnd>[0],
+      { meetingId: 'meeting-1' },
+    );
+
+    expect(result).toEqual({ success: true });
+    expect(realtimeTranscription.closeAllSessions).toHaveBeenCalledWith('meeting-1');
+    expect(realtimeTranscription.unregisterCallback).toHaveBeenCalledWith('meeting-1');
+    expect(meetingsService.endMeeting).toHaveBeenCalledWith('meeting-1', 'org-1', {
+      source: 'audio_end',
+    });
+  });
+
   it('starts and stops a speech input session for an authenticated client', async () => {
     const drizzle = { db: { select: jest.fn() } };
     const wsService = {
@@ -110,6 +207,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       unregisterCallback: jest.fn(),
       processAudioChunk: jest.fn(),
     };
+    const meetingsService = { endMeeting: jest.fn() };
 
     const gateway = new AppWebSocketGateway(
       drizzle as unknown as ConstructorParameters<typeof AppWebSocketGateway>[0],
@@ -117,6 +215,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       realtimeTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[2],
       speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[4],
+      meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
     );
 
     const client = {
@@ -168,4 +267,107 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
     });
     expect(client.leave).toHaveBeenCalledWith(`speech-input:${started.sessionId as string}`);
   });
+
+  it('authenticates proxied clients from signed gateway context', async () => {
+    const gateway = createGateway();
+    const now = Date.now();
+    const client = {
+      id: 'socket-context',
+      data: {},
+      handshake: {
+        auth: {},
+        headers: {
+          [INTERNAL_CONTEXT_HEADER]: signContext({
+            userId: 'user-context',
+            organizationId: 'org-context',
+            iat: now,
+            exp: now + 60_000,
+          }),
+        },
+      },
+      join: jest.fn().mockResolvedValue(undefined),
+    };
+
+    await gateway.handleConnection(
+      client as unknown as Parameters<typeof gateway.handleConnection>[0],
+    );
+
+    expect(client.data).toEqual({
+      authenticated: true,
+      userId: 'user-context',
+      organizationId: 'org-context',
+    });
+    expect(client.join).toHaveBeenCalledWith('user:user-context');
+    expect(client.join).toHaveBeenCalledWith('org:org-context');
+  });
+
+  it('falls back to direct token authentication when signed context is absent', async () => {
+    const gateway = createGateway();
+    const token = Buffer.from(
+      JSON.stringify({ userId: 'user-direct', organizationId: 'org-direct' }),
+    ).toString('base64');
+    const client = {
+      id: 'socket-direct',
+      data: {},
+      handshake: {
+        auth: { token },
+        headers: {},
+      },
+      join: jest.fn().mockResolvedValue(undefined),
+    };
+
+    await gateway.handleConnection(
+      client as unknown as Parameters<typeof gateway.handleConnection>[0],
+    );
+
+    expect(client.data).toEqual({
+      authenticated: true,
+      userId: 'user-direct',
+      organizationId: 'org-direct',
+    });
+    expect(client.join).toHaveBeenCalledWith('user:user-direct');
+    expect(client.join).toHaveBeenCalledWith('org:org-direct');
+  });
 });
+
+function createGateway(): AppWebSocketGatewayType {
+  const drizzle = { db: { select: jest.fn() } };
+  const wsService = {
+    emitRealtimeTranscript: jest.fn(),
+    emitAudioChunkReceived: jest.fn(),
+  };
+  const realtimeTranscription = {
+    providerName: 'deepgram',
+    isAvailable: jest.fn().mockReturnValue(true),
+    hasCallback: jest.fn().mockReturnValue(false),
+    registerCallback: jest.fn(),
+    processAudioChunk: jest.fn(),
+    closeAllSessions: jest.fn(),
+    unregisterCallback: jest.fn(),
+  };
+  const speechInputTranscription = {
+    isAvailable: jest.fn().mockReturnValue(true),
+    hasSession: jest.fn().mockReturnValue(false),
+    startSession: jest.fn(),
+    stopSession: jest.fn(),
+    registerCallback: jest.fn(),
+    registerErrorCallback: jest.fn(),
+    unregisterCallback: jest.fn(),
+    processAudioChunk: jest.fn(),
+  };
+  const configService = {
+    get: jest.fn((key: string) =>
+      key === 'INTERNAL_SERVICE_KEY' ? INTERNAL_SERVICE_KEY : undefined,
+    ),
+  };
+  const meetingsService = {};
+
+  return new AppWebSocketGateway(
+    drizzle as unknown as ConstructorParameters<typeof AppWebSocketGateway>[0],
+    wsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[1],
+    realtimeTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[2],
+    speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
+    configService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[4],
+    meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
+  );
+}

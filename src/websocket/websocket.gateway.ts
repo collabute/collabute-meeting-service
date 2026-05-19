@@ -11,6 +11,7 @@ import { Logger, Inject, forwardRef } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { eq } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
+import { createHmac, timingSafeEqual } from 'crypto';
 import { DrizzleService, meetings } from '../database';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -31,6 +32,10 @@ import {
   type LiveTranscriptionProvider,
 } from '../transcription/transcription.types';
 import { WebSocketService } from './websocket.service';
+import { MeetingsService } from '../meetings/meetings.service';
+
+const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
+const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
 
 interface AuthenticatedSocket extends Socket {
   data: {
@@ -38,6 +43,13 @@ interface AuthenticatedSocket extends Socket {
     organizationId?: string;
     authenticated?: boolean;
   };
+}
+
+interface SignedInternalContext {
+  userId?: string;
+  organizationId?: string;
+  iat?: number;
+  exp?: number;
 }
 
 function getAllowedOrigins(): string[] {
@@ -130,9 +142,15 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     private readonly realtimeTranscription: LiveTranscriptionProvider,
     private readonly speechInputTranscription: SpeechInputTranscriptionService,
     private readonly configService: ConfigService,
+    @Inject(forwardRef(() => MeetingsService))
+    private readonly meetingsService: MeetingsService,
   ) {}
 
   async handleConnection(client: AuthenticatedSocket): Promise<void> {
+    if (await this.authenticateClientFromInternalContext(client)) {
+      return;
+    }
+
     const token = client.handshake.auth.token as string | undefined;
     if (token) {
       await this.authenticateClient(client, token);
@@ -322,6 +340,9 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
 
       this.realtimeTranscription.closeAllSessions(meetingId);
       this.realtimeTranscription.unregisterCallback(meetingId);
+      await this.meetingsService.endMeeting(meetingId, meeting.organizationId, {
+        source: 'audio_end',
+      });
 
       this.logger.log(`Audio stream ended for meeting ${meetingId}`);
       return { success: true };
@@ -576,6 +597,79 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     } catch {
       this.logger.warn(`Authentication failed for client ${client.id}`);
       return false;
+    }
+  }
+
+  private async authenticateClientFromInternalContext(
+    client: AuthenticatedSocket,
+  ): Promise<boolean> {
+    const signedContext = this.getInternalContextHeader(client);
+    if (!signedContext) {
+      return false;
+    }
+
+    const secret = this.configService.get<string>('INTERNAL_SERVICE_KEY');
+    if (!secret) {
+      this.logger.warn('INTERNAL_SERVICE_KEY not configured for proxied WebSocket auth');
+      return false;
+    }
+
+    const context = this.verifySignedInternalContext(signedContext, secret);
+    if (!context?.userId || !context.organizationId) {
+      return false;
+    }
+
+    client.data.userId = context.userId;
+    client.data.organizationId = context.organizationId;
+    client.data.authenticated = true;
+
+    await client.join(`user:${context.userId}`);
+    await client.join(`org:${context.organizationId}`);
+
+    this.logger.log(`Client ${client.id} authenticated from gateway context`);
+    return true;
+  }
+
+  private getInternalContextHeader(client: AuthenticatedSocket): string | undefined {
+    const header = client.handshake.headers[INTERNAL_CONTEXT_HEADER];
+    return Array.isArray(header) ? header[0] : header;
+  }
+
+  private verifySignedInternalContext(
+    header: string,
+    secret: string,
+  ): SignedInternalContext | null {
+    const [encodedPayload, signature] = header.split('.');
+    if (!encodedPayload || !signature) {
+      return null;
+    }
+
+    const expected = createHmac('sha256', secret).update(encodedPayload).digest('base64url');
+    const providedBuffer = Buffer.from(signature);
+    const expectedBuffer = Buffer.from(expected);
+    if (
+      providedBuffer.length !== expectedBuffer.length ||
+      !timingSafeEqual(providedBuffer, expectedBuffer)
+    ) {
+      return null;
+    }
+
+    try {
+      const payload = JSON.parse(
+        Buffer.from(encodedPayload, 'base64url').toString('utf8'),
+      ) as SignedInternalContext;
+      const now = Date.now();
+      if (
+        typeof payload.iat !== 'number' ||
+        typeof payload.exp !== 'number' ||
+        payload.iat > now + MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS ||
+        payload.exp < now - MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS
+      ) {
+        return null;
+      }
+      return payload;
+    } catch {
+      return null;
     }
   }
 }

@@ -19,6 +19,9 @@ type ReadonlyGoogleActionsTestService = Pick<ChatService, 'confirmAction'> & {
   gmailService: {
     sendEmail: jest.Mock;
   };
+  mcpToolBridge: {
+    getPosthogStatus: jest.Mock;
+  };
   logger: {
     debug: jest.Mock;
     error: jest.Mock;
@@ -57,6 +60,9 @@ describe('ChatService read-only Google actions', () => {
     };
     service.gmailService = {
       sendEmail: jest.fn(),
+    };
+    service.mcpToolBridge = {
+      getPosthogStatus: jest.fn().mockResolvedValue({ isConnected: false, status: 'not_connected' }),
     };
     service.logger = {
       error: jest.fn(),

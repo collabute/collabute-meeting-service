@@ -28,11 +28,11 @@
     "evals": "bun run src/chat/evals/run-evals.ts",
     "evals:failures": "bun run src/chat/evals/list-failures.ts",
     "backfill:meeting-search": "bun run scripts/backfill-meeting-search.ts",
-    "drizzle:generate": "bunx drizzle-kit generate",
-    "drizzle:migrate": "bunx drizzle-kit migrate",
-    "drizzle:push": "bunx drizzle-kit push",
+    "drizzle:generate": "bun run scripts/schema-owner-guard.ts drizzle:generate",
+    "drizzle:migrate": "bun run scripts/schema-owner-guard.ts drizzle:migrate",
+    "drizzle:push": "bun run scripts/schema-owner-guard.ts drizzle:push",
     "drizzle:studio": "bunx drizzle-kit studio",
-    "migrate": "bun run scripts/run-migrations.ts"
+    "migrate": "bun run scripts/schema-owner-guard.ts migrate"
   },
   "dependencies": {
     "@ai-sdk/fireworks": "^0.2.16",

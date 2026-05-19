@@ -34,11 +34,14 @@ const taskNotConnectedToolCall: ToolCallData = {
   arguments: { limit: 10 },
   success: true,
   result: {
-    type: 'my_tasks',
+    type: 'connect_prompt',
     notConnected: true,
-    integrationType: 'TASK_PROVIDER',
+    integrationType: 'linear',
     integrationName: 'Linear or Jira',
-    message: "You don't have Linear or Jira connected yet.",
+    reason: 'setup_required',
+    requiredAction: 'open_settings',
+    toolName: 'getMyTasks',
+    message: 'Connect Linear or Jira to continue.',
   },
 };
 
@@ -107,7 +110,7 @@ describe('buildToolSummary', () => {
   it('surfaces task provider not-connected results', () => {
     const result = buildToolSummary([taskNotConnectedToolCall]);
 
-    expect(result).toBe("You don't have Linear or Jira connected yet.");
+    expect(result).toBe('Connect Linear or Jira to continue.');
   });
 });
 
@@ -129,6 +132,6 @@ describe('buildFallbackResponse', () => {
   it('prefers task provider connection guidance over generic fallback', () => {
     const result = buildFallbackResponse([taskNotConnectedToolCall], false);
 
-    expect(result).toBe("You don't have Linear or Jira connected yet.");
+    expect(result).toBe('Connect Linear or Jira to continue.');
   });
 });
