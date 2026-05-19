@@ -17,8 +17,10 @@ import {
   CommunicationServiceClient,
   GatewayMemoryClient,
   McpToolBridgeClient,
+  type AutonomyDecision,
   type MemoryInjectionResponse,
   TaskServiceClient,
+  type TrustOutcome,
   VercelMcpClient,
 } from '../common';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
@@ -601,7 +603,8 @@ export class ChatService {
     const maxSteps =
       intent === 'task'
         ? 5
-        : intent === 'general' ||
+        : intent === 'slack' ||
+            intent === 'general' ||
             intent === 'vercel' ||
             intent === 'posthog' ||
             candidates.length > 1
@@ -793,12 +796,14 @@ export class ChatService {
           >)
         : {};
     const routedEligibleTools =
-      primaryIntent === 'vercel' && candidateIntents.length === 1
-        ? {
-            ...this.applyVercelToolRouting(message, eligibleTools),
-            ...alwaysInclude,
-          }
-        : eligibleTools;
+      primaryIntent === 'slack' && candidateIntents.length === 1
+        ? this.applySlackToolRouting(message, eligibleTools)
+        : primaryIntent === 'vercel' && candidateIntents.length === 1
+          ? {
+              ...this.applyVercelToolRouting(message, eligibleTools),
+              ...alwaysInclude,
+            }
+          : eligibleTools;
     const eligibleToolNames = Object.keys(routedEligibleTools);
     const useToolPicker =
       (routeReason.startsWith('llm_classifier:') && mentionedIntents.length === 0) ||
@@ -4130,7 +4135,7 @@ export class ChatService {
       );
     }
 
-    return {
+    const preview = {
       type: 'task_preview',
       action: 'create',
       pendingId,
@@ -4144,6 +4149,8 @@ export class ChatService {
       },
       requiresConfirmation: true,
     };
+
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
   private async executePrepareCreateCalendarEvent(
@@ -4496,7 +4503,7 @@ export class ChatService {
       );
     }
 
-    return {
+    const preview = {
       type: 'bulk_task_preview',
       action: 'create',
       pendingId,
@@ -4511,6 +4518,8 @@ export class ChatService {
       count: tasks.length,
       requiresConfirmation: true,
     };
+
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
   private async executePrepareUpdateTask(
@@ -4593,7 +4602,7 @@ export class ChatService {
       );
     }
 
-    return {
+    const preview = {
       type: 'task_preview',
       action: 'update',
       pendingId,
@@ -4602,6 +4611,8 @@ export class ChatService {
       proposedChanges,
       requiresConfirmation: true,
     };
+
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
   private async executePrepareAssignTask(
@@ -4695,7 +4706,7 @@ export class ChatService {
       );
     }
 
-    return {
+    const preview = {
       type: 'task_preview',
       action: 'assign',
       pendingId,
@@ -4707,6 +4718,57 @@ export class ChatService {
       },
       requiresConfirmation: true,
     };
+
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
+  }
+
+  private async maybeAutoExecutePreparedTaskAction(
+    userContext: UserContext,
+    pendingId: string,
+    pending: PendingTaskAction,
+    preview: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const decision = await this.gatewayMemory.evaluateTrust({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      actionKind: `task.${pending.action}`,
+      surface: 'meeting_chat',
+      toolRisk: 'mutate_internal',
+      provider: pending.providerType,
+      reversible: this.isReversibleTrustAction(pending),
+      destructive: false,
+      bulk: pending.action === 'bulk_create',
+      ambiguous: false,
+      confidence: 0.9,
+    });
+
+    if (!decision.allowed) {
+      return this.withAutonomyMetadata(preview, decision, true);
+    }
+
+    if (!this.redis.isAvailable()) {
+      return this.withAutonomyMetadata(
+        preview,
+        {
+          ...decision,
+          allowed: false,
+          mode: 'confirm_preview',
+          reason: 'Confirmation service is unavailable.',
+          reasons: ['Confirmation service is unavailable.', ...decision.reasons],
+        },
+        true,
+      );
+    }
+
+    const result = await this.executeConfirmAction(userContext, {
+      pendingId,
+      confirmed: true,
+      modifications: {},
+      autoExecuted: true,
+      autonomyDecision: decision,
+    });
+
+    return this.withAutonomyMetadata(result, decision, false);
   }
 
   private async executePrepareSendSlackMessage(
@@ -5062,6 +5124,8 @@ export class ChatService {
     const pendingId = String(args.pendingId ?? '').trim();
     const confirmed = args.confirmed === true;
     const modifications = (args.modifications as Record<string, unknown>) ?? {};
+    const autoExecuted = args.autoExecuted === true;
+    const autonomyDecision = args.autonomyDecision as AutonomyDecision | undefined;
 
     if (!pendingId) {
       return { type: 'task_executed', error: 'Missing pendingId' };
@@ -5096,7 +5160,18 @@ export class ChatService {
     await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`);
 
     if (!confirmed) {
-      return { type: 'task_cancelled', message: 'Action cancelled by user' };
+      await this.recordTrustOutcomeForPending(
+        userContext,
+        pending,
+        'dismissed',
+        modifications,
+        autoExecuted,
+      );
+      return this.withOptionalAutonomyMetadata(
+        { type: 'task_cancelled', message: 'Action cancelled by user' },
+        autonomyDecision,
+        false,
+      );
     }
 
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
@@ -5104,11 +5179,19 @@ export class ChatService {
     const rateLimitedToolName = this.getPendingActionRateLimitToolName(pending.action);
     const authorization = authorizeToolAccess(requiredToolName, userContext, authorizationSettings);
     if (!authorization.allowed) {
-      return this.createToolAuthorizationErrorResult(requiredToolName, authorization.reason);
+      return this.withOptionalAutonomyMetadata(
+        this.createToolAuthorizationErrorResult(requiredToolName, authorization.reason),
+        autonomyDecision,
+        false,
+      );
     }
     const rateLimit = await checkToolRateLimit(rateLimitedToolName, userContext.userId, this.redis);
     if (!rateLimit.allowed) {
-      return this.createToolRateLimitErrorResult(rateLimitedToolName, rateLimit.retryAfterMs);
+      return this.withOptionalAutonomyMetadata(
+        this.createToolRateLimitErrorResult(rateLimitedToolName, rateLimit.retryAfterMs),
+        autonomyDecision,
+        false,
+      );
     }
 
     // Calendar event creation/update are intentionally disabled (read-only integration).
@@ -5142,7 +5225,11 @@ export class ChatService {
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
     const serviceKey = process.env.INTERNAL_SERVICE_KEY;
     if (!taskServiceUrl) {
-      return { type: 'task_executed', error: 'Task service not available' };
+      return this.withOptionalAutonomyMetadata(
+        { type: 'task_executed', error: 'Task service not available' },
+        autonomyDecision,
+        false,
+      );
     }
 
     const headers = {
@@ -5205,18 +5292,25 @@ export class ChatService {
 
         const data = (await res.json()) as { task?: Record<string, unknown> };
         const task = data.task;
-        return {
-          type: 'task_executed',
-          action: 'create',
-          task: task
-            ? {
-                id: task.id,
-                key: task.externalKey,
-                title: task.title,
-                url: task.externalUrl,
-              }
-            : undefined,
-        };
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            type: 'task_executed',
+            action: 'create',
+            task: task
+              ? {
+                  id: task.id,
+                  key: task.externalKey,
+                  title: task.title,
+                  url: task.externalUrl,
+                }
+              : undefined,
+          },
+        );
       }
 
       if (pending.action === 'bulk_create') {
@@ -5295,13 +5389,20 @@ export class ChatService {
         });
 
         const created = results.filter((r) => r.success);
-        return {
-          type: 'task_executed',
-          action: 'bulk_create',
-          created: created.length,
-          failed: results.length - created.length,
-          tasks: results,
-        };
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            type: 'task_executed',
+            action: 'bulk_create',
+            created: created.length,
+            failed: results.length - created.length,
+            tasks: results,
+          },
+        );
       }
 
       if (pending.action === 'update') {
@@ -5338,18 +5439,25 @@ export class ChatService {
 
         const data = (await res.json()) as { task?: Record<string, unknown> };
         const task = data.task;
-        return {
-          type: 'task_executed',
-          action: 'update',
-          task: task
-            ? {
-                id: task.id,
-                key: task.externalKey,
-                title: task.title,
-                url: task.externalUrl,
-              }
-            : undefined,
-        };
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            type: 'task_executed',
+            action: 'update',
+            task: task
+              ? {
+                  id: task.id,
+                  key: task.externalKey,
+                  title: task.title,
+                  url: task.externalUrl,
+                }
+              : undefined,
+          },
+        );
       }
 
       if (pending.action === 'assign') {
@@ -5377,18 +5485,25 @@ export class ChatService {
 
         const data = (await res.json()) as { task?: Record<string, unknown> };
         const task = data.task;
-        return {
-          type: 'task_executed',
-          action: 'assign',
-          task: task
-            ? {
-                id: task.id,
-                key: task.externalKey,
-                title: task.title,
-                url: task.externalUrl,
-              }
-            : undefined,
-        };
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            type: 'task_executed',
+            action: 'assign',
+            task: task
+              ? {
+                  id: task.id,
+                  key: task.externalKey,
+                  title: task.title,
+                  url: task.externalUrl,
+                }
+              : undefined,
+          },
+        );
       }
 
       // --- Slack message send ---
@@ -5400,11 +5515,18 @@ export class ChatService {
           p.text,
           p.threadTs,
         );
-        return {
-          ...result,
-          type: 'slack_message_sent',
-          action: 'send',
-        };
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            ...result,
+            type: 'slack_message_sent',
+            action: 'send',
+          },
+        );
       }
 
       // --- Linear sub-issue create ---
@@ -5417,11 +5539,18 @@ export class ChatService {
           p.description,
           p.priority,
         );
-        return {
-          ...result,
-          type: 'linear_sub_issue_created',
-          action: 'create',
-        };
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            ...result,
+            type: 'linear_sub_issue_created',
+            action: 'create',
+          },
+        );
       }
 
       // --- Linear issue update ---
@@ -5435,11 +5564,18 @@ export class ChatService {
           p.priority,
           p.addComment,
         );
-        return {
-          ...result,
-          type: 'linear_issue_updated',
-          action: 'update',
-        };
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            ...result,
+            type: 'linear_issue_updated',
+            action: 'update',
+          },
+        );
       }
 
       // --- Jira sub-task create ---
@@ -5452,11 +5588,18 @@ export class ChatService {
           p.description,
           p.priorityName,
         );
-        return {
-          ...result,
-          type: 'jira_sub_task_created',
-          action: 'create',
-        };
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            ...result,
+            type: 'jira_sub_task_created',
+            action: 'create',
+          },
+        );
       }
 
       // --- Jira issue update ---
@@ -5470,21 +5613,332 @@ export class ChatService {
           p.priorityName,
           p.addComment,
         );
-        return {
-          ...result,
-          type: 'jira_issue_updated',
-          action: 'update',
-        };
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            ...result,
+            type: 'jira_issue_updated',
+            action: 'update',
+          },
+        );
       }
 
-      return { type: 'task_cancelled', message: 'Unknown action' };
+      return this.withOptionalAutonomyMetadata(
+        { type: 'task_cancelled', message: 'Unknown action' },
+        autonomyDecision,
+        false,
+      );
     } catch (error) {
       this.logger.error(`Confirm action error: ${error}`);
-      return {
-        type: 'task_executed',
-        error: error instanceof Error ? error.message : 'Unknown error',
-      };
+      return this.withOptionalAutonomyMetadata(
+        {
+          type: 'task_executed',
+          error: error instanceof Error ? error.message : 'Unknown error',
+        },
+        autonomyDecision,
+        false,
+      );
     }
+  }
+
+  private async finalizeConfirmedPendingAction(
+    userContext: UserContext,
+    pending: PendingAction,
+    modifications: Record<string, unknown>,
+    autoExecuted: boolean,
+    autonomyDecision: AutonomyDecision | undefined,
+    result: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!result.error) {
+      await this.recordTrustOutcomeForPending(
+        userContext,
+        pending,
+        this.getTrustOutcomeForPending(pending, modifications),
+        modifications,
+        autoExecuted,
+      );
+    }
+
+    return this.withOptionalAutonomyMetadata(result, autonomyDecision, false);
+  }
+
+  private isReversibleTrustAction(pending: PendingTaskAction): boolean {
+    return (
+      pending.action === 'create' || pending.action === 'update' || pending.action === 'assign'
+    );
+  }
+
+  private getTrustOutcomeForPending(
+    pending: PendingAction,
+    modifications: Record<string, unknown>,
+  ): TrustOutcome {
+    return this.countMeaningfulModificationFields(pending, modifications) > 0
+      ? 'edited'
+      : 'accepted';
+  }
+
+  private async recordTrustOutcomeForPending(
+    userContext: UserContext,
+    pending: PendingAction,
+    outcome: TrustOutcome,
+    modifications: Record<string, unknown>,
+    autoExecuted: boolean,
+  ): Promise<void> {
+    await this.gatewayMemory.recordTrustOutcome({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      outcome,
+      actionKind: this.getTrustActionKind(pending),
+      surface: 'meeting_chat',
+      toolRisk: this.getTrustToolRisk(pending),
+      provider: this.getTrustProvider(pending),
+      targetType: this.getTrustTargetType(pending),
+      autoExecuted,
+      metadata: {
+        modificationCount: this.countMeaningfulModificationFields(pending, modifications),
+        isBulkAction: pending.action === 'bulk_create',
+        itemCount: pending.action === 'bulk_create' ? pending.payload.tasks.length : 1,
+      },
+    });
+  }
+
+  private withAutonomyMetadata(
+    result: Record<string, unknown>,
+    decision: AutonomyDecision,
+    requiresConfirmation: boolean,
+  ): Record<string, unknown> {
+    return {
+      ...result,
+      autonomyDecision: decision,
+      trustLevel: decision.trust.level,
+      requiresConfirmation,
+    };
+  }
+
+  private withOptionalAutonomyMetadata(
+    result: Record<string, unknown>,
+    decision: AutonomyDecision | undefined,
+    requiresConfirmation: boolean,
+  ): Record<string, unknown> {
+    return decision ? this.withAutonomyMetadata(result, decision, requiresConfirmation) : result;
+  }
+
+  private getTrustActionKind(pending: PendingAction): string {
+    switch (pending.action) {
+      case 'create':
+      case 'bulk_create':
+      case 'update':
+      case 'assign':
+        return `task.${pending.action}`;
+      case 'create_calendar_event':
+        return 'calendar.create_event';
+      case 'update_calendar_event':
+        return 'calendar.update_event';
+      case 'create_email':
+        return 'email.create_draft';
+      case 'send_slack_message':
+        return 'slack.send_message';
+      case 'create_linear_sub_issue':
+        return 'linear.create_sub_issue';
+      case 'update_linear_issue':
+        return 'linear.update_issue';
+      case 'create_jira_sub_task':
+        return 'jira.create_sub_task';
+      case 'update_jira_issue':
+        return 'jira.update_issue';
+    }
+  }
+
+  private getTrustProvider(pending: PendingAction): string {
+    switch (pending.action) {
+      case 'create':
+      case 'bulk_create':
+      case 'update':
+      case 'assign':
+        return pending.providerType;
+      case 'create_calendar_event':
+      case 'update_calendar_event':
+        return 'google_calendar';
+      case 'create_email':
+        return 'gmail';
+      case 'send_slack_message':
+        return 'slack';
+      case 'create_linear_sub_issue':
+      case 'update_linear_issue':
+        return 'linear';
+      case 'create_jira_sub_task':
+      case 'update_jira_issue':
+        return 'jira';
+    }
+  }
+
+  private getTrustToolRisk(
+    pending: PendingAction,
+  ): 'read' | 'mutate_internal' | 'mutate_external' | 'destructive' {
+    switch (pending.action) {
+      case 'create':
+      case 'bulk_create':
+      case 'update':
+      case 'assign':
+        return 'mutate_internal';
+      default:
+        return 'mutate_external';
+    }
+  }
+
+  private getTrustTargetType(pending: PendingAction): string {
+    switch (pending.action) {
+      case 'create':
+      case 'update':
+      case 'assign':
+        return 'task';
+      case 'bulk_create':
+        return 'task_batch';
+      case 'create_calendar_event':
+      case 'update_calendar_event':
+        return 'calendar_event';
+      case 'create_email':
+        return 'email';
+      case 'send_slack_message':
+        return 'slack_message';
+      case 'create_linear_sub_issue':
+      case 'update_linear_issue':
+        return 'linear_issue';
+      case 'create_jira_sub_task':
+      case 'update_jira_issue':
+        return 'jira_issue';
+    }
+  }
+
+  private countMeaningfulModificationFields(
+    pending: PendingAction,
+    modifications: Record<string, unknown>,
+  ): number {
+    if (!this.isPendingTaskAction(pending)) {
+      return this.countRawModificationFields(modifications);
+    }
+
+    switch (pending.action) {
+      case 'create':
+        return this.countTaskFieldDiffs(modifications, pending.payload, [
+          'title',
+          'description',
+          'priority',
+          'assigneeEmail',
+          'assigneeExternalId',
+          'assigneeName',
+          'dueDate',
+          'projectId',
+        ]);
+      case 'bulk_create': {
+        const taskModifications = Array.isArray(modifications.tasks) ? modifications.tasks : [];
+        return taskModifications.reduce((total, item, index) => {
+          if (!item || typeof item !== 'object') return total;
+          const preparedTask = pending.payload.tasks[index];
+          if (!preparedTask) return total + Object.keys(item as Record<string, unknown>).length;
+          return (
+            total +
+            this.countTaskFieldDiffs(item as Record<string, unknown>, preparedTask, [
+              'title',
+              'description',
+              'priority',
+              'assigneeEmail',
+              'assigneeExternalId',
+              'assigneeName',
+              'dueDate',
+              'projectId',
+            ])
+          );
+        }, 0);
+      }
+      case 'update':
+        return this.countTaskFieldDiffs(
+          modifications,
+          {
+            ...pending.payload.currentValues,
+            ...pending.payload.proposedChanges,
+          },
+          ['title', 'description', 'priority', 'status', 'dueDate'],
+        );
+      case 'assign':
+        return this.countTaskFieldDiffs(
+          modifications,
+          {
+            assigneeEmail: pending.payload.newAssigneeEmail,
+            assigneeExternalId: pending.payload.newAssigneeExternalId,
+            assigneeName: pending.payload.newAssigneeName,
+          },
+          ['assigneeEmail', 'assigneeExternalId', 'assigneeName'],
+        );
+    }
+  }
+
+  private isPendingTaskAction(pending: PendingAction): pending is PendingTaskAction {
+    return (
+      pending.action === 'create' ||
+      pending.action === 'bulk_create' ||
+      pending.action === 'update' ||
+      pending.action === 'assign'
+    );
+  }
+
+  private countTaskFieldDiffs(
+    modifications: Record<string, unknown>,
+    prepared: Record<string, unknown>,
+    fields: string[],
+  ): number {
+    return fields.reduce((total, field) => {
+      if (!Object.prototype.hasOwnProperty.call(modifications, field)) {
+        return total;
+      }
+
+      const submitted = this.normalizeTrustComparableValue(field, modifications[field]);
+      const expected = this.normalizeTrustComparableValue(field, prepared[field]);
+      return submitted === expected ? total : total + 1;
+    }, 0);
+  }
+
+  private normalizeTrustComparableValue(field: string, value: unknown): string | undefined {
+    if (value === undefined || value === null) {
+      return undefined;
+    }
+
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
+    }
+
+    if (field === 'dueDate') {
+      const text = String(value).trim();
+      if (!text) return undefined;
+      const parsed = new Date(text);
+      return Number.isNaN(parsed.getTime()) ? text : parsed.toISOString();
+    }
+
+    if (typeof value === 'string') {
+      const text = value.trim();
+      return text.length > 0 ? text : undefined;
+    }
+
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      return String(value);
+    }
+
+    return JSON.stringify(value);
+  }
+
+  private countRawModificationFields(modifications: Record<string, unknown>): number {
+    if (Array.isArray(modifications.tasks)) {
+      return modifications.tasks.reduce((total, item) => {
+        if (!item || typeof item !== 'object') return total;
+        return total + Object.keys(item as Record<string, unknown>).length;
+      }, 0);
+    }
+
+    return Object.values(modifications).filter((value) => value !== undefined).length;
   }
 
   /**
@@ -6039,6 +6493,13 @@ export class ChatService {
     if (this.hasAnyTool(toolNames, SLACK_TOOL_NAMES)) {
       capabilities.push('- Slack conversations');
       toolGuidance.push('- For communication: Use Slack tools');
+      conditionalSections.push(`## Slack Interaction Rules
+When the user asks to check, read, summarize, or observe Slack directly, use Slack tools first.
+- Do not answer Slack-read requests from workspace memory or meeting transcripts when Slack tools are available.
+- If the channel is unknown, call 'listSlackChannels' first, then use 'getSlackConversations' for the relevant channel.
+- For broad Slack observations, inspect recent Slack messages directly before synthesizing themes.
+- Use 'searchSlackMessages' when the user provides a topic, keyword, person, or phrase, or after Slack results provide concrete terms to search.
+- If a Slack tool fails, say the specific Slack operation failed and whether Slack returned a connect prompt or an access/error message.`);
     }
     if (this.hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES)) {
       capabilities.push('- User feedback and product insights');
@@ -10841,7 +11302,7 @@ Result summary: ${params.resultSummary}`;
         filtered[name] = allTools[name];
       }
     }
-    if (allTools.fetchWorkspaceContext) {
+    if (intent !== 'slack' && allTools.fetchWorkspaceContext) {
       filtered.fetchWorkspaceContext = allTools.fetchWorkspaceContext;
     }
 
@@ -11029,6 +11490,48 @@ Result summary: ${params.resultSummary}`;
     }
 
     return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeployment']);
+  }
+
+  private applySlackToolRouting(
+    message: string,
+    tools: Record<string, ToolDefinition>,
+  ): Record<string, ToolDefinition> {
+    const normalized = message.toLowerCase();
+    const pick = (names: string[]): Record<string, ToolDefinition> => {
+      const selected: Record<string, ToolDefinition> = {};
+      for (const name of names) {
+        if (tools[name]) selected[name] = tools[name];
+      }
+      return Object.keys(selected).length > 0 ? selected : tools;
+    };
+
+    if (/\b(send|post|reply|dm)\b/.test(normalized)) {
+      return pick([
+        'listSlackChannels',
+        'listSlackUsers',
+        'getSlackConversations',
+        'prepareSendSlackMessage',
+        'confirmAction',
+      ]);
+    }
+
+    if (/\bthread|replies|reply chain\b/.test(normalized)) {
+      return pick(['listSlackChannels', 'getSlackConversations', 'getSlackThreadReplies']);
+    }
+
+    if (/\b(user|member|person|who is|teammate)\b/.test(normalized)) {
+      return pick(['listSlackUsers', 'getSlackUserInfo', 'searchSlackMessages']);
+    }
+
+    if (
+      /\b(search|find|look for|mentions?|said about|talking about|topic|keyword|phrase)\b/.test(
+        normalized,
+      )
+    ) {
+      return pick(['listSlackChannels', 'searchSlackMessages', 'getSlackConversations']);
+    }
+
+    return pick(['listSlackChannels', 'getSlackConversations', 'searchSlackMessages']);
   }
 
   private applyPosthogToolRouting(

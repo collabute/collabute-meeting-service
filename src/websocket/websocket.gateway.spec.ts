@@ -330,7 +330,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
   });
 });
 
-function createGateway(): AppWebSocketGateway {
+function createGateway(): AppWebSocketGatewayType {
   const drizzle = { db: { select: jest.fn() } };
   const wsService = {
     emitRealtimeTranscript: jest.fn(),
@@ -360,6 +360,7 @@ function createGateway(): AppWebSocketGateway {
       key === 'INTERNAL_SERVICE_KEY' ? INTERNAL_SERVICE_KEY : undefined,
     ),
   };
+  const meetingsService = {};
 
   return new AppWebSocketGateway(
     drizzle as unknown as ConstructorParameters<typeof AppWebSocketGateway>[0],
@@ -367,5 +368,6 @@ function createGateway(): AppWebSocketGateway {
     realtimeTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[2],
     speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
     configService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[4],
+    meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
   );
 }
