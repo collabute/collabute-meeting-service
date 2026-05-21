@@ -272,6 +272,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 const notification = await deps.inboxClient.createNotification({
                   userId,
                   organizationId,
+                  category: 'MEETING_SUMMARY',
                   type: 'TRANSCRIPT_READY',
                   title: `Transcript ready: ${title}`,
                   description: 'Your meeting overview and transcript are ready to view.',
@@ -780,6 +781,26 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                     evidenceSnippet: blockerSignal.evidenceSnippet,
                   },
                 });
+                if (deps.inboxClient?.isAvailable()) {
+                  const notification = await deps.inboxClient.createNotification({
+                    userId,
+                    organizationId,
+                    category: 'BLOCKER_ALERT',
+                    type: 'SYNC_COMPLETED',
+                    title: 'Blocker detected',
+                    description: blockerSignal.evidenceSnippet,
+                    sourceType: 'MEETING',
+                    sourceId: meetingId,
+                    actionUrl: `/meetings/${meetingId}`,
+                    metadata: {
+                      severity: blockerSignal.severity,
+                      evidenceSnippet: blockerSignal.evidenceSnippet,
+                    },
+                  });
+                  if (notification) {
+                    deps.websocket.emitInboxNotification(userId, notification);
+                  }
+                }
               }
 
               console.log(`Share content ready for meeting ${meetingId}`);

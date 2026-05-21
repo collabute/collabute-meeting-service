@@ -536,6 +536,46 @@ describe('ChatService smart routing', () => {
     expect(events).not.toEqual(expect.arrayContaining([{ type: 'done' }]));
   });
 
+  it('uses client-provided visible history when a numeric follow-up arrives without a conversation id', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Executive summary.' }, { type: 'done' }]),
+    );
+
+    for await (const _event of service.streamChat(
+      {
+        message: '1',
+        history: [
+          { role: 'user', content: 'Summarize this meeting' },
+          {
+            role: 'assistant',
+            content:
+              'If you want, I can also turn this into:\n1. a 1-paragraph executive summary\n2. meeting notes with action items / follow-ups',
+          },
+        ],
+      },
+      userContext,
+    )) {
+      // Drain the stream.
+    }
+
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
+    const call = service.aiService.streamChatWithTools.mock.calls[0][0] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+
+    expect(call.messages).toEqual(
+      expect.arrayContaining([
+        { role: 'user', content: 'Summarize this meeting' },
+        {
+          role: 'assistant',
+          content:
+            'If you want, I can also turn this into:\n1. a 1-paragraph executive summary\n2. meeting notes with action items / follow-ups',
+        },
+        { role: 'user', content: '1' },
+      ]),
+    );
+  });
+
   it('terminates cleanly after a missing integration connect prompt tool result', async () => {
     service.aiService.streamChatWithTools.mockReturnValueOnce(
       makeAsyncGenerator([
