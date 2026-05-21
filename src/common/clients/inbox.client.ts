@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 export interface CreateNotificationInput {
   userId: string;
   organizationId: string;
+  category?: 'MEETING_SUMMARY' | 'TICKET_UPDATE' | 'BLOCKER_ALERT';
   type:
     | 'SUGGESTION_CREATED'
     | 'TASK_APPROVED'
@@ -19,6 +20,11 @@ export interface CreateNotificationInput {
   actionUrl?: string;
   metadata?: Record<string, unknown>;
 }
+
+type CreateNotificationResponse =
+  | { notification: InboxNotificationResponse }
+  | { queued: true; deliveryMode: 'BATCHED' }
+  | { skipped: true; reason: string };
 
 export interface InboxNotificationResponse {
   id: string;
@@ -79,6 +85,7 @@ export class InboxClient {
           userId: input.userId,
           organizationId: input.organizationId,
           type: input.type,
+          category: input.category,
           title: input.title,
           description: input.description,
           sourceType: input.sourceType,
@@ -97,10 +104,12 @@ export class InboxClient {
         return null;
       }
 
-      const result = (await response.json()) as {
-        notification: InboxNotificationResponse;
-      };
-      return result.notification;
+      const result = (await response.json()) as CreateNotificationResponse;
+      if ('notification' in result) {
+        return result.notification;
+      }
+      this.logger.debug(`Gateway inbox create did not emit immediately: ${JSON.stringify(result)}`);
+      return null;
     } catch (error) {
       clearTimeout(timeoutId);
 

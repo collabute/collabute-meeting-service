@@ -40,14 +40,21 @@ const IntegrationMentionProviderSchema = z.enum([
   'posthog',
 ]);
 
-export const ProviderContextSchema = z.object({
-  mentionedIntegrations: z.array(IntegrationMentionProviderSchema).optional(),
-  posthog: z
-    .object({
-      projectId: z.string().min(1).optional(),
-    })
-    .optional(),
-}).optional();
+export const ProviderContextSchema = z
+  .object({
+    mentionedIntegrations: z.array(IntegrationMentionProviderSchema).optional(),
+    posthog: z
+      .object({
+        projectId: z.string().min(1).optional(),
+      })
+      .optional(),
+  })
+  .optional();
+
+export const ConversationHistoryMessageSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().min(1).max(4000),
+});
 
 // Request validation schema for web client
 export const ChatMessageSchema = z
@@ -57,6 +64,7 @@ export const ChatMessageSchema = z
     conversationId: z.string().optional(), // For conversation continuity
     meetingId: z.string().optional(), // Meeting context when in meeting view
     providerContext: ProviderContextSchema,
+    history: z.array(ConversationHistoryMessageSchema).max(20).optional(),
     selection: DisambiguationSelectionSchema.optional(), // Structured selection for disambiguation prompts
   })
   .refine(
@@ -102,14 +110,7 @@ export const AgentStreamRequestSchema = z.object({
     .min(1, 'Message cannot be empty')
     .max(4000, 'Message too long (max 4000 characters)'),
   conversationId: z.string().optional(), // UUID for conversation tracking
-  history: z
-    .array(
-      z.object({
-        role: z.enum(['user', 'assistant']),
-        content: z.string(),
-      }),
-    )
-    .default([]),
+  history: z.array(ConversationHistoryMessageSchema).default([]),
   selection: DisambiguationSelectionSchema.optional(),
   // Linear-specific context (when request comes from Linear Agent)
   linearContext: LinearContextSchema.optional(),

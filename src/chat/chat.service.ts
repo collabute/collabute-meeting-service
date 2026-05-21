@@ -107,6 +107,9 @@ interface ConversationMessage {
   content: string;
 }
 
+const CLIENT_HISTORY_MAX_MESSAGES = 20;
+const CLIENT_HISTORY_MAX_MESSAGE_LENGTH = 4000;
+
 interface VercelBillingChargeNormalized {
   date: string;
   service: string;
@@ -1129,6 +1132,13 @@ export class ChatService {
       'system',
     );
     let history = await this.getConversationHistory(conversationId);
+    history = this.mergeClientHistory(
+      history,
+      input.history ?? [],
+      textContent,
+      userContext,
+      conversationId,
+    );
     let conversationSummary: ConversationSummary | null = null;
     ({ history, summary: conversationSummary } = await this.prepareConversationContext(
       conversationId,
@@ -8061,6 +8071,86 @@ You can:
       );
     }
     return [];
+  }
+
+  private normalizeClientHistoryMessage(
+    message: ConversationMessage,
+    userContext: UserContext,
+    conversationId: string,
+  ): ConversationMessage | null {
+    if (message.role !== 'user' && message.role !== 'assistant') {
+      return null;
+    }
+
+    const content = this.sanitizeUntrustedText(String(message.content ?? ''), {
+      source: 'conversation_history',
+      userContext,
+      traceId: conversationId,
+    }).trim();
+
+    if (!content) {
+      return null;
+    }
+
+    return {
+      role: message.role,
+      content:
+        content.length > CLIENT_HISTORY_MAX_MESSAGE_LENGTH
+          ? `${content.slice(0, CLIENT_HISTORY_MAX_MESSAGE_LENGTH)}...`
+          : content,
+    };
+  }
+
+  private mergeClientHistory(
+    serverHistory: ConversationMessage[],
+    clientHistory: ConversationMessage[],
+    currentMessage: string,
+    userContext: UserContext,
+    conversationId: string,
+  ): ConversationMessage[] {
+    const normalizedClientHistory = clientHistory
+      .slice(-CLIENT_HISTORY_MAX_MESSAGES)
+      .map((message) => this.normalizeClientHistoryMessage(message, userContext, conversationId))
+      .filter((message): message is ConversationMessage => message !== null)
+      .filter(
+        (message, index, messages) =>
+          index !== messages.length - 1 ||
+          message.role !== 'user' ||
+          message.content.trim() !== currentMessage.trim(),
+      );
+
+    if (normalizedClientHistory.length === 0) {
+      return serverHistory;
+    }
+
+    if (serverHistory.length === 0) {
+      this.logger.warn(
+        `[ConversationHistory] Using ${normalizedClientHistory.length} client-provided messages for ${conversationId} because stored history is empty`,
+      );
+      return normalizedClientHistory;
+    }
+
+    const merged = [...serverHistory];
+    const seen = new Set(serverHistory.map((message) => `${message.role}\u0000${message.content}`));
+    let appended = 0;
+
+    for (const message of normalizedClientHistory) {
+      const key = `${message.role}\u0000${message.content}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      merged.push(message);
+      appended += 1;
+    }
+
+    if (appended > 0) {
+      this.logger.warn(
+        `[ConversationHistory] Appended ${appended} client-provided messages for ${conversationId} because stored history was stale`,
+      );
+    }
+
+    return merged;
   }
 
   private async getConversationSummary(
