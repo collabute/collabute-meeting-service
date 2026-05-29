@@ -88,6 +88,29 @@ export interface TopicExtractedEventData {
   organizationId: string;
 }
 
+export interface BlockerSignalEventData {
+  id: string;
+  organizationId: string;
+  title: string;
+  description: string;
+  severity: 'low' | 'medium' | 'high' | 'urgent';
+  sourceType: 'meeting' | 'task' | 'decision';
+  sourceId: string;
+  detectedBy?: string;
+  evidenceSnippet?: string;
+}
+
+export interface DecisionRequestEventData {
+  id: string;
+  organizationId: string;
+  title: string;
+  question: string;
+  sourceMeetingId?: string;
+  sourceDecisionId?: string;
+  requestedByUserId?: string;
+  requestedByName?: string;
+}
+
 @Injectable()
 export class ContextGraphPublisherService {
   private readonly logger = new Logger(ContextGraphPublisherService.name);
@@ -121,6 +144,22 @@ export class ContextGraphPublisherService {
   async publishTopicExtracted(data: TopicExtractedEventData): Promise<void> {
     await this.publish({
       type: 'topic.extracted',
+      timestamp: new Date().toISOString(),
+      data,
+    });
+  }
+
+  async publishBlockerSignal(data: BlockerSignalEventData): Promise<void> {
+    await this.publish({
+      type: 'blocker.signal',
+      timestamp: new Date().toISOString(),
+      data,
+    });
+  }
+
+  async publishDecisionRequest(data: DecisionRequestEventData): Promise<void> {
+    await this.publish({
+      type: 'decision.requested',
       timestamp: new Date().toISOString(),
       data,
     });

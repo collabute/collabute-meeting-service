@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { inspect } from 'node:util';
+import { formatStreamErrorMessage } from '../common/utils/stream-error';
 import { streamText, generateText, createGateway, stepCountIs, type ModelMessage } from 'ai';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
@@ -179,48 +179,7 @@ export class VercelAiService implements OnModuleDestroy {
   }
 
   private formatStreamError(error: unknown): string {
-    if (error instanceof Error) {
-      return error.message || error.name;
-    }
-
-    if (typeof error === 'string') {
-      return error;
-    }
-
-    if (error && typeof error === 'object') {
-      const record = error as Record<string, unknown>;
-      const message =
-        typeof record.message === 'string'
-          ? record.message
-          : typeof record.error === 'string'
-            ? record.error
-            : undefined;
-      const code =
-        typeof record.code === 'string' || typeof record.code === 'number'
-          ? String(record.code)
-          : undefined;
-
-      if (message && code) {
-        return `${code}: ${message}`;
-      }
-
-      if (message) {
-        return message;
-      }
-
-      try {
-        const json = JSON.stringify(error);
-        if (json && json !== '{}') {
-          return json;
-        }
-      } catch {
-        // Fall through to inspect for circular or non-serializable values.
-      }
-
-      return inspect(error, { depth: 3, breakLength: 160 });
-    }
-
-    return 'Unknown stream error';
+    return formatStreamErrorMessage(error);
   }
 
   private sanitizeMessages(

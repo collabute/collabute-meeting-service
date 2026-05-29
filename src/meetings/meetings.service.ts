@@ -10,7 +10,6 @@ import {
 import { and, count, desc, eq, inArray } from 'drizzle-orm';
 import {
   DrizzleService,
-  calendarEvents,
   meetingParticipants,
   meetings,
   meetingSummaries,
@@ -39,6 +38,8 @@ import type {
 } from './meetings.types';
 import { type MeetingViewerContext, MeetingAccessService } from './services/meeting-access.service';
 import { MeetingSearchService } from './services/meeting-search.service';
+import { ParticipantPreviewService } from './services/participant-preview.service';
+import { findProfileByEmail } from './utils/participant-preview.util';
 import type { RequestUser } from '../common';
 
 const ENDED_MEETING_STATUSES = new Set<MeetingStatus>([
@@ -60,6 +61,7 @@ export class MeetingsService {
     private readonly wsService: WebSocketService,
     private readonly accessService: MeetingAccessService,
     private readonly searchService: MeetingSearchService,
+    private readonly participantPreviewService: ParticipantPreviewService,
   ) {}
 
   async create(
@@ -351,6 +353,7 @@ export class MeetingsService {
                 meetingId: meetingParticipants.meetingId,
                 displayName: meetingParticipants.displayName,
                 email: meetingParticipants.email,
+                matchedUserId: meetingParticipants.matchedUserId,
                 joinedAt: meetingParticipants.joinedAt,
                 id: meetingParticipants.id,
               })
@@ -371,33 +374,13 @@ export class MeetingsService {
       ),
     );
 
-    let calendarProfileRows: Array<{
-      googleEventId: string;
-      attendeeProfiles: unknown;
-    }> = [];
+    let attendeeProfilesByEventId = new Map<string, MeetingParticipantPreview[]>();
 
     if (externalIds.length > 0 && createdByUserIds.length > 0) {
-      try {
-        calendarProfileRows = await this.drizzle.db
-          .select({
-            googleEventId: calendarEvents.googleEventId,
-            attendeeProfiles: calendarEvents.attendeeProfiles,
-          })
-          .from(calendarEvents)
-          .where(
-            and(
-              inArray(calendarEvents.userId, createdByUserIds),
-              inArray(calendarEvents.googleEventId, externalIds),
-            ),
-          );
-      } catch (error) {
-        if (!this.isMissingAttendeeProfilesColumn(error)) {
-          throw error;
-        }
-        this.logger.warn(
-          'calendar_events.attendee_profiles is missing; returning meetings without participant avatars.',
-        );
-      }
+      attendeeProfilesByEventId = await this.participantPreviewService.loadAttendeeProfilesByEvent(
+        externalIds,
+        createdByUserIds,
+      );
     }
 
     const participantCountMap = new Map(
@@ -412,6 +395,7 @@ export class MeetingsService {
       Array<{
         displayName: string | null;
         email: string | null;
+        matchedUserId: string | null;
         joinedAt: Date | null;
         id: string;
       }>
@@ -432,13 +416,18 @@ export class MeetingsService {
       participantsByMeeting.set(meetingId, participants);
     }
 
-    const attendeeProfilesByEventId = new Map<string, MeetingParticipantPreview[]>();
-    for (const row of calendarProfileRows) {
-      attendeeProfilesByEventId.set(
-        row.googleEventId,
-        this.parseAttendeeProfiles(row.attendeeProfiles),
-      );
-    }
+    const allListParticipants = listParticipants.map((participant) => ({
+      displayName: participant.displayName,
+      email: participant.email,
+      matchedUserId: participant.matchedUserId,
+    }));
+    const participantIdentity =
+      this.participantPreviewService.collectParticipantIdentity(allListParticipants);
+    const orgUserAvatars = await this.participantPreviewService.findOrgUserAvatars(
+      viewer.organizationId,
+      participantIdentity.emails,
+      participantIdentity.userIds,
+    );
 
     const viewerAccessByMeeting = await this.accessService.getViewerAccessForMeetings(
       meetingIds,
@@ -456,9 +445,10 @@ export class MeetingsService {
         participantCount: participantCountMap.get(meeting.id) ?? 0,
         taskCount: 0, // Task count comes from Task Service now
         hasTranscription: transcriptionSet.has(meeting.id),
-        participantsPreview: this.buildParticipantsPreview({
+        participantsPreview: this.participantPreviewService.buildParticipantsPreview({
           participants,
           attendeeProfiles,
+          orgUserAvatars,
           max: 5,
         }),
         viewerAccess: viewerAccessByMeeting.get(meeting.id) ?? this.defaultViewerAccess(),
@@ -517,44 +507,53 @@ export class MeetingsService {
           .limit(1),
       ]);
 
-    let calendarProfileRows: Array<{ attendeeProfiles: unknown }> = [];
+    let attendeeProfiles: MeetingParticipantPreview[] = [];
     if (meeting.externalId && meeting.createdBy) {
       this.logger.log(
         `[attendeeProfiles] meetingId=${meetingId} externalId=${meeting.externalId} createdBy=${meeting.createdBy}`,
       );
-      try {
-        calendarProfileRows = await this.drizzle.db
-          .select({ attendeeProfiles: calendarEvents.attendeeProfiles })
-          .from(calendarEvents)
-          .where(
-            and(
-              eq(calendarEvents.userId, meeting.createdBy),
-              eq(calendarEvents.googleEventId, meeting.externalId),
-            ),
-          );
-        this.logger.log(`[attendeeProfiles] rows returned: ${calendarProfileRows.length}`);
-      } catch (error) {
-        if (!this.isMissingAttendeeProfilesColumn(error)) {
-          throw error;
-        }
-        this.logger.warn(
-          'calendar_events.attendee_profiles is missing; returning meeting detail without participant avatars.',
+      const attendeeProfilesByEventId =
+        await this.participantPreviewService.loadAttendeeProfilesByEvent(
+          [meeting.externalId],
+          [meeting.createdBy],
         );
-      }
+      attendeeProfiles = attendeeProfilesByEventId.get(meeting.externalId) ?? [];
+      this.logger.log(`[attendeeProfiles] profiles loaded: ${attendeeProfiles.length}`);
     } else {
       this.logger.log(
         `[attendeeProfiles] meetingId=${meetingId} skipping — externalId=${meeting.externalId ?? 'NULL'} createdBy=${meeting.createdBy ?? 'NULL'}`,
       );
     }
 
-    const attendeeProfiles = calendarProfileRows.flatMap((row) =>
-      this.parseAttendeeProfiles(row.attendeeProfiles),
+    const participantIdentity = this.participantPreviewService.collectParticipantIdentity(
+      participants.map((participant) => ({
+        displayName: participant.displayName,
+        email: participant.email,
+        matchedUserId: participant.matchedUserId,
+      })),
+    );
+    const orgUserAvatars = await this.participantPreviewService.findOrgUserAvatars(
+      viewer.organizationId,
+      participantIdentity.emails,
+      participantIdentity.userIds,
     );
 
     const participantsWithAvatars = participants.map((participant) => {
-      const matchedProfile = this.findProfileByEmail(attendeeProfiles, participant.email);
+      const matchedProfile = findProfileByEmail(attendeeProfiles, participant.email);
+      const preview = this.participantPreviewService.buildParticipantsPreview({
+        participants: [
+          {
+            displayName: participant.displayName,
+            email: participant.email,
+            matchedUserId: participant.matchedUserId,
+          },
+        ],
+        attendeeProfiles: matchedProfile ? [matchedProfile] : [],
+        orgUserAvatars,
+        max: 1,
+      })[0];
 
-      return this.mapToParticipantResponse(participant, matchedProfile);
+      return this.mapToParticipantResponse(participant, preview);
     });
 
     return {
@@ -563,12 +562,14 @@ export class MeetingsService {
         participantCount,
         taskCount: 0,
         hasTranscription: Boolean(transcription),
-        participantsPreview: this.buildParticipantsPreview({
+        participantsPreview: this.participantPreviewService.buildParticipantsPreview({
           participants: participants.map((participant) => ({
             displayName: participant.displayName,
             email: participant.email,
+            matchedUserId: participant.matchedUserId,
           })),
           attendeeProfiles,
+          orgUserAvatars,
           max: 5,
         }),
         viewerAccess,
@@ -1094,115 +1095,7 @@ export class MeetingsService {
       joinedAt: participant.joinedAt,
       leftAt: participant.leftAt,
       avatarUrl: preview?.avatarUrl ?? null,
-      avatarSource: preview?.avatarUrl ? 'google' : 'fallback',
+      avatarSource: preview?.avatarSource ?? (preview?.avatarUrl ? 'google' : 'fallback'),
     };
-  }
-
-  private isMissingAttendeeProfilesColumn(error: unknown): boolean {
-    const message =
-      error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-
-    return message.includes('attendee_profiles') && message.includes('column');
-  }
-
-  private normalizeEmail(email: string | null | undefined): string | null {
-    if (!email) return null;
-    const normalized = email.trim().toLowerCase();
-    return normalized.length > 0 ? normalized : null;
-  }
-
-  private parseAttendeeProfiles(raw: unknown): MeetingParticipantPreview[] {
-    if (!Array.isArray(raw)) return [];
-
-    const parsed: MeetingParticipantPreview[] = [];
-
-    for (const entry of raw) {
-      if (!entry || typeof entry !== 'object') continue;
-
-      const record = entry as {
-        email?: unknown;
-        displayName?: unknown;
-        avatarUrl?: unknown;
-      };
-
-      const email = typeof record.email === 'string' ? record.email : null;
-      const displayName = typeof record.displayName === 'string' ? record.displayName : null;
-      const avatarUrl = typeof record.avatarUrl === 'string' ? record.avatarUrl : null;
-
-      parsed.push({
-        email,
-        displayName,
-        avatarUrl,
-        avatarSource: avatarUrl ? 'google' : 'fallback',
-      });
-    }
-
-    return parsed;
-  }
-
-  private findProfileByEmail(
-    profiles: MeetingParticipantPreview[],
-    email: string | null,
-  ): MeetingParticipantPreview | undefined {
-    const normalized = this.normalizeEmail(email);
-    if (!normalized) return undefined;
-
-    return profiles.find((profile) => this.normalizeEmail(profile.email) === normalized);
-  }
-
-  private buildParticipantsPreview(input: {
-    participants: Array<{ displayName: string | null; email: string | null }>;
-    attendeeProfiles: MeetingParticipantPreview[];
-    max: number;
-  }): MeetingParticipantPreview[] {
-    const merged = new Map<string, MeetingParticipantPreview>();
-
-    const addProfile = (profile: MeetingParticipantPreview) => {
-      const normalizedEmail = this.normalizeEmail(profile.email);
-      const normalizedName = profile.displayName?.trim().toLowerCase() ?? '';
-      const dedupeKey = normalizedEmail ?? (normalizedName ? `name:${normalizedName}` : null);
-      if (!dedupeKey) return;
-
-      const existing = merged.get(dedupeKey);
-      if (!existing) {
-        merged.set(dedupeKey, profile);
-        return;
-      }
-
-      if (!existing.avatarUrl && profile.avatarUrl) {
-        merged.set(dedupeKey, {
-          ...existing,
-          avatarUrl: profile.avatarUrl,
-          avatarSource: 'google',
-        });
-      }
-
-      if (!existing.displayName && profile.displayName) {
-        merged.set(dedupeKey, {
-          ...merged.get(dedupeKey)!,
-          displayName: profile.displayName,
-        });
-      }
-    };
-
-    for (const participant of input.participants) {
-      const matched = this.findProfileByEmail(input.attendeeProfiles, participant.email);
-
-      addProfile({
-        email: participant.email,
-        displayName: participant.displayName ?? matched?.displayName ?? null,
-        avatarUrl: matched?.avatarUrl ?? null,
-        avatarSource: matched?.avatarUrl ? 'google' : 'fallback',
-      });
-    }
-
-    for (const profile of input.attendeeProfiles) {
-      addProfile({
-        ...profile,
-        avatarSource: profile.avatarUrl ? 'google' : 'fallback',
-      });
-    }
-
-    return Array.from(merged.values()).slice(0, input.max);
   }
 }

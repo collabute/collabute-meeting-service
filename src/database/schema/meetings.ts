@@ -40,7 +40,7 @@ export const meetings = pgTable(
     qualityScore: text('quality_score'), // 'productive' | 'moderate' | 'needs-attention'
     qualitySignals: text('quality_signals'), // JSON array of quality signals
 
-    // Capture mode — STANDARD (system + mic), MEETING_ROOM (mic only, no speaker labels)
+    // Capture mode — STANDARD (system + mic), MEETING_ROOM (mic only, Nova streaming diarization)
     mode: meetingModeEnum('mode').notNull().default('STANDARD'),
   },
   (table) => [

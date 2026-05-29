@@ -1,4 +1,4 @@
-import { createClient, DeepgramClient } from '@deepgram/sdk';
+import { DeepgramClient } from '@deepgram/sdk';
 import {
   BadRequestException,
   Injectable,
@@ -6,6 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { DEEPGRAM_PRERECORDED_DIARIZATION } from './deepgram-diarization-options';
 import type { DeepgramTranscriptionResult, DiarizedSegment } from './transcription.types';
 
 interface DeepgramResponse {
@@ -58,7 +59,7 @@ export class DeepgramService {
       this.logger.warn('DEEPGRAM_API_KEY not configured');
       this.client = null;
     } else {
-      this.client = createClient(apiKey);
+      this.client = new DeepgramClient({ apiKey });
     }
   }
 
@@ -77,20 +78,16 @@ export class DeepgramService {
     this.logger.log('Starting Deepgram transcription with diarization');
 
     try {
-      const response = await this.client.listen.prerecorded.transcribeFile(audioBuffer, {
+      const response = await this.client.listen.v1.media.transcribeFile(audioBuffer, {
         model: 'nova-3',
         language: options?.language ?? 'multi',
         smart_format: true,
-        diarize: true,
+        ...DEEPGRAM_PRERECORDED_DIARIZATION,
         punctuate: true,
         utterances: true,
       });
 
-      if (!response.result) {
-        throw new BadRequestException('Deepgram transcription failed');
-      }
-
-      return this.parseResponse(response.result as DeepgramResponse);
+      return this.parseResponse(response as DeepgramResponse);
     } catch (error) {
       if (error instanceof BadRequestException) {
         throw error;
@@ -112,23 +109,17 @@ export class DeepgramService {
     this.logger.log('Starting Deepgram URL transcription with diarization');
 
     try {
-      const response = await this.client.listen.prerecorded.transcribeUrl(
-        { url: audioUrl },
-        {
-          model: 'nova-3',
-          language: options?.language ?? 'multi',
-          smart_format: true,
-          diarize: true,
-          punctuate: true,
-          utterances: true,
-        },
-      );
+      const response = await this.client.listen.v1.media.transcribeUrl({
+        url: audioUrl,
+        model: 'nova-3',
+        language: options?.language ?? 'multi',
+        smart_format: true,
+        ...DEEPGRAM_PRERECORDED_DIARIZATION,
+        punctuate: true,
+        utterances: true,
+      });
 
-      if (!response.result) {
-        throw new BadRequestException('Deepgram URL transcription failed');
-      }
-
-      return this.parseResponse(response.result as DeepgramResponse);
+      return this.parseResponse(response as DeepgramResponse);
     } catch (error) {
       if (error instanceof BadRequestException) {
         throw error;
@@ -165,12 +156,10 @@ export class DeepgramService {
       speakerCount: speakerSet.size,
     };
 
-    // Log transcription summary
     this.logger.log(
       `[Deepgram] Transcription complete - Duration: ${result.duration.toFixed(1)}s, Speakers: ${result.speakerCount}, Segments: ${segments.length}, Language: ${result.language}`,
     );
 
-    // Log first few segments as preview
     if (segments.length > 0) {
       const preview = segments.slice(0, 3);
       preview.forEach((seg, i) => {

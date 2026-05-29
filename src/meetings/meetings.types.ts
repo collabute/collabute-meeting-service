@@ -109,11 +109,13 @@ export type MeetingSearchQueryInput = z.infer<typeof MeetingSearchQuerySchema>;
 export type CreateMeetingInternalSharesInput = z.infer<typeof CreateMeetingInternalSharesSchema>;
 export type RevokeMeetingInternalShareInput = z.infer<typeof RevokeMeetingInternalShareSchema>;
 
+export type MeetingParticipantAvatarSource = 'google' | 'profile' | 'fallback';
+
 export interface MeetingParticipantPreview {
   email: string | null;
   displayName: string | null;
   avatarUrl: string | null;
-  avatarSource: 'google' | 'fallback';
+  avatarSource: MeetingParticipantAvatarSource;
 }
 
 export interface ParticipantResponse {
@@ -125,7 +127,7 @@ export interface ParticipantResponse {
   joinedAt: Date | null;
   leftAt: Date | null;
   avatarUrl?: string | null;
-  avatarSource?: 'google' | 'fallback';
+  avatarSource?: MeetingParticipantAvatarSource;
 }
 
 export interface MeetingUserSummary {

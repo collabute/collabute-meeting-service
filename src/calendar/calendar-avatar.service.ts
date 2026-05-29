@@ -15,6 +15,8 @@ interface GooglePersonSearchResponse {
   }>;
 }
 
+type PeopleSearchEndpoint = 'searchContacts' | 'searchOtherContacts';
+
 @Injectable()
 export class CalendarAvatarService {
   private readonly logger = new Logger(CalendarAvatarService.name);
@@ -70,30 +72,14 @@ export class CalendarAvatarService {
     }
 
     try {
-      const url = new URL('https://people.googleapis.com/v1/people:searchContacts');
-      url.searchParams.set('query', email);
-      url.searchParams.set('readMask', 'emailAddresses,photos');
-      url.searchParams.set('pageSize', '10');
-
-      const response = await fetch(url.toString(), {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      });
-
-      if (!response.ok) {
-        if (response.status === 403) {
-          this.logger.debug(`People API scope missing while resolving avatar for ${email}.`);
-        }
-        this.cache.set(cacheKey, {
-          avatarUrl: null,
-          expiresAt: now + this.negativeTtlMs,
-        });
-        return null;
-      }
-
-      const data = (await response.json()) as GooglePersonSearchResponse;
-      const avatarUrl = this.findAvatarUrl(data, email);
+      const contactAvatar = await this.searchPeopleByEmail(
+        accessToken,
+        email,
+        'searchContacts',
+      );
+      const avatarUrl =
+        contactAvatar ??
+        (await this.searchPeopleByEmail(accessToken, email, 'searchOtherContacts'));
 
       this.cache.set(cacheKey, {
         avatarUrl,
@@ -109,6 +95,35 @@ export class CalendarAvatarService {
       });
       return null;
     }
+  }
+
+  private async searchPeopleByEmail(
+    accessToken: string,
+    email: string,
+    endpoint: PeopleSearchEndpoint,
+  ): Promise<string | null> {
+    const url = new URL(`https://people.googleapis.com/v1/people:${endpoint}`);
+    url.searchParams.set('query', email);
+    url.searchParams.set('readMask', 'emailAddresses,photos');
+    url.searchParams.set('pageSize', '10');
+
+    const response = await fetch(url.toString(), {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    if (!response.ok) {
+      if (response.status === 403) {
+        this.logger.debug(
+          `People API scope missing for ${endpoint} while resolving avatar for ${email}.`,
+        );
+      }
+      return null;
+    }
+
+    const data = (await response.json()) as GooglePersonSearchResponse;
+    return this.findAvatarUrl(data, email);
   }
 
   private findAvatarUrl(data: GooglePersonSearchResponse, email: string): string | null {

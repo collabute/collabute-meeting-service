@@ -12,7 +12,6 @@ import {
 } from '../../database';
 import { MeetingAiService } from '../../ai';
 import type {
-  MeetingParticipantPreview,
   MeetingResponse,
   MeetingSearchMetadata,
   MeetingSearchResponse,
@@ -20,6 +19,7 @@ import type {
   MeetingViewerAccess,
 } from '../meetings.types';
 import { type MeetingViewerContext, MeetingAccessService } from './meeting-access.service';
+import { ParticipantPreviewService } from './participant-preview.service';
 
 interface SearchChunkInput {
   source: MeetingSearchChunkSource;
@@ -62,6 +62,7 @@ export class MeetingSearchService {
     private readonly drizzle: DrizzleService,
     private readonly meetingAi: MeetingAiService,
     private readonly accessService: MeetingAccessService,
+    private readonly participantPreviewService: ParticipantPreviewService,
   ) {}
 
   async search(
@@ -324,7 +325,7 @@ export class MeetingSearchService {
       viewer,
     );
 
-    const [participantRows, transcriptionRows] =
+    const [participantRows, transcriptionRows, meetingMetadataRows] =
       meetingIds.length > 0
         ? await Promise.all([
             this.drizzle.db
@@ -332,6 +333,7 @@ export class MeetingSearchService {
                 meetingId: meetingParticipants.meetingId,
                 displayName: meetingParticipants.displayName,
                 email: meetingParticipants.email,
+                matchedUserId: meetingParticipants.matchedUserId,
                 joinedAt: meetingParticipants.joinedAt,
                 id: meetingParticipants.id,
               })
@@ -341,13 +343,27 @@ export class MeetingSearchService {
               .selectDistinct({ meetingId: transcriptions.meetingId })
               .from(transcriptions)
               .where(inArray(transcriptions.meetingId, meetingIds)),
+            this.drizzle.db
+              .select({
+                id: meetings.id,
+                externalId: meetings.externalId,
+                createdBy: meetings.createdBy,
+              })
+              .from(meetings)
+              .where(inArray(meetings.id, meetingIds)),
           ])
-        : [[], []];
+        : [[], [], []];
 
     const participantCountMap = new Map<string, number>();
     const participantsByMeeting = new Map<
       string,
-      Array<{ displayName: string | null; email: string | null; joinedAt: Date | null; id: string }>
+      Array<{
+        displayName: string | null;
+        email: string | null;
+        matchedUserId: string | null;
+        joinedAt: Date | null;
+        id: string;
+      }>
     >();
     for (const participant of participantRows) {
       participantCountMap.set(
@@ -361,7 +377,51 @@ export class MeetingSearchService {
 
     const transcriptionSet = new Set(transcriptionRows.map((row) => row.meetingId));
 
-    return rows.map((row) => ({
+    const externalIds = Array.from(
+      new Set(
+        meetingMetadataRows
+          .map((row) => row.externalId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const createdByUserIds = Array.from(
+      new Set(
+        meetingMetadataRows
+          .map((row) => row.createdBy)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const attendeeProfilesByEventId =
+      await this.participantPreviewService.loadAttendeeProfilesByEvent(
+        externalIds,
+        createdByUserIds,
+      );
+
+    const meetingMetadataById = new Map(
+      meetingMetadataRows.map((row) => [row.id, row]),
+    );
+
+    const allSearchParticipants = participantRows.map((participant) => ({
+      displayName: participant.displayName,
+      email: participant.email,
+      matchedUserId: participant.matchedUserId,
+    }));
+    const participantIdentity =
+      this.participantPreviewService.collectParticipantIdentity(allSearchParticipants);
+    const orgUserAvatars = await this.participantPreviewService.findOrgUserAvatars(
+      viewer.organizationId,
+      participantIdentity.emails,
+      participantIdentity.userIds,
+    );
+
+    return rows.map((row) => {
+      const participants = participantsByMeeting.get(row.id) ?? [];
+      const meetingMetadata = meetingMetadataById.get(row.id);
+      const attendeeProfiles = meetingMetadata?.externalId
+        ? (attendeeProfilesByEventId.get(meetingMetadata.externalId) ?? [])
+        : [];
+
+      return {
       id: row.id,
       title: row.title,
       source: row.source,
@@ -377,7 +437,12 @@ export class MeetingSearchService {
       taskCount: 0,
       hasTranscription: transcriptionSet.has(row.id) || Boolean(row.has_transcription),
       mode: row.mode ?? 'STANDARD',
-      participantsPreview: this.buildParticipantsPreview(participantsByMeeting.get(row.id) ?? []),
+      participantsPreview: this.participantPreviewService.buildParticipantsPreview({
+        participants,
+        attendeeProfiles,
+        orgUserAvatars,
+        max: 5,
+      }),
       viewerAccess: viewerAccessByMeeting.get(row.id) ?? this.defaultViewerAccess(),
       search: {
         snippet: this.buildSnippet(row.chunk_text),
@@ -387,7 +452,8 @@ export class MeetingSearchService {
         endTime: row.end_time,
         speakerLabel: row.speaker_label,
       },
-    }));
+    };
+    });
   }
 
   private buildChunks(input: {
@@ -502,17 +568,6 @@ export class MeetingSearchService {
     const normalized = text.replace(/\s+/g, ' ').trim();
     if (normalized.length <= 220) return normalized;
     return `${normalized.slice(0, 217).trim()}...`;
-  }
-
-  private buildParticipantsPreview(
-    participants: Array<{ displayName: string | null; email: string | null }>,
-  ): MeetingParticipantPreview[] {
-    return participants.slice(0, 5).map((participant) => ({
-      displayName: participant.displayName,
-      email: participant.email,
-      avatarUrl: null,
-      avatarSource: 'fallback',
-    }));
   }
 
   private defaultViewerAccess(): MeetingViewerAccess {

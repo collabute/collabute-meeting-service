@@ -13,6 +13,7 @@ import { MEETING_ANALYTICS_EVENTS, trackMeetingEvent } from '../../analytics/col
 import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
 import type { BriefResult, EnrichmentResult } from '../../ai';
 import { buildSpeakerUserMapping } from '../../transcription/speaker-attribution.util';
+import { detectBlockerSignal, detectDecisionRequest } from './meeting-signal-detection';
 
 const INTERNAL_CONTEXT_TTL_MS = 60_000;
 
@@ -23,52 +24,6 @@ function signInternalContext(
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const signature = createHmac('sha256', secret).update(encodedPayload).digest('base64url');
   return `${encodedPayload}.${signature}`;
-}
-
-function detectBlockerSignal(input: {
-  summary?: string | null;
-  decisions?: string[];
-  actionItems?: string[];
-}): { severity: 'low' | 'med' | 'high'; evidenceSnippet: string } | null {
-  const chunks = [input.summary ?? '', ...(input.decisions ?? []), ...(input.actionItems ?? [])]
-    .map((item) => item.trim())
-    .filter(Boolean);
-  if (chunks.length === 0) return null;
-
-  const combined = chunks.join('\n');
-  const normalized = combined.toLowerCase();
-  const keywords = [
-    'blocked',
-    'blocker',
-    'stuck',
-    'cannot',
-    "can't",
-    'dependency',
-    'waiting on',
-    'escalat',
-    'risk',
-  ];
-
-  let score = 0;
-  for (const keyword of keywords) {
-    if (normalized.includes(keyword)) {
-      score += 0.11;
-    }
-  }
-  if (/\b(urgent|critical|asap)\b/.test(normalized)) score += 0.18;
-  if (/\b(release|deploy|deadline|ship)\b/.test(normalized)) score += 0.14;
-  score = Math.min(score, 1);
-  if (score < 0.75) return null;
-
-  const evidence =
-    chunks.find((chunk) => keywords.some((keyword) => chunk.toLowerCase().includes(keyword))) ??
-    chunks[0];
-  const severity = score >= 0.9 ? 'high' : score >= 0.82 ? 'med' : 'low';
-
-  return {
-    severity,
-    evidenceSnippet: evidence.replace(/\s+/g, ' ').trim().slice(0, 220),
-  };
 }
 
 async function saveBriefSummary(
@@ -757,6 +712,17 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               });
 
               if (blockerSignal) {
+                await deps.contextGraphPublisher?.publishBlockerSignal({
+                  id: `blocker_${meetingId}`,
+                  organizationId,
+                  title: 'Meeting blocker detected',
+                  description: blockerSignal.evidenceSnippet,
+                  severity: blockerSignal.severity === 'med' ? 'medium' : blockerSignal.severity,
+                  sourceType: 'meeting',
+                  sourceId: meetingId,
+                  detectedBy: userId,
+                  evidenceSnippet: blockerSignal.evidenceSnippet,
+                });
                 trackMeetingEvent(deps.analytics, {
                   event: MEETING_ANALYTICS_EVENTS.PATTERN_DETECTED_BLOCKER,
                   distinctId: userId,
@@ -801,6 +767,31 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                     deps.websocket.emitInboxNotification(userId, notification);
                   }
                 }
+              }
+
+              const decisionRequest = detectDecisionRequest({
+                summary: briefResult.summary,
+                decisions: Array.isArray(shareContent.decisions) ? shareContent.decisions : [],
+                actionItems: Array.isArray(shareContent.actionItems)
+                  ? shareContent.actionItems.map((item) =>
+                      typeof item === 'string'
+                        ? item
+                        : item && typeof item === 'object' && 'text' in item
+                          ? String((item as { text?: unknown }).text ?? '')
+                          : '',
+                    )
+                  : [],
+              });
+
+              if (decisionRequest) {
+                await deps.contextGraphPublisher?.publishDecisionRequest({
+                  id: `decision_request_${meetingId}`,
+                  organizationId,
+                  title: decisionRequest.title,
+                  question: decisionRequest.question,
+                  sourceMeetingId: meetingId,
+                  requestedByUserId: userId,
+                });
               }
 
               console.log(`Share content ready for meeting ${meetingId}`);

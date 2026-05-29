@@ -1,15 +1,11 @@
+import { DeepgramClient } from '@deepgram/sdk';
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {
-  createClient,
-  LiveTranscriptionEvents,
-  type DeepgramClient,
-  type ListenLiveClient,
-  type LiveTranscriptionEvent,
-} from '@deepgram/sdk';
 import { createId } from '@paralleldrive/cuid2';
 import { TranscriptStoreService } from '../transcript-store';
 import { PosthogAnalyticsService, PosthogLogsService } from '../ai';
+import { DEEPGRAM_STREAMING_DIARIZATION_QUERY } from './deepgram-diarization-options';
+import { resolveDominantSpeaker } from './realtime-transcription.util';
 import type {
   AudioChunkPayload,
   LiveTranscriptChunk,
@@ -18,9 +14,11 @@ import type {
 } from './transcription.types';
 import type { MeetingMode } from '../database/schema/enums';
 
+type DeepgramListenSocket = Awaited<ReturnType<DeepgramClient['listen']['v1']['connect']>>;
+
 interface LiveSession {
   meetingId: string;
-  connection: ListenLiveClient;
+  connection: DeepgramListenSocket;
   source: 'system' | 'microphone';
   startTime: number;
   lastActivityAt: number;
@@ -33,7 +31,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   readonly providerName = 'deepgram' as const;
   private readonly logger = new Logger(RealtimeTranscriptionService.name);
   private readonly client: DeepgramClient | null;
+  private readonly apiKey: string | null;
   private readonly sessions = new Map<string, LiveSession>();
+  private readonly sessionStarts = new Map<string, Promise<LiveSession | null>>();
   private readonly callbacks = new Map<string, TranscriptCallback>();
   /** Per-meeting capture mode. Absent => STANDARD. */
   private readonly meetingModes = new Map<string, MeetingMode>();
@@ -49,8 +49,10 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     if (!apiKey) {
       this.logger.warn('DEEPGRAM_API_KEY not configured - real-time transcription disabled');
       this.client = null;
+      this.apiKey = null;
     } else {
-      this.client = createClient(apiKey);
+      this.apiKey = apiKey;
+      this.client = new DeepgramClient({ apiKey });
       this.startCleanupInterval();
     }
   }
@@ -88,27 +90,23 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   }
 
   processAudioChunk(chunk: AudioChunkPayload): void {
+    void this.processAudioChunkAsync(chunk);
+  }
+
+  private async processAudioChunkAsync(chunk: AudioChunkPayload): Promise<void> {
     if (!this.client) {
       this.logger.warn('Deepgram not available, skipping audio chunk');
       return;
     }
 
-    // Defense in depth: desktop should have stopped sending system chunks
-    // after mode lock, but drop them here too in case of stale buffers.
     if (this.getMeetingMode(chunk.meetingId) === 'MEETING_ROOM' && chunk.source === 'system') {
       return;
     }
 
-    const sessionKey = this.getSessionKey(chunk.meetingId, chunk.source);
-    let session = this.sessions.get(sessionKey);
-
+    const session = await this.getOrCreateSession(chunk.meetingId, chunk.source);
     if (!session) {
-      const newSession = this.createSession(chunk.meetingId, chunk.source);
-      if (!newSession) {
-        this.logger.error('Failed to create Deepgram session');
-        return;
-      }
-      session = newSession;
+      this.logger.error('Failed to create Deepgram session');
+      return;
     }
 
     session.lastActivityAt = Date.now();
@@ -119,11 +117,12 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     }
 
     try {
-      const arrayBuffer = audioBuffer.buffer.slice(
+      const pcmPayload = new Uint8Array(
+        audioBuffer.buffer,
         audioBuffer.byteOffset,
-        audioBuffer.byteOffset + audioBuffer.byteLength,
+        audioBuffer.byteLength,
       );
-      session.connection.send(arrayBuffer);
+      session.connection.sendMedia(pcmPayload);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Failed to send audio to Deepgram: ${message}`);
@@ -137,7 +136,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
     if (session) {
       try {
-        session.connection.requestClose();
+        session.connection.close();
       } catch {
         // Ignore close errors
       }
@@ -153,26 +152,53 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     this.meetingModes.delete(meetingId);
   }
 
-  private createSession(meetingId: string, source: 'system' | 'microphone'): LiveSession | null {
-    if (!this.client) {
+  private async getOrCreateSession(
+    meetingId: string,
+    source: 'system' | 'microphone',
+  ): Promise<LiveSession | null> {
+    const sessionKey = this.getSessionKey(meetingId, source);
+    const existing = this.sessions.get(sessionKey);
+    if (existing) {
+      return existing;
+    }
+
+    let pending = this.sessionStarts.get(sessionKey);
+    if (!pending) {
+      pending = this.createSession(meetingId, source);
+      this.sessionStarts.set(sessionKey, pending);
+    }
+
+    try {
+      return await pending;
+    } finally {
+      this.sessionStarts.delete(sessionKey);
+    }
+  }
+
+  private async createSession(
+    meetingId: string,
+    source: 'system' | 'microphone',
+  ): Promise<LiveSession | null> {
+    if (!this.client || !this.apiKey) {
       return null;
     }
 
     const sessionKey = this.getSessionKey(meetingId, source);
 
     try {
-      const connection = this.client.listen.live({
+      const connection = await this.client.listen.v1.connect({
+        Authorization: `Token ${this.apiKey}`,
         model: 'nova-3',
         language: 'multi',
-        smart_format: true,
-        punctuate: true,
-        diarize: true,
-        interim_results: true,
-        utterance_end_ms: 1000,
-        vad_events: true,
+        smart_format: 'true',
+        punctuate: 'true',
+        interim_results: 'true',
+        utterance_end_ms: '1000',
+        vad_events: 'true',
         encoding: 'linear16',
-        sample_rate: 16000,
-        channels: 1,
+        sample_rate: '16000',
+        channels: '1',
+        queryParams: { ...DEEPGRAM_STREAMING_DIARIZATION_QUERY },
       });
 
       const session: LiveSession = {
@@ -184,12 +210,18 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       };
 
       this.setupConnectionHandlers(session);
+      connection.connect();
+      await connection.waitForOpen();
+
       this.sessions.set(sessionKey, session);
 
-      this.logger.log(`Created Deepgram live session for meeting ${meetingId} (${source})`);
+      this.logger.log(
+        `Created Deepgram live session for meeting ${meetingId} (${source}) with diarize_model=${DEEPGRAM_STREAMING_DIARIZATION_QUERY.diarize_model}`,
+      );
       this.captureDeepgramEvent(meetingId, 'deepgram_session_created', {
         source,
         sessionKey,
+        diarize_model: DEEPGRAM_STREAMING_DIARIZATION_QUERY.diarize_model,
       });
 
       return session;
@@ -207,15 +239,19 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   private setupConnectionHandlers(session: LiveSession): void {
     const { connection, meetingId, source } = session;
 
-    connection.on(LiveTranscriptionEvents.Open, () => {
+    connection.on('open', () => {
       this.logger.log(`Deepgram session started for meeting ${meetingId} (${source})`);
       this.captureDeepgramEvent(meetingId, 'deepgram_session_opened', {
         source,
       });
     });
 
-    connection.on(LiveTranscriptionEvents.Transcript, (data: LiveTranscriptionEvent) => {
-      const alternative = data.channel?.alternatives?.[0];
+    connection.on('message', (data) => {
+      if (data.type !== 'Results') {
+        return;
+      }
+
+      const alternative = data.channel.alternatives[0];
       if (!alternative?.transcript) {
         return;
       }
@@ -224,20 +260,18 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       const startTime = words[0]?.start ?? 0;
       const endTime = words[words.length - 1]?.end ?? startTime;
 
-      // Determine speaker based on source, mode, and diarization.
-      // In MEETING_ROOM mode (single mic in a physical room), we intentionally
-      // drop speaker labels and emit everything as "room".
-      const speakerNum = words[0]?.speaker;
+      const speakerNum = resolveDominantSpeaker(words);
       const mode = this.getMeetingMode(meetingId);
       let speaker: SpeakerLabel = 'unknown';
       if (mode === 'MEETING_ROOM' && source === 'microphone') {
-        speaker = 'room';
+        speaker = speakerNum !== undefined ? `them-${speakerNum}` : 'room';
       } else if (source === 'microphone') {
         speaker = 'me';
       } else if (speakerNum !== undefined) {
-        // Use diarization speaker number for system audio
         speaker = `them-${speakerNum}`;
       }
+
+      const isFinal = data.is_final ?? false;
 
       const payload: RealtimeTranscriptPayload = {
         id: createId(),
@@ -247,12 +281,11 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         startTime: session.startTime / 1000 + startTime,
         endTime: session.startTime / 1000 + endTime,
         confidence: alternative.confidence ?? 0,
-        isFinal: data.is_final ?? false,
+        isFinal,
         source,
       };
 
-      // Log transcript results (final transcripts at INFO level, interim at DEBUG)
-      if (data.is_final) {
+      if (isFinal) {
         this.logger.log(
           `[Deepgram] Final transcript (${source}/${speaker}): "${alternative.transcript}" [confidence: ${(alternative.confidence ?? 0).toFixed(2)}]`,
         );
@@ -267,15 +300,12 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         this.logger.debug(`[Deepgram] Interim (${source}): "${alternative.transcript}"`);
       }
 
-      // Only emit and store final transcripts with actual content
-      if (data.is_final && alternative.transcript.trim()) {
-        // Emit to callback for WebSocket
+      if (isFinal && alternative.transcript.trim()) {
         const callback = this.callbacks.get(meetingId);
         if (callback) {
           callback(payload);
         }
 
-        // Store final transcripts to Redis for AI
         void this.storeTranscriptChunk({
           ...payload,
           timestamp: Date.now(),
@@ -283,7 +313,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       }
     });
 
-    connection.on(LiveTranscriptionEvents.Error, (error: Error) => {
+    connection.on('error', (error: Error) => {
       this.logger.error(`Deepgram error for meeting ${meetingId}: ${error.message}`);
       this.captureDeepgramEvent(meetingId, 'deepgram_session_error', {
         source,
@@ -291,7 +321,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       });
     });
 
-    connection.on(LiveTranscriptionEvents.Close, () => {
+    connection.on('close', () => {
       const sessionKey = this.getSessionKey(meetingId, source);
       this.sessions.delete(sessionKey);
       this.captureDeepgramEvent(meetingId, 'deepgram_session_closed', {
@@ -324,10 +354,8 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
   private decodeAudioChunk(chunk: AudioChunkPayload): Buffer | null {
     try {
-      // Decode base64 to buffer containing Float32Array data
       const float32Buffer = Buffer.from(chunk.data, 'base64');
 
-      // Convert Float32Array to Int16Array (PCM16) for Deepgram
       const floatArray = new Float32Array(
         float32Buffer.buffer,
         float32Buffer.byteOffset,
@@ -336,7 +364,6 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
       const int16Array = new Int16Array(floatArray.length);
       for (let i = 0; i < floatArray.length; i++) {
-        // Clamp and convert float [-1, 1] to int16 [-32768, 32767]
         const sample = Math.max(-1, Math.min(1, floatArray[i]));
         int16Array[i] = Math.round(sample * 32767);
       }
@@ -359,16 +386,15 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   }
 
   private startCleanupInterval(): void {
-    // Clean up stale sessions every 30 seconds
     this.cleanupInterval = setInterval(() => {
       const now = Date.now();
-      const staleThreshold = 60000; // 1 minute of inactivity
+      const staleThreshold = 60000;
 
       for (const [key, session] of this.sessions.entries()) {
         if (now - session.lastActivityAt > staleThreshold) {
           this.logger.log(`Cleaning up stale session for meeting ${session.meetingId}`);
           try {
-            session.connection.requestClose();
+            session.connection.close();
           } catch {
             // Ignore
           }
