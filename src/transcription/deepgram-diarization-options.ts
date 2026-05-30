@@ -1,8 +1,8 @@
 /**
  * @see https://developers.deepgram.com/docs/diarization
  *
- * `diarize_model` enables diarization and selects the model version.
- * Do not combine with legacy `diarize=true` (API rejects both).
+ * Batch requests use `diarize_model` to enable diarization and select the
+ * model version. Streaming requests reject `diarize_model`; use `diarize=true`.
  */
 export type DeepgramDiarizeModel = 'latest' | 'v1' | 'v2';
 
@@ -14,5 +14,5 @@ export const DEEPGRAM_PRERECORDED_DIARIZATION = {
 
 /** Live Nova streaming — passed via SDK queryParams on listen.v1.connect. */
 export const DEEPGRAM_STREAMING_DIARIZATION_QUERY = {
-  diarize_model: DEEPGRAM_DIARIZE_MODEL,
+  diarize: 'true',
 } as const;

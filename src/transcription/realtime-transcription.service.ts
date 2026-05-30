@@ -216,12 +216,12 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.sessions.set(sessionKey, session);
 
       this.logger.log(
-        `Created Deepgram live session for meeting ${meetingId} (${source}) with diarize_model=${DEEPGRAM_STREAMING_DIARIZATION_QUERY.diarize_model}`,
+        `Created Deepgram live session for meeting ${meetingId} (${source}) with diarize=${DEEPGRAM_STREAMING_DIARIZATION_QUERY.diarize}`,
       );
       this.captureDeepgramEvent(meetingId, 'deepgram_session_created', {
         source,
         sessionKey,
-        diarize_model: DEEPGRAM_STREAMING_DIARIZATION_QUERY.diarize_model,
+        diarize: DEEPGRAM_STREAMING_DIARIZATION_QUERY.diarize,
       });
 
       return session;
