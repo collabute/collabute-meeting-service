@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ChatController } from './chat.controller';
+import { BlockerEscalationInternalController } from './blocker-escalation.internal.controller';
 import { ChatService } from './chat.service';
 import { HomeChatHistoryService } from './home-chat-history.service';
 import { EvalFailureService } from './evals/eval-failure.service';
@@ -29,7 +30,7 @@ import {
     TranscriptStoreModule,
     FileProcessingModule,
   ],
-  controllers: [ChatController],
+  controllers: [ChatController, BlockerEscalationInternalController],
   providers: [
     ChatService,
     HomeChatHistoryService,

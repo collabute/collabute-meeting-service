@@ -3,7 +3,7 @@
   "environment": "development-harness",
   "notes": [
     "Initial latency thresholds for the local eval harness.",
-    "Refresh observed values after running bun run evals against a warm-cache development environment."
+    "Refresh observed values after running pnpm run evals against a warm-cache development environment."
   ],
   "cases": {
     "latency-casual-greeting": {

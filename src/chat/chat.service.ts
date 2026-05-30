@@ -106,12 +106,21 @@ import {
   PENDING_ACTION_KEY_PREFIX,
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
+import { generateText, Output } from 'ai';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
 }
 
+const BLOCKER_ESCALATION_DRAFT_MODEL = 'anthropic/claude-haiku-4.5';
+
+const BlockerTicketDraftSchema = z.object({
+  title: z.string().min(1).max(200),
+  description: z.string().optional(),
+  priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+  assigneeEmail: z.string().email().optional(),
+});
 const CLIENT_HISTORY_MAX_MESSAGES = 20;
 const CLIENT_HISTORY_MAX_MESSAGE_LENGTH = 4000;
 
@@ -4145,8 +4154,27 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
     preferredTaskProvider?: TaskProviderPreference,
+    options?: { forcedProvider?: TaskProviderPreference },
   ): Promise<Record<string, unknown>> {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const forcedProvider = options?.forcedProvider;
+    const activeProvider = forcedProvider
+      ? { provider: forcedProvider }
+      : await this.getActiveTaskProvider(userContext.organizationId);
+
+    if (forcedProvider) {
+      const connected =
+        forcedProvider === 'JIRA'
+          ? await this.checkJiraConnection(userContext.organizationId)
+          : await this.checkLinearConnection(userContext.organizationId);
+      if (!connected.isConnected) {
+        return this.createNotConnectedResponse(
+          'task_preview',
+          this.resolveTaskProviderPromptType(forcedProvider),
+        );
+      }
+    }
+
+    const { provider } = activeProvider;
     if (!provider) {
       return this.createNotConnectedResponse(
         'task_preview',
@@ -5186,6 +5214,199 @@ export class ChatService {
       confirmed,
       modifications: modifications ?? {},
     });
+  }
+
+  async prepareBlockerEscalation(
+    userContext: UserContext,
+    input: {
+      blockerId: string;
+      blockerTitle: string;
+      blockerDescription?: string;
+      meetingId?: string;
+      meetingTitle?: string;
+      meetingDateLabel?: string;
+      projectId: string;
+      projectName?: string;
+      provider: TaskProviderPreference;
+    },
+  ): Promise<Record<string, unknown>> {
+    const providerConnected =
+      input.provider === 'JIRA'
+        ? await this.checkJiraConnection(userContext.organizationId)
+        : await this.checkLinearConnection(userContext.organizationId);
+
+    if (!providerConnected.isConnected) {
+      return {
+        meetingContext: input.meetingId
+          ? {
+              id: input.meetingId,
+              title: input.meetingTitle ?? 'Source meeting',
+              dateLabel: input.meetingDateLabel,
+              snippets: [],
+            }
+          : undefined,
+        taskPreview: this.createNotConnectedResponse(
+          'task_preview',
+          input.provider === 'JIRA' ? 'JIRA' : 'LINEAR',
+        ),
+      };
+    }
+
+    const creationContext = await this.executeTaskCreationContextTool(
+      userContext,
+      input.meetingId,
+      input.provider,
+    );
+
+    const meetingSummary =
+      creationContext &&
+      typeof creationContext === 'object' &&
+      'meetingSummary' in creationContext
+        ? (creationContext.meetingSummary as Record<string, unknown> | null)
+        : null;
+
+    const snippets = this.extractBlockerMeetingSnippets(
+      meetingSummary,
+      input.blockerDescription,
+    );
+
+    const draft = await this.draftBlockerTicketFields({
+      userContext,
+      blockerId: input.blockerId,
+      blockerTitle: input.blockerTitle,
+      blockerDescription: input.blockerDescription,
+      projectName: input.projectName,
+      meetingTitle: input.meetingTitle ?? (typeof meetingSummary?.title === 'string'
+        ? meetingSummary.title
+        : undefined),
+      snippets,
+      creationContext,
+    });
+
+    const taskPreview = await this.executePrepareCreateTask(
+      userContext,
+      {
+        title: draft.title,
+        description: draft.description,
+        priority: draft.priority ?? 'HIGH',
+        assigneeEmail: draft.assigneeEmail,
+        projectId: input.projectId,
+      },
+      input.provider,
+      { forcedProvider: input.provider },
+    );
+
+    const meetingContext = input.meetingId
+      ? {
+          id: input.meetingId,
+          title:
+            input.meetingTitle ??
+            (typeof meetingSummary?.title === 'string' ? meetingSummary.title : 'Source meeting'),
+          dateLabel: input.meetingDateLabel,
+          snippets,
+        }
+      : undefined;
+
+    return {
+      meetingContext,
+      taskPreview,
+    };
+  }
+
+  private extractBlockerMeetingSnippets(
+    meetingSummary: Record<string, unknown> | null,
+    blockerDescription?: string,
+  ): string[] {
+    const snippets: string[] = [];
+    if (typeof meetingSummary?.summary === 'string' && meetingSummary.summary.trim()) {
+      snippets.push(meetingSummary.summary.trim().slice(0, 280));
+    }
+    if (Array.isArray(meetingSummary?.decisions)) {
+      for (const decision of meetingSummary.decisions) {
+        if (typeof decision === 'string' && decision.trim()) {
+          snippets.push(decision.trim().slice(0, 200));
+        }
+        if (snippets.length >= 3) break;
+      }
+    }
+    if (snippets.length === 0 && blockerDescription?.trim()) {
+      snippets.push(blockerDescription.trim().slice(0, 280));
+    }
+    return snippets.slice(0, 3);
+  }
+
+  private async draftBlockerTicketFields(input: {
+    userContext: UserContext;
+    blockerId: string;
+    blockerTitle: string;
+    blockerDescription?: string;
+    projectName?: string;
+    meetingTitle?: string;
+    snippets: string[];
+    creationContext: unknown;
+  }): Promise<z.infer<typeof BlockerTicketDraftSchema>> {
+    const fallback: z.infer<typeof BlockerTicketDraftSchema> = {
+      title: input.blockerTitle.slice(0, 200),
+      description: [
+        input.blockerDescription?.trim(),
+        input.meetingTitle ? `Source meeting: ${input.meetingTitle}` : null,
+        ...input.snippets.map((snippet) => `> ${snippet}`),
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      priority: 'HIGH',
+    };
+
+    if (!this.aiService.isAvailable()) {
+      return fallback;
+    }
+
+    try {
+      const model = this.aiService.getLanguageModel(BLOCKER_ESCALATION_DRAFT_MODEL, {
+        distinctId: input.userContext.userId,
+        traceId: `blocker_escalation_${input.blockerId}_${Date.now()}`,
+        groups: { organization: input.userContext.organizationId },
+        privacyMode: true,
+        properties: { aiSurface: 'blocker-escalation-prepare' },
+      });
+
+      const { output } = await generateText({
+        model,
+        messages: [
+          {
+            role: 'user',
+            content: `Draft a task ticket to resolve this blocker.
+
+Blocker title: ${input.blockerTitle}
+Blocker description: ${input.blockerDescription ?? 'N/A'}
+Project: ${input.projectName ?? 'Unknown project'}
+Meeting: ${input.meetingTitle ?? 'Unknown'}
+Meeting snippets:
+${input.snippets.map((snippet) => `- ${snippet}`).join('\n') || '- None'}
+
+Context JSON:
+${JSON.stringify(input.creationContext).slice(0, 4000)}
+
+Return a concise ticket title, markdown description with one quoted meeting snippet, priority, and optional assignee email if obvious from context.`,
+          },
+        ],
+        output: Output.object({ schema: BlockerTicketDraftSchema }),
+      });
+
+      if (!output?.title?.trim()) {
+        return fallback;
+      }
+
+      return {
+        title: output.title.trim().slice(0, 200),
+        description: output.description?.trim() || fallback.description,
+        priority: output.priority ?? fallback.priority,
+        assigneeEmail: output.assigneeEmail,
+      };
+    } catch (error) {
+      this.logger.warn(`Blocker ticket draft failed: ${error}`);
+      return fallback;
+    }
   }
 
   private async executeConfirmAction(

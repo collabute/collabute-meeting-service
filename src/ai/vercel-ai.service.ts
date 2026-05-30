@@ -44,6 +44,8 @@ export interface LlmAnalyticsContext {
   privacyMode?: boolean;
 }
 
+type PosthogTracedModel = Parameters<typeof withTracing>[0];
+
 export interface ChatWithToolsRequest extends ChatCompletionRequest {
   tools: Record<string, ToolDefinition>;
   maxSteps?: number;
@@ -136,7 +138,7 @@ export class VercelAiService implements OnModuleDestroy {
     if (!this.posthogClient) return model;
     const sanitizedAnalytics = this.sanitizeAnalytics(analytics);
     this.identifyForTracing(sanitizedAnalytics);
-    return withTracing(model, this.posthogClient, {
+    return withTracing(model as PosthogTracedModel, this.posthogClient, {
       posthogDistinctId: sanitizedAnalytics?.distinctId,
       posthogTraceId: sanitizedAnalytics?.traceId,
       posthogProperties: sanitizedAnalytics?.properties,

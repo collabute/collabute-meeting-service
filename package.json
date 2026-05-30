@@ -5,8 +5,10 @@
   "author": "",
   "private": true,
   "license": "UNLICENSED",
+  "packageManager": "pnpm@10.12.4",
   "engines": {
-    "node": "22.x"
+    "node": "22.x",
+    "pnpm": ">=10"
   },
   "scripts": {
     "build": "nest build",
@@ -16,23 +18,23 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/src/main.js",
-    "local:dev": "ENV_FILE=.env.development NODE_ENV=development bun run start:dev",
-    "local:staging": "ENV_FILE=.env.staging NODE_ENV=production bun run start:dev",
-    "local:prod": "ENV_FILE=.env.production NODE_ENV=production bun run start:dev",
+    "local:dev": "ENV_FILE=.env.development NODE_ENV=development pnpm run start:dev",
+    "local:staging": "ENV_FILE=.env.staging NODE_ENV=production pnpm run start:dev",
+    "local:prod": "ENV_FILE=.env.production NODE_ENV=production pnpm run start:dev",
     "lint": "oxlint src test",
     "lint:fix": "oxlint --fix src test",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json",
-    "evals": "bun run src/chat/evals/run-evals.ts",
-    "evals:failures": "bun run src/chat/evals/list-failures.ts",
-    "backfill:meeting-search": "bun run scripts/backfill-meeting-search.ts",
-    "drizzle:generate": "bun run scripts/schema-owner-guard.ts drizzle:generate",
-    "drizzle:migrate": "bun run scripts/schema-owner-guard.ts drizzle:migrate",
-    "drizzle:push": "bun run scripts/schema-owner-guard.ts drizzle:push",
-    "drizzle:studio": "bunx drizzle-kit studio",
-    "migrate": "bun run scripts/schema-owner-guard.ts migrate"
+    "evals": "tsx src/chat/evals/run-evals.ts",
+    "evals:failures": "tsx src/chat/evals/list-failures.ts",
+    "backfill:meeting-search": "tsx scripts/backfill-meeting-search.ts",
+    "drizzle:generate": "tsx scripts/schema-owner-guard.ts drizzle:generate",
+    "drizzle:migrate": "tsx scripts/schema-owner-guard.ts drizzle:migrate",
+    "drizzle:push": "tsx scripts/schema-owner-guard.ts drizzle:push",
+    "drizzle:studio": "pnpm exec drizzle-kit studio",
+    "migrate": "tsx scripts/schema-owner-guard.ts migrate"
   },
   "dependencies": {
     "@ai-sdk/fireworks": "^0.2.16",
@@ -93,15 +95,18 @@
     "ts-loader": "^9.5.7",
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
+    "tsx": "^4.20.3",
     "typescript": "^5.9.3"
   },
-  "overrides": {
-    "@xmldom/xmldom": "0.8.13",
-    "lodash": "4.18.1",
-    "path-to-regexp": "8.4.2",
-    "protobufjs": "7.5.6",
-    "socket.io-parser": "4.2.6",
-    "underscore": "1.13.8"
+  "pnpm": {
+    "overrides": {
+      "@xmldom/xmldom": "0.8.13",
+      "lodash": "4.18.1",
+      "path-to-regexp": "8.4.2",
+      "protobufjs": "7.5.6",
+      "socket.io-parser": "4.2.6",
+      "underscore": "1.13.8"
+    }
   },
   "jest": {
     "moduleFileExtensions": [

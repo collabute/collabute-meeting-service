@@ -1,36 +1,29 @@
 # Build stage
-FROM oven/bun:1 AS builder
+FROM node:22-slim AS builder
+
+RUN corepack enable
 
 WORKDIR /app
 
-# Copy package files
-COPY package.json bun.lock* ./
+COPY package.json pnpm-lock.yaml ./
 
-# Install all dependencies (including dev for building)
-RUN bun install
+RUN pnpm install --frozen-lockfile
 
-# Copy source code
 COPY . .
 
-# Build the application
-RUN bun run build
+RUN pnpm run build
 
 # Production stage
-FROM oven/bun:1-slim AS production
+FROM node:22-slim AS production
 
 WORKDIR /app
 
-# Copy package files, node_modules, and built app from builder
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/bun.lock ./
+ENV NODE_ENV=production
+
+COPY package.json pnpm-lock.yaml ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
-# Set production environment
-ENV NODE_ENV=production
-
-# Expose port (Railway will use PORT env var)
 EXPOSE 3000
 
-# Start the application
-CMD ["bun", "run", "start:prod"]
+CMD ["node", "dist/src/main.js"]
