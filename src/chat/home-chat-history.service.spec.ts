@@ -1,0 +1,174 @@
+import { NotFoundException } from '@nestjs/common';
+import { HomeChatHistoryService } from './home-chat-history.service';
+
+function createDbMock() {
+  const pendingResults: unknown[] = [];
+  const db: Record<string, jest.Mock> = {};
+
+  for (const method of [
+    'select',
+    'from',
+    'where',
+    'insert',
+    'update',
+    'delete',
+    'values',
+    'set',
+  ]) {
+    db[method] = jest.fn(() => db);
+  }
+
+  db.limit = jest.fn(async () => pendingResults.shift());
+  db.orderBy = jest.fn(() => ({
+    limit: db.limit,
+    then: (
+      resolve: (value: unknown) => void,
+      reject?: (reason: unknown) => void,
+    ) => {
+      void Promise.resolve(pendingResults.shift()).then(resolve, reject);
+    },
+  }));
+  db.values = jest.fn(async () => undefined);
+
+  return {
+    db,
+    queueResult(value: unknown) {
+      pendingResults.push(value);
+    },
+  };
+}
+
+describe('HomeChatHistoryService', () => {
+  let db: Record<string, jest.Mock>;
+  let queueResult: (value: unknown) => void;
+  let service: HomeChatHistoryService;
+
+  beforeEach(() => {
+    const mock = createDbMock();
+    db = mock.db;
+    queueResult = mock.queueResult;
+    service = new HomeChatHistoryService({ db } as never);
+  });
+
+  it('creates a session and inserts user/assistant messages on first turn', async () => {
+    queueResult([]);
+    queueResult([{ id: 'conv_1' }]);
+
+    await service.appendTurn({
+      sessionId: 'conv_1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      userContent: 'What meetings do I have today?',
+      assistantContent: 'You have two meetings today.',
+    });
+
+    expect(db.insert).toHaveBeenCalledTimes(3);
+    expect(db.update).not.toHaveBeenCalled();
+  });
+
+  it('updates preview on existing session turns', async () => {
+    queueResult([{ id: 'conv_1' }]);
+    queueResult([{ id: 'conv_1' }]);
+
+    await service.appendTurn({
+      sessionId: 'conv_1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      userContent: 'Follow up question',
+      assistantContent: 'Here is the follow up.',
+    });
+
+    expect(db.update).toHaveBeenCalled();
+    expect(db.insert).toHaveBeenCalledTimes(2);
+  });
+
+  it('lists sessions ordered by recency with default limit of 3', async () => {
+    const updatedAt = new Date('2026-05-29T12:00:00.000Z');
+    queueResult([
+      {
+        id: 'conv_1',
+        title: 'Latest chat',
+        preview: 'Preview',
+        updatedAt,
+      },
+    ]);
+
+    const sessions = await service.listSessions('user-1');
+
+    expect(db.orderBy).toHaveBeenCalled();
+    expect(db.limit).toHaveBeenCalledWith(3);
+    expect(sessions).toEqual([
+      {
+        id: 'conv_1',
+        title: 'Latest chat',
+        preview: 'Preview',
+        updatedAt: updatedAt.toISOString(),
+      },
+    ]);
+  });
+
+  it('prunes sessions beyond the three most recent', async () => {
+    queueResult([
+      { id: 'conv_1' },
+      { id: 'conv_2' },
+      { id: 'conv_3' },
+      { id: 'conv_4' },
+    ]);
+
+    await service.pruneSessions('user-1');
+
+    expect(db.delete).toHaveBeenCalled();
+  });
+
+  it('throws when loading messages for a session owned by another user', async () => {
+    queueResult([]);
+
+    await expect(service.getSessionMessages('conv_1', 'user-1')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('returns ordered messages for the session owner', async () => {
+    const createdAt = new Date('2026-05-29T12:00:00.000Z');
+    queueResult([{ id: 'conv_1' }]);
+    queueResult([
+      {
+        id: 'msg-1',
+        role: 'user',
+        content: 'Hello',
+        createdAt,
+      },
+    ]);
+
+    const messages = await service.getSessionMessages('conv_1', 'user-1');
+
+    expect(messages).toEqual([
+      {
+        id: 'msg-1',
+        role: 'user',
+        content: 'Hello',
+        createdAt: createdAt.toISOString(),
+      },
+    ]);
+  });
+
+  it('replaces session messages when syncing a full thread', async () => {
+    queueResult([]);
+    queueResult([{ id: 'conv_1' }]);
+
+    await service.syncSession({
+      sessionId: 'conv_1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      messages: [
+        { role: 'user', content: 'First question' },
+        { role: 'assistant', content: 'First answer' },
+        { role: 'user', content: 'Second question' },
+        { role: 'assistant', content: 'Second answer' },
+      ],
+    });
+
+    expect(db.insert).toHaveBeenCalled();
+    expect(db.delete).toHaveBeenCalled();
+  });
+});

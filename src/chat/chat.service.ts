@@ -82,6 +82,11 @@ import type { AgentMemoryUserContext } from './agent-memory.types';
 import { authorizeToolAccess, type OrganizationToolSettings } from './tool-authorization';
 import { checkToolRateLimit } from './tool-ratelimit';
 import { RunService } from './run.service';
+import {
+  HomeChatHistoryService,
+  type HomeChatPersistedMessage,
+  type HomeChatSessionSummary,
+} from './home-chat-history.service';
 import type { ReplayRunResult, Run } from './run.types';
 import {
   type PendingTaskAction,
@@ -258,6 +263,7 @@ export class ChatService {
     private readonly vercelMcp: VercelMcpClient,
     private readonly mcpToolBridge: McpToolBridgeClient,
     private readonly runService: RunService,
+    private readonly homeChatHistory: HomeChatHistoryService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -1241,6 +1247,13 @@ export class ChatService {
       history.push({ role: 'user', content: textContent });
       history.push({ role: 'assistant', content: instantCasualResponse });
       await this.saveConversationHistory(conversationId, history);
+      await this.persistHomeChatTurnIfNeeded(
+        input,
+        conversationId,
+        userContext,
+        textContent,
+        instantCasualResponse,
+      );
 
       trace?.update({
         output: {
@@ -1630,6 +1643,13 @@ export class ChatService {
         if (fullResponse) {
           history.push({ role: 'assistant', content: fullResponse });
           await this.saveConversationHistory(conversationId, history);
+          await this.persistHomeChatTurnIfNeeded(
+            input,
+            conversationId,
+            userContext,
+            textContent,
+            fullResponse,
+          );
           this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
         }
 
@@ -8394,11 +8414,81 @@ You can:
     return Buffer.from(match[2], 'base64');
   }
 
+  async listHomeChatSessions(userId: string): Promise<HomeChatSessionSummary[]> {
+    return this.homeChatHistory.listSessions(userId);
+  }
+
+  async loadHomeChatSessionForResume(
+    sessionId: string,
+    userId: string,
+  ): Promise<{ sessionId: string; messages: HomeChatPersistedMessage[] }> {
+    const messages = await this.homeChatHistory.getSessionMessages(sessionId, userId);
+    const history = messages.map((message) => ({
+      role: message.role,
+      content: message.content,
+    }));
+    await this.saveConversationHistory(sessionId, history);
+    return { sessionId, messages };
+  }
+
+  async syncHomeChatSession(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+  ): Promise<void> {
+    await this.homeChatHistory.syncSession({
+      sessionId,
+      userId,
+      organizationId,
+      messages,
+    });
+  }
+
+  private resolveHomeChatUserContent(input: ChatMessageInput, textContent: string): string {
+    if (textContent.trim()) {
+      return textContent;
+    }
+
+    const hasAttachments = input.parts?.some((part) => part.type === 'file') ?? false;
+    if (hasAttachments) {
+      return '[Message with attachments]';
+    }
+
+    return textContent;
+  }
+
+  private async persistHomeChatTurnIfNeeded(
+    input: ChatMessageInput,
+    conversationId: string,
+    userContext: UserContext,
+    userContent: string,
+    assistantContent: string,
+  ): Promise<void> {
+    if (input.meetingId) {
+      return;
+    }
+
+    const resolvedUserContent = this.resolveHomeChatUserContent(input, userContent);
+    try {
+      await this.homeChatHistory.appendTurn({
+        sessionId: conversationId,
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        userContent: resolvedUserContent,
+        assistantContent,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `[HomeChatHistory] Failed to persist turn for ${conversationId}: ${error}`,
+      );
+    }
+  }
+
   private async saveConversationHistory(
     conversationId: string,
     history: ConversationMessage[],
   ): Promise<void> {
-    // Check if Redis is available before attempting to save history
     if (!this.redis.isAvailable()) {
       this.logger.warn(
         `[ConversationHistory] Redis not available, cannot save history for ${conversationId}`,
@@ -11162,6 +11252,13 @@ User name: ${userContext.userName || 'User'}`;
       // Get existing history and append new messages
       history.push({ role: 'assistant', content: fullResponse });
       await this.saveConversationHistory(conversationId, history);
+      await this.persistHomeChatTurnIfNeeded(
+        input,
+        conversationId,
+        userContext,
+        textContent,
+        fullResponse,
+      );
       this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
 
       // Update trace
