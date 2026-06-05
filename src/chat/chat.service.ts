@@ -8,8 +8,10 @@ import {
   type StreamEvent,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
+import type { UpdateCalendarEventPayload } from '../calendar/calendar.types';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
+import { mapSearchMeetingToArtifact } from './map-search-meeting-artifact';
 import type { MeetingViewerContext } from '../meetings/services/meeting-access.service';
 import { RedisService } from '../redis';
 import { TranscriptStoreService } from '../transcript-store';
@@ -164,6 +166,7 @@ interface IntentSignalSet {
 
 type IntegrationMentionProvider =
   | 'google_calendar'
+  | 'outlook_calendar'
   | 'linear'
   | 'jira'
   | 'slack'
@@ -865,6 +868,7 @@ export class ChatService {
     for (const mention of mentions) {
       switch (mention) {
         case 'google_calendar':
+        case 'outlook_calendar':
           add('calendar');
           break;
         case 'linear':
@@ -3134,7 +3138,7 @@ export class ChatService {
 
         if (isNotConnected) {
           this.logger.debug('Calendar not connected, returning early');
-          return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'GOOGLE');
+          return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
         }
       }
 
@@ -3161,10 +3165,12 @@ export class ChatService {
           }
           return {
             id: e.id,
+            provider: e.provider,
             title: e.title,
             startTime: startTime.toISOString(),
             endTime: endTime.toISOString(),
             meetingUrl: e.meetingUrl || null,
+            sourceUrl: e.sourceUrl || null,
             attendeeCount: e.attendees?.length || 0,
           };
         })
@@ -3178,7 +3184,7 @@ export class ChatService {
       this.logger.error(`Calendar tool error: ${error}`);
       const message = error instanceof Error ? error.message : String(error);
       if (this.isCalendarNotConnectedError(message)) {
-        return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'GOOGLE');
+        return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
       }
       return {
         type: 'calendar_events',
@@ -3252,10 +3258,12 @@ export class ChatService {
           }
           return {
             id: e.id,
+            provider: e.provider,
             title: e.title,
             startTime: startTime.toISOString(),
             endTime: endTime.toISOString(),
             meetingUrl: e.meetingUrl || null,
+            sourceUrl: e.sourceUrl || null,
             attendeeCount: e.attendees?.length || 0,
           };
         })
@@ -3270,7 +3278,7 @@ export class ChatService {
       this.logger.error(`Calendar date tool error: ${error}`);
       const message = error instanceof Error ? error.message : String(error);
       if (this.isCalendarNotConnectedError(message)) {
-        return this.createNotConnectedResponse('getCalendarEventsForDate', 'GOOGLE');
+        return this.createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
       }
       return {
         type: 'calendar_events',
@@ -3458,25 +3466,10 @@ export class ChatService {
         limit,
       );
 
-      const safeISOString = (date: Date | null | undefined): string | null => {
-        if (!date || !(date instanceof Date) || isNaN(date.getTime())) return null;
-        return date.toISOString();
-      };
-
       return {
         type: 'meeting_search',
         query,
-        meetings: result.map((m) => ({
-          id: m.id,
-          title: m.title || 'Untitled Meeting',
-          status: m.status,
-          actualStart: safeISOString(m.actualStart),
-          createdAt: safeISOString(m.createdAt) || new Date().toISOString(),
-          participantCount: m.participantCount || 0,
-          hasTranscription: m.hasTranscription || false,
-          snippet: 'search' in m ? m.search?.snippet : undefined,
-          matchType: 'search' in m ? m.search?.matchType : undefined,
-        })),
+        meetings: result.map((meeting) => mapSearchMeetingToArtifact(meeting)),
         total: result.length,
       };
     } catch (error) {
@@ -4256,9 +4249,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkGoogleCalendarConnection(userContext.userId);
+    const connectionStatus = await this.checkOutlookCalendarConnection(userContext.userId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('calendar_event_preview', 'GOOGLE');
+      return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
     }
 
     const title = String(args.title ?? '').trim();
@@ -4302,6 +4295,7 @@ export class ChatService {
 
     const pendingId = createId();
     const payload: PendingCreateCalendarEvent['payload'] = {
+      provider: 'outlook',
       title,
       startTime,
       endTime,
@@ -4329,6 +4323,7 @@ export class ChatService {
     return {
       type: 'calendar_event_preview',
       action: 'create',
+      provider: 'outlook',
       pendingId,
       event: {
         title: payload.title,
@@ -4346,9 +4341,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkGoogleCalendarConnection(userContext.userId);
+    const connectionStatus = await this.checkOutlookCalendarConnection(userContext.userId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('calendar_event_preview', 'GOOGLE');
+      return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
     }
 
     const eventId = String(args.eventId ?? '').trim();
@@ -4364,6 +4359,14 @@ export class ChatService {
       return {
         type: 'calendar_event_preview',
         error: `Event "${eventId}" not found`,
+      };
+    }
+
+    if (event.provider !== 'outlook') {
+      return {
+        type: 'calendar_event_preview',
+        provider: event.provider,
+        error: 'Calendar write actions are only enabled for Outlook events.',
       };
     }
 
@@ -4398,7 +4401,8 @@ export class ChatService {
       organizationId: userContext.organizationId,
       createdAt: new Date().toISOString(),
       payload: {
-        googleEventId: event.googleEventId,
+        provider: event.provider,
+        externalEventId: event.externalEventId,
         currentValues,
         proposedChanges,
       },
@@ -4423,6 +4427,7 @@ export class ChatService {
     return {
       type: 'calendar_event_preview',
       action: 'update',
+      provider: event.provider,
       pendingId,
       event: {
         title: (merged.title as string) ?? event.title,
@@ -5486,22 +5491,51 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       );
     }
 
-    // Calendar event creation/update are intentionally disabled (read-only integration).
     if (pending.action === 'create_calendar_event') {
-      return {
-        type: 'calendar_executed',
-        action: 'create',
-        disabled: true,
-        error: 'Calendar write actions are disabled. Google integration is calendar read-only.',
-      };
+      const created = await this.calendarService.createEvent(userContext.userId, pending.payload);
+      return this.withOptionalAutonomyMetadata(
+        {
+          type: 'calendar_executed',
+          action: 'create',
+          provider: 'outlook',
+          event: created,
+          error: created ? undefined : 'Failed to create Outlook calendar event.',
+        },
+        autonomyDecision,
+        Boolean(created),
+      );
     }
     if (pending.action === 'update_calendar_event') {
-      return {
-        type: 'calendar_executed',
-        action: 'update',
-        disabled: true,
-        error: 'Calendar write actions are disabled. Google integration is calendar read-only.',
-      };
+      if (pending.payload.provider !== 'outlook') {
+        return {
+          type: 'calendar_executed',
+          action: 'update',
+          provider: pending.payload.provider,
+          disabled: true,
+          error: 'Calendar write actions are only enabled for Outlook events.',
+        };
+      }
+
+      const updated = await this.calendarService.updateEvent(
+        userContext.userId,
+        pending.payload.externalEventId,
+        {
+          provider: 'outlook',
+          ...pending.payload.proposedChanges,
+        } as UpdateCalendarEventPayload,
+      );
+
+      return this.withOptionalAutonomyMetadata(
+        {
+          type: 'calendar_executed',
+          action: 'update',
+          provider: 'outlook',
+          event: updated,
+          error: updated ? undefined : 'Failed to update Outlook calendar event.',
+        },
+        autonomyDecision,
+        Boolean(updated),
+      );
     }
     // Email creation is intentionally disabled (read-only Google integration).
     if (pending.action === 'create_email') {
@@ -6053,8 +6087,9 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'assign':
         return pending.providerType;
       case 'create_calendar_event':
+        return 'outlook_calendar';
       case 'update_calendar_event':
-        return 'google_calendar';
+        return pending.payload.provider === 'outlook' ? 'outlook_calendar' : 'google_calendar';
       case 'create_email':
         return 'gmail';
       case 'send_slack_message':
@@ -7407,7 +7442,7 @@ You can:
     const eventId =
       this.safeString(event.id) ??
       this.safeString(event.eventId) ??
-      this.safeString(event.googleEventId);
+      this.safeString(event.externalEventId);
     const eventTitle = this.safeString(event.title);
     const eventDate = this.safeString(event.startTime) ?? this.safeString(event.date);
 
@@ -11187,6 +11222,19 @@ You can:
   private async checkGoogleCalendarConnection(
     userId: string,
   ): Promise<{ isConnected: boolean; error?: string }> {
+    return this.checkCalendarProviderConnection(userId, 'google');
+  }
+
+  private async checkOutlookCalendarConnection(
+    userId: string,
+  ): Promise<{ isConnected: boolean; error?: string }> {
+    return this.checkCalendarProviderConnection(userId, 'outlook');
+  }
+
+  private async checkCalendarProviderConnection(
+    userId: string,
+    provider: 'google' | 'outlook',
+  ): Promise<{ isConnected: boolean; error?: string }> {
     try {
       const gatewayUrl = process.env.API_GATEWAY_URL;
       const internalKey = process.env.INTERNAL_SERVICE_KEY;
@@ -11195,7 +11243,11 @@ You can:
         return { isConnected: false, error: 'Gateway not configured' };
       }
 
-      const response = await fetch(`${gatewayUrl}/api/google-oauth/access-token`, {
+      const endpoint =
+        provider === 'outlook'
+          ? `${gatewayUrl}/api/microsoft-oauth/access-token`
+          : `${gatewayUrl}/api/google-oauth/access-token`;
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -11207,7 +11259,7 @@ You can:
       if (!response.ok) {
         return {
           isConnected: false,
-          error: 'Failed to check Google Calendar status',
+          error: `Failed to check ${provider} calendar status`,
         };
       }
 
@@ -11222,10 +11274,10 @@ You can:
 
       return { isConnected: true };
     } catch (error) {
-      this.logger.error(`Failed to check Google Calendar connection: ${error}`);
+      this.logger.error(`Failed to check ${provider} calendar connection: ${error}`);
       return {
         isConnected: false,
-        error: 'Failed to check Google Calendar status',
+        error: `Failed to check ${provider} calendar status`,
       };
     }
   }
@@ -11300,7 +11352,16 @@ You can:
    */
   private createNotConnectedResponse(
     toolName: string,
-    integrationType: 'LINEAR' | 'JIRA' | 'GOOGLE' | 'SLACK' | 'GMAIL' | 'VERCEL' | 'TASK_PROVIDER',
+    integrationType:
+      | 'LINEAR'
+      | 'JIRA'
+      | 'GOOGLE'
+      | 'OUTLOOK'
+      | 'CALENDAR'
+      | 'SLACK'
+      | 'GMAIL'
+      | 'VERCEL'
+      | 'TASK_PROVIDER',
   ) {
     const integrationMetadata: Record<
       typeof integrationType,
@@ -11329,6 +11390,20 @@ You can:
       GOOGLE: {
         provider: 'google_calendar',
         name: 'Google Calendar',
+        reason: 'not_connected',
+        requiredAction: 'connect',
+        scope: 'calendar.read',
+      },
+      OUTLOOK: {
+        provider: 'outlook_calendar',
+        name: 'Outlook Calendar',
+        reason: 'not_connected',
+        requiredAction: 'connect',
+        scope: 'calendar.write',
+      },
+      CALENDAR: {
+        provider: 'outlook_calendar',
+        name: 'Outlook Calendar',
         reason: 'not_connected',
         requiredAction: 'connect',
         scope: 'calendar.read',

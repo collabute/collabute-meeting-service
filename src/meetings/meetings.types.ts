@@ -185,6 +185,11 @@ export interface MeetingSearchMetadata {
   startTime?: number | null;
   endTime?: number | null;
   speakerLabel?: string | null;
+  primarySegmentId?: string | null;
+  segmentIds?: string[] | null;
+  extractedItemType?: 'decision' | 'action' | null;
+  extractedItemId?: string | null;
+  highlightText?: string | null;
 }
 
 export interface MeetingSearchResult extends MeetingResponse {

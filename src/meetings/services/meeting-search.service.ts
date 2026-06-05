@@ -28,6 +28,8 @@ interface SearchChunkInput {
   startTime?: number | null;
   endTime?: number | null;
   speakerLabel?: string | null;
+  primarySegmentId?: string | null;
+  segmentIds?: string[] | null;
 }
 
 interface SearchRow extends Record<string, unknown> {
@@ -50,6 +52,8 @@ interface SearchRow extends Record<string, unknown> {
   start_time: number | null;
   end_time: number | null;
   speaker_label: string | null;
+  primary_segment_id: string | null;
+  segment_ids: string[] | null;
   final_score: number | string;
 }
 
@@ -94,7 +98,10 @@ export class MeetingSearchService {
       }
 
       const meetings = await this.mapRowsToSearchResults(rows, viewer);
-      return { query: normalizedQuery, meetings, total: meetings.length };
+      const enrichedMeetings = await this.enrichSearchResultsWithExtractedItems(
+        meetings,
+      );
+      return { query: normalizedQuery, meetings: enrichedMeetings, total: enrichedMeetings.length };
     } catch (error) {
       this.logger.warn(`Hybrid meeting search failed, falling back to title search: ${error}`);
       const meetings = await this.fallbackTitleSearch(viewer, normalizedQuery, safeLimit);
@@ -164,6 +171,8 @@ export class MeetingSearchService {
         startTime: chunk.startTime ?? null,
         endTime: chunk.endTime ?? null,
         speakerLabel: chunk.speakerLabel ?? null,
+        primarySegmentId: chunk.primarySegmentId ?? null,
+        segmentIds: chunk.segmentIds ?? null,
       });
     }
 
@@ -225,6 +234,8 @@ export class MeetingSearchService {
           msc.start_time,
           msc.end_time,
           msc.speaker_label,
+          msc.primary_segment_id,
+          msc.segment_ids,
           ts_rank_cd(msc.search_vector, plainto_tsquery('english', ${query})) as lexical_score,
           ${semanticScore} as semantic_score,
           case
@@ -309,10 +320,13 @@ export class MeetingSearchService {
       start_time: null,
       end_time: null,
       speaker_label: null,
+      primary_segment_id: null,
+      segment_ids: null,
       final_score: 1,
     }));
 
-    return this.mapRowsToSearchResults(mappedRows, viewer);
+    const searchResults = await this.mapRowsToSearchResults(mappedRows, viewer);
+    return this.enrichSearchResultsWithExtractedItems(searchResults);
   }
 
   private async mapRowsToSearchResults(
@@ -451,6 +465,8 @@ export class MeetingSearchService {
         startTime: row.start_time,
         endTime: row.end_time,
         speakerLabel: row.speaker_label,
+        primarySegmentId: row.primary_segment_id,
+        segmentIds: row.segment_ids,
       },
     };
     });
@@ -462,6 +478,7 @@ export class MeetingSearchService {
     summary: string | null;
     topics: unknown;
     segments: Array<{
+      id: string;
       text: string;
       startTime: number;
       endTime: number;
@@ -510,6 +527,7 @@ export class MeetingSearchService {
 
   private chunkSegments(
     segments: Array<{
+      id: string;
       text: string;
       startTime: number;
       endTime: number;
@@ -528,6 +546,8 @@ export class MeetingSearchService {
         startTime: current[0]?.startTime ?? null,
         endTime: current.at(-1)?.endTime ?? null,
         speakerLabel: current[0]?.speakerLabel ?? null,
+        primarySegmentId: current[0]?.id ?? null,
+        segmentIds: current.map((segment) => segment.id),
       });
       current = [];
       wordCount = 0;
@@ -568,6 +588,76 @@ export class MeetingSearchService {
     const normalized = text.replace(/\s+/g, ' ').trim();
     if (normalized.length <= 220) return normalized;
     return `${normalized.slice(0, 217).trim()}...`;
+  }
+
+  private async enrichSearchResultsWithExtractedItems(
+    meetings: MeetingSearchResult[],
+  ): Promise<MeetingSearchResult[]> {
+    return Promise.all(
+      meetings.map(async (meeting) => {
+        const { search } = meeting;
+        if (
+          search.startTime == null ||
+          search.matchType === 'title' ||
+          search.matchType === 'summary'
+        ) {
+          return meeting;
+        }
+
+        const matchStart = search.startTime;
+        const matchEnd = search.endTime ?? search.startTime;
+        const actionMatch = await this.findNearestActionCitation(
+          meeting.id,
+          matchStart,
+          matchEnd,
+        );
+
+        if (!actionMatch) {
+          return meeting;
+        }
+
+        return {
+          ...meeting,
+          search: {
+            ...search,
+            extractedItemType: 'action',
+            extractedItemId: actionMatch.id,
+            highlightText: actionMatch.highlightText,
+          },
+        };
+      }),
+    );
+  }
+
+  private async findNearestActionCitation(
+    meetingId: string,
+    matchStart: number,
+    matchEnd: number,
+  ): Promise<{ id: string; highlightText: string } | null> {
+    interface ActionCitationRow extends Record<string, unknown> {
+      id: string;
+      title: string;
+      source_context: string | null;
+    }
+
+    const result = await this.drizzle.db.execute<ActionCitationRow>(sql`
+      select id, title, source_context
+      from task_suggestions
+      where source_meeting_id = ${meetingId}
+        and source_start_time is not null
+        and source_start_time >= ${matchStart - 30}
+        and source_start_time <= ${matchEnd + 30}
+      order by abs(source_start_time - ${matchStart}) asc
+      limit 1
+    `);
+
+    const row = this.extractRows<ActionCitationRow>(result)[0];
+    if (!row) return null;
+
+    return {
+      id: row.id,
+      highlightText: row.source_context?.trim() || row.title,
+    };
   }
 
   private defaultViewerAccess(): MeetingViewerAccess {

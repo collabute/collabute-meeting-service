@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { and, eq, gte, isNotNull, lte, or, sql } from 'drizzle-orm';
-import { DrizzleService, calendarEvents, calendarSyncState, type CalendarEvent } from '../database';
+import {
+  DrizzleService,
+  calendarEvents,
+  calendarSyncState,
+  type CalendarEvent,
+  type CalendarProvider,
+} from '../database';
 import { WebSocketService } from '../websocket/websocket.service';
 import { CALENDAR_FRESHNESS } from './calendar.constants';
 import { CalendarAvatarService } from './calendar-avatar.service';
@@ -14,12 +20,16 @@ import type {
   GoogleCalendarEvent,
   GoogleCalendarListResponse,
   GoogleCalendarWebhookHeaders,
+  MicrosoftCalendarWebhookPayload,
+  MicrosoftGraphDeltaResponse,
+  MicrosoftGraphEvent,
   SyncResult,
   UpdateCalendarEventPayload,
 } from './calendar.types';
 
 type CalendarSyncStateRecord = typeof calendarSyncState.$inferSelect;
 type UpsertCalendarEventResult = 'created' | 'updated' | 'deleted' | 'skipped';
+type ProviderSyncResult = SyncResult & { syncToken?: string | null };
 
 @Injectable()
 export class CalendarSyncService {
@@ -34,7 +44,10 @@ export class CalendarSyncService {
     private readonly calendarAvatarService: CalendarAvatarService,
   ) {}
 
-  private async getAccessToken(userId: string): Promise<string | null> {
+  private async getAccessToken(
+    userId: string,
+    provider: CalendarProvider = 'google',
+  ): Promise<string | null> {
     const gatewayUrl = this.configService.get('API_GATEWAY_URL');
     const internalKey = this.configService.get('INTERNAL_SERVICE_KEY');
 
@@ -44,7 +57,11 @@ export class CalendarSyncService {
     }
 
     try {
-      const response = await fetch(`${gatewayUrl}/api/google-oauth/access-token`, {
+      const endpoint =
+        provider === 'outlook'
+          ? `${gatewayUrl}/api/microsoft-oauth/access-token`
+          : `${gatewayUrl}/api/google-oauth/access-token`;
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -66,25 +83,30 @@ export class CalendarSyncService {
 
       if (!data.accessToken) {
         if (data.error === 'not_connected') {
-          this.logger.debug(`No calendar connection for user ${userId}`);
+          this.logger.debug(`No ${provider} calendar connection for user ${userId}`);
         } else {
-          this.logger.warn(`No access token for user ${userId}: ${data.error ?? 'unknown'}`);
+          this.logger.warn(
+            `No ${provider} access token for user ${userId}: ${data.error ?? 'unknown'}`,
+          );
         }
         return null;
       }
 
       return data.accessToken;
     } catch (error) {
-      this.logger.error(`Failed to get access token for user ${userId}:`, error);
+      this.logger.error(`Failed to get ${provider} access token for user ${userId}:`, error);
       return null;
     }
   }
 
-  private async getSyncState(userId: string): Promise<CalendarSyncStateRecord | null> {
+  private async getSyncState(
+    userId: string,
+    provider: CalendarProvider = 'google',
+  ): Promise<CalendarSyncStateRecord | null> {
     const [state] = await this.drizzle.db
       .select()
       .from(calendarSyncState)
-      .where(eq(calendarSyncState.userId, userId))
+      .where(and(eq(calendarSyncState.userId, userId), eq(calendarSyncState.provider, provider)))
       .limit(1);
 
     return state ?? null;
@@ -103,31 +125,35 @@ export class CalendarSyncService {
     };
   }
 
-  async getFreshnessStatus(userId: string): Promise<CalendarFreshnessStatus> {
-    const syncState = await this.getSyncState(userId);
+  async getFreshnessStatus(
+    userId: string,
+    provider: CalendarProvider = 'google',
+  ): Promise<CalendarFreshnessStatus> {
+    const syncState = await this.getSyncState(userId, provider);
     return this.buildFreshnessStatus(syncState, null);
   }
 
-  private resolveWebhookAddress(): string | null {
+  private resolveWebhookAddress(provider: CalendarProvider): string | null {
     const gatewayUrl = this.configService.get('API_GATEWAY_URL');
     const appUrl = this.configService.get('APP_URL');
     const baseUrl = gatewayUrl || appUrl;
 
     if (!baseUrl) return null;
-    return `${baseUrl.replace(/\/$/, '')}/api/calendar/webhooks/google`;
+    return `${baseUrl.replace(/\/$/, '')}/api/calendar/webhooks/${provider === 'outlook' ? 'microsoft' : 'google'}`;
   }
 
   private async updateSyncState(
     userId: string,
+    provider: CalendarProvider,
     values: Partial<typeof calendarSyncState.$inferInsert>,
   ): Promise<CalendarSyncStateRecord> {
-    const existing = await this.getSyncState(userId);
+    const existing = await this.getSyncState(userId, provider);
 
     if (existing) {
       const [updated] = await this.drizzle.db
         .update(calendarSyncState)
         .set(values)
-        .where(eq(calendarSyncState.userId, userId))
+        .where(and(eq(calendarSyncState.userId, userId), eq(calendarSyncState.provider, provider)))
         .returning();
       return updated;
     }
@@ -136,6 +162,7 @@ export class CalendarSyncService {
       .insert(calendarSyncState)
       .values({
         userId,
+        provider,
         ...values,
       })
       .returning();
@@ -154,7 +181,7 @@ export class CalendarSyncService {
     accessToken?: string | null,
     syncState?: CalendarSyncStateRecord | null,
   ): Promise<void> {
-    const state = syncState ?? (await this.getSyncState(userId));
+    const state = syncState ?? (await this.getSyncState(userId, 'google'));
     if (!state?.watchChannelId || !state.watchResourceId) return;
 
     const token = accessToken ?? (await this.getAccessToken(userId));
@@ -193,13 +220,13 @@ export class CalendarSyncService {
       throw new Error('No valid access token');
     }
 
-    const webhookAddress = this.resolveWebhookAddress();
+    const webhookAddress = this.resolveWebhookAddress('google');
     if (!webhookAddress) {
       throw new Error('Calendar webhook address is not configured');
     }
 
     const now = new Date();
-    const existing = await this.getSyncState(userId);
+    const existing = await this.getSyncState(userId, 'google');
 
     if (
       existing?.watchStatus === 'active' &&
@@ -235,7 +262,7 @@ export class CalendarSyncService {
 
     if (!response.ok) {
       const errorText = await response.text();
-      await this.updateSyncState(userId, {
+      await this.updateSyncState(userId, 'google', {
         organizationId: organizationId ?? existing?.organizationId ?? null,
         watchStatus: 'error',
         watchLastError: `register_failed:${response.status}:${errorText}`,
@@ -250,7 +277,7 @@ export class CalendarSyncService {
       expiration?: string;
     };
 
-    const updated = await this.updateSyncState(userId, {
+    const updated = await this.updateSyncState(userId, 'google', {
       organizationId: organizationId ?? existing?.organizationId ?? null,
       watchChannelId: payload.id,
       watchResourceId: payload.resourceId,
@@ -266,12 +293,127 @@ export class CalendarSyncService {
     return this.buildFreshnessStatus(updated, now);
   }
 
-  async activateCalendarConnection(
+  private async stopOutlookWatch(
+    userId: string,
+    accessToken?: string | null,
+    syncState?: CalendarSyncStateRecord | null,
+  ): Promise<void> {
+    const state = syncState ?? (await this.getSyncState(userId, 'outlook'));
+    if (!state?.watchChannelId) return;
+
+    const token = accessToken ?? (await this.getAccessToken(userId, 'outlook'));
+    if (!token) {
+      this.logger.warn(`Unable to stop Outlook subscription for user ${userId}: missing token`);
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        `https://graph.microsoft.com/v1.0/subscriptions/${encodeURIComponent(state.watchChannelId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+
+      if (!response.ok && response.status !== 404) {
+        this.logger.warn(`Outlook subscription stop failed for user ${userId}: ${response.status}`);
+      }
+    } catch (error) {
+      this.logger.warn(`Failed to stop Outlook subscription for user ${userId}:`, error);
+    }
+  }
+
+  async registerOutlookWatch(
     userId: string,
     organizationId?: string,
   ): Promise<CalendarFreshnessStatus> {
-    await this.syncUserCalendar(userId, organizationId);
-    return this.registerGoogleWatch(userId, organizationId);
+    const accessToken = await this.getAccessToken(userId, 'outlook');
+    if (!accessToken) {
+      throw new Error('No valid access token');
+    }
+
+    const webhookAddress = this.resolveWebhookAddress('outlook');
+    if (!webhookAddress) {
+      throw new Error('Calendar webhook address is not configured');
+    }
+
+    const now = new Date();
+    const existing = await this.getSyncState(userId, 'outlook');
+    if (
+      existing?.watchStatus === 'active' &&
+      !this.isWatchExpiringSoon(existing, now) &&
+      existing.watchChannelId
+    ) {
+      return this.buildFreshnessStatus(existing, now);
+    }
+
+    if (existing?.watchChannelId) {
+      await this.stopOutlookWatch(userId, accessToken, existing);
+    }
+
+    const clientState = `${userId}:${randomUUID()}`;
+    const expiration = new Date(
+      now.getTime() + CALENDAR_FRESHNESS.outlookWebhookTtlSeconds * 1000,
+    );
+
+    const response = await fetch('https://graph.microsoft.com/v1.0/subscriptions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        changeType: 'created,updated,deleted',
+        notificationUrl: webhookAddress,
+        resource: 'me/events',
+        expirationDateTime: expiration.toISOString(),
+        clientState,
+      }),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      await this.updateSyncState(userId, 'outlook', {
+        organizationId: organizationId ?? existing?.organizationId ?? null,
+        watchStatus: 'error',
+        watchLastError: `register_failed:${response.status}:${errorText}`,
+      });
+      throw new Error(`Outlook Calendar subscription failed: ${response.status} - ${errorText}`);
+    }
+
+    const payload = (await response.json()) as {
+      id: string;
+      resource?: string;
+      expirationDateTime?: string;
+    };
+    const updated = await this.updateSyncState(userId, 'outlook', {
+      organizationId: organizationId ?? existing?.organizationId ?? null,
+      watchChannelId: payload.id,
+      watchResourceId: payload.id,
+      watchResourceUri: payload.resource ?? 'me/events',
+      watchVerificationToken: clientState,
+      watchStatus: 'active',
+      watchExpiresAt: payload.expirationDateTime
+        ? new Date(payload.expirationDateTime)
+        : expiration,
+      watchLastRenewedAt: now,
+      watchLastError: null,
+    });
+
+    this.logger.log(`Registered Outlook Calendar subscription for user ${userId}`);
+    return this.buildFreshnessStatus(updated, now);
+  }
+
+  async activateCalendarConnection(
+    userId: string,
+    organizationId?: string,
+    provider: CalendarProvider = 'google',
+  ): Promise<CalendarFreshnessStatus> {
+    await this.syncUserCalendar(userId, organizationId, provider);
+    return provider === 'outlook'
+      ? this.registerOutlookWatch(userId, organizationId)
+      : this.registerGoogleWatch(userId, organizationId);
   }
 
   async ensureFreshCalendar(
@@ -303,20 +445,76 @@ export class CalendarSyncService {
     return this.buildFreshnessStatus(syncState, now);
   }
 
-  async syncUserCalendar(userId: string, organizationId?: string): Promise<SyncResult> {
-    const existing = this.syncPromises.get(userId);
+  async syncUserCalendar(
+    userId: string,
+    organizationId?: string,
+    provider?: CalendarProvider,
+  ): Promise<SyncResult> {
+    const key = `${userId}:${provider ?? 'all'}`;
+    const existing = this.syncPromises.get(key);
     if (existing) {
       return existing;
     }
 
-    const promise = this.syncUserCalendarInternal(userId, organizationId).finally(() => {
-      this.syncPromises.delete(userId);
+    const promise = this.syncUserCalendarForProviders(userId, organizationId, provider).finally(() => {
+      this.syncPromises.delete(key);
     });
-    this.syncPromises.set(userId, promise);
+    this.syncPromises.set(key, promise);
     return promise;
   }
 
-  private async syncUserCalendarInternal(userId: string, organizationId?: string): Promise<SyncResult> {
+  private async syncUserCalendarForProviders(
+    userId: string,
+    organizationId?: string,
+    provider?: CalendarProvider,
+  ): Promise<SyncResult> {
+    if (provider) {
+      return this.syncUserCalendarInternal(userId, organizationId, provider);
+    }
+
+    const providers: CalendarProvider[] = [];
+    const [googleToken, outlookToken] = await Promise.all([
+      this.getAccessToken(userId, 'google'),
+      this.getAccessToken(userId, 'outlook'),
+    ]);
+
+    if (googleToken) providers.push('google');
+    if (outlookToken) providers.push('outlook');
+
+    if (providers.length === 0) {
+      return {
+        synced: 0,
+        created: 0,
+        updated: 0,
+        deleted: 0,
+        errors: ['No valid access token'],
+      };
+    }
+
+    const results = await Promise.all(
+      providers.map((connectedProvider) =>
+        this.syncUserCalendarInternal(userId, organizationId, connectedProvider),
+      ),
+    );
+
+    return results.reduce<SyncResult>(
+      (acc, item) => ({
+        synced: acc.synced + item.synced,
+        created: acc.created + item.created,
+        updated: acc.updated + item.updated,
+        deleted: acc.deleted + item.deleted,
+        errors: [...acc.errors, ...item.errors],
+        freshness: item.freshness ?? acc.freshness,
+      }),
+      { synced: 0, created: 0, updated: 0, deleted: 0, errors: [] },
+    );
+  }
+
+  private async syncUserCalendarInternal(
+    userId: string,
+    organizationId: string | undefined,
+    provider: CalendarProvider,
+  ): Promise<SyncResult> {
     const result: SyncResult = {
       synced: 0,
       created: 0,
@@ -325,36 +523,32 @@ export class CalendarSyncService {
       errors: [],
     };
 
-    const accessToken = await this.getAccessToken(userId);
+    const accessToken = await this.getAccessToken(userId, provider);
     if (!accessToken) {
       result.errors.push('No valid access token');
-      result.freshness = await this.getFreshnessStatus(userId);
+      result.freshness = await this.getFreshnessStatus(userId, provider);
       return result;
     }
 
     try {
-      const syncState = await this.getSyncState(userId);
+      const syncState = await this.getSyncState(userId, provider);
       const existingSyncToken = syncState?.syncToken ?? undefined;
-      const events = await this.fetchGoogleCalendarEvents(accessToken, existingSyncToken);
+      const syncResult =
+        provider === 'outlook'
+          ? await this.syncOutlookEvents(userId, organizationId, accessToken, existingSyncToken)
+          : await this.syncGoogleEvents(userId, organizationId, accessToken, existingSyncToken);
 
-      for (const event of events.items) {
-        try {
-          const upserted = await this.upsertCalendarEvent(userId, organizationId, event, accessToken);
-          if (upserted === 'created') result.created++;
-          if (upserted === 'updated') result.updated++;
-          if (upserted === 'deleted') result.deleted++;
-          if (upserted !== 'skipped') result.synced++;
-        } catch (error) {
-          const message = error instanceof Error ? error.message : 'Unknown error';
-          result.errors.push(`Failed to process event ${event.id}: ${message}`);
-        }
-      }
+      result.synced = syncResult.synced;
+      result.created = syncResult.created;
+      result.updated = syncResult.updated;
+      result.deleted = syncResult.deleted;
+      result.errors.push(...syncResult.errors);
 
       const now = new Date();
       const nextSync = new Date(now.getTime() + 2 * 60 * 60 * 1000);
-      const updatedState = await this.updateSyncState(userId, {
+      const updatedState = await this.updateSyncState(userId, provider, {
         organizationId: organizationId ?? syncState?.organizationId ?? null,
-        syncToken: events.nextSyncToken ?? null,
+        syncToken: syncResult.syncToken ?? null,
         lastSyncAt: now,
         nextSyncAt: nextSync,
         lastError: result.errors.length ? result.errors.join('; ') : null,
@@ -363,24 +557,28 @@ export class CalendarSyncService {
 
       if (this.isWatchExpiringSoon(updatedState, now)) {
         try {
-          await this.registerGoogleWatch(userId, organizationId);
+          if (provider === 'outlook') {
+            await this.registerOutlookWatch(userId, organizationId);
+          } else {
+            await this.registerGoogleWatch(userId, organizationId);
+          }
         } catch (error) {
           this.logger.warn(
-            `Failed to register Google watch during sync for user ${userId}: ${error instanceof Error ? error.message : String(error)}`,
+            `Failed to register ${provider} watch during sync for user ${userId}: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
       }
 
-      result.freshness = await this.getFreshnessStatus(userId);
+      result.freshness = await this.getFreshnessStatus(userId, provider);
       this.logger.log(
-        `Synced ${result.synced} events for user ${userId} (created: ${result.created}, updated: ${result.updated}, deleted: ${result.deleted})`,
+        `Synced ${result.synced} ${provider} events for user ${userId} (created: ${result.created}, updated: ${result.updated}, deleted: ${result.deleted})`,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       result.errors.push(message);
-      this.logger.error(`Calendar sync failed for user ${userId}: ${message}`);
+      this.logger.error(`${provider} calendar sync failed for user ${userId}: ${message}`);
 
-      const existingState = await this.getSyncState(userId);
+      const existingState = await this.getSyncState(userId, provider);
       if (existingState) {
         await this.drizzle.db
           .update(calendarSyncState)
@@ -389,18 +587,89 @@ export class CalendarSyncService {
             lastError: message,
             consecutiveErrors: sql`COALESCE(${calendarSyncState.consecutiveErrors}::int, 0) + 1`,
           })
-          .where(eq(calendarSyncState.userId, userId));
+          .where(
+            and(eq(calendarSyncState.userId, userId), eq(calendarSyncState.provider, provider)),
+          );
       } else {
-        await this.updateSyncState(userId, {
+        await this.updateSyncState(userId, provider, {
           organizationId: organizationId ?? null,
           lastError: message,
           consecutiveErrors: '1',
         });
       }
 
-      result.freshness = await this.getFreshnessStatus(userId);
+      result.freshness = await this.getFreshnessStatus(userId, provider);
     }
 
+    return result;
+  }
+
+  private async syncGoogleEvents(
+    userId: string,
+    organizationId: string | undefined,
+    accessToken: string,
+    syncToken?: string,
+  ): Promise<ProviderSyncResult> {
+    const result: ProviderSyncResult = {
+      synced: 0,
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      errors: [],
+    };
+    const events = await this.fetchGoogleCalendarEvents(accessToken, syncToken);
+
+    for (const event of events.items) {
+      try {
+        const upserted = await this.upsertGoogleCalendarEvent(
+          userId,
+          organizationId,
+          event,
+          accessToken,
+        );
+        if (upserted === 'created') result.created++;
+        if (upserted === 'updated') result.updated++;
+        if (upserted === 'deleted') result.deleted++;
+        if (upserted !== 'skipped') result.synced++;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        result.errors.push(`Failed to process Google event ${event.id}: ${message}`);
+      }
+    }
+
+    result.syncToken = events.nextSyncToken ?? null;
+    return result;
+  }
+
+  private async syncOutlookEvents(
+    userId: string,
+    organizationId: string | undefined,
+    accessToken: string,
+    syncToken?: string,
+  ): Promise<ProviderSyncResult> {
+    const result: ProviderSyncResult = {
+      synced: 0,
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      errors: [],
+    };
+    const events = await this.fetchOutlookCalendarEvents(accessToken, syncToken);
+
+    for (const event of events.items) {
+      try {
+        const upserted = await this.upsertOutlookCalendarEvent(userId, organizationId, event);
+        if (upserted === 'created') result.created++;
+        if (upserted === 'updated') result.updated++;
+        if (upserted === 'deleted') result.deleted++;
+        if (upserted !== 'skipped') result.synced++;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        result.errors.push(`Failed to process Outlook event ${event.id}: ${message}`);
+      }
+    }
+
+    result.syncToken = events.deltaLink ?? syncToken ?? null;
     return result;
   }
 
@@ -446,7 +715,52 @@ export class CalendarSyncService {
     return response.json() as Promise<GoogleCalendarListResponse>;
   }
 
-  private async upsertCalendarEvent(
+  private async fetchOutlookCalendarEvents(
+    accessToken: string,
+    deltaLink?: string,
+  ): Promise<{ items: MicrosoftGraphEvent[]; deltaLink?: string | null }> {
+    let nextUrl = deltaLink;
+
+    if (!nextUrl) {
+      const now = new Date();
+      const lookbackStart = new Date(now.getTime() - 12 * 60 * 60 * 1000);
+      const oneWeekLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+      const url = new URL('https://graph.microsoft.com/v1.0/me/calendarView/delta');
+      url.searchParams.set('startDateTime', lookbackStart.toISOString());
+      url.searchParams.set('endDateTime', oneWeekLater.toISOString());
+      url.searchParams.set('$top', '100');
+      nextUrl = url.toString();
+    }
+
+    const items: MicrosoftGraphEvent[] = [];
+    let latestDeltaLink: string | null = null;
+    let pageCount = 0;
+
+    while (nextUrl && pageCount < 20) {
+      pageCount++;
+      const response = await fetch(nextUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        if (response.status === 410 && deltaLink) {
+          this.logger.warn('Outlook delta token expired, performing full sync');
+          return this.fetchOutlookCalendarEvents(accessToken);
+        }
+        throw new Error(`Microsoft Graph Calendar API error: ${response.status} - ${errorText}`);
+      }
+
+      const payload = (await response.json()) as MicrosoftGraphDeltaResponse;
+      items.push(...(payload.value ?? []));
+      nextUrl = payload['@odata.nextLink'];
+      latestDeltaLink = payload['@odata.deltaLink'] ?? latestDeltaLink;
+    }
+
+    return { items, deltaLink: latestDeltaLink };
+  }
+
+  private async upsertGoogleCalendarEvent(
     userId: string,
     organizationId: string | undefined,
     event: GoogleCalendarEvent,
@@ -455,7 +769,13 @@ export class CalendarSyncService {
     if (event.status === 'cancelled') {
       const result = await this.drizzle.db
         .delete(calendarEvents)
-        .where(and(eq(calendarEvents.userId, userId), eq(calendarEvents.googleEventId, event.id)));
+        .where(
+          and(
+            eq(calendarEvents.userId, userId),
+            eq(calendarEvents.provider, 'google'),
+            eq(calendarEvents.externalEventId, event.id),
+          ),
+        );
       return (result.rowCount ?? 0) > 0 ? 'deleted' : 'skipped';
     }
 
@@ -487,17 +807,25 @@ export class CalendarSyncService {
     const existing = await this.drizzle.db
       .select({ id: calendarEvents.id })
       .from(calendarEvents)
-      .where(and(eq(calendarEvents.userId, userId), eq(calendarEvents.googleEventId, event.id)))
+      .where(
+        and(
+          eq(calendarEvents.userId, userId),
+          eq(calendarEvents.provider, 'google'),
+          eq(calendarEvents.externalEventId, event.id),
+        ),
+      )
       .limit(1);
 
     const baseEventData = {
-      googleEventId: event.id,
-      googleCalendarId: 'primary',
+      provider: 'google' as const,
+      externalEventId: event.id,
+      externalCalendarId: 'primary',
       title: event.summary || 'Untitled Event',
       description: event.description ?? null,
       startTime,
       endTime,
       meetingUrl,
+      sourceUrl: event.htmlLink ?? null,
       attendees,
       location: event.location ?? null,
       lastSyncedAt: new Date(),
@@ -556,6 +884,83 @@ export class CalendarSyncService {
     return 'created';
   }
 
+  private async upsertOutlookCalendarEvent(
+    userId: string,
+    organizationId: string | undefined,
+    event: MicrosoftGraphEvent,
+  ): Promise<UpsertCalendarEventResult> {
+    if (event.isCancelled) {
+      const result = await this.drizzle.db
+        .delete(calendarEvents)
+        .where(
+          and(
+            eq(calendarEvents.userId, userId),
+            eq(calendarEvents.provider, 'outlook'),
+            eq(calendarEvents.externalEventId, event.id),
+          ),
+        );
+      return (result.rowCount ?? 0) > 0 ? 'deleted' : 'skipped';
+    }
+
+    const startTime = event.start?.dateTime ? new Date(event.start.dateTime) : null;
+    const endTime = event.end?.dateTime ? new Date(event.end.dateTime) : null;
+
+    if (!startTime || !endTime || isNaN(startTime.getTime()) || isNaN(endTime.getTime())) {
+      this.logger.warn(`Outlook event ${event.id} has no valid start/end time`);
+      return 'skipped';
+    }
+
+    const attendees = this.getOutlookAttendeeEmails(event);
+    const attendeeProfiles = this.getOutlookAttendeeProfiles(event);
+    const existing = await this.drizzle.db
+      .select({ id: calendarEvents.id })
+      .from(calendarEvents)
+      .where(
+        and(
+          eq(calendarEvents.userId, userId),
+          eq(calendarEvents.provider, 'outlook'),
+          eq(calendarEvents.externalEventId, event.id),
+        ),
+      )
+      .limit(1);
+
+    const baseEventData = {
+      provider: 'outlook' as const,
+      externalEventId: event.id,
+      externalCalendarId: 'primary',
+      title: event.subject?.trim() || 'Untitled Event',
+      description: event.body?.content ?? event.bodyPreview ?? null,
+      startTime,
+      endTime,
+      meetingUrl: this.extractOutlookMeetingUrl(event),
+      sourceUrl: event.webLink ?? null,
+      attendees,
+      location: event.location?.displayName ?? null,
+      lastSyncedAt: new Date(),
+      organizationId: organizationId ?? null,
+    };
+
+    const eventDataWithProfiles = {
+      ...baseEventData,
+      attendeeProfiles,
+    };
+
+    if (existing.length) {
+      await this.drizzle.db
+        .update(calendarEvents)
+        .set(eventDataWithProfiles)
+        .where(eq(calendarEvents.id, existing[0].id));
+      return 'updated';
+    }
+
+    await this.drizzle.db.insert(calendarEvents).values({
+      ...eventDataWithProfiles,
+      userId,
+    });
+
+    return 'created';
+  }
+
   private isMissingAttendeeProfilesColumn(error: unknown): boolean {
     const message =
       error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
@@ -575,6 +980,32 @@ export class CalendarSyncService {
         avatarUrl: null,
       }))
       .filter((attendee) => attendee.email.length > 0);
+  }
+
+  private getOutlookAttendeeEmails(event: MicrosoftGraphEvent): string[] {
+    return (
+      event.attendees
+        ?.map((attendee) => attendee.emailAddress?.address?.trim().toLowerCase())
+        .filter((email): email is string => Boolean(email)) ?? []
+    );
+  }
+
+  private getOutlookAttendeeProfiles(event: MicrosoftGraphEvent): CalendarAttendeeProfile[] {
+    return (
+      event.attendees
+        ?.flatMap((attendee): CalendarAttendeeProfile[] => {
+          const email = attendee.emailAddress?.address?.trim().toLowerCase();
+          if (!email) return [];
+
+          return [
+            {
+              email,
+              displayName: attendee.emailAddress?.name?.trim() || null,
+              avatarUrl: null as string | null,
+            },
+          ];
+        }) ?? []
+    );
   }
 
   private extractMeetingUrl(event: GoogleCalendarEvent): string | null {
@@ -612,6 +1043,27 @@ export class CalendarSyncService {
     return null;
   }
 
+  private extractOutlookMeetingUrl(event: MicrosoftGraphEvent): string | null {
+    if (event.onlineMeeting?.joinUrl) {
+      return event.onlineMeeting.joinUrl;
+    }
+
+    const haystack = [
+      event.location?.displayName,
+      event.body?.content,
+      event.bodyPreview,
+      event.webLink,
+    ]
+      .filter((value): value is string => Boolean(value))
+      .join('\n');
+
+    const urlMatch = haystack.match(
+      /https?:\/\/teams\.microsoft\.com\/[^\s<"]+|https?:\/\/([\w.-]+\.)?zoom\.us\/[^\s<"]+|https?:\/\/meet\.google\.com\/[^\s<"]+/i,
+    );
+
+    return urlMatch?.[0] ?? null;
+  }
+
   async getUpcomingEvents(userId: string, minutesAhead: number = 60): Promise<CalendarEvent[]> {
     const validMinutes =
       typeof minutesAhead === 'number' && !isNaN(minutesAhead) && minutesAhead > 0
@@ -639,21 +1091,33 @@ export class CalendarSyncService {
       `Found ${events.length} upcoming events for user ${userId} (next ${validMinutes} minutes)`,
     );
 
-    return events;
+    return this.dedupeCalendarEvents(events);
   }
 
-  async forceFullSync(userId: string): Promise<void> {
-    await this.updateSyncState(userId, { syncToken: null });
-    this.logger.log(`Cleared sync token for user ${userId}, next sync will be full`);
+  async forceFullSync(userId: string, provider?: CalendarProvider): Promise<void> {
+    if (provider) {
+      await this.updateSyncState(userId, provider, { syncToken: null });
+    } else {
+      await Promise.all([
+        this.updateSyncState(userId, 'google', { syncToken: null }),
+        this.updateSyncState(userId, 'outlook', { syncToken: null }),
+      ]);
+    }
+    this.logger.log(
+      `Cleared ${provider ?? 'all'} calendar sync token for user ${userId}, next sync will be full`,
+    );
   }
 
-  async getUsersNeedingSync(): Promise<Array<{ userId: string; organizationId: string | null }>> {
+  async getUsersNeedingSync(): Promise<
+    Array<{ userId: string; organizationId: string | null; provider: CalendarProvider }>
+  > {
     const now = new Date();
 
     return this.drizzle.db
       .select({
         userId: calendarSyncState.userId,
         organizationId: calendarSyncState.organizationId,
+        provider: calendarSyncState.provider,
       })
       .from(calendarSyncState)
       .where(
@@ -670,11 +1134,14 @@ export class CalendarSyncService {
       );
   }
 
-  async getTrackedUsers(): Promise<Array<{ userId: string; organizationId: string | null }>> {
+  async getTrackedUsers(): Promise<
+    Array<{ userId: string; organizationId: string | null; provider: CalendarProvider }>
+  > {
     return this.drizzle.db
       .select({
         userId: calendarSyncState.userId,
         organizationId: calendarSyncState.organizationId,
+        provider: calendarSyncState.provider,
       })
       .from(calendarSyncState);
   }
@@ -713,16 +1180,45 @@ export class CalendarSyncService {
       `Found ${events.length} events for user ${userId} on ${targetDate.toDateString()}`,
     );
 
-    return events;
+    return this.dedupeCalendarEvents(events);
+  }
+
+  private dedupeCalendarEvents(events: CalendarEvent[]): CalendarEvent[] {
+    const seen = new Set<string>();
+    const deduped: CalendarEvent[] = [];
+
+    for (const event of events) {
+      const meetingKey = event.meetingUrl?.trim().toLowerCase();
+      const attendees = new Set((event.attendees ?? []).map((attendee) => attendee.toLowerCase()));
+      const attendeeKey = Array.from(attendees).sort().slice(0, 5).join(',');
+      const timeBucket = Math.round(event.startTime.getTime() / (2 * 60 * 1000));
+      const fuzzyKey = [
+        event.title.trim().toLowerCase(),
+        timeBucket,
+        attendeeKey,
+      ].join(':');
+      const key = meetingKey ? `url:${meetingKey}` : `fuzzy:${fuzzyKey}`;
+
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(event);
+    }
+
+    return deduped;
   }
 
   async createEvent(
     userId: string,
     payload: CreateCalendarEventPayload,
-  ): Promise<GoogleCalendarEvent | null> {
-    const accessToken = await this.getAccessToken(userId);
+  ): Promise<MicrosoftGraphEvent | null> {
+    if ((payload.provider ?? 'outlook') !== 'outlook') {
+      this.logger.warn('Calendar writes are only enabled for Outlook');
+      return null;
+    }
+
+    const accessToken = await this.getAccessToken(userId, 'outlook');
     if (!accessToken) {
-      this.logger.warn(`No access token for user ${userId}, cannot create event`);
+      this.logger.warn(`No Outlook access token for user ${userId}, cannot create event`);
       return null;
     }
 
@@ -733,68 +1229,85 @@ export class CalendarSyncService {
       return null;
     }
 
-    const timeZone = 'UTC';
     const body = {
-      summary: payload.title,
-      description: payload.description ?? undefined,
-      location: payload.location ?? undefined,
+      subject: payload.title,
+      body: payload.description
+        ? {
+            contentType: 'text',
+            content: payload.description,
+          }
+        : undefined,
+      location: payload.location ? { displayName: payload.location } : undefined,
       start: {
         dateTime: startDate.toISOString(),
-        timeZone,
+        timeZone: 'UTC',
       },
       end: {
         dateTime: endDate.toISOString(),
-        timeZone,
+        timeZone: 'UTC',
       },
       attendees:
         payload.attendees?.length && payload.attendees.length > 0
-          ? payload.attendees.map((email) => ({ email: email.trim() })).filter((a) => a.email)
+          ? payload.attendees
+              .map((email) => ({
+                emailAddress: { address: email.trim() },
+                type: 'required',
+              }))
+              .filter((attendee) => attendee.emailAddress.address)
           : undefined,
     };
 
     try {
-      const response = await fetch(
-        'https://www.googleapis.com/calendar/v3/calendars/primary/events',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
+      const response = await fetch('https://graph.microsoft.com/v1.0/me/events', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
         },
-      );
+        body: JSON.stringify(body),
+      });
 
       if (!response.ok) {
         const errorText = await response.text();
-        this.logger.error(`Google Calendar create event failed: ${response.status} - ${errorText}`);
+        this.logger.error(`Outlook Calendar create event failed: ${response.status} - ${errorText}`);
         return null;
       }
 
-      const created = (await response.json()) as GoogleCalendarEvent;
-      this.logger.log(`Created calendar event ${created.id} for user ${userId}`);
+      const created = (await response.json()) as MicrosoftGraphEvent;
+      await this.upsertOutlookCalendarEvent(userId, undefined, created);
+      this.logger.log(`Created Outlook calendar event ${created.id} for user ${userId}`);
       return created;
     } catch (error) {
-      this.logger.error(`Failed to create calendar event: ${error}`);
+      this.logger.error(`Failed to create Outlook calendar event: ${error}`);
       return null;
     }
   }
 
   async updateEvent(
     userId: string,
-    googleEventId: string,
+    externalEventId: string,
     payload: UpdateCalendarEventPayload,
-  ): Promise<GoogleCalendarEvent | null> {
-    const accessToken = await this.getAccessToken(userId);
+  ): Promise<MicrosoftGraphEvent | null> {
+    if ((payload.provider ?? 'outlook') !== 'outlook') {
+      this.logger.warn('Calendar writes are only enabled for Outlook');
+      return null;
+    }
+
+    const accessToken = await this.getAccessToken(userId, 'outlook');
     if (!accessToken) {
-      this.logger.warn(`No access token for user ${userId}, cannot update event`);
+      this.logger.warn(`No Outlook access token for user ${userId}, cannot update event`);
       return null;
     }
 
     const body: Record<string, unknown> = {};
-    if (payload.title !== undefined) body.summary = payload.title;
-    if (payload.description !== undefined) body.description = payload.description;
-    if (payload.location !== undefined) body.location = payload.location;
+    if (payload.title !== undefined) body.subject = payload.title;
+    if (payload.description !== undefined) {
+      body.body = {
+        contentType: 'text',
+        content: payload.description,
+      };
+    }
+    if (payload.location !== undefined) body.location = { displayName: payload.location };
     if (payload.startTime !== undefined) {
       const startDate = new Date(payload.startTime);
       if (!isNaN(startDate.getTime())) {
@@ -810,7 +1323,12 @@ export class CalendarSyncService {
     if (payload.attendees !== undefined) {
       body.attendees =
         payload.attendees.length > 0
-          ? payload.attendees.map((email) => ({ email: email.trim() })).filter((a) => a.email)
+          ? payload.attendees
+              .map((email) => ({
+                emailAddress: { address: email.trim() },
+                type: 'required',
+              }))
+              .filter((attendee) => attendee.emailAddress.address)
           : [];
     }
 
@@ -821,7 +1339,7 @@ export class CalendarSyncService {
 
     try {
       const response = await fetch(
-        `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(googleEventId)}`,
+        `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(externalEventId)}`,
         {
           method: 'PATCH',
           headers: {
@@ -834,15 +1352,16 @@ export class CalendarSyncService {
 
       if (!response.ok) {
         const errorText = await response.text();
-        this.logger.error(`Google Calendar update event failed: ${response.status} - ${errorText}`);
+        this.logger.error(`Outlook Calendar update event failed: ${response.status} - ${errorText}`);
         return null;
       }
 
-      const updated = (await response.json()) as GoogleCalendarEvent;
-      this.logger.log(`Updated calendar event ${updated.id} for user ${userId}`);
+      const updated = (await response.json()) as MicrosoftGraphEvent;
+      await this.upsertOutlookCalendarEvent(userId, undefined, updated);
+      this.logger.log(`Updated Outlook calendar event ${updated.id} for user ${userId}`);
       return updated;
     } catch (error) {
-      this.logger.error(`Failed to update calendar event: ${error}`);
+      this.logger.error(`Failed to update Outlook calendar event: ${error}`);
       return null;
     }
   }
@@ -868,7 +1387,12 @@ export class CalendarSyncService {
     const [syncState] = await this.drizzle.db
       .select()
       .from(calendarSyncState)
-      .where(eq(calendarSyncState.watchChannelId, headers.channelId))
+      .where(
+        and(
+          eq(calendarSyncState.provider, 'google'),
+          eq(calendarSyncState.watchChannelId, headers.channelId),
+        ),
+      )
       .limit(1);
 
     if (!syncState) {
@@ -889,7 +1413,7 @@ export class CalendarSyncService {
       return { accepted: false, queued: false };
     }
 
-    await this.updateSyncState(syncState.userId, {
+    await this.updateSyncState(syncState.userId, 'google', {
       lastWebhookAt: new Date(),
       watchStatus: 'active',
       watchResourceUri: headers.resourceUri ?? syncState.watchResourceUri ?? null,
@@ -905,16 +1429,70 @@ export class CalendarSyncService {
     return { accepted: true, queued, userId: syncState.userId };
   }
 
+  async handleMicrosoftWebhookNotification(
+    payload: MicrosoftCalendarWebhookPayload,
+  ): Promise<{ success: boolean; queued: boolean }> {
+    const notifications = payload.value ?? [];
+    let queued = false;
+
+    for (const notification of notifications) {
+      if (!notification.subscriptionId) continue;
+
+      const [syncState] = await this.drizzle.db
+        .select()
+        .from(calendarSyncState)
+        .where(
+          and(
+            eq(calendarSyncState.provider, 'outlook'),
+            eq(calendarSyncState.watchChannelId, notification.subscriptionId),
+          ),
+        )
+        .limit(1);
+
+      if (!syncState) {
+        this.logger.warn(`Unknown Outlook subscription received: ${notification.subscriptionId}`);
+        continue;
+      }
+
+      if (
+        syncState.watchVerificationToken &&
+        syncState.watchVerificationToken !== notification.clientState
+      ) {
+        this.logger.warn(`Outlook webhook clientState mismatch for user ${syncState.userId}`);
+        continue;
+      }
+
+      await this.updateSyncState(syncState.userId, 'outlook', {
+        lastWebhookAt: new Date(),
+        watchStatus: 'active',
+        watchResourceUri: notification.resource ?? syncState.watchResourceUri ?? null,
+        watchLastError: null,
+      });
+
+      queued = this.queueWebhookSync(syncState.userId, syncState.organizationId ?? undefined, {
+        provider: 'outlook',
+        fullSync: notification.changeType === 'deleted',
+      }) || queued;
+    }
+
+    return { success: notifications.length > 0, queued };
+  }
+
   private queueWebhookSync(
     userId: string,
     organizationId: string | undefined,
-    resourceState?: string,
+    input?: string | { provider?: CalendarProvider; fullSync?: boolean },
   ): boolean {
-    if (this.queuedWebhookSyncs.has(userId)) {
+    const provider =
+      typeof input === 'object' && input?.provider ? input.provider : ('google' as CalendarProvider);
+    const fullSync = typeof input === 'string' ? input === 'not_exists' : Boolean(input?.fullSync);
+    const queueKey = `${userId}:${provider}`;
+
+    if (this.queuedWebhookSyncs.has(queueKey)) {
       return false;
     }
 
-    this.queuedWebhookSyncs.add(userId);
+    this.queuedWebhookSyncs.add(queueKey);
 
     setTimeout(() => {
       void (async () => {
@@ -926,11 +1504,11 @@ export class CalendarSyncService {
             startedAt: startedAt.toISOString(),
           });
 
-          if (resourceState === 'not_exists') {
-            await this.forceFullSync(userId);
+          if (fullSync) {
+            await this.forceFullSync(userId, provider);
           }
 
-          const result = await this.syncUserCalendar(userId, organizationId);
+          const result = await this.syncUserCalendar(userId, organizationId, provider);
           this.wsService.emitCalendarWatchSyncCompleted(userId, {
             userId,
             reason: 'webhook',
@@ -946,7 +1524,7 @@ export class CalendarSyncService {
             `Webhook-triggered calendar sync failed for user ${userId}: ${error instanceof Error ? error.message : String(error)}`,
           );
         } finally {
-          this.queuedWebhookSyncs.delete(userId);
+          this.queuedWebhookSyncs.delete(queueKey);
         }
       })();
     }, 0);
@@ -954,11 +1532,35 @@ export class CalendarSyncService {
     return true;
   }
 
-  async cleanupUserCalendarData(userId: string): Promise<void> {
-    const syncState = await this.getSyncState(userId);
-    await this.stopGoogleWatch(userId, undefined, syncState);
-    await this.drizzle.db.delete(calendarEvents).where(eq(calendarEvents.userId, userId));
-    await this.drizzle.db.delete(calendarSyncState).where(eq(calendarSyncState.userId, userId));
-    this.logger.log(`Cleaned up calendar data for user ${userId}`);
+  async cleanupUserCalendarData(userId: string, provider?: CalendarProvider): Promise<void> {
+    const providers: CalendarProvider[] = provider ? [provider] : ['google', 'outlook'];
+
+    for (const calendarProvider of providers) {
+      const syncState = await this.getSyncState(userId, calendarProvider);
+      if (calendarProvider === 'outlook') {
+        await this.stopOutlookWatch(userId, undefined, syncState);
+      } else {
+        await this.stopGoogleWatch(userId, undefined, syncState);
+      }
+
+      await this.drizzle.db
+        .delete(calendarEvents)
+        .where(
+          and(
+            eq(calendarEvents.userId, userId),
+            eq(calendarEvents.provider, calendarProvider),
+          ),
+        );
+      await this.drizzle.db
+        .delete(calendarSyncState)
+        .where(
+          and(
+            eq(calendarSyncState.userId, userId),
+            eq(calendarSyncState.provider, calendarProvider),
+          ),
+        );
+    }
+
+    this.logger.log(`Cleaned up ${provider ?? 'all'} calendar data for user ${userId}`);
   }
 }

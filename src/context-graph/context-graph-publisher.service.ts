@@ -37,6 +37,10 @@ export interface DecisionExtractedEventData {
   madeByUserId?: string;
   agreedByUserIds?: string[];
   topicIds?: string[];
+  sourceQuote?: string;
+  sourceSegmentId?: string;
+  sourceStartTime?: number;
+  sourceEndTime?: number;
 }
 
 export interface ToolCallData {

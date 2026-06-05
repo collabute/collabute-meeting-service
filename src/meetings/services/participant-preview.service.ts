@@ -116,20 +116,20 @@ export class ParticipantPreviewService {
     try {
       const calendarProfileRows = await this.drizzle.db
         .select({
-          googleEventId: calendarEvents.googleEventId,
+          externalEventId: calendarEvents.externalEventId,
           attendeeProfiles: calendarEvents.attendeeProfiles,
         })
         .from(calendarEvents)
         .where(
           and(
             inArray(calendarEvents.userId, createdByUserIds),
-            inArray(calendarEvents.googleEventId, externalIds),
+            inArray(calendarEvents.externalEventId, externalIds),
           ),
         );
 
       for (const row of calendarProfileRows) {
         attendeeProfilesByEventId.set(
-          row.googleEventId,
+          row.externalEventId,
           this.parseAttendeeProfiles(row.attendeeProfiles),
         );
       }

@@ -32,6 +32,7 @@ export type DisambiguationSelection = z.infer<typeof DisambiguationSelectionSche
 
 const IntegrationMentionProviderSchema = z.enum([
   'google_calendar',
+  'outlook_calendar',
   'linear',
   'jira',
   'slack',

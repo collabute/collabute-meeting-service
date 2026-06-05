@@ -66,6 +66,7 @@ export function createCalendarSyncWorkflow(deps: CalendarDependencies) {
             const result = await deps.calendarSync.syncUserCalendar(
               user.userId,
               user.organizationId ?? undefined,
+              user.provider,
             );
             syncResults.push({
               userId: user.userId,

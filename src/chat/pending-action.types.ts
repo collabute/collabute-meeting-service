@@ -9,6 +9,7 @@ export interface PendingCreateCalendarEvent {
   organizationId: string;
   createdAt: string;
   payload: {
+    provider: 'outlook';
     title: string;
     startTime: string;
     endTime: string;
@@ -24,7 +25,8 @@ export interface PendingUpdateCalendarEvent {
   organizationId: string;
   createdAt: string;
   payload: {
-    googleEventId: string;
+    provider: 'google' | 'outlook';
+    externalEventId: string;
     currentValues: Record<string, unknown>;
     proposedChanges: Record<string, unknown>;
   };

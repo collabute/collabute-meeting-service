@@ -5,7 +5,7 @@ describe('ChatMessageSchema', () => {
     const result = ChatMessageSchema.safeParse({
       message: 'Compare PostHog and calendar data',
       providerContext: {
-        mentionedIntegrations: ['posthog', 'google_calendar'],
+        mentionedIntegrations: ['posthog', 'google_calendar', 'outlook_calendar'],
         posthog: { projectId: '305636' },
       },
     });
@@ -18,6 +18,7 @@ describe('ChatMessageSchema', () => {
     expect(result.data.providerContext?.mentionedIntegrations).toEqual([
       'posthog',
       'google_calendar',
+      'outlook_calendar',
     ]);
     expect(result.data.providerContext?.posthog?.projectId).toBe('305636');
   });

@@ -35,7 +35,7 @@ type ReadonlyGoogleActionsTestService = Pick<ChatService, 'confirmAction'> & {
   };
 };
 
-describe('ChatService read-only Google actions', () => {
+describe('ChatService calendar write actions', () => {
   let service: ReadonlyGoogleActionsTestService;
 
   const userContext: UserContext = {
@@ -72,13 +72,16 @@ describe('ChatService read-only Google actions', () => {
     };
   });
 
-  it('blocks confirmAction for create_calendar_event without calling calendar APIs', async () => {
+  it('executes confirmAction for Outlook create_calendar_event', async () => {
+    const createdEvent = { id: 'evt_1', subject: 'Kickoff' };
+    service.calendarService.createEvent.mockResolvedValue(createdEvent);
     service.redis.getJSON.mockResolvedValue({
       action: 'create_calendar_event',
       userId: 'user_1',
       organizationId: 'org_1',
       createdAt: new Date().toISOString(),
       payload: {
+        provider: 'outlook',
         title: 'Kickoff',
         startTime: new Date().toISOString(),
         endTime: new Date(Date.now() + 3600000).toISOString(),
@@ -90,19 +93,21 @@ describe('ChatService read-only Google actions', () => {
     expect(result).toMatchObject({
       type: 'calendar_executed',
       action: 'create',
-      disabled: true,
+      provider: 'outlook',
+      event: createdEvent,
     });
-    expect(service.calendarService.createEvent).not.toHaveBeenCalled();
+    expect(service.calendarService.createEvent).toHaveBeenCalled();
   });
 
-  it('blocks confirmAction for update_calendar_event without calling calendar APIs', async () => {
+  it('blocks confirmAction for Google update_calendar_event without calling calendar APIs', async () => {
     service.redis.getJSON.mockResolvedValue({
       action: 'update_calendar_event',
       userId: 'user_1',
       organizationId: 'org_1',
       createdAt: new Date().toISOString(),
       payload: {
-        googleEventId: 'evt_1',
+        provider: 'google',
+        externalEventId: 'evt_1',
         currentValues: {},
         proposedChanges: { title: 'Updated title' },
       },

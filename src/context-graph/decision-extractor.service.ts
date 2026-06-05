@@ -10,6 +10,7 @@ import {
   EMBEDDING_DIMENSIONS,
 } from '../common/constants';
 import { GatewayMemoryClient } from '../common';
+import { resolveTranscriptCitation } from '../meetings/lib/resolve-transcript-citation';
 
 // Zod schema for decision extraction
 const DecisionSchema = z.object({
@@ -27,6 +28,7 @@ const DecisionsResponseSchema = z.object({
 });
 
 interface TranscriptSegment {
+  id?: string;
   text: string;
   speakerLabel?: string;
   startTime: number;
@@ -41,6 +43,10 @@ interface ExtractedDecision {
   madeByLabel?: string;
   agreedByLabels?: string[];
   reasoning: string;
+  sourceQuote?: string;
+  sourceSegmentId?: string;
+  sourceStartTime?: number;
+  sourceEndTime?: number;
 }
 
 interface DecisionExtractionResult {
@@ -216,7 +222,26 @@ ${transcriptText.slice(0, 15000)}`;
         return { decisions: [], processingTime: Date.now() - startTime };
       }
 
-      const validDecisions = output.decisions as ExtractedDecision[];
+      const validDecisions = (output.decisions as ExtractedDecision[]).map(
+        (decision) => {
+          const citation = resolveTranscriptCitation({
+            quote: `${decision.title} ${decision.description} ${decision.reasoning}`,
+            segments,
+          });
+
+          if (!citation) {
+            return decision;
+          }
+
+          return {
+            ...decision,
+            sourceQuote: citation.highlightText,
+            sourceSegmentId: citation.sourceSegmentId ?? undefined,
+            sourceStartTime: citation.sourceStartTime,
+            sourceEndTime: citation.sourceEndTime,
+          };
+        },
+      );
 
       // Generate embeddings in parallel for all decisions
       const embeddingResults = await Promise.all(
@@ -254,6 +279,10 @@ ${transcriptText.slice(0, 15000)}`;
           sourceId: meetingId,
           madeByUserId,
           agreedByUserIds: agreedByUserIds.length > 0 ? agreedByUserIds : undefined,
+          sourceQuote: decision.sourceQuote,
+          sourceSegmentId: decision.sourceSegmentId,
+          sourceStartTime: decision.sourceStartTime,
+          sourceEndTime: decision.sourceEndTime,
         });
 
         this.logger.log(

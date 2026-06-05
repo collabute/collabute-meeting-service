@@ -353,6 +353,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           try {
             const segments = await deps.drizzle.db
               .select({
+                id: transcriptionSegments.id,
                 text: transcriptionSegments.text,
                 startTime: transcriptionSegments.startTime,
                 endTime: transcriptionSegments.endTime,
@@ -372,6 +373,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               meetingId,
               organizationId,
               segments.map((s) => ({
+                id: s.id,
                 text: s.text,
                 startTime: s.startTime,
                 endTime: s.endTime,
@@ -412,6 +414,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
 
             const segments = await deps.drizzle.db
               .select({
+                id: transcriptionSegments.id,
                 text: transcriptionSegments.text,
                 startTime: transcriptionSegments.startTime,
                 endTime: transcriptionSegments.endTime,
@@ -461,6 +464,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                   platformUserId: p.platformUserId,
                 })),
                 transcriptSegments: segments.map((s) => ({
+                  id: s.id,
                   text: s.text,
                   startTime: s.startTime,
                   endTime: s.endTime,
