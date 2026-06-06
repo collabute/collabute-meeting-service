@@ -31,6 +31,17 @@ type CalendarSyncStateRecord = typeof calendarSyncState.$inferSelect;
 type UpsertCalendarEventResult = 'created' | 'updated' | 'deleted' | 'skipped';
 type ProviderSyncResult = SyncResult & { syncToken?: string | null };
 
+const CALENDAR_ACCESS_UNAVAILABLE_ERROR = 'calendar_unavailable';
+const DISABLED_WATCH_STATUS = 'disabled';
+const MAX_CONSECUTIVE_CALENDAR_ACCESS_ERRORS = 5;
+
+class CalendarAccessUnavailableError extends Error {
+  constructor(provider: CalendarProvider, status: number) {
+    super(`${CALENDAR_ACCESS_UNAVAILABLE_ERROR}: ${provider} calendar access denied (${status})`);
+    this.name = 'CalendarAccessUnavailableError';
+  }
+}
+
 @Injectable()
 export class CalendarSyncService {
   private readonly logger = new Logger(CalendarSyncService.name);
@@ -374,11 +385,17 @@ export class CalendarSyncService {
 
     if (!response.ok) {
       const errorText = await response.text();
+      const hasCalendarAccessError = response.status === 401 || response.status === 403;
       await this.updateSyncState(userId, 'outlook', {
         organizationId: organizationId ?? existing?.organizationId ?? null,
-        watchStatus: 'error',
-        watchLastError: `register_failed:${response.status}:${errorText}`,
+        watchStatus: hasCalendarAccessError ? DISABLED_WATCH_STATUS : 'error',
+        watchLastError: hasCalendarAccessError
+          ? `${CALENDAR_ACCESS_UNAVAILABLE_ERROR}: outlook calendar access denied (${response.status})`
+          : `register_failed:${response.status}:${errorText}`,
       });
+      if (hasCalendarAccessError) {
+        throw new CalendarAccessUnavailableError('outlook', response.status);
+      }
       throw new Error(`Outlook Calendar subscription failed: ${response.status} - ${errorText}`);
     }
 
@@ -553,6 +570,7 @@ export class CalendarSyncService {
         nextSyncAt: nextSync,
         lastError: result.errors.length ? result.errors.join('; ') : null,
         consecutiveErrors: result.errors.length ? '1' : '0',
+        ...(syncState?.watchStatus === DISABLED_WATCH_STATUS ? { watchStatus: null } : {}),
       });
 
       if (this.isWatchExpiringSoon(updatedState, now)) {
@@ -580,12 +598,16 @@ export class CalendarSyncService {
 
       const existingState = await this.getSyncState(userId, provider);
       if (existingState) {
+        const consecutiveErrors = this.getNextConsecutiveErrorCount(existingState);
         await this.drizzle.db
           .update(calendarSyncState)
           .set({
             organizationId: organizationId ?? existingState.organizationId ?? null,
             lastError: message,
-            consecutiveErrors: sql`COALESCE(${calendarSyncState.consecutiveErrors}::int, 0) + 1`,
+            consecutiveErrors: String(consecutiveErrors),
+            ...(this.shouldDisableCalendarProvider(message, consecutiveErrors)
+              ? { watchStatus: DISABLED_WATCH_STATUS }
+              : {}),
           })
           .where(
             and(eq(calendarSyncState.userId, userId), eq(calendarSyncState.provider, provider)),
@@ -595,6 +617,9 @@ export class CalendarSyncService {
           organizationId: organizationId ?? null,
           lastError: message,
           consecutiveErrors: '1',
+          ...(this.shouldDisableCalendarProvider(message, 1)
+            ? { watchStatus: DISABLED_WATCH_STATUS }
+            : {}),
         });
       }
 
@@ -739,7 +764,10 @@ export class CalendarSyncService {
     while (nextUrl && pageCount < 20) {
       pageCount++;
       const response = await fetch(nextUrl, {
-        headers: { Authorization: `Bearer ${accessToken}` },
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Prefer: 'outlook.timezone="UTC"',
+        },
       });
 
       if (!response.ok) {
@@ -747,6 +775,9 @@ export class CalendarSyncService {
         if (response.status === 410 && deltaLink) {
           this.logger.warn('Outlook delta token expired, performing full sync');
           return this.fetchOutlookCalendarEvents(accessToken);
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new CalendarAccessUnavailableError('outlook', response.status);
         }
         throw new Error(`Microsoft Graph Calendar API error: ${response.status} - ${errorText}`);
       }
@@ -902,8 +933,8 @@ export class CalendarSyncService {
       return (result.rowCount ?? 0) > 0 ? 'deleted' : 'skipped';
     }
 
-    const startTime = event.start?.dateTime ? new Date(event.start.dateTime) : null;
-    const endTime = event.end?.dateTime ? new Date(event.end.dateTime) : null;
+    const startTime = this.parseMicrosoftGraphDateTime(event.start);
+    const endTime = this.parseMicrosoftGraphDateTime(event.end);
 
     if (!startTime || !endTime || isNaN(startTime.getTime()) || isNaN(endTime.getTime())) {
       this.logger.warn(`Outlook event ${event.id} has no valid start/end time`);
@@ -988,6 +1019,25 @@ export class CalendarSyncService {
         ?.map((attendee) => attendee.emailAddress?.address?.trim().toLowerCase())
         .filter((email): email is string => Boolean(email)) ?? []
     );
+  }
+
+  private parseMicrosoftGraphDateTime(
+    value: MicrosoftGraphEvent['start'] | MicrosoftGraphEvent['end'],
+  ): Date | null {
+    const dateTime = value?.dateTime?.trim();
+    if (!dateTime) return null;
+
+    const normalizedDateTime = dateTime.replace(
+      /\.(\d{3})\d*(?=Z|[+-]\d{2}:?\d{2}|$)/,
+      '.$1',
+    );
+    const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalizedDateTime);
+    const isUtc = value?.timeZone?.toUpperCase() === 'UTC';
+    const parsed = new Date(
+      hasOffset || !isUtc ? normalizedDateTime : `${normalizedDateTime}Z`,
+    );
+
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
 
   private getOutlookAttendeeProfiles(event: MicrosoftGraphEvent): CalendarAttendeeProfile[] {
@@ -1121,17 +1171,32 @@ export class CalendarSyncService {
       })
       .from(calendarSyncState)
       .where(
-        or(
-          lte(calendarSyncState.nextSyncAt, now),
-          and(
-            isNotNull(calendarSyncState.watchExpiresAt),
-            lte(
-              calendarSyncState.watchExpiresAt,
-              new Date(now.getTime() + CALENDAR_FRESHNESS.watchRenewalBufferMs),
+        and(
+          sql`${calendarSyncState.watchStatus} IS DISTINCT FROM ${DISABLED_WATCH_STATUS}`,
+          or(
+            lte(calendarSyncState.nextSyncAt, now),
+            and(
+              isNotNull(calendarSyncState.watchExpiresAt),
+              lte(
+                calendarSyncState.watchExpiresAt,
+                new Date(now.getTime() + CALENDAR_FRESHNESS.watchRenewalBufferMs),
+              ),
             ),
           ),
         ),
       );
+  }
+
+  private getNextConsecutiveErrorCount(syncState: CalendarSyncStateRecord): number {
+    const current = Number.parseInt(syncState.consecutiveErrors ?? '0', 10);
+    return Number.isFinite(current) ? current + 1 : 1;
+  }
+
+  private shouldDisableCalendarProvider(message: string, consecutiveErrors: number): boolean {
+    return (
+      message.includes(CALENDAR_ACCESS_UNAVAILABLE_ERROR) &&
+      consecutiveErrors >= MAX_CONSECUTIVE_CALENDAR_ACCESS_ERRORS
+    );
   }
 
   async getTrackedUsers(): Promise<

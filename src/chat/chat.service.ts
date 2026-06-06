@@ -3147,10 +3147,21 @@ export class ChatService {
         validHours * 60,
       );
 
+      if (events.length === 0 && this.isCalendarAccessUnavailableError(syncError ?? '')) {
+        return this.createCalendarAccessUnavailableResponse();
+      }
+
       if (events.length === 0) {
         this.logger.debug('No events found, forcing full sync');
         await this.calendarService.forceFullSync(userContext.userId);
-        await this.calendarService.syncUserCalendar(userContext.userId, userContext.organizationId);
+        const syncResult = await this.calendarService.syncUserCalendar(
+          userContext.userId,
+          userContext.organizationId,
+        );
+        const retrySyncError = syncResult.errors.join('; ');
+        if (this.isCalendarAccessUnavailableError(retrySyncError)) {
+          return this.createCalendarAccessUnavailableResponse();
+        }
         events = await this.calendarService.getUpcomingEvents(userContext.userId, validHours * 60);
       }
 
@@ -3185,6 +3196,9 @@ export class ChatService {
       const message = error instanceof Error ? error.message : String(error);
       if (this.isCalendarNotConnectedError(message)) {
         return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
+      }
+      if (this.isCalendarAccessUnavailableError(message)) {
+        return this.createCalendarAccessUnavailableResponse();
       }
       return {
         type: 'calendar_events',
@@ -3224,6 +3238,20 @@ export class ChatService {
     );
   }
 
+  private isCalendarAccessUnavailableError(message: string): boolean {
+    return message.includes('calendar_unavailable');
+  }
+
+  private createCalendarAccessUnavailableResponse() {
+    return {
+      type: 'calendar_events',
+      events: [],
+      error: 'OUTLOOK_CALENDAR_ACCESS_UNAVAILABLE',
+      message:
+        'Outlook is connected, but Microsoft denied calendar access. Reconnect with the Microsoft account that owns the calendar.',
+    };
+  }
+
   /**
    * Execute calendar date tool - fetches events for a specific date (past + future)
    */
@@ -3240,7 +3268,43 @@ export class ChatService {
         };
       }
 
-      const events = await this.calendarService.getEventsForDate(userContext.userId, date);
+      let syncError: string | null = null;
+      try {
+        const syncResult = await this.calendarService.syncUserCalendar(
+          userContext.userId,
+          userContext.organizationId,
+        );
+        if (syncResult.errors.length > 0) {
+          syncError = syncResult.errors.join('; ');
+          this.logger.warn(`Calendar date sync had errors: ${syncError}`);
+        }
+      } catch (err) {
+        syncError = err instanceof Error ? err.message : 'Sync failed';
+        this.logger.warn(`Calendar date sync failed: ${syncError}`);
+      }
+
+      if (syncError && this.isCalendarNotConnectedError(syncError)) {
+        return this.createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
+      }
+
+      let events = await this.calendarService.getEventsForDate(userContext.userId, date);
+      if (events.length === 0 && this.isCalendarAccessUnavailableError(syncError ?? '')) {
+        return this.createCalendarAccessUnavailableResponse();
+      }
+
+      if (events.length === 0) {
+        await this.calendarService.forceFullSync(userContext.userId);
+        const syncResult = await this.calendarService.syncUserCalendar(
+          userContext.userId,
+          userContext.organizationId,
+        );
+        const retrySyncError = syncResult.errors.join('; ');
+        if (this.isCalendarAccessUnavailableError(retrySyncError)) {
+          return this.createCalendarAccessUnavailableResponse();
+        }
+        events = await this.calendarService.getEventsForDate(userContext.userId, date);
+      }
+
       const toValidDate = (value: unknown): Date | null => {
         if (!value) return null;
         const d = value instanceof Date ? value : new Date(value as string);
@@ -3279,6 +3343,9 @@ export class ChatService {
       const message = error instanceof Error ? error.message : String(error);
       if (this.isCalendarNotConnectedError(message)) {
         return this.createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
+      }
+      if (this.isCalendarAccessUnavailableError(message)) {
+        return this.createCalendarAccessUnavailableResponse();
       }
       return {
         type: 'calendar_events',
