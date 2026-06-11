@@ -15,17 +15,22 @@ import {
   meetingShares,
   transcriptions,
 } from '../../database';
+import { TranscriptionService } from '../../transcription';
 import type {
   CreateShareLinkInput,
   ShareLinkResponse,
   SharedMeetingContent,
+  SharedMeetingTranscript,
 } from '../share-link.types';
 
 @Injectable()
 export class ShareLinkService {
   private readonly logger = new Logger(ShareLinkService.name);
 
-  constructor(private readonly drizzle: DrizzleService) {}
+  constructor(
+    private readonly drizzle: DrizzleService,
+    private readonly transcriptionService: TranscriptionService,
+  ) {}
 
   async createShareLink(
     meetingId: string,
@@ -183,6 +188,11 @@ export class ShareLinkService {
       }
     }
 
+    const transcript = await this.loadSharedTranscript(
+      share.meetingId,
+      share.organizationId,
+    );
+
     return {
       title: share.sharedTitle,
       summary: share.sharedSummary,
@@ -204,6 +214,40 @@ export class ShareLinkService {
       qualityScore: share.sharedQualityScore,
       accessMode: share.accessMode as 'public' | 'private',
       organizationId: share.organizationId,
+      transcript,
+    };
+  }
+
+  private async loadSharedTranscript(
+    meetingId: string,
+    organizationId: string,
+  ): Promise<SharedMeetingTranscript | null> {
+    const result = await this.transcriptionService.getTranscription(
+      meetingId,
+      organizationId,
+    );
+
+    if (!result) {
+      return null;
+    }
+
+    if (!result.fullText?.trim() && result.segments.length === 0) {
+      return null;
+    }
+
+    return {
+      meetingId: result.meetingId,
+      fullText: result.fullText,
+      language: result.language,
+      wordCount: result.wordCount,
+      durationSeconds: result.durationSeconds,
+      segments: result.segments.map((segment) => ({
+        text: segment.text,
+        startTime: segment.startTime,
+        endTime: segment.endTime,
+        speakerLabel: segment.speakerLabel,
+        speakerId: segment.speakerId,
+      })),
     };
   }
 

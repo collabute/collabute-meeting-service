@@ -14,6 +14,23 @@ export interface ShareLinkResponse {
   expiresAt: string;
 }
 
+export interface SharedMeetingTranscriptSegment {
+  text: string;
+  startTime: number;
+  endTime: number;
+  speakerLabel?: string;
+  speakerId?: string;
+}
+
+export interface SharedMeetingTranscript {
+  meetingId: string;
+  fullText: string;
+  language: string;
+  wordCount: number;
+  durationSeconds: number | null;
+  segments: SharedMeetingTranscriptSegment[];
+}
+
 export interface SharedMeetingContent {
   title: string | null;
   summary: string;
@@ -24,4 +41,5 @@ export interface SharedMeetingContent {
   qualityScore: string | null;
   accessMode: 'public' | 'private';
   organizationId: string;
+  transcript: SharedMeetingTranscript | null;
 }
