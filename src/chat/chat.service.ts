@@ -82,6 +82,12 @@ import {
 import { extractAgentMemoriesFromConversation } from './agent-memory';
 import type { AgentMemoryUserContext } from './agent-memory.types';
 import { authorizeToolAccess, type OrganizationToolSettings } from './tool-authorization';
+import {
+  buildToolRegistry,
+  searchToolRegistry,
+  findRegistryEntry,
+  registryDomains,
+} from './tool-registry';
 import { checkToolRateLimit } from './tool-ratelimit';
 import { RunService } from './run.service';
 import {
@@ -109,7 +115,7 @@ import {
   PENDING_ACTION_KEY_PREFIX,
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
-import { generateText, Output } from 'ai';
+import { generateText, Output, type PrepareStepFunction } from 'ai';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -208,6 +214,10 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
 const TASK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.task);
 const SLACK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.slack);
 const TEAMS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.teams);
+
+// Extra step budget for dynamic tool loading: a search_tools -> load_tools -> call
+// sequence costs ~2 steps beyond what the warm-start request would have needed.
+const DYNAMIC_TOOLING_STEP_HEADROOM = 2;
 const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
 const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
 const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
@@ -484,6 +494,8 @@ export class ChatService {
 
   private getToolProgressLabel(toolName: string): string {
     const labels: Record<string, string> = {
+      search_tools: 'Finding the right tools',
+      load_tools: 'Loading tools',
       fetchWorkspaceContext: 'Loading workspace context',
       getUpcomingCalendarEvents: 'Checking your calendar',
       getCalendarEventsForDate: 'Checking calendar events',
@@ -837,37 +849,14 @@ export class ChatService {
       primaryIntent,
       allTools,
     );
-    const alwaysInclude =
-      eligibleTools.fetchWorkspaceContext !== undefined
-        ? ({ fetchWorkspaceContext: eligibleTools.fetchWorkspaceContext } as Record<
-            string,
-            ToolDefinition
-          >)
-        : {};
-    const routedEligibleTools =
-      primaryIntent === 'slack' && candidateIntents.length === 1
-        ? this.applySlackToolRouting(message, eligibleTools)
-        : primaryIntent === 'teams' && candidateIntents.length === 1
-          ? this.applyTeamsToolRouting(message, eligibleTools)
-        : primaryIntent === 'vercel' && candidateIntents.length === 1
-          ? {
-              ...this.applyVercelToolRouting(message, eligibleTools),
-              ...alwaysInclude,
-            }
-          : eligibleTools;
-    const eligibleToolNames = Object.keys(routedEligibleTools);
-    const useToolPicker =
-      (routeReason.startsWith('llm_classifier:') && mentionedIntents.length === 0) ||
-      candidateIntents.length > 1;
-    const tools = useToolPicker
-      ? await this.selectToolsForMessage(
-          message,
-          primaryIntent,
-          routedEligibleTools,
-          candidateIntents,
-        )
-      : routedEligibleTools;
-    const selectedTools = Object.keys(tools);
+    // Dynamic tool loading: the warm-start set is simply the candidate intents'
+    // tool groups. We intentionally no longer run the LLM tool-picker or the
+    // per-domain regex routing to pre-prune within a domain — the model expands
+    // beyond the warm-start on demand via the search_tools/load_tools meta-tools,
+    // so over-pruning here can no longer make a capability unreachable.
+    const tools = eligibleTools;
+    const eligibleToolNames = Object.keys(tools);
+    const selectedTools = eligibleToolNames;
 
     const mutationRiskSummary = getMutationToolsInPlan(selectedTools);
 
@@ -877,7 +866,7 @@ export class ChatService {
       candidateIntents,
       maxSteps,
       routeReason,
-      retryMode: useToolPicker ? 'broaden-on-unavailable-tool' : 'none',
+      retryMode: 'none',
       eligibleToolNames,
       selectedTools,
       tools,
@@ -887,6 +876,155 @@ export class ChatService {
         `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
       mutationRiskSummary,
     };
+  }
+
+  /**
+   * Progressive disclosure (best-practice agentic tool calling).
+   *
+   * Registers the FULL authorized tool set with the model, but only exposes a
+   * small warm-start subset on the first step plus two always-active meta-tools
+   * (`search_tools` / `load_tools`). The model can discover and activate any other
+   * tool on demand — so it is never blind to its capabilities — while prompt size
+   * stays bounded because `activeTools` controls what is serialized into the prompt.
+   *
+   * `load_tools` records names into a per-turn mutable set that `prepareStep` reads
+   * before each subsequent step to widen the active set. All tools remain wrapped by
+   * `wrapWithSpan` (auth/rate-limit/sanitize/trace) regardless of how they activate.
+   */
+  private buildDynamicToolingContext(
+    allTools: Record<string, ToolDefinition>,
+    warmStartNames: string[],
+  ): {
+    tools: Record<string, ToolDefinition>;
+    activeTools: string[];
+    prepareStep: PrepareStepFunction;
+    warmStartTools: Record<string, ToolDefinition>;
+    capabilityIndex: string;
+  } {
+    const registry = buildToolRegistry(allTools);
+    const activatedSet = new Set<string>();
+    const META = ['search_tools', 'load_tools'];
+
+    const searchTool: ToolDefinition = {
+      description:
+        'Discover tools available for this request that are not already active. Call this ' +
+        'whenever the user needs a capability your active tools do not cover (Slack, Microsoft ' +
+        'Teams, Vercel, PostHog analytics, tasks, meetings, calendar, product insights). Returns ' +
+        'matching tool names with one-line descriptions and their domain. Then call load_tools ' +
+        'with the names you want. Only tools connected and permitted for this workspace appear.',
+      inputSchema: z.object({
+        query: z
+          .string()
+          .min(1)
+          .describe(
+            'What you want to do, in a few words (e.g. "send a teams message", "list vercel deployments")',
+          ),
+        domain: z
+          .string()
+          .optional()
+          .describe(
+            `Optional domain filter: ${Object.keys(TOOL_GROUPS)
+              .filter((d) => d !== 'general')
+              .join(', ')}`,
+          ),
+      }),
+      execute: async (args: unknown) => {
+        const { query, domain } = (args ?? {}) as { query?: string; domain?: string };
+        const domainFilter = domain && domain in TOOL_GROUPS ? (domain as ChatIntent) : undefined;
+        const results = searchToolRegistry(registry, String(query ?? ''), domainFilter);
+        return {
+          type: 'tool_search',
+          tools: results,
+          hint:
+            results.length > 0
+              ? 'Call load_tools with the exact names you want, then call those tools.'
+              : 'No matching tools — try a different query/domain, or that capability is not connected.',
+        };
+      },
+    };
+
+    const loadTool: ToolDefinition = {
+      description:
+        'Activate one or more tools (by exact name from search_tools) so you can call them on ' +
+        'your next step. Pass every tool you intend to use. Returns confirmation plus each ' +
+        "activated tool's parameters. After this returns, call the tools directly.",
+      inputSchema: z.object({
+        names: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(10)
+          .describe('Exact tool names to activate, from search_tools results'),
+      }),
+      execute: async (args: unknown) => {
+        const { names } = (args ?? {}) as { names?: string[] };
+        const activated: Array<{ name: string; parameters: string }> = [];
+        const rejected: Array<{ name: string; reason: string }> = [];
+        for (const name of Array.isArray(names) ? names : []) {
+          const entry = findRegistryEntry(registry, name);
+          if (!entry) {
+            rejected.push({ name, reason: 'unknown_or_unavailable' });
+            continue;
+          }
+          activatedSet.add(name);
+          activated.push({ name, parameters: entry.paramsHint || 'see schema' });
+        }
+        return {
+          type: 'tool_load',
+          activated,
+          rejected,
+          hint:
+            activated.length > 0
+              ? 'These tools are now active — call them directly on your next step.'
+              : 'No tools were activated.',
+        };
+      },
+    };
+
+    const tools: Record<string, ToolDefinition> = {
+      ...allTools,
+      search_tools: searchTool,
+      load_tools: loadTool,
+    };
+
+    const warmStart = warmStartNames.filter((name) => allTools[name]);
+    const warmStartTools: Record<string, ToolDefinition> = {};
+    for (const name of warmStart) warmStartTools[name] = allTools[name];
+
+    const activeTools = [...new Set([...warmStart, ...META])];
+    const prepareStep: PrepareStepFunction = () => ({
+      activeTools: [...new Set([...warmStart, ...activatedSet, ...META])],
+    });
+
+    return {
+      tools,
+      activeTools,
+      prepareStep,
+      warmStartTools,
+      capabilityIndex: this.buildCapabilityIndex(registryDomains(registry)),
+    };
+  }
+
+  private buildCapabilityIndex(domains: ChatIntent[]): string {
+    const labels: Record<string, string> = {
+      calendar: 'calendar/schedule',
+      meeting: 'meetings & transcripts',
+      task: 'tasks (Linear/Jira)',
+      slack: 'Slack',
+      teams: 'Microsoft Teams',
+      vercel: 'Vercel deployments & billing',
+      posthog: 'PostHog product analytics',
+      insights: 'product feedback & insights',
+      general: 'workspace context',
+    };
+    const list = [...new Set(domains.map((d) => labels[d] ?? d))].join(', ');
+    return [
+      '## Your tools (progressive disclosure)',
+      `A few tools for the likely intent are already active. You also have access to these capability domains: ${list}.`,
+      'To use a capability that is not already in your active tools, first call `search_tools` ' +
+        '(a short query, optionally a domain), then `load_tools` with the names, then call the tools. ' +
+        'Never tell the user a capability is unavailable without calling `search_tools` first. ' +
+        'Only connected, permitted tools are discoverable.',
+    ].join('\n');
   }
 
   private getMentionedIntents(mentions: IntegrationMentionProvider[]): ChatIntent[] {
@@ -1546,17 +1684,18 @@ export class ChatService {
       },
       authorizationSettings,
     );
-    const tools: Record<string, ToolDefinition> = {};
-    for (const toolName of effectiveRoutedPlan.selectedTools) {
-      const tool = allTools[toolName];
-      if (tool) {
-        tools[toolName] = tool;
-      }
-    }
+    // Progressive disclosure: register the full authorized tool set with the model,
+    // expose only the warm-start subset + the search_tools/load_tools meta-tools, and
+    // let the model activate anything else on demand. `tools` is the full registered set.
+    const dynamicTooling = this.buildDynamicToolingContext(
+      allTools,
+      effectiveRoutedPlan.selectedTools,
+    );
+    const tools = dynamicTooling.tools;
 
     this.logger.debug(
-      `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${effectiveRoutedPlan.intent}" ` +
-        `(reason=${effectiveRoutedPlan.routeReason}, eligible=${effectiveRoutedPlan.eligibleToolNames.length}, from ${Object.keys(allTools).length} total)`,
+      `[Chat] Dynamic tooling: warm-start=${Object.keys(dynamicTooling.warmStartTools).length}, ` +
+        `registered=${Object.keys(tools).length} (intent "${effectiveRoutedPlan.intent}", reason=${effectiveRoutedPlan.routeReason})`,
     );
 
     try {
@@ -1571,13 +1710,20 @@ export class ChatService {
         currentRetryCount: number,
         currentUnavailableToolName?: string,
       ): AsyncGenerator<StreamEvent> => {
-        const effectiveMaxSteps = this.resolveMaxStepsForMessage(
-          textContent,
-          plan.intent,
-          plan.maxSteps,
-          attemptTools,
-        );
-        const systemPromptBase = this.buildSystemPrompt(userContext, attemptTools, evidenceSection);
+        // Detailed prompt sections reflect the warm-start (active) tools; the full
+        // registered set is reachable via the capability index + search/load tools.
+        const effectiveMaxSteps =
+          this.resolveMaxStepsForMessage(
+            textContent,
+            plan.intent,
+            plan.maxSteps,
+            dynamicTooling.warmStartTools,
+          ) + DYNAMIC_TOOLING_STEP_HEADROOM;
+        const systemPromptBase = `${this.buildSystemPrompt(
+          userContext,
+          dynamicTooling.warmStartTools,
+          evidenceSection,
+        )}\n\n${dynamicTooling.capabilityIndex}`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
           conversationSummary,
@@ -1598,8 +1744,14 @@ export class ChatService {
           model: effectiveModel,
           messages,
           tools: attemptTools,
+          activeTools: dynamicTooling.activeTools,
+          prepareStep: dynamicTooling.prepareStep,
           maxSteps: effectiveMaxSteps,
-          toolChoice: this.shouldRequireToolCallForPlan(textContent, plan, attemptTools)
+          toolChoice: this.shouldRequireToolCallForPlan(
+            textContent,
+            plan,
+            dynamicTooling.warmStartTools,
+          )
             ? 'required'
             : 'auto',
           analytics: this.buildHomepageAnalyticsContext(userContext, {
@@ -6780,6 +6932,13 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       systemPrompt = this.buildSystemPrompt(userContext, tools, evidenceSection);
     }
 
+    // Progressive disclosure: the prompt above describes the warm-start tools; register
+    // the full authorized set + the search_tools/load_tools meta-tools so the model can
+    // discover and activate anything else on demand.
+    const dynamicTooling = this.buildDynamicToolingContext(allTools, routedPlan.selectedTools);
+    tools = dynamicTooling.tools;
+    systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
+
     conversationScope = await this.mergeAndSaveConversationScope(
       conversationId,
       conversationScope,
@@ -6829,12 +6988,13 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         currentRetryCount: number,
         currentUnavailableToolName?: string,
       ): AsyncGenerator<StreamEvent> => {
-        const effectiveMaxSteps = this.resolveMaxStepsForMessage(
-          safeMessage,
-          plan.intent,
-          plan.maxSteps,
-          attemptTools,
-        );
+        const effectiveMaxSteps =
+          this.resolveMaxStepsForMessage(
+            safeMessage,
+            plan.intent,
+            plan.maxSteps,
+            dynamicTooling.warmStartTools,
+          ) + DYNAMIC_TOOLING_STEP_HEADROOM;
 
         return this.aiService.streamChatWithTools({
           model: DEFAULT_CHAT_MODEL,
@@ -6844,8 +7004,14 @@ Return a concise ticket title, markdown description with one quoted meeting snip
               ? `${currentSystemPrompt}${this.buildRetrySystemNote(currentUnavailableToolName)}`
               : currentSystemPrompt,
           tools: attemptTools,
+          activeTools: dynamicTooling.activeTools,
+          prepareStep: dynamicTooling.prepareStep,
           maxSteps: effectiveMaxSteps,
-          toolChoice: this.shouldRequireToolCallForPlan(safeMessage, plan, attemptTools)
+          toolChoice: this.shouldRequireToolCallForPlan(
+            safeMessage,
+            plan,
+            dynamicTooling.warmStartTools,
+          )
             ? 'required'
             : 'auto',
           analytics: this.buildHomepageAnalyticsContext(userContext, {

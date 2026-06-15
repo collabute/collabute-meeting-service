@@ -1,7 +1,14 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { formatStreamErrorMessage } from '../common/utils/stream-error';
-import { streamText, generateText, createGateway, stepCountIs, type ModelMessage } from 'ai';
+import {
+  streamText,
+  generateText,
+  createGateway,
+  stepCountIs,
+  type ModelMessage,
+  type PrepareStepFunction,
+} from 'ai';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import { z } from 'zod';
@@ -50,6 +57,14 @@ export interface ChatWithToolsRequest extends ChatCompletionRequest {
   tools: Record<string, ToolDefinition>;
   maxSteps?: number;
   toolChoice?: 'auto' | 'none' | 'required';
+  /**
+   * Progressive disclosure: the full `tools` set is registered with the model,
+   * but only `activeTools` are visible on the first step (keeps prompt size small).
+   * `prepareStep` recomputes the visible set before each subsequent step so the
+   * model can activate more tools on demand (via the load_tools meta-tool).
+   */
+  activeTools?: string[];
+  prepareStep?: PrepareStepFunction;
 }
 
 export interface StreamEvent {
@@ -323,6 +338,12 @@ export class VercelAiService implements OnModuleDestroy {
         toolChoice: request.toolChoice,
         providerOptions,
         stopWhen: stepCountIs(request.maxSteps ?? 3),
+        // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
+        // re-expands the visible set on later steps (e.g. after load_tools runs).
+        ...(request.activeTools ? { activeTools: request.activeTools } : {}),
+        ...(request.prepareStep
+          ? { prepareStep: request.prepareStep as PrepareStepFunction<typeof aiTools> }
+          : {}),
       });
 
       // Stream fullStream events using AI SDK v6 TextStreamPart types
