@@ -9,6 +9,7 @@ export interface ToolAuthorizationUserContext {
 export interface OrganizationToolSettings {
   activeTaskProvider: 'LINEAR' | 'JIRA' | null;
   hasSlackConnected: boolean;
+  hasTeamsConnected: boolean;
   hasVercelConnected: boolean;
   hasPosthogConnected: boolean;
   hasInsightsFeature: boolean;
@@ -50,6 +51,18 @@ const SLACK_READ_TOOLS = new Set([
 ]);
 
 const SLACK_WRITE_TOOLS = new Set(['prepareSendSlackMessage']);
+
+const TEAMS_READ_TOOLS = new Set([
+  'getTeamsConversations',
+  'searchTeamsMessages',
+  'listTeamsChannels',
+  'getTeamsChannelInfo',
+  'listTeamsUsers',
+  'getTeamsUserInfo',
+  'getTeamsThreadReplies',
+]);
+
+const TEAMS_WRITE_TOOLS = new Set(['prepareSendTeamsMessage']);
 
 const LINEAR_READ_TOOLS = new Set(['findRelatedMeetings', 'getIssueContext']);
 const LINEAR_WRITE_TOOLS = new Set(['prepareCreateLinearSubIssue', 'prepareUpdateLinearIssue']);
@@ -230,6 +243,20 @@ export function authorizeToolAccess(
   if (SLACK_WRITE_TOOLS.has(toolName)) {
     if (!canWriteIntegrations(userContext)) {
       return { allowed: false, reason: 'You do not have permission to send Slack messages.' };
+    }
+    return { allowed: true };
+  }
+
+  if (TEAMS_READ_TOOLS.has(toolName)) {
+    if (!canReadIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access Microsoft Teams tools.' };
+    }
+    return { allowed: true };
+  }
+
+  if (TEAMS_WRITE_TOOLS.has(toolName)) {
+    if (!canWriteIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to send Microsoft Teams messages.' };
     }
     return { allowed: true };
   }

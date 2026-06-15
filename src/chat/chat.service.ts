@@ -99,6 +99,7 @@ import {
   type PendingUpdateCalendarEvent,
   type PendingCreateEmail,
   type PendingSendSlackMessage,
+  type PendingSendTeamsMessage,
   type PendingCreateLinearSubIssue,
   type PendingUpdateLinearIssue,
   type PendingCreateJiraSubTask,
@@ -160,6 +161,7 @@ interface IntentSignalSet {
   hasTask: boolean;
   hasTaskMutation: boolean;
   hasSlack: boolean;
+  hasTeams: boolean;
   hasInsights: boolean;
   hasMeeting: boolean;
 }
@@ -170,6 +172,7 @@ type IntegrationMentionProvider =
   | 'linear'
   | 'jira'
   | 'slack'
+  | 'microsoft_teams'
   | 'vercel'
   | 'github'
   | 'posthog';
@@ -204,6 +207,7 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
 
 const TASK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.task);
 const SLACK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.slack);
+const TEAMS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.teams);
 const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
 const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
 const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
@@ -360,9 +364,10 @@ export class ChatService {
   private async resolveOrganizationToolSettings(
     userContext: UserContext,
   ): Promise<OrganizationToolSettings> {
-    const [taskProvider, slack, vercel, posthog] = await Promise.all([
+    const [taskProvider, slack, teams, vercel, posthog] = await Promise.all([
       this.getActiveTaskProvider(userContext.organizationId),
       this.checkSlackConnection(userContext.organizationId),
+      this.checkTeamsConnection(userContext.organizationId),
       this.checkVercelConnection(userContext.organizationId),
       this.mcpToolBridge.getPosthogStatus(userContext.organizationId),
     ]);
@@ -370,6 +375,7 @@ export class ChatService {
     return {
       activeTaskProvider: taskProvider.provider,
       hasSlackConnected: slack.isConnected,
+      hasTeamsConnected: teams.isConnected,
       hasVercelConnected: vercel.isConnected,
       hasPosthogConnected: posthog.isConnected,
       hasInsightsFeature: this.isProductInsightsChatEnabled(),
@@ -389,6 +395,8 @@ export class ChatService {
         return 'prepareAssignTask';
       case 'send_slack_message':
         return 'prepareSendSlackMessage';
+      case 'send_teams_message':
+        return 'prepareSendTeamsMessage';
       case 'create_linear_sub_issue':
         return 'prepareCreateLinearSubIssue';
       case 'update_linear_issue':
@@ -420,6 +428,8 @@ export class ChatService {
         return 'assignTask';
       case 'send_slack_message':
         return 'sendSlackMessage';
+      case 'send_teams_message':
+        return 'sendTeamsMessage';
       case 'create_linear_sub_issue':
         return 'createLinearSubIssue';
       case 'update_linear_issue':
@@ -490,6 +500,13 @@ export class ChatService {
       getRecentActivity: 'Getting recent activity',
       getSlackConversations: 'Fetching Slack messages',
       searchSlackMessages: 'Searching Slack',
+      getTeamsConversations: 'Fetching Teams messages',
+      searchTeamsMessages: 'Searching Teams',
+      listTeamsChannels: 'Loading Teams channels',
+      getTeamsChannelInfo: 'Loading Teams channel',
+      listTeamsUsers: 'Loading Teams members',
+      getTeamsUserInfo: 'Loading Teams member',
+      getTeamsThreadReplies: 'Reading Teams thread',
       posthogListProjects: 'Loading PostHog projects',
       posthogProjectStatus: 'Checking PostHog project',
       posthogListDashboards: 'Loading PostHog dashboards',
@@ -527,6 +544,14 @@ export class ChatService {
       (has(/\b(send|post|reply|search|check|look)\b/) &&
         has(/\bmessage(?:s)?\b|\bconversation(?:s)?\b/));
 
+    // Teams is anchored to the explicit "teams" keyword to avoid colliding with
+    // generic "team", Vercel teams, or Linear teams. Bare "channel/thread/message"
+    // intentionally route to Slack unless "teams"/"microsoft teams" is present.
+    const hasTeamsContext =
+      has(/\bmicrosoft teams\b|\bms teams\b/) ||
+      (has(/\bteams\b/) &&
+        has(/\bchannel\b|\bmessage(?:s)?\b|\bchat\b|\bdm\b|\bpost\b|\breply\b|\bconversation(?:s)?\b/));
+
     return {
       hasVercel:
         conversationScope.vercel?.projectId !== undefined ||
@@ -557,6 +582,7 @@ export class ChatService {
         /\b(create|add|update|assign|reassign|make|set up|build|mark|close|complete|done|finish|move|rename|edit|change|status)\b/,
       ),
       hasSlack: hasSlackContext || scopedHints.hasSlack,
+      hasTeams: hasTeamsContext,
       hasInsights:
         scopedHints.hasInsights ||
         has(
@@ -594,6 +620,7 @@ export class ChatService {
     if (signals.hasCalendar) addCandidate('calendar');
     if (signals.hasTask) addCandidate('task');
     if (signals.hasSlack) addCandidate('slack');
+    if (signals.hasTeams) addCandidate('teams');
     if (signals.hasInsights) addCandidate('insights');
     if (signals.hasMeeting) addCandidate('meeting');
 
@@ -625,6 +652,7 @@ export class ChatService {
       intent === 'task'
         ? 5
         : intent === 'slack' ||
+            intent === 'teams' ||
             intent === 'general' ||
             intent === 'vercel' ||
             intent === 'posthog' ||
@@ -819,6 +847,8 @@ export class ChatService {
     const routedEligibleTools =
       primaryIntent === 'slack' && candidateIntents.length === 1
         ? this.applySlackToolRouting(message, eligibleTools)
+        : primaryIntent === 'teams' && candidateIntents.length === 1
+          ? this.applyTeamsToolRouting(message, eligibleTools)
         : primaryIntent === 'vercel' && candidateIntents.length === 1
           ? {
               ...this.applyVercelToolRouting(message, eligibleTools),
@@ -877,6 +907,9 @@ export class ChatService {
           break;
         case 'slack':
           add('slack');
+          break;
+        case 'microsoft_teams':
+          add('teams');
           break;
         case 'vercel':
           add('vercel');
@@ -2417,6 +2450,22 @@ export class ChatService {
         ),
       },
 
+      prepareSendTeamsMessage: {
+        description:
+          'Prepare a Microsoft Teams message for sending. Returns a preview for user confirmation. Use when the user explicitly asks to send a message or reply in Teams. Do NOT execute directly.',
+        inputSchema: z.object({
+          channelId: z.string().describe('Teams channel ID to send to'),
+          text: z.string().min(1).max(4000).describe('Message text to send'),
+          replyToId: z
+            .string()
+            .optional()
+            .describe('Optional: root message id to reply to (creates a threaded reply)'),
+        }),
+        execute: wrapWithSpan('prepareSendTeamsMessage', (args: unknown) =>
+          this.executePrepareSendTeamsMessage(userContext, args as Record<string, unknown>),
+        ),
+      },
+
       prepareCreateLinearSubIssue: {
         description:
           'Prepare a Linear sub-issue under an existing issue. Returns a preview for user confirmation. Use when the user asks to break down an issue or create child work.',
@@ -2608,6 +2657,123 @@ export class ChatService {
             limit: number;
           };
           return this.executeSlackThreadRepliesTool(userContext, channelId, threadTs, limit);
+        }),
+      },
+
+      // ========================================================================
+      // Microsoft Teams Tools
+      // ========================================================================
+
+      getTeamsConversations: {
+        description:
+          'Get recent messages from a Microsoft Teams channel. Use when the user asks about recent Teams messages in a channel. Requires teamId and channelId (get them from listTeamsChannels).',
+        inputSchema: z.object({
+          teamId: z.string().describe('Teams team (group) ID. Get from listTeamsChannels if unknown.'),
+          channelId: z
+            .string()
+            .describe('Teams channel ID. Get from listTeamsChannels if unknown.'),
+          limit: z.number().min(1).max(50).default(20).describe('Number of messages to fetch'),
+        }),
+        execute: wrapWithSpan('getTeamsConversations', async (args: unknown) => {
+          const { teamId, channelId, limit } = args as {
+            teamId: string;
+            channelId: string;
+            limit: number;
+          };
+          return this.executeTeamsConversationsTool(userContext, teamId, channelId, limit);
+        }),
+      },
+
+      searchTeamsMessages: {
+        description:
+          'Search Microsoft Teams messages by keyword across monitored channels. Use when the user asks to find Teams messages by topic.',
+        inputSchema: z.object({
+          query: z.string().min(1).describe('Search query - keywords or phrase to search for'),
+          channelId: z.string().optional().describe('Optional: limit search to a specific channel'),
+          limit: z.number().min(1).max(50).default(20).describe('Maximum results to return'),
+        }),
+        execute: wrapWithSpan('searchTeamsMessages', async (args: unknown) => {
+          const { query, channelId, limit } = args as {
+            query: string;
+            channelId?: string;
+            limit: number;
+          };
+          return this.executeTeamsSearchTool(userContext, query, channelId, limit);
+        }),
+      },
+
+      listTeamsChannels: {
+        description:
+          'List Microsoft Teams channels available to the connected tenant (each with its id, teamId, teamName, and name). Use this first when the user asks about Teams or when a teamId/channelId is unknown.',
+        inputSchema: z.object({}),
+        execute: wrapWithSpan('listTeamsChannels', async () => {
+          const cacheKey = `tool:teams:channels:${userContext.organizationId}`;
+          return this.getCachedOrExecute(cacheKey, 180, () =>
+            this.executeTeamsListChannelsTool(userContext),
+          );
+        }),
+      },
+
+      getTeamsChannelInfo: {
+        description:
+          'Get details about a Microsoft Teams channel. Use when the user asks about a specific Teams channel.',
+        inputSchema: z.object({
+          teamId: z.string().describe('Teams team (group) ID'),
+          channelId: z.string().describe('Teams channel ID'),
+        }),
+        execute: wrapWithSpan('getTeamsChannelInfo', async (args: unknown) => {
+          const { teamId, channelId } = args as { teamId: string; channelId: string };
+          return this.executeTeamsChannelInfoTool(userContext, teamId, channelId);
+        }),
+      },
+
+      listTeamsUsers: {
+        description:
+          'List Microsoft Teams members (names, emails, IDs). Use when the user asks about people in Teams.',
+        inputSchema: z.object({
+          limit: z.number().min(1).max(200).default(100).describe('Maximum users to return'),
+        }),
+        execute: wrapWithSpan('listTeamsUsers', async (args: unknown) => {
+          const { limit } = args as { limit: number };
+          return this.executeTeamsListUsersTool(userContext, limit);
+        }),
+      },
+
+      getTeamsUserInfo: {
+        description:
+          'Get details about a specific Microsoft Teams user. Use when the user asks about a person in Teams.',
+        inputSchema: z.object({
+          userId: z.string().describe('Teams (Azure AD) user ID'),
+        }),
+        execute: wrapWithSpan('getTeamsUserInfo', async (args: unknown) => {
+          const { userId } = args as { userId: string };
+          return this.executeTeamsUserInfoTool(userContext, userId);
+        }),
+      },
+
+      getTeamsThreadReplies: {
+        description:
+          'Get replies to a Microsoft Teams message (thread). Use when the user asks to see a Teams thread conversation.',
+        inputSchema: z.object({
+          teamId: z.string().describe('Teams team (group) ID'),
+          channelId: z.string().describe('Teams channel ID where the thread is'),
+          messageId: z.string().describe('Root message ID of the thread'),
+          limit: z.number().min(1).max(100).default(50).describe('Maximum replies to return'),
+        }),
+        execute: wrapWithSpan('getTeamsThreadReplies', async (args: unknown) => {
+          const { teamId, channelId, messageId, limit } = args as {
+            teamId: string;
+            channelId: string;
+            messageId: string;
+            limit: number;
+          };
+          return this.executeTeamsThreadRepliesTool(
+            userContext,
+            teamId,
+            channelId,
+            messageId,
+            limit,
+          );
         }),
       },
 
@@ -5002,6 +5168,66 @@ export class ChatService {
     };
   }
 
+  private async executePrepareSendTeamsMessage(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const channelId = String(args.channelId ?? '').trim();
+    const text = String(args.text ?? '').trim();
+    const replyToId = String(args.replyToId ?? '').trim() || undefined;
+
+    if (!channelId || !text) {
+      return {
+        type: 'teams_message_preview',
+        error: 'Channel ID and message text are required',
+      };
+    }
+
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_message_preview',
+        channelId,
+        message: null,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    const pendingId = createId();
+    const payload: PendingSendTeamsMessage['payload'] = {
+      channelId,
+      text,
+      replyToId,
+    };
+
+    const pending: PendingSendTeamsMessage = {
+      action: 'send_teams_message',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'teams_message_preview',
+      action: 'send',
+      pendingId,
+      message: payload,
+      requiresConfirmation: true,
+    };
+  }
+
   private async executePrepareCreateLinearSubIssue(
     userContext: UserContext,
     args: Record<string, unknown>,
@@ -5922,6 +6148,29 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         );
       }
 
+      // --- Microsoft Teams message send ---
+      if (pending.action === 'send_teams_message') {
+        const p = (pending as PendingSendTeamsMessage).payload;
+        const result = await this.executeTeamsSendMessageTool(
+          userContext,
+          p.channelId,
+          p.text,
+          p.replyToId,
+        );
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            ...result,
+            type: 'teams_message_sent',
+            action: 'send',
+          },
+        );
+      }
+
       // --- Linear sub-issue create ---
       if (pending.action === 'create_linear_sub_issue') {
         const p = (pending as PendingCreateLinearSubIssue).payload;
@@ -6135,6 +6384,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'email.create_draft';
       case 'send_slack_message':
         return 'slack.send_message';
+      case 'send_teams_message':
+        return 'teams.send_message';
       case 'create_linear_sub_issue':
         return 'linear.create_sub_issue';
       case 'update_linear_issue':
@@ -6161,6 +6412,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'gmail';
       case 'send_slack_message':
         return 'slack';
+      case 'send_teams_message':
+        return 'microsoft_teams';
       case 'create_linear_sub_issue':
       case 'update_linear_issue':
         return 'linear';
@@ -6199,6 +6452,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'email';
       case 'send_slack_message':
         return 'slack_message';
+      case 'send_teams_message':
+        return 'teams_message';
       case 'create_linear_sub_issue':
       case 'update_linear_issue':
         return 'linear_issue';
@@ -6901,6 +7156,17 @@ When the user asks to check, read, summarize, or observe Slack directly, use Sla
 - Use 'searchSlackMessages' when the user provides a topic, keyword, person, or phrase, or after Slack results provide concrete terms to search.
 - If a Slack tool fails, say the specific Slack operation failed and whether Slack returned a connect prompt or an access/error message.`);
     }
+    if (this.hasAnyTool(toolNames, TEAMS_TOOL_NAMES)) {
+      capabilities.push('- Microsoft Teams conversations');
+      toolGuidance.push('- For Microsoft Teams: Use Teams tools');
+      conditionalSections.push(`## Microsoft Teams Interaction Rules
+When the user asks to check, read, summarize, or observe Microsoft Teams directly, use Teams tools first.
+- Teams channels belong to a parent team, so most tools need both a teamId and a channelId. If either is unknown, call 'listTeamsChannels' first — it returns each channel's id, teamId, teamName, and name — then use 'getTeamsConversations' for the relevant team and channel.
+- Do not answer Teams-read requests from workspace memory or meeting transcripts when Teams tools are available.
+- Use 'searchTeamsMessages' when the user provides a topic, keyword, person, or phrase. Teams search reads monitored channels only, so mention that scope if results are empty.
+- For thread replies, use 'getTeamsThreadReplies' with the root message's id.
+- If a Teams tool fails, say the specific Teams operation failed and whether Teams returned a connect prompt or an access/error message.`);
+    }
     if (this.hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES)) {
       capabilities.push('- User feedback and product insights');
       toolGuidance.push('- For product questions: Use feedback/product insights tools');
@@ -6984,6 +7250,11 @@ PostHog tools are read-only and require a PostHog projectId for project data.
           `- Slack messages: use prepareSendSlackMessage first. Do NOT send messages directly.`,
         );
       }
+      if (toolNames.includes('prepareSendTeamsMessage')) {
+        mutationGuidelines.push(
+          `- Microsoft Teams messages: use prepareSendTeamsMessage first. Do NOT send messages directly.`,
+        );
+      }
       if (
         toolNames.includes('prepareCreateLinearSubIssue') ||
         toolNames.includes('prepareUpdateLinearIssue')
@@ -7029,6 +7300,7 @@ When the user asks to create a task, todo, or issue:
       (this.hasAnyTool(toolNames, VERCEL_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, POSTHOG_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, SLACK_TOOL_NAMES) ||
+        this.hasAnyTool(toolNames, TEAMS_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, MEETING_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES))
     ) {
@@ -9295,6 +9567,437 @@ You can:
   }
 
   // ============================================================================
+  // Microsoft Teams Tool Execution Methods
+  // ============================================================================
+
+  private async executeTeamsConversationsTool(
+    userContext: UserContext,
+    teamId: string,
+    channelId: string,
+    limit: number,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_conversations',
+        teamId,
+        channelId,
+        messages: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.getTeamsConversations(
+        { organizationId: userContext.organizationId },
+        teamId,
+        channelId,
+        limit,
+      );
+
+      if (result.error) {
+        return {
+          type: 'teams_conversations',
+          messages: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_conversations',
+        teamId,
+        channelId,
+        messages: result.messages.map((m) => ({
+          id: m.id,
+          text: m.text,
+          author: m.userName ?? m.userId,
+          timestamp: m.createdAt,
+          isReply: !!m.replyToId,
+        })),
+        messageCount: result.messages.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams conversations tool error: ${error}`);
+      return {
+        type: 'teams_conversations',
+        messages: [],
+        error: 'Failed to fetch Teams conversations. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsSearchTool(
+    userContext: UserContext,
+    query: string,
+    channelId: string | undefined,
+    limit: number,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_search',
+        query,
+        messages: [],
+        total: 0,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.searchTeamsMessages(
+        { organizationId: userContext.organizationId },
+        query,
+        { channelId, limit },
+      );
+
+      if (result.error) {
+        return {
+          type: 'teams_search',
+          query,
+          messages: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_search',
+        query,
+        messages: result.messages.map((m) => ({
+          id: m.id,
+          text: m.text,
+          author: m.userName ?? m.userId,
+          channelId: m.channelId,
+          teamId: m.teamId,
+          timestamp: m.createdAt,
+        })),
+        total: result.total,
+        resultCount: result.messages.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams search tool error: ${error}`);
+      return {
+        type: 'teams_search',
+        query,
+        messages: [],
+        error: 'Failed to search Teams messages. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsListChannelsTool(userContext: UserContext) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_channels',
+        channels: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.listTeamsChannels({
+        organizationId: userContext.organizationId,
+      });
+
+      if (result.error) {
+        return {
+          type: 'teams_channels',
+          channels: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_channels',
+        channels: result.channels.map((c) => ({
+          id: c.id,
+          teamId: c.teamId,
+          teamName: c.teamName,
+          name: c.name,
+          channelType: c.channelType,
+          appInstalled: c.appInstalled,
+        })),
+        channelCount: result.channels.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams list channels tool error: ${error}`);
+      return {
+        type: 'teams_channels',
+        channels: [],
+        error: 'Failed to list Teams channels. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsChannelInfoTool(
+    userContext: UserContext,
+    teamId: string,
+    channelId: string,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_channel_info',
+        channel: null,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.getTeamsChannelInfo(
+        { organizationId: userContext.organizationId },
+        teamId,
+        channelId,
+      );
+
+      if (result.error || !result.channel) {
+        return {
+          type: 'teams_channel_info',
+          channel: null,
+          error: result.error ?? 'Channel not found',
+        };
+      }
+
+      return {
+        type: 'teams_channel_info',
+        channel: {
+          id: result.channel.id,
+          teamId: result.channel.teamId,
+          teamName: result.channel.teamName,
+          name: result.channel.name,
+          channelType: result.channel.channelType,
+          appInstalled: result.channel.appInstalled,
+        },
+      };
+    } catch (error) {
+      this.logger.error(`Teams channel info tool error: ${error}`);
+      return {
+        type: 'teams_channel_info',
+        channel: null,
+        error: 'Failed to get Teams channel info. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsListUsersTool(userContext: UserContext, limit: number) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_users',
+        users: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.listTeamsUsers(
+        { organizationId: userContext.organizationId },
+        limit,
+      );
+
+      if (result.error) {
+        return {
+          type: 'teams_users',
+          users: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_users',
+        users: result.users.map((u) => ({
+          id: u.id,
+          name: u.displayName,
+          email: u.email,
+        })),
+        userCount: result.users.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams list users tool error: ${error}`);
+      return {
+        type: 'teams_users',
+        users: [],
+        error: 'Failed to list Teams users. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsUserInfoTool(userContext: UserContext, userId: string) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_user_info',
+        user: null,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.getTeamsUserInfo(
+        { organizationId: userContext.organizationId },
+        userId,
+      );
+
+      if (result.error || !result.user) {
+        return {
+          type: 'teams_user_info',
+          user: null,
+          error: result.error ?? 'User not found',
+        };
+      }
+
+      return {
+        type: 'teams_user_info',
+        user: {
+          id: result.user.id,
+          name: result.user.displayName,
+          email: result.user.email,
+          userPrincipalName: result.user.userPrincipalName,
+        },
+      };
+    } catch (error) {
+      this.logger.error(`Teams user info tool error: ${error}`);
+      return {
+        type: 'teams_user_info',
+        user: null,
+        error: 'Failed to get Teams user info. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsThreadRepliesTool(
+    userContext: UserContext,
+    teamId: string,
+    channelId: string,
+    messageId: string,
+    limit: number,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_thread_replies',
+        teamId,
+        channelId,
+        messageId,
+        messages: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.getTeamsThreadReplies(
+        { organizationId: userContext.organizationId },
+        teamId,
+        channelId,
+        messageId,
+        limit,
+      );
+
+      if (result.error) {
+        return {
+          type: 'teams_thread_replies',
+          messages: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_thread_replies',
+        teamId,
+        channelId,
+        messageId,
+        messages: result.messages.map((m) => ({
+          id: m.id,
+          text: m.text,
+          author: m.userName ?? m.userId,
+          timestamp: m.createdAt,
+        })),
+        replyCount: result.messages.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams thread replies tool error: ${error}`);
+      return {
+        type: 'teams_thread_replies',
+        messages: [],
+        error: 'Failed to get Teams thread replies. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsSendMessageTool(
+    userContext: UserContext,
+    channelId: string,
+    text: string,
+    replyToId?: string,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_send_message',
+        success: false,
+        channelId,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.sendTeamsMessage(
+        { organizationId: userContext.organizationId },
+        channelId,
+        text,
+        replyToId,
+      );
+
+      if (result.error || !result.messageId) {
+        return {
+          type: 'teams_send_message',
+          success: false,
+          error: result.error ?? 'Failed to send message',
+        };
+      }
+
+      return {
+        type: 'teams_send_message',
+        success: true,
+        channelId,
+        messageId: result.messageId,
+        message: 'Message sent successfully',
+      };
+    } catch (error) {
+      this.logger.error(`Teams send message tool error: ${error}`);
+      return {
+        type: 'teams_send_message',
+        success: false,
+        error: 'Failed to send Teams message. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  // ============================================================================
   // Vercel Tool Execution Methods
   // ============================================================================
 
@@ -11394,6 +12097,44 @@ You can:
     return 'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
   }
 
+  private async checkTeamsConnection(
+    organizationId: string,
+  ): Promise<{ isConnected: boolean; error?: string }> {
+    try {
+      // Use the communication service to check Microsoft Teams connection
+      const result = await this.communicationService.getTeamsConnectionStatus({
+        organizationId,
+      });
+
+      return { isConnected: result.isConnected, error: result.error };
+    } catch (error) {
+      this.logger.error(`Failed to check Teams connection: ${error}`);
+      return { isConnected: false, error: 'Failed to check Microsoft Teams status' };
+    }
+  }
+
+  private createTeamsUnavailableResponse<T extends { type: string } & Record<string, unknown>>(
+    emptyResult: T,
+    connectionStatus: { isConnected: boolean; error?: string },
+  ): T | ReturnType<ChatService['createNotConnectedResponse']> | null {
+    if (connectionStatus.isConnected) {
+      return null;
+    }
+
+    if (!connectionStatus.error) {
+      return this.createNotConnectedResponse(emptyResult.type, 'TEAMS');
+    }
+
+    return {
+      ...emptyResult,
+      error: this.formatTeamsConnectionError(connectionStatus.error),
+    };
+  }
+
+  private formatTeamsConnectionError(_error: string): string {
+    return 'Microsoft Teams is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
+  }
+
   /**
    * Check if Vercel is connected for an organization
    */
@@ -11426,6 +12167,7 @@ You can:
       | 'OUTLOOK'
       | 'CALENDAR'
       | 'SLACK'
+      | 'TEAMS'
       | 'GMAIL'
       | 'VERCEL'
       | 'TASK_PROVIDER',
@@ -11481,6 +12223,13 @@ You can:
         reason: 'not_connected',
         requiredAction: 'connect',
         scope: 'slack',
+      },
+      TEAMS: {
+        provider: 'microsoft_teams',
+        name: 'Microsoft Teams',
+        reason: 'not_connected',
+        requiredAction: 'connect',
+        scope: 'microsoft_teams',
       },
       GMAIL: {
         provider: 'gmail',
@@ -11716,6 +12465,7 @@ Respond with ONLY valid JSON:`;
         'meeting',
         'task',
         'slack',
+        'teams',
         'vercel',
         'posthog',
         'insights',
@@ -11903,7 +12653,7 @@ Result summary: ${params.resultSummary}`;
         filtered[name] = allTools[name];
       }
     }
-    if (intent !== 'slack' && allTools.fetchWorkspaceContext) {
+    if (intent !== 'slack' && intent !== 'teams' && allTools.fetchWorkspaceContext) {
       filtered.fetchWorkspaceContext = allTools.fetchWorkspaceContext;
     }
 
@@ -12133,6 +12883,49 @@ Result summary: ${params.resultSummary}`;
     }
 
     return pick(['listSlackChannels', 'getSlackConversations', 'searchSlackMessages']);
+  }
+
+  private applyTeamsToolRouting(
+    message: string,
+    tools: Record<string, ToolDefinition>,
+  ): Record<string, ToolDefinition> {
+    const normalized = message.toLowerCase();
+    const pick = (names: string[]): Record<string, ToolDefinition> => {
+      const selected: Record<string, ToolDefinition> = {};
+      for (const name of names) {
+        if (tools[name]) selected[name] = tools[name];
+      }
+      return Object.keys(selected).length > 0 ? selected : tools;
+    };
+
+    // listTeamsChannels is almost always needed first to resolve teamId + channelId.
+    if (/\b(send|post|reply|dm)\b/.test(normalized)) {
+      return pick([
+        'listTeamsChannels',
+        'listTeamsUsers',
+        'getTeamsConversations',
+        'prepareSendTeamsMessage',
+        'confirmAction',
+      ]);
+    }
+
+    if (/\bthread|replies|reply chain\b/.test(normalized)) {
+      return pick(['listTeamsChannels', 'getTeamsConversations', 'getTeamsThreadReplies']);
+    }
+
+    if (/\b(user|member|person|who is|teammate)\b/.test(normalized)) {
+      return pick(['listTeamsUsers', 'getTeamsUserInfo', 'searchTeamsMessages']);
+    }
+
+    if (
+      /\b(search|find|look for|mentions?|said about|talking about|topic|keyword|phrase)\b/.test(
+        normalized,
+      )
+    ) {
+      return pick(['listTeamsChannels', 'searchTeamsMessages', 'getTeamsConversations']);
+    }
+
+    return pick(['listTeamsChannels', 'getTeamsConversations', 'searchTeamsMessages']);
   }
 
   private applyPosthogToolRouting(

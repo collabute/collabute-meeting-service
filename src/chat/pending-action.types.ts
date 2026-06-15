@@ -58,6 +58,7 @@ export type PendingAction =
   | PendingUpdateCalendarEvent
   | PendingCreateEmail
   | PendingSendSlackMessage
+  | PendingSendTeamsMessage
   | PendingCreateLinearSubIssue
   | PendingUpdateLinearIssue
   | PendingCreateJiraSubTask
@@ -74,6 +75,20 @@ export interface PendingSendSlackMessage {
     channelId: string;
     text: string;
     threadTs?: string;
+  };
+}
+
+// --- Microsoft Teams message pending action ---
+
+export interface PendingSendTeamsMessage {
+  action: 'send_teams_message';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    channelId: string;
+    text: string;
+    replyToId?: string;
   };
 }
 

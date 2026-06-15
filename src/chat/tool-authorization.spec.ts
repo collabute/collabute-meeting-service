@@ -16,6 +16,7 @@ const baseUser = (overrides: Partial<ToolAuthorizationUserContext> = {}): ToolAu
 const baseSettings = (overrides: Partial<OrganizationToolSettings> = {}): OrganizationToolSettings => ({
   activeTaskProvider: 'LINEAR',
   hasSlackConnected: true,
+  hasTeamsConnected: true,
   hasVercelConnected: true,
   hasPosthogConnected: true,
   hasInsightsFeature: true,
