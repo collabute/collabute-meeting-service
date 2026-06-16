@@ -13,6 +13,7 @@ import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import { mapSearchMeetingToArtifact } from './map-search-meeting-artifact';
 import type { MeetingViewerContext } from '../meetings/services/meeting-access.service';
+import { BLOCKER_ESCALATION_DRAFT_MODEL } from '../common/constants';
 import { RedisService } from '../redis';
 import { TranscriptStoreService } from '../transcript-store';
 import {
@@ -120,8 +121,6 @@ interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
 }
-
-const BLOCKER_ESCALATION_DRAFT_MODEL = 'anthropic/claude-haiku-4.5';
 
 const BlockerTicketDraftSchema = z.object({
   title: z.string().min(1).max(200),
