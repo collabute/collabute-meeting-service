@@ -42,11 +42,9 @@ export const EnvSchema = z.object({
   // AI Gateway (for Q&A streaming) - auto-detected by AI SDK
   AI_GATEWAY_API_KEY: z.string().optional(),
 
-  // AI model overrides (optional — services fall back to hardcoded defaults)
-  AI_DEFAULT_CHAT_MODEL: z.string().optional(),
-  AI_FAST_CLASSIFY_MODEL: z.string().optional(),
+  // AI model override — set DEFAULT_MODEL to switch all LLM calls at once
+  DEFAULT_MODEL: z.string().optional(),
   AI_EMBEDDING_MODEL: z.string().optional(),
-  AI_BLOCKER_ESCALATION_MODEL: z.string().optional(),
   POSTHOG_PROJECT_API_KEY: z.string().optional(),
   POSTHOG_HOST: optionalUrlString,
 
