@@ -569,7 +569,9 @@ export class CalendarSyncService {
         lastSyncAt: now,
         nextSyncAt: nextSync,
         lastError: result.errors.length ? result.errors.join('; ') : null,
-        consecutiveErrors: result.errors.length ? '1' : '0',
+        consecutiveErrors: result.errors.length
+          ? String(syncState ? this.getNextConsecutiveErrorCount(syncState) : 1)
+          : '0',
         ...(syncState?.watchStatus === DISABLED_WATCH_STATUS ? { watchStatus: null } : {}),
       });
 
@@ -1520,7 +1522,7 @@ export class CalendarSyncService {
       }
 
       if (
-        syncState.watchVerificationToken &&
+        !notification.clientState ||
         syncState.watchVerificationToken !== notification.clientState
       ) {
         this.logger.warn(`Outlook webhook clientState mismatch for user ${syncState.userId}`);

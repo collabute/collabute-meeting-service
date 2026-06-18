@@ -1,6 +1,28 @@
-import { inspect } from 'node:util';
-
 const OPENAI_REQUEST_ID_PATTERN = /req_[a-zA-Z0-9]+/;
+
+const GENERIC_STREAM_ERROR = 'Unknown stream error';
+const MAX_MESSAGE_LENGTH = 300;
+
+// Secret-looking tokens that must never reach clients or chat history.
+const SECRET_PATTERNS: RegExp[] = [
+  /Bearer\s+[A-Za-z0-9._\-]+/gi,
+  /sk-[A-Za-z0-9._\-]+/g,
+  /req_[A-Za-z0-9]+/g,
+];
+
+function redactSecrets(message: string): string {
+  return SECRET_PATTERNS.reduce(
+    (text, pattern) => text.replace(pattern, '[redacted]'),
+    message,
+  );
+}
+
+function sanitizeMessage(message: string): string {
+  const redacted = redactSecrets(message);
+  return redacted.length > MAX_MESSAGE_LENGTH
+    ? `${redacted.slice(0, MAX_MESSAGE_LENGTH)}…`
+    : redacted;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -48,8 +70,10 @@ function formatWithCode(
   source: unknown,
 ): string {
   const requestId = extractRequestId(message) ?? extractRequestId(source);
-  const base =
+  const rawBase =
     code && code !== message && code !== 'server_error' ? `${code}: ${message}` : message;
+  // Redact/truncate the message body, then re-attach the request ID as a known-safe diagnostic.
+  const base = sanitizeMessage(rawBase);
 
   if (requestId && !base.includes(requestId)) {
     return `${base} (request ID: ${requestId})`;
@@ -63,15 +87,15 @@ function formatWithCode(
  */
 export function formatStreamErrorMessage(error: unknown): string {
   if (error instanceof Error) {
-    return error.message || error.name;
+    return sanitizeMessage(error.message || error.name);
   }
 
   if (typeof error === 'string') {
-    return error;
+    return sanitizeMessage(error);
   }
 
   if (!isRecord(error)) {
-    return 'Unknown stream error';
+    return GENERIC_STREAM_ERROR;
   }
 
   const nestedError = error.error;
@@ -87,14 +111,6 @@ export function formatStreamErrorMessage(error: unknown): string {
     return formatWithCode(message, extractCode(error), error);
   }
 
-  try {
-    const json = JSON.stringify(error);
-    if (json && json !== '{}') {
-      return json;
-    }
-  } catch {
-    // Fall through for circular references.
-  }
-
-  return inspect(error, { depth: 3, breakLength: 160 });
+  // Never echo raw provider payloads (JSON.stringify / inspect) to clients or chat history.
+  return GENERIC_STREAM_ERROR;
 }

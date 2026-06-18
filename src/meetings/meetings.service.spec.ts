@@ -117,6 +117,7 @@ function createService(selectResults: unknown[], updateResult: unknown[] = []) {
     {} as never,
     {} as never,
     {} as never,
+    {} as never,
   );
 
   return { service, drizzle, inngest };

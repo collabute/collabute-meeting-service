@@ -251,7 +251,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         return;
       }
 
-      const alternative = data.channel.alternatives[0];
+      const alternative = data.channel?.alternatives?.[0];
       if (!alternative?.transcript) {
         return;
       }
