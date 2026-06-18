@@ -6,6 +6,7 @@ import {
   trackMeetingEvent,
 } from '../analytics/collabute-analytics';
 import { DrizzleService, calendarEvents, type CalendarEvent } from '../database';
+import { isCalendarEventsSchemaMismatch } from '../database/pg-error';
 import { WebSocketService } from '../websocket/websocket.service';
 import { GatewayMemoryClient, InboxClient } from '../common';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
@@ -39,56 +40,67 @@ export class CalendarNotificationService {
 
     const now = new Date();
 
-    // Check for 10-minute reminders
-    const tenMinFromNow = new Date(now.getTime() + 10 * 60 * 1000);
-    const elevenMinFromNow = new Date(now.getTime() + 11 * 60 * 1000);
+    try {
+      // Check for 10-minute reminders
+      const tenMinFromNow = new Date(now.getTime() + 10 * 60 * 1000);
+      const elevenMinFromNow = new Date(now.getTime() + 11 * 60 * 1000);
 
-    const events10min = await this.drizzle.db
-      .select()
-      .from(calendarEvents)
-      .where(
-        and(
-          gte(calendarEvents.startTime, tenMinFromNow),
-          lte(calendarEvents.startTime, elevenMinFromNow),
-          isNull(calendarEvents.reminder10minSentAt),
-          eq(calendarEvents.isDismissed, false),
-        ),
-      );
+      const events10min = await this.drizzle.db
+        .select()
+        .from(calendarEvents)
+        .where(
+          and(
+            gte(calendarEvents.startTime, tenMinFromNow),
+            lte(calendarEvents.startTime, elevenMinFromNow),
+            isNull(calendarEvents.reminder10minSentAt),
+            eq(calendarEvents.isDismissed, false),
+          ),
+        );
 
-    for (const event of events10min) {
-      try {
-        await this.sendReminder(event, '10min');
-        result.sent10min++;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
-        result.errors.push(`10min reminder for ${event.id}: ${message}`);
+      for (const event of events10min) {
+        try {
+          await this.sendReminder(event, '10min');
+          result.sent10min++;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Unknown error';
+          result.errors.push(`10min reminder for ${event.id}: ${message}`);
+        }
       }
-    }
 
-    // Check for 1-minute reminders
-    const oneMinFromNow = new Date(now.getTime() + 1 * 60 * 1000);
-    const twoMinFromNow = new Date(now.getTime() + 2 * 60 * 1000);
+      // Check for 1-minute reminders
+      const oneMinFromNow = new Date(now.getTime() + 1 * 60 * 1000);
+      const twoMinFromNow = new Date(now.getTime() + 2 * 60 * 1000);
 
-    const events1min = await this.drizzle.db
-      .select()
-      .from(calendarEvents)
-      .where(
-        and(
-          gte(calendarEvents.startTime, oneMinFromNow),
-          lte(calendarEvents.startTime, twoMinFromNow),
-          isNull(calendarEvents.reminder1minSentAt),
-          eq(calendarEvents.isDismissed, false),
-        ),
-      );
+      const events1min = await this.drizzle.db
+        .select()
+        .from(calendarEvents)
+        .where(
+          and(
+            gte(calendarEvents.startTime, oneMinFromNow),
+            lte(calendarEvents.startTime, twoMinFromNow),
+            isNull(calendarEvents.reminder1minSentAt),
+            eq(calendarEvents.isDismissed, false),
+          ),
+        );
 
-    for (const event of events1min) {
-      try {
-        await this.sendReminder(event, '1min');
-        result.sent1min++;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
-        result.errors.push(`1min reminder for ${event.id}: ${message}`);
+      for (const event of events1min) {
+        try {
+          await this.sendReminder(event, '1min');
+          result.sent1min++;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Unknown error';
+          result.errors.push(`1min reminder for ${event.id}: ${message}`);
+        }
       }
+    } catch (error) {
+      if (isCalendarEventsSchemaMismatch(error)) {
+        this.logger.warn(
+          'calendar_events schema is outdated; skipping reminder check until gateway migration is applied.',
+        );
+        return result;
+      }
+
+      throw error;
     }
 
     if (result.sent10min > 0 || result.sent1min > 0) {
