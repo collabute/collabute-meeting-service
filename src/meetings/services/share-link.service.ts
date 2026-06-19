@@ -119,6 +119,70 @@ export class ShareLinkService {
     };
   }
 
+  /**
+   * Idempotently ensure the meeting has a cached public share token (meetings.share_token),
+   * so the shareable link travels with meeting data and copy is instant. Called from the
+   * processing pipeline once the meeting is COMPLETED + summarized. Never throws — on any
+   * failure it logs and returns null so the pipeline is unaffected.
+   */
+  async ensureShareTokenForMeeting(meetingId: string): Promise<string | null> {
+    try {
+      const [meeting] = await this.drizzle.db
+        .select({
+          id: meetings.id,
+          organizationId: meetings.organizationId,
+          status: meetings.status,
+          createdBy: meetings.createdBy,
+          shareToken: meetings.shareToken,
+        })
+        .from(meetings)
+        .where(eq(meetings.id, meetingId))
+        .limit(1);
+
+      if (!meeting) return null;
+
+      // Already cached and still live — reuse it.
+      if (meeting.shareToken) {
+        const [active] = await this.drizzle.db
+          .select({ token: meetingShares.token })
+          .from(meetingShares)
+          .where(
+            and(
+              eq(meetingShares.token, meeting.shareToken),
+              isNull(meetingShares.revokedAt),
+              gt(meetingShares.expiresAt, new Date()),
+            ),
+          )
+          .limit(1);
+        if (active) return meeting.shareToken;
+      }
+
+      // Can only snapshot once completed and with a creator (created_by is NOT NULL).
+      if (meeting.status !== 'COMPLETED' || !meeting.createdBy) return null;
+
+      const result = await this.createShareLink(
+        meetingId,
+        meeting.organizationId,
+        meeting.createdBy,
+        { accessMode: 'public', expiresInDays: 365 },
+      );
+
+      await this.drizzle.db
+        .update(meetings)
+        .set({ shareToken: result.token })
+        .where(eq(meetings.id, meetingId));
+
+      return result.token;
+    } catch (error) {
+      this.logger.warn(
+        `ensureShareTokenForMeeting failed for ${meetingId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+  }
+
   async getShareLink(meetingId: string, organizationId: string): Promise<ShareLinkResponse | null> {
     const [share] = await this.drizzle.db
       .select()

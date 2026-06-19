@@ -819,6 +819,13 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           return updated || backgroundMeetingInfo;
         });
 
+        // Generate the cached public share link now that the meeting is COMPLETED +
+        // summarized, so it travels with meeting data and copy is instant. Idempotent and
+        // self-contained (never throws), so it can't fail the workflow.
+        await step.run('ensure-share-token', async () => {
+          await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+        });
+
         await step.run('notify-user-completed', async () => {
           if (!finalMeetingInfo?.createdBy || !deps.websocket) {
             return;

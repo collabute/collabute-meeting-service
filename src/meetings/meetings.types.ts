@@ -176,6 +176,8 @@ export interface MeetingDetailResponse extends MeetingResponse {
   participants: ParticipantResponse[];
   brief: string | null;
   topics: MeetingTopic[];
+  // Cached public share link (null until the meeting is processed and a token is generated).
+  shareUrl: string | null;
 }
 
 export interface MeetingSearchMetadata {
