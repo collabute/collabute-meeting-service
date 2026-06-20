@@ -53,6 +53,19 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   prepareSendSlackMessage: 'mutate_external',
   sendSlackMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
 
+  // Microsoft Teams (read)
+  getTeamsConversations: 'read',
+  searchTeamsMessages: 'read',
+  listTeamsChannels: 'read',
+  getTeamsChannelInfo: 'read',
+  listTeamsUsers: 'read',
+  getTeamsUserInfo: 'read',
+  getTeamsThreadReplies: 'read',
+
+  // Microsoft Teams (mutation — gated by prepare+confirm)
+  prepareSendTeamsMessage: 'mutate_external',
+  sendTeamsMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
+
   // Vercel (read-only)
   listVercelTeams: 'read',
   listVercelProjects: 'read',

@@ -40,8 +40,12 @@ export const meetings = pgTable(
     qualityScore: text('quality_score'), // 'productive' | 'moderate' | 'needs-attention'
     qualitySignals: text('quality_signals'), // JSON array of quality signals
 
-    // Capture mode — STANDARD (system + mic), MEETING_ROOM (mic only, no speaker labels)
+    // Capture mode — STANDARD (system + mic), MEETING_ROOM (mic only, Nova streaming diarization)
     mode: meetingModeEnum('mode').notNull().default('STANDARD'),
+
+    // Cached public share token — points to the meeting's active public meeting_shares
+    // row so the shareable link travels with meeting data (instant copy, no round-trip).
+    shareToken: text('share_token'),
   },
   (table) => [
     index('meetings_organization_id_idx').on(table.organizationId),

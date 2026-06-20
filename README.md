@@ -70,17 +70,17 @@ This is a microservice extracted from the Collabute monolith. It handles:
 
 ```bash
 # Install dependencies
-bun install
+pnpm install
 
 # Copy environment variables
 cp .env.example .env
 
 # Start development
-bun run start:dev
+pnpm run start:dev
 
 # Build for production
-bun run build
-bun run start:prod
+pnpm run build
+pnpm run start:prod
 ```
 
 ## Environment Variables

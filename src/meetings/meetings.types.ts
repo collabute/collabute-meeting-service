@@ -109,11 +109,13 @@ export type MeetingSearchQueryInput = z.infer<typeof MeetingSearchQuerySchema>;
 export type CreateMeetingInternalSharesInput = z.infer<typeof CreateMeetingInternalSharesSchema>;
 export type RevokeMeetingInternalShareInput = z.infer<typeof RevokeMeetingInternalShareSchema>;
 
+export type MeetingParticipantAvatarSource = 'google' | 'profile' | 'fallback';
+
 export interface MeetingParticipantPreview {
   email: string | null;
   displayName: string | null;
   avatarUrl: string | null;
-  avatarSource: 'google' | 'fallback';
+  avatarSource: MeetingParticipantAvatarSource;
 }
 
 export interface ParticipantResponse {
@@ -125,7 +127,7 @@ export interface ParticipantResponse {
   joinedAt: Date | null;
   leftAt: Date | null;
   avatarUrl?: string | null;
-  avatarSource?: 'google' | 'fallback';
+  avatarSource?: MeetingParticipantAvatarSource;
 }
 
 export interface MeetingUserSummary {
@@ -174,6 +176,8 @@ export interface MeetingDetailResponse extends MeetingResponse {
   participants: ParticipantResponse[];
   brief: string | null;
   topics: MeetingTopic[];
+  // Cached public share link (null until the meeting is processed and a token is generated).
+  shareUrl: string | null;
 }
 
 export interface MeetingSearchMetadata {
@@ -183,6 +187,11 @@ export interface MeetingSearchMetadata {
   startTime?: number | null;
   endTime?: number | null;
   speakerLabel?: string | null;
+  primarySegmentId?: string | null;
+  segmentIds?: string[] | null;
+  extractedItemType?: 'decision' | 'action' | null;
+  extractedItemId?: string | null;
+  highlightText?: string | null;
 }
 
 export interface MeetingSearchResult extends MeetingResponse {

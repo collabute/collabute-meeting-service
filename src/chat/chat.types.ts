@@ -32,9 +32,11 @@ export type DisambiguationSelection = z.infer<typeof DisambiguationSelectionSche
 
 const IntegrationMentionProviderSchema = z.enum([
   'google_calendar',
+  'outlook_calendar',
   'linear',
   'jira',
   'slack',
+  'microsoft_teams',
   'vercel',
   'github',
   'posthog',
@@ -178,6 +180,7 @@ export type ChatIntent =
   | 'meeting' // Meeting transcripts, summaries
   | 'task' // Linear tasks, project status
   | 'slack' // Slack messages, channels
+  | 'teams' // Microsoft Teams messages, channels
   | 'vercel' // Vercel deployments and runtime logs
   | 'posthog' // PostHog analytics, dashboards, errors, and LLM costs
   | 'insights' // Product feedback, insights
@@ -217,6 +220,17 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getSlackUserInfo',
     'getSlackThreadReplies',
     'prepareSendSlackMessage',
+    'confirmAction',
+  ],
+  teams: [
+    'getTeamsConversations',
+    'searchTeamsMessages',
+    'listTeamsChannels',
+    'getTeamsChannelInfo',
+    'listTeamsUsers',
+    'getTeamsUserInfo',
+    'getTeamsThreadReplies',
+    'prepareSendTeamsMessage',
     'confirmAction',
   ],
   vercel: [

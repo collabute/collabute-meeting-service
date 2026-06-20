@@ -23,6 +23,7 @@ jest.mock('../database', () => ({
     watchChannelId: 'watch_channel_id',
     nextSyncAt: 'next_sync_at',
     watchExpiresAt: 'watch_expires_at',
+    watchStatus: 'watch_status',
     consecutiveErrors: 'consecutive_errors',
   },
 }));
@@ -31,7 +32,7 @@ jest.mock('../websocket/websocket.service', () => ({
   WebSocketService: class WebSocketService {},
 }));
 
-import { gte, lte } from 'drizzle-orm';
+import { gte, lte, sql } from 'drizzle-orm';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CALENDAR_FRESHNESS } from './calendar.constants';
 
@@ -319,5 +320,63 @@ describe('CalendarSyncService watch flow', () => {
     expect(events).toEqual([inProgressEvent]);
     expect(gte).toHaveBeenCalledWith('end_time', expect.any(Date));
     expect(lte).toHaveBeenCalledWith('start_time', expect.any(Date));
+  });
+
+  it('classifies Outlook calendar access denial and requests UTC event times', async () => {
+    const { service } = buildService();
+    const fetchOutlookCalendarEvents = (
+      service as unknown as {
+        fetchOutlookCalendarEvents: (accessToken: string) => Promise<unknown>;
+      }
+    ).fetchOutlookCalendarEvents.bind(service);
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: async () => '',
+    } as Response);
+
+    await expect(fetchOutlookCalendarEvents('access-token')).rejects.toThrow(
+      'calendar_unavailable: outlook calendar access denied (401)',
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer access-token',
+          Prefer: 'outlook.timezone="UTC"',
+        }),
+      }),
+    );
+  });
+
+  it('parses offset-less UTC Microsoft Graph event times as UTC', () => {
+    const { service } = buildService();
+    const parseMicrosoftGraphDateTime = (
+      service as unknown as {
+        parseMicrosoftGraphDateTime: (value: {
+          dateTime?: string;
+          timeZone?: string;
+        }) => Date | null;
+      }
+    ).parseMicrosoftGraphDateTime.bind(service);
+
+    expect(
+      parseMicrosoftGraphDateTime({
+        dateTime: '2026-06-06T13:30:00.0000000',
+        timeZone: 'UTC',
+      })?.toISOString(),
+    ).toBe('2026-06-06T13:30:00.000Z');
+  });
+
+  it('filters disabled calendar providers out of scheduled sync selection', async () => {
+    const { service, db } = buildService();
+    const where = jest.fn().mockResolvedValue([]);
+    const from = jest.fn().mockReturnValue({ where });
+    db.select.mockReturnValue({ from });
+
+    await service.getUsersNeedingSync();
+
+    expect(sql).toHaveBeenCalled();
+    expect(where).toHaveBeenCalledWith(expect.objectContaining({ type: 'and' }));
   });
 });

@@ -1,7 +1,14 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { inspect } from 'node:util';
-import { streamText, generateText, createGateway, stepCountIs, type ModelMessage } from 'ai';
+import { formatStreamErrorMessage } from '../common/utils/stream-error';
+import {
+  streamText,
+  generateText,
+  createGateway,
+  stepCountIs,
+  type ModelMessage,
+  type PrepareStepFunction,
+} from 'ai';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import { z } from 'zod';
@@ -44,10 +51,20 @@ export interface LlmAnalyticsContext {
   privacyMode?: boolean;
 }
 
+type PosthogTracedModel = Parameters<typeof withTracing>[0];
+
 export interface ChatWithToolsRequest extends ChatCompletionRequest {
   tools: Record<string, ToolDefinition>;
   maxSteps?: number;
   toolChoice?: 'auto' | 'none' | 'required';
+  /**
+   * Progressive disclosure: the full `tools` set is registered with the model,
+   * but only `activeTools` are visible on the first step (keeps prompt size small).
+   * `prepareStep` recomputes the visible set before each subsequent step so the
+   * model can activate more tools on demand (via the load_tools meta-tool).
+   */
+  activeTools?: string[];
+  prepareStep?: PrepareStepFunction;
 }
 
 export interface StreamEvent {
@@ -136,7 +153,7 @@ export class VercelAiService implements OnModuleDestroy {
     if (!this.posthogClient) return model;
     const sanitizedAnalytics = this.sanitizeAnalytics(analytics);
     this.identifyForTracing(sanitizedAnalytics);
-    return withTracing(model, this.posthogClient, {
+    return withTracing(model as PosthogTracedModel, this.posthogClient, {
       posthogDistinctId: sanitizedAnalytics?.distinctId,
       posthogTraceId: sanitizedAnalytics?.traceId,
       posthogProperties: sanitizedAnalytics?.properties,
@@ -179,48 +196,7 @@ export class VercelAiService implements OnModuleDestroy {
   }
 
   private formatStreamError(error: unknown): string {
-    if (error instanceof Error) {
-      return error.message || error.name;
-    }
-
-    if (typeof error === 'string') {
-      return error;
-    }
-
-    if (error && typeof error === 'object') {
-      const record = error as Record<string, unknown>;
-      const message =
-        typeof record.message === 'string'
-          ? record.message
-          : typeof record.error === 'string'
-            ? record.error
-            : undefined;
-      const code =
-        typeof record.code === 'string' || typeof record.code === 'number'
-          ? String(record.code)
-          : undefined;
-
-      if (message && code) {
-        return `${code}: ${message}`;
-      }
-
-      if (message) {
-        return message;
-      }
-
-      try {
-        const json = JSON.stringify(error);
-        if (json && json !== '{}') {
-          return json;
-        }
-      } catch {
-        // Fall through to inspect for circular or non-serializable values.
-      }
-
-      return inspect(error, { depth: 3, breakLength: 160 });
-    }
-
-    return 'Unknown stream error';
+    return formatStreamErrorMessage(error);
   }
 
   private sanitizeMessages(
@@ -362,6 +338,12 @@ export class VercelAiService implements OnModuleDestroy {
         toolChoice: request.toolChoice,
         providerOptions,
         stopWhen: stepCountIs(request.maxSteps ?? 3),
+        // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
+        // re-expands the visible set on later steps (e.g. after load_tools runs).
+        ...(request.activeTools ? { activeTools: request.activeTools } : {}),
+        ...(request.prepareStep
+          ? { prepareStep: request.prepareStep as PrepareStepFunction<typeof aiTools> }
+          : {}),
       });
 
       // Stream fullStream events using AI SDK v6 TextStreamPart types

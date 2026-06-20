@@ -75,6 +75,17 @@ const ReplayRunSchema = z.object({
   intent: ChatIntentSchema.optional(),
 });
 
+const SyncHomeChatSessionSchema = z.object({
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string(),
+      }),
+    )
+    .min(1),
+});
+
 @Controller('chat')
 @UseGuards(InternalAuthGuard)
 export class ChatController {
@@ -441,5 +452,53 @@ export class ChatController {
       status: record.status,
       resolvedAt: record.resolvedAt,
     };
+  }
+
+  /**
+   * List the user's recent homepage chat sessions (last 3).
+   * GET /api/chat/home/sessions
+   */
+  @Get('home/sessions')
+  async listHomeChatSessions(
+    @CurrentUser() user: RequestUser,
+  ): Promise<{ sessions: Awaited<ReturnType<ChatService['listHomeChatSessions']>> }> {
+    const sessions = await this.chatService.listHomeChatSessions(user.id);
+    return { sessions };
+  }
+
+  /**
+   * Load a homepage chat session and seed Redis for resume.
+   * GET /api/chat/home/sessions/:sessionId/messages
+   */
+  @Get('home/sessions/:sessionId/messages')
+  async getHomeChatSessionMessages(
+    @CurrentUser() user: RequestUser,
+    @Param('sessionId') sessionId: string,
+  ): Promise<Awaited<ReturnType<ChatService['loadHomeChatSessionForResume']>>> {
+    return this.chatService.loadHomeChatSessionForResume(sessionId, user.id);
+  }
+
+  /**
+   * Persist the full homepage chat thread when the client finishes a session.
+   * POST /api/chat/home/sessions/:sessionId/sync
+   */
+  @Post('home/sessions/:sessionId/sync')
+  async syncHomeChatSession(
+    @CurrentUser() user: RequestUser,
+    @Param('sessionId') sessionId: string,
+    @Body() body: unknown,
+  ): Promise<{ ok: true }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const validated = SyncHomeChatSessionSchema.parse(body);
+    await this.chatService.syncHomeChatSession(
+      sessionId,
+      user.id,
+      user.organizationId,
+      validated.messages,
+    );
+    return { ok: true };
   }
 }

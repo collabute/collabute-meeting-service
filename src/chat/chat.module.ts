@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ChatController } from './chat.controller';
+import { BlockerEscalationInternalController } from './blocker-escalation.internal.controller';
 import { ChatService } from './chat.service';
+import { HomeChatHistoryService } from './home-chat-history.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { RunService } from './run.service';
 import { AiModule } from '../ai';
@@ -28,9 +30,10 @@ import {
     TranscriptStoreModule,
     FileProcessingModule,
   ],
-  controllers: [ChatController],
+  controllers: [ChatController, BlockerEscalationInternalController],
   providers: [
     ChatService,
+    HomeChatHistoryService,
     EvalFailureService,
     RunService,
     CommunicationServiceClient,
@@ -39,6 +42,6 @@ import {
     TaskServiceClient,
     VercelMcpClient,
   ],
-  exports: [ChatService, EvalFailureService, RunService],
+  exports: [ChatService, HomeChatHistoryService, EvalFailureService, RunService],
 })
 export class ChatModule {}

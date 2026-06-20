@@ -3,8 +3,10 @@ import { relations, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
 import { users, organizations } from './auth';
 
+export type CalendarProvider = 'google' | 'outlook';
+
 /**
- * Calendar events synced from Google Calendar
+ * Calendar events synced from connected calendar providers.
  * Used for meeting reminders and auto-recording suggestions
  */
 export const calendarEvents = pgTable(
@@ -12,9 +14,10 @@ export const calendarEvents = pgTable(
   {
     id: text('id').primaryKey().$defaultFn(createId),
 
-    // Google Calendar identifiers
-    googleEventId: text('google_event_id').notNull(),
-    googleCalendarId: text('google_calendar_id').notNull().default('primary'),
+    // Provider identifiers
+    provider: text('provider').$type<CalendarProvider>().notNull().default('google'),
+    externalEventId: text('external_event_id').notNull(),
+    externalCalendarId: text('external_calendar_id').notNull().default('primary'),
 
     // Event details
     title: text('title').notNull(),
@@ -24,6 +27,7 @@ export const calendarEvents = pgTable(
 
     // Meeting link (Google Meet, Zoom, etc.)
     meetingUrl: text('meeting_url'),
+    sourceUrl: text('source_url'),
 
     // Attendees stored as JSON array of emails
     attendees: text('attendees').array(),
@@ -66,8 +70,12 @@ export const calendarEvents = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
-    // Unique constraint on user + google event ID
-    unique('calendar_events_user_google_event_unique').on(table.userId, table.googleEventId),
+    // Unique constraint on user + provider event ID
+    unique('calendar_events_user_provider_event_unique').on(
+      table.userId,
+      table.provider,
+      table.externalEventId,
+    ),
     // Index for querying upcoming events
     index('calendar_events_user_start_time_idx').on(table.userId, table.startTime),
     // Index for reminder queries
@@ -89,20 +97,20 @@ export const calendarEventsRelations = relations(calendarEvents, ({ one }) => ({
 }));
 
 /**
- * Tracks calendar sync state per user
- * Stores the incremental sync token for efficient syncing
+ * Tracks calendar sync state per user and provider.
+ * Stores incremental sync tokens for efficient syncing.
  */
 export const calendarSyncState = pgTable(
-  'calendar_sync_state',
+  'calendar_provider_sync_state',
   {
     id: text('id').primaryKey().$defaultFn(createId),
 
-    userId: text('user_id').notNull().unique(),
+    userId: text('user_id').notNull(),
+    provider: text('provider').$type<CalendarProvider>().notNull().default('google'),
 
-    // Organization ID needed for WorkOS Pipes token retrieval
     organizationId: text('organization_id'),
 
-    // Google's sync token for incremental sync
+    // Provider sync/delta token for incremental sync
     syncToken: text('sync_token'),
 
     // Last successful sync
@@ -132,7 +140,10 @@ export const calendarSyncState = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (table) => [index('calendar_sync_state_next_sync_idx').on(table.nextSyncAt)],
+  (table) => [
+    unique('calendar_provider_sync_state_user_provider_unique').on(table.userId, table.provider),
+    index('calendar_provider_sync_state_next_sync_idx').on(table.nextSyncAt),
+  ],
 );
 
 export const calendarSyncStateRelations = relations(calendarSyncState, ({ one }) => ({

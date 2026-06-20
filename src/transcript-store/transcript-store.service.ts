@@ -181,6 +181,9 @@ export class TranscriptStoreService {
     if (speaker === 'unknown') {
       return 'Unknown';
     }
+    if (speaker === 'room') {
+      return 'Room';
+    }
     // Handle diarized speakers: them-0, them-1, etc.
     if (speaker.startsWith('them-')) {
       const num = parseInt(speaker.replace('them-', ''), 10);

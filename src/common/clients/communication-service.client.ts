@@ -120,6 +120,97 @@ export interface SlackSendMessageResponse {
 }
 
 /**
+ * Microsoft Teams message from Communication Service.
+ * Teams uses a team -> channel hierarchy, so messages carry teamId.
+ */
+export interface TeamsMessage {
+  id: string;
+  text: string;
+  userId?: string;
+  userName?: string;
+  teamId?: string;
+  channelId: string;
+  replyToId?: string;
+  createdAt: string;
+}
+
+/**
+ * Microsoft Teams channel (channel of a parent team).
+ */
+export interface TeamsChannel {
+  id: string;
+  teamId: string;
+  teamName?: string;
+  name: string;
+  channelType: 'standard' | 'private' | 'shared';
+  appInstalled: boolean;
+}
+
+/**
+ * Microsoft Teams user (Azure AD member).
+ */
+export interface TeamsUser {
+  id: string;
+  displayName: string;
+  email?: string;
+  userPrincipalName?: string;
+}
+
+/**
+ * Response types from Communication Service internal Teams API.
+ * The Teams internal endpoints return thin payloads ({ messages }, { channels }, …);
+ * the optional `error` is injected by `call()` on a non-OK response.
+ */
+export interface TeamsStatusResponse {
+  isConnected: boolean;
+  tenantName?: string | null;
+  tenantId?: string | null;
+  botInstalled?: boolean;
+  error?: string;
+}
+
+export interface TeamsConversationsResponse {
+  messages: TeamsMessage[];
+  error?: string;
+}
+
+export interface TeamsSearchResponse {
+  messages: TeamsMessage[];
+  total: number;
+  error?: string;
+}
+
+export interface TeamsChannelsResponse {
+  channels: TeamsChannel[];
+  error?: string;
+}
+
+export interface TeamsChannelInfoResponse {
+  channel: TeamsChannel | null;
+  error?: string;
+}
+
+export interface TeamsUsersResponse {
+  users: TeamsUser[];
+  error?: string;
+}
+
+export interface TeamsUserInfoResponse {
+  user: TeamsUser | null;
+  error?: string;
+}
+
+export interface TeamsThreadRepliesResponse {
+  messages: TeamsMessage[];
+  error?: string;
+}
+
+export interface TeamsSendMessageResponse {
+  messageId: string | null;
+  error?: string;
+}
+
+/**
  * Context for internal service calls
  */
 export interface ServiceCallContext {
@@ -311,6 +402,170 @@ export class CommunicationServiceClient {
     return this.call<SlackSendMessageResponse>(ctx, '/internal/slack/messages', {
       method: 'POST',
       body: JSON.stringify({ channelId, text, threadTs }),
+    });
+  }
+
+  // --- Microsoft Teams internal API ---
+
+  /**
+   * Check if Microsoft Teams is connected for an organization.
+   * The Teams status endpoint reports `connected`; normalize to `isConnected`
+   * so callers can treat Slack and Teams status uniformly.
+   */
+  async getTeamsConnectionStatus(ctx: ServiceCallContext): Promise<TeamsStatusResponse> {
+    try {
+      const response = await fetch(`${this.baseUrl}/internal/teams/status`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-organization-id': ctx.organizationId,
+          ...(this.serviceKey && { 'x-internal-service-key': this.serviceKey }),
+        },
+      });
+
+      if (!response.ok) {
+        this.logger.warn('Teams internal status check returned non-OK response', {
+          organizationId: ctx.organizationId,
+          status: response.status,
+          statusText: response.statusText,
+          hasInternalServiceKey: Boolean(this.serviceKey),
+        });
+
+        if (response.status === 404) {
+          return { isConnected: false };
+        }
+        return {
+          isConnected: false,
+          error: `Service error: ${response.status}`,
+        };
+      }
+
+      const data = (await response.json()) as {
+        connected?: boolean;
+        tenantName?: string | null;
+        tenantId?: string | null;
+        botInstalled?: boolean;
+      };
+      return {
+        isConnected: data.connected === true,
+        tenantName: data.tenantName ?? null,
+        tenantId: data.tenantId ?? null,
+        botInstalled: data.botInstalled ?? false,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error('Failed to check Teams connection status', {
+        organizationId: ctx.organizationId,
+        message,
+      });
+      return { isConnected: false, error: message };
+    }
+  }
+
+  /**
+   * Get messages from a Teams channel.
+   */
+  async getTeamsConversations(
+    ctx: ServiceCallContext,
+    teamId: string,
+    channelId: string,
+    limit = 20,
+  ): Promise<TeamsConversationsResponse> {
+    const params = new URLSearchParams({
+      teamId,
+      channelId,
+      limit: String(limit),
+    });
+
+    return this.call<TeamsConversationsResponse>(
+      ctx,
+      `/internal/teams/conversations?${params}`,
+    );
+  }
+
+  /**
+   * Search Teams messages (served from the monitored-message buffer).
+   */
+  async searchTeamsMessages(
+    ctx: ServiceCallContext,
+    query: string,
+    options?: { channelId?: string; limit?: number },
+  ): Promise<TeamsSearchResponse> {
+    const params = new URLSearchParams({ query });
+    if (options?.channelId) params.append('channelId', options.channelId);
+    if (options?.limit) params.append('limit', String(options.limit));
+
+    return this.call<TeamsSearchResponse>(ctx, `/internal/teams/search?${params}`);
+  }
+
+  /**
+   * List Teams channels (across the connected tenant's teams).
+   */
+  async listTeamsChannels(ctx: ServiceCallContext): Promise<TeamsChannelsResponse> {
+    return this.call<TeamsChannelsResponse>(ctx, '/internal/teams/channels');
+  }
+
+  /**
+   * Get a Teams channel's info.
+   */
+  async getTeamsChannelInfo(
+    ctx: ServiceCallContext,
+    teamId: string,
+    channelId: string,
+  ): Promise<TeamsChannelInfoResponse> {
+    return this.call<TeamsChannelInfoResponse>(
+      ctx,
+      `/internal/teams/channels/${encodeURIComponent(teamId)}/${encodeURIComponent(channelId)}`,
+    );
+  }
+
+  /**
+   * List Teams users.
+   */
+  async listTeamsUsers(ctx: ServiceCallContext, limit = 100): Promise<TeamsUsersResponse> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    return this.call<TeamsUsersResponse>(ctx, `/internal/teams/users?${params}`);
+  }
+
+  /**
+   * Get a Teams user's info.
+   */
+  async getTeamsUserInfo(ctx: ServiceCallContext, userId: string): Promise<TeamsUserInfoResponse> {
+    return this.call<TeamsUserInfoResponse>(
+      ctx,
+      `/internal/teams/users/${encodeURIComponent(userId)}`,
+    );
+  }
+
+  /**
+   * Get replies in a Teams thread (replies to a root message).
+   */
+  async getTeamsThreadReplies(
+    ctx: ServiceCallContext,
+    teamId: string,
+    channelId: string,
+    messageId: string,
+    limit = 50,
+  ): Promise<TeamsThreadRepliesResponse> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    return this.call<TeamsThreadRepliesResponse>(
+      ctx,
+      `/internal/teams/threads/${encodeURIComponent(teamId)}/${encodeURIComponent(channelId)}/${encodeURIComponent(messageId)}?${params}`,
+    );
+  }
+
+  /**
+   * Send a Teams channel message (optionally as a reply to a root message).
+   */
+  async sendTeamsMessage(
+    ctx: ServiceCallContext,
+    channelId: string,
+    text: string,
+    replyToId?: string,
+  ): Promise<TeamsSendMessageResponse> {
+    return this.call<TeamsSendMessageResponse>(ctx, '/internal/teams/messages', {
+      method: 'POST',
+      body: JSON.stringify({ channelId, text, replyToId }),
     });
   }
 

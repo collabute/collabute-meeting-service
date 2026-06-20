@@ -7,6 +7,7 @@ import type { WebSocketService } from '../websocket/websocket.service';
 import type { ContextGraphPublisherService, DecisionExtractorService } from '../context-graph';
 import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
 import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
+import type { ShareLinkService } from '../meetings/services/share-link.service';
 import type { MeetingSearchService } from '../meetings/services/meeting-search.service';
 import type { InboxClient } from '../common/clients/inbox.client';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
@@ -28,6 +29,7 @@ export interface InngestDependencies {
   decisionExtractor?: DecisionExtractorService;
   qualityAnalyzer?: QualityAnalyzerService;
   shareGenerator?: ShareGeneratorService;
+  shareLink?: ShareLinkService;
   meetingSearch?: MeetingSearchService;
   inboxClient?: InboxClient;
 }

@@ -22,7 +22,9 @@ import {
   type DismissEventResponse,
   type SyncCalendarResponse,
   type GoogleCalendarWebhookHeaders,
+  type MicrosoftCalendarWebhookPayload,
 } from './calendar.types';
+import type { CalendarProvider } from '../database';
 
 @Controller('calendar')
 export class CalendarController {
@@ -58,11 +60,13 @@ export class CalendarController {
 
     const mappedEvents: CalendarEventResponse[] = events.map((event) => ({
       id: event.id,
+      provider: event.provider,
       title: event.title,
       description: event.description,
       startTime: event.startTime.toISOString(),
       endTime: event.endTime.toISOString(),
       meetingUrl: event.meetingUrl,
+      sourceUrl: event.sourceUrl,
       location: event.location,
       attendees: event.attendees,
       attendeeProfiles: event.attendeeProfiles ?? null,
@@ -128,11 +132,25 @@ export class CalendarController {
     };
   }
 
+  @Post('webhooks/microsoft')
+  @Public()
+  async handleMicrosoftWebhook(
+    @Query('validationToken') validationToken: string | undefined,
+    @Body() body: MicrosoftCalendarWebhookPayload,
+  ): Promise<string | { success: boolean; queued: boolean }> {
+    if (validationToken) {
+      return validationToken;
+    }
+
+    return this.calendarSyncService.handleMicrosoftWebhookNotification(body);
+  }
+
   @Post('internal/register-watch')
   @Public()
   async registerWatch(
     @Headers('x-internal-service-key') serviceKey: string | undefined,
-    @Body() body: { userId?: string; organizationId?: string },
+    @Body()
+    body: { userId?: string; organizationId?: string; provider?: CalendarProvider },
   ): Promise<{ success: boolean }> {
     const expectedKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
     if (!expectedKey || serviceKey !== expectedKey) {
@@ -143,7 +161,11 @@ export class CalendarController {
       throw new HttpException('userId is required', HttpStatus.BAD_REQUEST);
     }
 
-    await this.calendarSyncService.activateCalendarConnection(body.userId, body.organizationId);
+    await this.calendarSyncService.activateCalendarConnection(
+      body.userId,
+      body.organizationId,
+      body.provider ?? 'google',
+    );
     return { success: true };
   }
 
@@ -157,17 +179,19 @@ export class CalendarController {
   async cleanupUserData(
     @Headers('x-internal-service-key') serviceKey: string | undefined,
     @Headers('x-user-id') userId: string | undefined,
+    @Body() body: { userId?: string; provider?: CalendarProvider } | undefined,
   ): Promise<{ success: boolean }> {
     const expectedKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
     if (!expectedKey || serviceKey !== expectedKey) {
       throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
     }
 
-    if (!userId) {
+    const targetUserId = body?.userId ?? userId;
+    if (!targetUserId) {
       throw new HttpException('x-user-id header required', HttpStatus.BAD_REQUEST);
     }
 
-    await this.calendarSyncService.cleanupUserCalendarData(userId);
+    await this.calendarSyncService.cleanupUserCalendarData(targetUserId, body?.provider);
     return { success: true };
   }
 }

@@ -9,6 +9,7 @@ export interface ToolAuthorizationUserContext {
 export interface OrganizationToolSettings {
   activeTaskProvider: 'LINEAR' | 'JIRA' | null;
   hasSlackConnected: boolean;
+  hasTeamsConnected: boolean;
   hasVercelConnected: boolean;
   hasPosthogConnected: boolean;
   hasInsightsFeature: boolean;
@@ -50,6 +51,18 @@ const SLACK_READ_TOOLS = new Set([
 ]);
 
 const SLACK_WRITE_TOOLS = new Set(['prepareSendSlackMessage']);
+
+const TEAMS_READ_TOOLS = new Set([
+  'getTeamsConversations',
+  'searchTeamsMessages',
+  'listTeamsChannels',
+  'getTeamsChannelInfo',
+  'listTeamsUsers',
+  'getTeamsUserInfo',
+  'getTeamsThreadReplies',
+]);
+
+const TEAMS_WRITE_TOOLS = new Set(['prepareSendTeamsMessage']);
 
 const LINEAR_READ_TOOLS = new Set(['findRelatedMeetings', 'getIssueContext']);
 const LINEAR_WRITE_TOOLS = new Set(['prepareCreateLinearSubIssue', 'prepareUpdateLinearIssue']);
@@ -108,7 +121,47 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
   'getRecentMeetings',
   'getMeetingSummary',
   'searchMeetings',
+  // Tool-discovery meta-tools (progressive disclosure). They only surface/activate
+  // tools that already passed authorization, so they are always safe to expose.
+  'search_tools',
+  'load_tools',
 ]);
+
+/**
+ * Display-only metadata describing which integration/feature a tool belongs to.
+ * Used by the tool registry to explain search results — NOT for gating
+ * (gating already happened via authorizeToolAccess / filterAuthorizedTools).
+ */
+export function getToolIntegrationMeta(toolName: string): {
+  requiredIntegration?: 'slack' | 'teams' | 'vercel' | 'linear' | 'jira' | 'posthog';
+  requiredFeature?: 'insights' | 'vercelBilling';
+} {
+  if (SLACK_READ_TOOLS.has(toolName) || SLACK_WRITE_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'slack' };
+  }
+  if (TEAMS_READ_TOOLS.has(toolName) || TEAMS_WRITE_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'teams' };
+  }
+  if (VERCEL_BILLING_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'vercel', requiredFeature: 'vercelBilling' };
+  }
+  if (VERCEL_READ_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'vercel' };
+  }
+  if (POSTHOG_READ_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'posthog' };
+  }
+  if (LINEAR_READ_TOOLS.has(toolName) || LINEAR_WRITE_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'linear' };
+  }
+  if (JIRA_READ_TOOLS.has(toolName) || JIRA_WRITE_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'jira' };
+  }
+  if (INSIGHTS_TOOLS.has(toolName)) {
+    return { requiredFeature: 'insights' };
+  }
+  return {};
+}
 
 const hasRoleAtLeast = (role: string | null | undefined, minimum: 'member' | 'admin' | 'owner'): boolean => {
   const normalizedRole = (role ?? 'member').toLowerCase() as (typeof ROLE_ORDER)[number];
@@ -230,6 +283,20 @@ export function authorizeToolAccess(
   if (SLACK_WRITE_TOOLS.has(toolName)) {
     if (!canWriteIntegrations(userContext)) {
       return { allowed: false, reason: 'You do not have permission to send Slack messages.' };
+    }
+    return { allowed: true };
+  }
+
+  if (TEAMS_READ_TOOLS.has(toolName)) {
+    if (!canReadIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access Microsoft Teams tools.' };
+    }
+    return { allowed: true };
+  }
+
+  if (TEAMS_WRITE_TOOLS.has(toolName)) {
+    if (!canWriteIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to send Microsoft Teams messages.' };
     }
     return { allowed: true };
   }

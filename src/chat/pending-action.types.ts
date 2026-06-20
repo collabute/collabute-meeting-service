@@ -9,6 +9,7 @@ export interface PendingCreateCalendarEvent {
   organizationId: string;
   createdAt: string;
   payload: {
+    provider: 'outlook';
     title: string;
     startTime: string;
     endTime: string;
@@ -24,7 +25,8 @@ export interface PendingUpdateCalendarEvent {
   organizationId: string;
   createdAt: string;
   payload: {
-    googleEventId: string;
+    provider: 'google' | 'outlook';
+    externalEventId: string;
     currentValues: Record<string, unknown>;
     proposedChanges: Record<string, unknown>;
   };
@@ -56,6 +58,7 @@ export type PendingAction =
   | PendingUpdateCalendarEvent
   | PendingCreateEmail
   | PendingSendSlackMessage
+  | PendingSendTeamsMessage
   | PendingCreateLinearSubIssue
   | PendingUpdateLinearIssue
   | PendingCreateJiraSubTask
@@ -72,6 +75,20 @@ export interface PendingSendSlackMessage {
     channelId: string;
     text: string;
     threadTs?: string;
+  };
+}
+
+// --- Microsoft Teams message pending action ---
+
+export interface PendingSendTeamsMessage {
+  action: 'send_teams_message';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    channelId: string;
+    text: string;
+    replyToId?: string;
   };
 }
 

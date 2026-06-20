@@ -40,6 +40,10 @@ jest.mock('./services/meeting-search.service', () => ({
   MeetingSearchService: class {},
 }));
 
+jest.mock('./services/participant-preview.service', () => ({
+  ParticipantPreviewService: class {},
+}));
+
 import { MeetingsService } from './meetings.service';
 
 function createMeeting(status: string, overrides: Record<string, unknown> = {}) {
@@ -109,6 +113,7 @@ function createService(selectResults: unknown[], updateResult: unknown[] = []) {
   const service = new MeetingsService(
     drizzle as never,
     inngest as never,
+    {} as never,
     {} as never,
     {} as never,
     {} as never,

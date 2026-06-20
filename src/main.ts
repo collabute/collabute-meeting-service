@@ -15,6 +15,7 @@ import { WebSocketService } from './websocket/websocket.service';
 import { ContextGraphPublisherService, DecisionExtractorService } from './context-graph';
 import { QualityAnalyzerService } from './meetings/services/quality-analyzer.service';
 import { ShareGeneratorService } from './meetings/services/share-generator.service';
+import { ShareLinkService } from './meetings/services/share-link.service';
 import { MeetingSearchService } from './meetings/services/meeting-search.service';
 import { InboxClient } from './common/clients/inbox.client';
 import { PinoLoggerService } from './common/services/pino-logger.service';
@@ -61,6 +62,7 @@ async function bootstrap() {
     decisionExtractor: app.get(DecisionExtractorService),
     qualityAnalyzer: app.get(QualityAnalyzerService),
     shareGenerator: app.get(ShareGeneratorService),
+    shareLink: app.get(ShareLinkService),
     meetingSearch: app.get(MeetingSearchService),
     inboxClient: app.get(InboxClient),
   });

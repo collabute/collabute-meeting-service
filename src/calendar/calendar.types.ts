@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { CalendarProvider } from '../database';
 
 /**
  * Calendar module types
@@ -20,11 +21,13 @@ export interface CalendarAttendeeProfile {
 // API Response types
 export interface CalendarEventResponse {
   id: string;
+  provider: CalendarProvider;
   title: string;
   description: string | null;
   startTime: string;
   endTime: string;
   meetingUrl: string | null;
+  sourceUrl?: string | null;
   location: string | null;
   attendees: string[] | null;
   attendeeProfiles?: CalendarAttendeeProfile[] | null;
@@ -108,6 +111,44 @@ export interface GoogleCalendarEvent {
   htmlLink?: string;
 }
 
+export interface MicrosoftGraphEvent {
+  id: string;
+  subject?: string | null;
+  bodyPreview?: string | null;
+  body?: {
+    contentType?: string;
+    content?: string;
+  };
+  start?: {
+    dateTime?: string;
+    timeZone?: string;
+  };
+  end?: {
+    dateTime?: string;
+    timeZone?: string;
+  };
+  attendees?: Array<{
+    emailAddress?: {
+      address?: string;
+      name?: string;
+    };
+  }>;
+  isCancelled?: boolean;
+  location?: {
+    displayName?: string | null;
+  };
+  onlineMeeting?: {
+    joinUrl?: string | null;
+  } | null;
+  webLink?: string | null;
+}
+
+export interface MicrosoftGraphDeltaResponse {
+  value: MicrosoftGraphEvent[];
+  '@odata.nextLink'?: string;
+  '@odata.deltaLink'?: string;
+}
+
 export interface GoogleCalendarListResponse {
   kind: string;
   etag: string;
@@ -154,7 +195,18 @@ export interface GoogleCalendarWebhookHeaders {
   messageNumber?: string;
 }
 
+export interface MicrosoftCalendarWebhookPayload {
+  validationToken?: string;
+  value?: Array<{
+    subscriptionId?: string;
+    clientState?: string;
+    changeType?: string;
+    resource?: string;
+  }>;
+}
+
 export interface CreateCalendarEventPayload {
+  provider?: CalendarProvider;
   title: string;
   startTime: string;
   endTime: string;
@@ -164,6 +216,7 @@ export interface CreateCalendarEventPayload {
 }
 
 export interface UpdateCalendarEventPayload {
+  provider?: CalendarProvider;
   title?: string;
   startTime?: string;
   endTime?: string;

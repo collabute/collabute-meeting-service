@@ -33,6 +33,7 @@ const INTENT_KEYWORDS: Record<ChatIntent, RegExp[]> = {
   meeting: [/\bmeeting|meetings|recap|summary|decision|action item\b/i],
   task: [/\btask|tasks|todo|issue|linear|jira|assignee|owner|status\b/i],
   slack: [/\bslack|channel|thread|reply|message|dm\b/i],
+  teams: [/\bteams|microsoft teams|channel|thread|reply|message|chat\b/i],
   vercel: [/\bvercel|deploy(?:ment)?|runtime|build|billing|logs?\b/i],
   posthog: [/\bposthog|analytics|funnel|dashboard|hogql|conversion|error tracking|llm cost\b/i],
   insights: [/\bfeedback|customer|user|insight|recommendation|pain point\b/i],

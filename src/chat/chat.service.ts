@@ -8,9 +8,12 @@ import {
   type StreamEvent,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
+import type { UpdateCalendarEventPayload } from '../calendar/calendar.types';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
+import { mapSearchMeetingToArtifact } from './map-search-meeting-artifact';
 import type { MeetingViewerContext } from '../meetings/services/meeting-access.service';
+import { BLOCKER_ESCALATION_DRAFT_MODEL } from '../common/constants';
 import { RedisService } from '../redis';
 import { TranscriptStoreService } from '../transcript-store';
 import {
@@ -51,7 +54,6 @@ import {
   type PendingDisambiguation,
 } from './pending-disambiguation.types';
 import { buildFallbackResponse, buildToolSummary, isGenericResponse } from './response-guard';
-import { buildToolPickerPrompt, parseToolPickerResponse } from './tool-router';
 import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
@@ -80,8 +82,19 @@ import {
 import { extractAgentMemoriesFromConversation } from './agent-memory';
 import type { AgentMemoryUserContext } from './agent-memory.types';
 import { authorizeToolAccess, type OrganizationToolSettings } from './tool-authorization';
+import {
+  buildToolRegistry,
+  searchToolRegistry,
+  findRegistryEntry,
+  registryDomains,
+} from './tool-registry';
 import { checkToolRateLimit } from './tool-ratelimit';
 import { RunService } from './run.service';
+import {
+  HomeChatHistoryService,
+  type HomeChatPersistedMessage,
+  type HomeChatSessionSummary,
+} from './home-chat-history.service';
 import type { ReplayRunResult, Run } from './run.types';
 import {
   type PendingTaskAction,
@@ -92,6 +105,7 @@ import {
   type PendingUpdateCalendarEvent,
   type PendingCreateEmail,
   type PendingSendSlackMessage,
+  type PendingSendTeamsMessage,
   type PendingCreateLinearSubIssue,
   type PendingUpdateLinearIssue,
   type PendingCreateJiraSubTask,
@@ -101,12 +115,19 @@ import {
   PENDING_ACTION_KEY_PREFIX,
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
+import { generateText, Output, type PrepareStepFunction } from 'ai';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
 }
 
+const BlockerTicketDraftSchema = z.object({
+  title: z.string().min(1).max(200),
+  description: z.string().optional(),
+  priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+  assigneeEmail: z.string().email().optional(),
+});
 const CLIENT_HISTORY_MAX_MESSAGES = 20;
 const CLIENT_HISTORY_MAX_MESSAGE_LENGTH = 4000;
 
@@ -144,15 +165,18 @@ interface IntentSignalSet {
   hasTask: boolean;
   hasTaskMutation: boolean;
   hasSlack: boolean;
+  hasTeams: boolean;
   hasInsights: boolean;
   hasMeeting: boolean;
 }
 
 type IntegrationMentionProvider =
   | 'google_calendar'
+  | 'outlook_calendar'
   | 'linear'
   | 'jira'
   | 'slack'
+  | 'microsoft_teams'
   | 'vercel'
   | 'github'
   | 'posthog';
@@ -187,6 +211,11 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
 
 const TASK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.task);
 const SLACK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.slack);
+const TEAMS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.teams);
+
+// Extra step budget for dynamic tool loading: a search_tools -> load_tools -> call
+// sequence costs ~2 steps beyond what the warm-start request would have needed.
+const DYNAMIC_TOOLING_STEP_HEADROOM = 2;
 const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
 const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
 const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
@@ -258,6 +287,7 @@ export class ChatService {
     private readonly vercelMcp: VercelMcpClient,
     private readonly mcpToolBridge: McpToolBridgeClient,
     private readonly runService: RunService,
+    private readonly homeChatHistory: HomeChatHistoryService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -342,9 +372,10 @@ export class ChatService {
   private async resolveOrganizationToolSettings(
     userContext: UserContext,
   ): Promise<OrganizationToolSettings> {
-    const [taskProvider, slack, vercel, posthog] = await Promise.all([
+    const [taskProvider, slack, teams, vercel, posthog] = await Promise.all([
       this.getActiveTaskProvider(userContext.organizationId),
       this.checkSlackConnection(userContext.organizationId),
+      this.checkTeamsConnection(userContext.organizationId),
       this.checkVercelConnection(userContext.organizationId),
       this.mcpToolBridge.getPosthogStatus(userContext.organizationId),
     ]);
@@ -352,6 +383,7 @@ export class ChatService {
     return {
       activeTaskProvider: taskProvider.provider,
       hasSlackConnected: slack.isConnected,
+      hasTeamsConnected: teams.isConnected,
       hasVercelConnected: vercel.isConnected,
       hasPosthogConnected: posthog.isConnected,
       hasInsightsFeature: this.isProductInsightsChatEnabled(),
@@ -371,6 +403,8 @@ export class ChatService {
         return 'prepareAssignTask';
       case 'send_slack_message':
         return 'prepareSendSlackMessage';
+      case 'send_teams_message':
+        return 'prepareSendTeamsMessage';
       case 'create_linear_sub_issue':
         return 'prepareCreateLinearSubIssue';
       case 'update_linear_issue':
@@ -402,6 +436,8 @@ export class ChatService {
         return 'assignTask';
       case 'send_slack_message':
         return 'sendSlackMessage';
+      case 'send_teams_message':
+        return 'sendTeamsMessage';
       case 'create_linear_sub_issue':
         return 'createLinearSubIssue';
       case 'update_linear_issue':
@@ -456,6 +492,8 @@ export class ChatService {
 
   private getToolProgressLabel(toolName: string): string {
     const labels: Record<string, string> = {
+      search_tools: 'Finding the right tools',
+      load_tools: 'Loading tools',
       fetchWorkspaceContext: 'Loading workspace context',
       getUpcomingCalendarEvents: 'Checking your calendar',
       getCalendarEventsForDate: 'Checking calendar events',
@@ -472,6 +510,13 @@ export class ChatService {
       getRecentActivity: 'Getting recent activity',
       getSlackConversations: 'Fetching Slack messages',
       searchSlackMessages: 'Searching Slack',
+      getTeamsConversations: 'Fetching Teams messages',
+      searchTeamsMessages: 'Searching Teams',
+      listTeamsChannels: 'Loading Teams channels',
+      getTeamsChannelInfo: 'Loading Teams channel',
+      listTeamsUsers: 'Loading Teams members',
+      getTeamsUserInfo: 'Loading Teams member',
+      getTeamsThreadReplies: 'Reading Teams thread',
       posthogListProjects: 'Loading PostHog projects',
       posthogProjectStatus: 'Checking PostHog project',
       posthogListDashboards: 'Loading PostHog dashboards',
@@ -509,6 +554,14 @@ export class ChatService {
       (has(/\b(send|post|reply|search|check|look)\b/) &&
         has(/\bmessage(?:s)?\b|\bconversation(?:s)?\b/));
 
+    // Teams is anchored to the explicit "teams" keyword to avoid colliding with
+    // generic "team", Vercel teams, or Linear teams. Bare "channel/thread/message"
+    // intentionally route to Slack unless "teams"/"microsoft teams" is present.
+    const hasTeamsContext =
+      has(/\bmicrosoft teams\b|\bms teams\b/) ||
+      (has(/\bteams\b/) &&
+        has(/\bchannel\b|\bmessage(?:s)?\b|\bchat\b|\bdm\b|\bpost\b|\breply\b|\bconversation(?:s)?\b/));
+
     return {
       hasVercel:
         conversationScope.vercel?.projectId !== undefined ||
@@ -539,6 +592,7 @@ export class ChatService {
         /\b(create|add|update|assign|reassign|make|set up|build|mark|close|complete|done|finish|move|rename|edit|change|status)\b/,
       ),
       hasSlack: hasSlackContext || scopedHints.hasSlack,
+      hasTeams: hasTeamsContext,
       hasInsights:
         scopedHints.hasInsights ||
         has(
@@ -576,6 +630,7 @@ export class ChatService {
     if (signals.hasCalendar) addCandidate('calendar');
     if (signals.hasTask) addCandidate('task');
     if (signals.hasSlack) addCandidate('slack');
+    if (signals.hasTeams) addCandidate('teams');
     if (signals.hasInsights) addCandidate('insights');
     if (signals.hasMeeting) addCandidate('meeting');
 
@@ -607,6 +662,7 @@ export class ChatService {
       intent === 'task'
         ? 5
         : intent === 'slack' ||
+            intent === 'teams' ||
             intent === 'general' ||
             intent === 'vercel' ||
             intent === 'posthog' ||
@@ -669,71 +725,6 @@ export class ChatService {
     return this.pickToolsByNames([...eligibleToolNames], allTools);
   }
 
-  private getPreferredTaskMutationTool(message: string, toolNames: string[]): string | undefined {
-    const normalized = message.toLowerCase();
-    const has = (toolName: string) => toolNames.includes(toolName);
-
-    if (/confirm|go ahead|create it|do it|approve/.test(normalized) && has('confirmAction')) {
-      return 'confirmAction';
-    }
-    if (/assign/.test(normalized) && has('prepareAssignTask')) {
-      return 'prepareAssignTask';
-    }
-    if (
-      /update|change|move|mark|set status|set due|rename|edit/.test(normalized) &&
-      has('prepareUpdateTask')
-    ) {
-      return 'prepareUpdateTask';
-    }
-    if (
-      /\b(tasks|issues|todos)\b/.test(normalized) ||
-      /\n\s*\d+\./.test(message) ||
-      /^[\s\S]*\b1\./m.test(message)
-    ) {
-      if (has('prepareBulkCreateTasks')) {
-        return 'prepareBulkCreateTasks';
-      }
-    }
-    if (has('prepareCreateTask')) {
-      return 'prepareCreateTask';
-    }
-    if (has('prepareBulkCreateTasks')) {
-      return 'prepareBulkCreateTasks';
-    }
-
-    return undefined;
-  }
-
-  private ensureConfirmationToolSelection(
-    message: string,
-    candidateIntents: ChatIntent[],
-    selectedNames: string[],
-    allowedToolNames: string[],
-  ): string[] {
-    if (!candidateIntents.includes('task')) {
-      return selectedNames;
-    }
-
-    const signals = this.getIntentSignals(message, {});
-    if (!signals.hasTaskMutation) {
-      return selectedNames;
-    }
-
-    const hasTaskMutationTool = selectedNames.some((toolName) =>
-      CONFIRMATION_REQUIRED_TOOLS.has(toolName),
-    );
-    if (hasTaskMutationTool) {
-      return selectedNames;
-    }
-
-    const preferredTool = this.getPreferredTaskMutationTool(message, allowedToolNames);
-    if (!preferredTool) {
-      return selectedNames;
-    }
-
-    return [preferredTool, ...selectedNames.filter((toolName) => toolName !== preferredTool)];
-  }
-
   private shouldRequireToolCallForPlan(
     message: string,
     plan: Pick<RoutedMessagePlan, 'candidateIntents' | 'selectedTools'>,
@@ -791,35 +782,14 @@ export class ChatService {
       primaryIntent,
       allTools,
     );
-    const alwaysInclude =
-      eligibleTools.fetchWorkspaceContext !== undefined
-        ? ({ fetchWorkspaceContext: eligibleTools.fetchWorkspaceContext } as Record<
-            string,
-            ToolDefinition
-          >)
-        : {};
-    const routedEligibleTools =
-      primaryIntent === 'slack' && candidateIntents.length === 1
-        ? this.applySlackToolRouting(message, eligibleTools)
-        : primaryIntent === 'vercel' && candidateIntents.length === 1
-          ? {
-              ...this.applyVercelToolRouting(message, eligibleTools),
-              ...alwaysInclude,
-            }
-          : eligibleTools;
-    const eligibleToolNames = Object.keys(routedEligibleTools);
-    const useToolPicker =
-      (routeReason.startsWith('llm_classifier:') && mentionedIntents.length === 0) ||
-      candidateIntents.length > 1;
-    const tools = useToolPicker
-      ? await this.selectToolsForMessage(
-          message,
-          primaryIntent,
-          routedEligibleTools,
-          candidateIntents,
-        )
-      : routedEligibleTools;
-    const selectedTools = Object.keys(tools);
+    // Dynamic tool loading: the warm-start set is simply the candidate intents'
+    // tool groups. We intentionally no longer run the LLM tool-picker or the
+    // per-domain regex routing to pre-prune within a domain — the model expands
+    // beyond the warm-start on demand via the search_tools/load_tools meta-tools,
+    // so over-pruning here can no longer make a capability unreachable.
+    const tools = eligibleTools;
+    const eligibleToolNames = Object.keys(tools);
+    const selectedTools = eligibleToolNames;
 
     const mutationRiskSummary = getMutationToolsInPlan(selectedTools);
 
@@ -829,7 +799,7 @@ export class ChatService {
       candidateIntents,
       maxSteps,
       routeReason,
-      retryMode: useToolPicker ? 'broaden-on-unavailable-tool' : 'none',
+      retryMode: 'none',
       eligibleToolNames,
       selectedTools,
       tools,
@@ -841,6 +811,155 @@ export class ChatService {
     };
   }
 
+  /**
+   * Progressive disclosure (best-practice agentic tool calling).
+   *
+   * Registers the FULL authorized tool set with the model, but only exposes a
+   * small warm-start subset on the first step plus two always-active meta-tools
+   * (`search_tools` / `load_tools`). The model can discover and activate any other
+   * tool on demand — so it is never blind to its capabilities — while prompt size
+   * stays bounded because `activeTools` controls what is serialized into the prompt.
+   *
+   * `load_tools` records names into a per-turn mutable set that `prepareStep` reads
+   * before each subsequent step to widen the active set. All tools remain wrapped by
+   * `wrapWithSpan` (auth/rate-limit/sanitize/trace) regardless of how they activate.
+   */
+  private buildDynamicToolingContext(
+    allTools: Record<string, ToolDefinition>,
+    warmStartNames: string[],
+  ): {
+    tools: Record<string, ToolDefinition>;
+    activeTools: string[];
+    prepareStep: PrepareStepFunction;
+    warmStartTools: Record<string, ToolDefinition>;
+    capabilityIndex: string;
+  } {
+    const registry = buildToolRegistry(allTools);
+    const activatedSet = new Set<string>();
+    const META = ['search_tools', 'load_tools'];
+
+    const searchTool: ToolDefinition = {
+      description:
+        'Discover tools available for this request that are not already active. Call this ' +
+        'whenever the user needs a capability your active tools do not cover (Slack, Microsoft ' +
+        'Teams, Vercel, PostHog analytics, tasks, meetings, calendar, product insights). Returns ' +
+        'matching tool names with one-line descriptions and their domain. Then call load_tools ' +
+        'with the names you want. Only tools connected and permitted for this workspace appear.',
+      inputSchema: z.object({
+        query: z
+          .string()
+          .min(1)
+          .describe(
+            'What you want to do, in a few words (e.g. "send a teams message", "list vercel deployments")',
+          ),
+        domain: z
+          .string()
+          .optional()
+          .describe(
+            `Optional domain filter: ${Object.keys(TOOL_GROUPS)
+              .filter((d) => d !== 'general')
+              .join(', ')}`,
+          ),
+      }),
+      execute: async (args: unknown) => {
+        const { query, domain } = (args ?? {}) as { query?: string; domain?: string };
+        const domainFilter = domain && domain in TOOL_GROUPS ? (domain as ChatIntent) : undefined;
+        const results = searchToolRegistry(registry, String(query ?? ''), domainFilter);
+        return {
+          type: 'tool_search',
+          tools: results,
+          hint:
+            results.length > 0
+              ? 'Call load_tools with the exact names you want, then call those tools.'
+              : 'No matching tools — try a different query/domain, or that capability is not connected.',
+        };
+      },
+    };
+
+    const loadTool: ToolDefinition = {
+      description:
+        'Activate one or more tools (by exact name from search_tools) so you can call them on ' +
+        'your next step. Pass every tool you intend to use. Returns confirmation plus each ' +
+        "activated tool's parameters. After this returns, call the tools directly.",
+      inputSchema: z.object({
+        names: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(10)
+          .describe('Exact tool names to activate, from search_tools results'),
+      }),
+      execute: async (args: unknown) => {
+        const { names } = (args ?? {}) as { names?: string[] };
+        const activated: Array<{ name: string; parameters: string }> = [];
+        const rejected: Array<{ name: string; reason: string }> = [];
+        for (const name of Array.isArray(names) ? names : []) {
+          const entry = findRegistryEntry(registry, name);
+          if (!entry) {
+            rejected.push({ name, reason: 'unknown_or_unavailable' });
+            continue;
+          }
+          activatedSet.add(name);
+          activated.push({ name, parameters: entry.paramsHint || 'see schema' });
+        }
+        return {
+          type: 'tool_load',
+          activated,
+          rejected,
+          hint:
+            activated.length > 0
+              ? 'These tools are now active — call them directly on your next step.'
+              : 'No tools were activated.',
+        };
+      },
+    };
+
+    const tools: Record<string, ToolDefinition> = {
+      ...allTools,
+      search_tools: searchTool,
+      load_tools: loadTool,
+    };
+
+    const warmStart = warmStartNames.filter((name) => allTools[name]);
+    const warmStartTools: Record<string, ToolDefinition> = {};
+    for (const name of warmStart) warmStartTools[name] = allTools[name];
+
+    const activeTools = [...new Set([...warmStart, ...META])];
+    const prepareStep: PrepareStepFunction = () => ({
+      activeTools: [...new Set([...warmStart, ...activatedSet, ...META])],
+    });
+
+    return {
+      tools,
+      activeTools,
+      prepareStep,
+      warmStartTools,
+      capabilityIndex: this.buildCapabilityIndex(registryDomains(registry)),
+    };
+  }
+
+  private buildCapabilityIndex(domains: ChatIntent[]): string {
+    const labels: Record<string, string> = {
+      calendar: 'calendar/schedule',
+      meeting: 'meetings & transcripts',
+      task: 'tasks (Linear/Jira)',
+      slack: 'Slack',
+      teams: 'Microsoft Teams',
+      vercel: 'Vercel deployments & billing',
+      posthog: 'PostHog product analytics',
+      insights: 'product feedback & insights',
+      general: 'workspace context',
+    };
+    const list = [...new Set(domains.map((d) => labels[d] ?? d))].join(', ');
+    return [
+      '## Your tools (progressive disclosure)',
+      `A few tools for the likely intent are already active. You also have access to these capability domains: ${list}.`,
+      'To use a capability that is not already in your active tools, first call `search_tools` ' +
+        '(a short query, optionally a domain), then `load_tools` with the names, then call the tools. ' +
+        'Never tell the user a capability is unavailable without calling `search_tools` first. ' +
+        'Only connected, permitted tools are discoverable.',
+    ].join('\n');
+  }
+
   private getMentionedIntents(mentions: IntegrationMentionProvider[]): ChatIntent[] {
     const intents: ChatIntent[] = [];
     const add = (intent: ChatIntent) => {
@@ -850,6 +969,7 @@ export class ChatService {
     for (const mention of mentions) {
       switch (mention) {
         case 'google_calendar':
+        case 'outlook_calendar':
           add('calendar');
           break;
         case 'linear':
@@ -858,6 +978,9 @@ export class ChatService {
           break;
         case 'slack':
           add('slack');
+          break;
+        case 'microsoft_teams':
+          add('teams');
           break;
         case 'vercel':
           add('vercel');
@@ -1241,6 +1364,13 @@ export class ChatService {
       history.push({ role: 'user', content: textContent });
       history.push({ role: 'assistant', content: instantCasualResponse });
       await this.saveConversationHistory(conversationId, history);
+      await this.persistHomeChatTurnIfNeeded(
+        input,
+        conversationId,
+        userContext,
+        textContent,
+        instantCasualResponse,
+      );
 
       trace?.update({
         output: {
@@ -1487,17 +1617,18 @@ export class ChatService {
       },
       authorizationSettings,
     );
-    const tools: Record<string, ToolDefinition> = {};
-    for (const toolName of effectiveRoutedPlan.selectedTools) {
-      const tool = allTools[toolName];
-      if (tool) {
-        tools[toolName] = tool;
-      }
-    }
+    // Progressive disclosure: register the full authorized tool set with the model,
+    // expose only the warm-start subset + the search_tools/load_tools meta-tools, and
+    // let the model activate anything else on demand. `tools` is the full registered set.
+    const dynamicTooling = this.buildDynamicToolingContext(
+      allTools,
+      effectiveRoutedPlan.selectedTools,
+    );
+    const tools = dynamicTooling.tools;
 
     this.logger.debug(
-      `[Chat] Tool filtering: ${Object.keys(tools).length} tools selected for intent "${effectiveRoutedPlan.intent}" ` +
-        `(reason=${effectiveRoutedPlan.routeReason}, eligible=${effectiveRoutedPlan.eligibleToolNames.length}, from ${Object.keys(allTools).length} total)`,
+      `[Chat] Dynamic tooling: warm-start=${Object.keys(dynamicTooling.warmStartTools).length}, ` +
+        `registered=${Object.keys(tools).length} (intent "${effectiveRoutedPlan.intent}", reason=${effectiveRoutedPlan.routeReason})`,
     );
 
     try {
@@ -1512,13 +1643,20 @@ export class ChatService {
         currentRetryCount: number,
         currentUnavailableToolName?: string,
       ): AsyncGenerator<StreamEvent> => {
-        const effectiveMaxSteps = this.resolveMaxStepsForMessage(
-          textContent,
-          plan.intent,
-          plan.maxSteps,
-          attemptTools,
-        );
-        const systemPromptBase = this.buildSystemPrompt(userContext, attemptTools, evidenceSection);
+        // Detailed prompt sections reflect the warm-start (active) tools; the full
+        // registered set is reachable via the capability index + search/load tools.
+        const effectiveMaxSteps =
+          this.resolveMaxStepsForMessage(
+            textContent,
+            plan.intent,
+            plan.maxSteps,
+            dynamicTooling.warmStartTools,
+          ) + DYNAMIC_TOOLING_STEP_HEADROOM;
+        const systemPromptBase = `${this.buildSystemPrompt(
+          userContext,
+          dynamicTooling.warmStartTools,
+          evidenceSection,
+        )}\n\n${dynamicTooling.capabilityIndex}`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
           conversationSummary,
@@ -1539,8 +1677,14 @@ export class ChatService {
           model: effectiveModel,
           messages,
           tools: attemptTools,
+          activeTools: dynamicTooling.activeTools,
+          prepareStep: dynamicTooling.prepareStep,
           maxSteps: effectiveMaxSteps,
-          toolChoice: this.shouldRequireToolCallForPlan(textContent, plan, attemptTools)
+          toolChoice: this.shouldRequireToolCallForPlan(
+            textContent,
+            plan,
+            dynamicTooling.warmStartTools,
+          )
             ? 'required'
             : 'auto',
           analytics: this.buildHomepageAnalyticsContext(userContext, {
@@ -1630,6 +1774,13 @@ export class ChatService {
         if (fullResponse) {
           history.push({ role: 'assistant', content: fullResponse });
           await this.saveConversationHistory(conversationId, history);
+          await this.persistHomeChatTurnIfNeeded(
+            input,
+            conversationId,
+            userContext,
+            textContent,
+            fullResponse,
+          );
           this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
         }
 
@@ -2384,6 +2535,22 @@ export class ChatService {
         ),
       },
 
+      prepareSendTeamsMessage: {
+        description:
+          'Prepare a Microsoft Teams message for sending. Returns a preview for user confirmation. Use when the user explicitly asks to send a message or reply in Teams. Do NOT execute directly.',
+        inputSchema: z.object({
+          channelId: z.string().describe('Teams channel ID to send to'),
+          text: z.string().min(1).max(4000).describe('Message text to send'),
+          replyToId: z
+            .string()
+            .optional()
+            .describe('Optional: root message id to reply to (creates a threaded reply)'),
+        }),
+        execute: wrapWithSpan('prepareSendTeamsMessage', (args: unknown) =>
+          this.executePrepareSendTeamsMessage(userContext, args as Record<string, unknown>),
+        ),
+      },
+
       prepareCreateLinearSubIssue: {
         description:
           'Prepare a Linear sub-issue under an existing issue. Returns a preview for user confirmation. Use when the user asks to break down an issue or create child work.',
@@ -2575,6 +2742,123 @@ export class ChatService {
             limit: number;
           };
           return this.executeSlackThreadRepliesTool(userContext, channelId, threadTs, limit);
+        }),
+      },
+
+      // ========================================================================
+      // Microsoft Teams Tools
+      // ========================================================================
+
+      getTeamsConversations: {
+        description:
+          'Get recent messages from a Microsoft Teams channel. Use when the user asks about recent Teams messages in a channel. Requires teamId and channelId (get them from listTeamsChannels).',
+        inputSchema: z.object({
+          teamId: z.string().describe('Teams team (group) ID. Get from listTeamsChannels if unknown.'),
+          channelId: z
+            .string()
+            .describe('Teams channel ID. Get from listTeamsChannels if unknown.'),
+          limit: z.number().min(1).max(50).default(20).describe('Number of messages to fetch'),
+        }),
+        execute: wrapWithSpan('getTeamsConversations', async (args: unknown) => {
+          const { teamId, channelId, limit } = args as {
+            teamId: string;
+            channelId: string;
+            limit: number;
+          };
+          return this.executeTeamsConversationsTool(userContext, teamId, channelId, limit);
+        }),
+      },
+
+      searchTeamsMessages: {
+        description:
+          'Search Microsoft Teams messages by keyword across monitored channels. Use when the user asks to find Teams messages by topic.',
+        inputSchema: z.object({
+          query: z.string().min(1).describe('Search query - keywords or phrase to search for'),
+          channelId: z.string().optional().describe('Optional: limit search to a specific channel'),
+          limit: z.number().min(1).max(50).default(20).describe('Maximum results to return'),
+        }),
+        execute: wrapWithSpan('searchTeamsMessages', async (args: unknown) => {
+          const { query, channelId, limit } = args as {
+            query: string;
+            channelId?: string;
+            limit: number;
+          };
+          return this.executeTeamsSearchTool(userContext, query, channelId, limit);
+        }),
+      },
+
+      listTeamsChannels: {
+        description:
+          'List Microsoft Teams channels available to the connected tenant (each with its id, teamId, teamName, and name). Use this first when the user asks about Teams or when a teamId/channelId is unknown.',
+        inputSchema: z.object({}),
+        execute: wrapWithSpan('listTeamsChannels', async () => {
+          const cacheKey = `tool:teams:channels:${userContext.organizationId}`;
+          return this.getCachedOrExecute(cacheKey, 180, () =>
+            this.executeTeamsListChannelsTool(userContext),
+          );
+        }),
+      },
+
+      getTeamsChannelInfo: {
+        description:
+          'Get details about a Microsoft Teams channel. Use when the user asks about a specific Teams channel.',
+        inputSchema: z.object({
+          teamId: z.string().describe('Teams team (group) ID'),
+          channelId: z.string().describe('Teams channel ID'),
+        }),
+        execute: wrapWithSpan('getTeamsChannelInfo', async (args: unknown) => {
+          const { teamId, channelId } = args as { teamId: string; channelId: string };
+          return this.executeTeamsChannelInfoTool(userContext, teamId, channelId);
+        }),
+      },
+
+      listTeamsUsers: {
+        description:
+          'List Microsoft Teams members (names, emails, IDs). Use when the user asks about people in Teams.',
+        inputSchema: z.object({
+          limit: z.number().min(1).max(200).default(100).describe('Maximum users to return'),
+        }),
+        execute: wrapWithSpan('listTeamsUsers', async (args: unknown) => {
+          const { limit } = args as { limit: number };
+          return this.executeTeamsListUsersTool(userContext, limit);
+        }),
+      },
+
+      getTeamsUserInfo: {
+        description:
+          'Get details about a specific Microsoft Teams user. Use when the user asks about a person in Teams.',
+        inputSchema: z.object({
+          userId: z.string().describe('Teams (Azure AD) user ID'),
+        }),
+        execute: wrapWithSpan('getTeamsUserInfo', async (args: unknown) => {
+          const { userId } = args as { userId: string };
+          return this.executeTeamsUserInfoTool(userContext, userId);
+        }),
+      },
+
+      getTeamsThreadReplies: {
+        description:
+          'Get replies to a Microsoft Teams message (thread). Use when the user asks to see a Teams thread conversation.',
+        inputSchema: z.object({
+          teamId: z.string().describe('Teams team (group) ID'),
+          channelId: z.string().describe('Teams channel ID where the thread is'),
+          messageId: z.string().describe('Root message ID of the thread'),
+          limit: z.number().min(1).max(100).default(50).describe('Maximum replies to return'),
+        }),
+        execute: wrapWithSpan('getTeamsThreadReplies', async (args: unknown) => {
+          const { teamId, channelId, messageId, limit } = args as {
+            teamId: string;
+            channelId: string;
+            messageId: string;
+            limit: number;
+          };
+          return this.executeTeamsThreadRepliesTool(
+            userContext,
+            teamId,
+            channelId,
+            messageId,
+            limit,
+          );
         }),
       },
 
@@ -3105,7 +3389,7 @@ export class ChatService {
 
         if (isNotConnected) {
           this.logger.debug('Calendar not connected, returning early');
-          return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'GOOGLE');
+          return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
         }
       }
 
@@ -3114,10 +3398,21 @@ export class ChatService {
         validHours * 60,
       );
 
+      if (events.length === 0 && this.isCalendarAccessUnavailableError(syncError ?? '')) {
+        return this.createCalendarAccessUnavailableResponse();
+      }
+
       if (events.length === 0) {
         this.logger.debug('No events found, forcing full sync');
         await this.calendarService.forceFullSync(userContext.userId);
-        await this.calendarService.syncUserCalendar(userContext.userId, userContext.organizationId);
+        const syncResult = await this.calendarService.syncUserCalendar(
+          userContext.userId,
+          userContext.organizationId,
+        );
+        const retrySyncError = syncResult.errors.join('; ');
+        if (this.isCalendarAccessUnavailableError(retrySyncError)) {
+          return this.createCalendarAccessUnavailableResponse();
+        }
         events = await this.calendarService.getUpcomingEvents(userContext.userId, validHours * 60);
       }
 
@@ -3132,10 +3427,12 @@ export class ChatService {
           }
           return {
             id: e.id,
+            provider: e.provider,
             title: e.title,
             startTime: startTime.toISOString(),
             endTime: endTime.toISOString(),
             meetingUrl: e.meetingUrl || null,
+            sourceUrl: e.sourceUrl || null,
             attendeeCount: e.attendees?.length || 0,
           };
         })
@@ -3149,7 +3446,10 @@ export class ChatService {
       this.logger.error(`Calendar tool error: ${error}`);
       const message = error instanceof Error ? error.message : String(error);
       if (this.isCalendarNotConnectedError(message)) {
-        return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'GOOGLE');
+        return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
+      }
+      if (this.isCalendarAccessUnavailableError(message)) {
+        return this.createCalendarAccessUnavailableResponse();
       }
       return {
         type: 'calendar_events',
@@ -3189,6 +3489,20 @@ export class ChatService {
     );
   }
 
+  private isCalendarAccessUnavailableError(message: string): boolean {
+    return message.includes('calendar_unavailable');
+  }
+
+  private createCalendarAccessUnavailableResponse() {
+    return {
+      type: 'calendar_events',
+      events: [],
+      error: 'OUTLOOK_CALENDAR_ACCESS_UNAVAILABLE',
+      message:
+        'Outlook is connected, but Microsoft denied calendar access. Reconnect with the Microsoft account that owns the calendar.',
+    };
+  }
+
   /**
    * Execute calendar date tool - fetches events for a specific date (past + future)
    */
@@ -3205,7 +3519,43 @@ export class ChatService {
         };
       }
 
-      const events = await this.calendarService.getEventsForDate(userContext.userId, date);
+      let syncError: string | null = null;
+      try {
+        const syncResult = await this.calendarService.syncUserCalendar(
+          userContext.userId,
+          userContext.organizationId,
+        );
+        if (syncResult.errors.length > 0) {
+          syncError = syncResult.errors.join('; ');
+          this.logger.warn(`Calendar date sync had errors: ${syncError}`);
+        }
+      } catch (err) {
+        syncError = err instanceof Error ? err.message : 'Sync failed';
+        this.logger.warn(`Calendar date sync failed: ${syncError}`);
+      }
+
+      if (syncError && this.isCalendarNotConnectedError(syncError)) {
+        return this.createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
+      }
+
+      let events = await this.calendarService.getEventsForDate(userContext.userId, date);
+      if (events.length === 0 && this.isCalendarAccessUnavailableError(syncError ?? '')) {
+        return this.createCalendarAccessUnavailableResponse();
+      }
+
+      if (events.length === 0) {
+        await this.calendarService.forceFullSync(userContext.userId);
+        const syncResult = await this.calendarService.syncUserCalendar(
+          userContext.userId,
+          userContext.organizationId,
+        );
+        const retrySyncError = syncResult.errors.join('; ');
+        if (this.isCalendarAccessUnavailableError(retrySyncError)) {
+          return this.createCalendarAccessUnavailableResponse();
+        }
+        events = await this.calendarService.getEventsForDate(userContext.userId, date);
+      }
+
       const toValidDate = (value: unknown): Date | null => {
         if (!value) return null;
         const d = value instanceof Date ? value : new Date(value as string);
@@ -3223,10 +3573,12 @@ export class ChatService {
           }
           return {
             id: e.id,
+            provider: e.provider,
             title: e.title,
             startTime: startTime.toISOString(),
             endTime: endTime.toISOString(),
             meetingUrl: e.meetingUrl || null,
+            sourceUrl: e.sourceUrl || null,
             attendeeCount: e.attendees?.length || 0,
           };
         })
@@ -3241,7 +3593,10 @@ export class ChatService {
       this.logger.error(`Calendar date tool error: ${error}`);
       const message = error instanceof Error ? error.message : String(error);
       if (this.isCalendarNotConnectedError(message)) {
-        return this.createNotConnectedResponse('getCalendarEventsForDate', 'GOOGLE');
+        return this.createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
+      }
+      if (this.isCalendarAccessUnavailableError(message)) {
+        return this.createCalendarAccessUnavailableResponse();
       }
       return {
         type: 'calendar_events',
@@ -3429,25 +3784,10 @@ export class ChatService {
         limit,
       );
 
-      const safeISOString = (date: Date | null | undefined): string | null => {
-        if (!date || !(date instanceof Date) || isNaN(date.getTime())) return null;
-        return date.toISOString();
-      };
-
       return {
         type: 'meeting_search',
         query,
-        meetings: result.map((m) => ({
-          id: m.id,
-          title: m.title || 'Untitled Meeting',
-          status: m.status,
-          actualStart: safeISOString(m.actualStart),
-          createdAt: safeISOString(m.createdAt) || new Date().toISOString(),
-          participantCount: m.participantCount || 0,
-          hasTranscription: m.hasTranscription || false,
-          snippet: 'search' in m ? m.search?.snippet : undefined,
-          matchType: 'search' in m ? m.search?.matchType : undefined,
-        })),
+        meetings: result.map((meeting) => mapSearchMeetingToArtifact(meeting)),
         total: result.length,
       };
     } catch (error) {
@@ -4125,8 +4465,27 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
     preferredTaskProvider?: TaskProviderPreference,
+    options?: { forcedProvider?: TaskProviderPreference },
   ): Promise<Record<string, unknown>> {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const forcedProvider = options?.forcedProvider;
+    const activeProvider = forcedProvider
+      ? { provider: forcedProvider }
+      : await this.getActiveTaskProvider(userContext.organizationId);
+
+    if (forcedProvider) {
+      const connected =
+        forcedProvider === 'JIRA'
+          ? await this.checkJiraConnection(userContext.organizationId)
+          : await this.checkLinearConnection(userContext.organizationId);
+      if (!connected.isConnected) {
+        return this.createNotConnectedResponse(
+          'task_preview',
+          this.resolveTaskProviderPromptType(forcedProvider),
+        );
+      }
+    }
+
+    const { provider } = activeProvider;
     if (!provider) {
       return this.createNotConnectedResponse(
         'task_preview',
@@ -4208,9 +4567,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkGoogleCalendarConnection(userContext.userId);
+    const connectionStatus = await this.checkOutlookCalendarConnection(userContext.userId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('calendar_event_preview', 'GOOGLE');
+      return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
     }
 
     const title = String(args.title ?? '').trim();
@@ -4254,6 +4613,7 @@ export class ChatService {
 
     const pendingId = createId();
     const payload: PendingCreateCalendarEvent['payload'] = {
+      provider: 'outlook',
       title,
       startTime,
       endTime,
@@ -4281,6 +4641,7 @@ export class ChatService {
     return {
       type: 'calendar_event_preview',
       action: 'create',
+      provider: 'outlook',
       pendingId,
       event: {
         title: payload.title,
@@ -4298,9 +4659,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkGoogleCalendarConnection(userContext.userId);
+    const connectionStatus = await this.checkOutlookCalendarConnection(userContext.userId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('calendar_event_preview', 'GOOGLE');
+      return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
     }
 
     const eventId = String(args.eventId ?? '').trim();
@@ -4316,6 +4677,14 @@ export class ChatService {
       return {
         type: 'calendar_event_preview',
         error: `Event "${eventId}" not found`,
+      };
+    }
+
+    if (event.provider !== 'outlook') {
+      return {
+        type: 'calendar_event_preview',
+        provider: event.provider,
+        error: 'Calendar write actions are only enabled for Outlook events.',
       };
     }
 
@@ -4350,7 +4719,8 @@ export class ChatService {
       organizationId: userContext.organizationId,
       createdAt: new Date().toISOString(),
       payload: {
-        googleEventId: event.googleEventId,
+        provider: event.provider,
+        externalEventId: event.externalEventId,
         currentValues,
         proposedChanges,
       },
@@ -4375,6 +4745,7 @@ export class ChatService {
     return {
       type: 'calendar_event_preview',
       action: 'update',
+      provider: event.provider,
       pendingId,
       event: {
         title: (merged.title as string) ?? event.title,
@@ -4882,6 +5253,66 @@ export class ChatService {
     };
   }
 
+  private async executePrepareSendTeamsMessage(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const channelId = String(args.channelId ?? '').trim();
+    const text = String(args.text ?? '').trim();
+    const replyToId = String(args.replyToId ?? '').trim() || undefined;
+
+    if (!channelId || !text) {
+      return {
+        type: 'teams_message_preview',
+        error: 'Channel ID and message text are required',
+      };
+    }
+
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_message_preview',
+        channelId,
+        message: null,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    const pendingId = createId();
+    const payload: PendingSendTeamsMessage['payload'] = {
+      channelId,
+      text,
+      replyToId,
+    };
+
+    const pending: PendingSendTeamsMessage = {
+      action: 'send_teams_message',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'teams_message_preview',
+      action: 'send',
+      pendingId,
+      message: payload,
+      requiresConfirmation: true,
+    };
+  }
+
   private async executePrepareCreateLinearSubIssue(
     userContext: UserContext,
     args: Record<string, unknown>,
@@ -5168,6 +5599,199 @@ export class ChatService {
     });
   }
 
+  async prepareBlockerEscalation(
+    userContext: UserContext,
+    input: {
+      blockerId: string;
+      blockerTitle: string;
+      blockerDescription?: string;
+      meetingId?: string;
+      meetingTitle?: string;
+      meetingDateLabel?: string;
+      projectId: string;
+      projectName?: string;
+      provider: TaskProviderPreference;
+    },
+  ): Promise<Record<string, unknown>> {
+    const providerConnected =
+      input.provider === 'JIRA'
+        ? await this.checkJiraConnection(userContext.organizationId)
+        : await this.checkLinearConnection(userContext.organizationId);
+
+    if (!providerConnected.isConnected) {
+      return {
+        meetingContext: input.meetingId
+          ? {
+              id: input.meetingId,
+              title: input.meetingTitle ?? 'Source meeting',
+              dateLabel: input.meetingDateLabel,
+              snippets: [],
+            }
+          : undefined,
+        taskPreview: this.createNotConnectedResponse(
+          'task_preview',
+          input.provider === 'JIRA' ? 'JIRA' : 'LINEAR',
+        ),
+      };
+    }
+
+    const creationContext = await this.executeTaskCreationContextTool(
+      userContext,
+      input.meetingId,
+      input.provider,
+    );
+
+    const meetingSummary =
+      creationContext &&
+      typeof creationContext === 'object' &&
+      'meetingSummary' in creationContext
+        ? (creationContext.meetingSummary as Record<string, unknown> | null)
+        : null;
+
+    const snippets = this.extractBlockerMeetingSnippets(
+      meetingSummary,
+      input.blockerDescription,
+    );
+
+    const draft = await this.draftBlockerTicketFields({
+      userContext,
+      blockerId: input.blockerId,
+      blockerTitle: input.blockerTitle,
+      blockerDescription: input.blockerDescription,
+      projectName: input.projectName,
+      meetingTitle: input.meetingTitle ?? (typeof meetingSummary?.title === 'string'
+        ? meetingSummary.title
+        : undefined),
+      snippets,
+      creationContext,
+    });
+
+    const taskPreview = await this.executePrepareCreateTask(
+      userContext,
+      {
+        title: draft.title,
+        description: draft.description,
+        priority: draft.priority ?? 'HIGH',
+        assigneeEmail: draft.assigneeEmail,
+        projectId: input.projectId,
+      },
+      input.provider,
+      { forcedProvider: input.provider },
+    );
+
+    const meetingContext = input.meetingId
+      ? {
+          id: input.meetingId,
+          title:
+            input.meetingTitle ??
+            (typeof meetingSummary?.title === 'string' ? meetingSummary.title : 'Source meeting'),
+          dateLabel: input.meetingDateLabel,
+          snippets,
+        }
+      : undefined;
+
+    return {
+      meetingContext,
+      taskPreview,
+    };
+  }
+
+  private extractBlockerMeetingSnippets(
+    meetingSummary: Record<string, unknown> | null,
+    blockerDescription?: string,
+  ): string[] {
+    const snippets: string[] = [];
+    if (typeof meetingSummary?.summary === 'string' && meetingSummary.summary.trim()) {
+      snippets.push(meetingSummary.summary.trim().slice(0, 280));
+    }
+    if (Array.isArray(meetingSummary?.decisions)) {
+      for (const decision of meetingSummary.decisions) {
+        if (typeof decision === 'string' && decision.trim()) {
+          snippets.push(decision.trim().slice(0, 200));
+        }
+        if (snippets.length >= 3) break;
+      }
+    }
+    if (snippets.length === 0 && blockerDescription?.trim()) {
+      snippets.push(blockerDescription.trim().slice(0, 280));
+    }
+    return snippets.slice(0, 3);
+  }
+
+  private async draftBlockerTicketFields(input: {
+    userContext: UserContext;
+    blockerId: string;
+    blockerTitle: string;
+    blockerDescription?: string;
+    projectName?: string;
+    meetingTitle?: string;
+    snippets: string[];
+    creationContext: unknown;
+  }): Promise<z.infer<typeof BlockerTicketDraftSchema>> {
+    const fallback: z.infer<typeof BlockerTicketDraftSchema> = {
+      title: input.blockerTitle.slice(0, 200),
+      description: [
+        input.blockerDescription?.trim(),
+        input.meetingTitle ? `Source meeting: ${input.meetingTitle}` : null,
+        ...input.snippets.map((snippet) => `> ${snippet}`),
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      priority: 'HIGH',
+    };
+
+    if (!this.aiService.isAvailable()) {
+      return fallback;
+    }
+
+    try {
+      const model = this.aiService.getLanguageModel(BLOCKER_ESCALATION_DRAFT_MODEL, {
+        distinctId: input.userContext.userId,
+        traceId: `blocker_escalation_${input.blockerId}_${Date.now()}`,
+        groups: { organization: input.userContext.organizationId },
+        privacyMode: true,
+        properties: { aiSurface: 'blocker-escalation-prepare' },
+      });
+
+      const { output } = await generateText({
+        model,
+        messages: [
+          {
+            role: 'user',
+            content: `Draft a task ticket to resolve this blocker.
+
+Blocker title: ${input.blockerTitle}
+Blocker description: ${input.blockerDescription ?? 'N/A'}
+Project: ${input.projectName ?? 'Unknown project'}
+Meeting: ${input.meetingTitle ?? 'Unknown'}
+Meeting snippets:
+${input.snippets.map((snippet) => `- ${snippet}`).join('\n') || '- None'}
+
+Context JSON:
+${JSON.stringify(input.creationContext).slice(0, 4000)}
+
+Return a concise ticket title, markdown description with one quoted meeting snippet, priority, and optional assignee email if obvious from context.`,
+          },
+        ],
+        output: Output.object({ schema: BlockerTicketDraftSchema }),
+      });
+
+      if (!output?.title?.trim()) {
+        return fallback;
+      }
+
+      return {
+        title: output.title.trim().slice(0, 200),
+        description: output.description?.trim() || fallback.description,
+        priority: output.priority ?? fallback.priority,
+        assigneeEmail: output.assigneeEmail,
+      };
+    } catch (error) {
+      this.logger.warn(`Blocker ticket draft failed: ${error}`);
+      return fallback;
+    }
+  }
+
   private async executeConfirmAction(
     userContext: UserContext,
     args: Record<string, unknown>,
@@ -5245,22 +5869,51 @@ export class ChatService {
       );
     }
 
-    // Calendar event creation/update are intentionally disabled (read-only integration).
     if (pending.action === 'create_calendar_event') {
-      return {
-        type: 'calendar_executed',
-        action: 'create',
-        disabled: true,
-        error: 'Calendar write actions are disabled. Google integration is calendar read-only.',
-      };
+      const created = await this.calendarService.createEvent(userContext.userId, pending.payload);
+      return this.withOptionalAutonomyMetadata(
+        {
+          type: 'calendar_executed',
+          action: 'create',
+          provider: 'outlook',
+          event: created,
+          error: created ? undefined : 'Failed to create Outlook calendar event.',
+        },
+        autonomyDecision,
+        Boolean(created),
+      );
     }
     if (pending.action === 'update_calendar_event') {
-      return {
-        type: 'calendar_executed',
-        action: 'update',
-        disabled: true,
-        error: 'Calendar write actions are disabled. Google integration is calendar read-only.',
-      };
+      if (pending.payload.provider !== 'outlook') {
+        return {
+          type: 'calendar_executed',
+          action: 'update',
+          provider: pending.payload.provider,
+          disabled: true,
+          error: 'Calendar write actions are only enabled for Outlook events.',
+        };
+      }
+
+      const updated = await this.calendarService.updateEvent(
+        userContext.userId,
+        pending.payload.externalEventId,
+        {
+          provider: 'outlook',
+          ...pending.payload.proposedChanges,
+        } as UpdateCalendarEventPayload,
+      );
+
+      return this.withOptionalAutonomyMetadata(
+        {
+          type: 'calendar_executed',
+          action: 'update',
+          provider: 'outlook',
+          event: updated,
+          error: updated ? undefined : 'Failed to update Outlook calendar event.',
+        },
+        autonomyDecision,
+        Boolean(updated),
+      );
     }
     // Email creation is intentionally disabled (read-only Google integration).
     if (pending.action === 'create_email') {
@@ -5580,6 +6233,29 @@ export class ChatService {
         );
       }
 
+      // --- Microsoft Teams message send ---
+      if (pending.action === 'send_teams_message') {
+        const p = (pending as PendingSendTeamsMessage).payload;
+        const result = await this.executeTeamsSendMessageTool(
+          userContext,
+          p.channelId,
+          p.text,
+          p.replyToId,
+        );
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            ...result,
+            type: 'teams_message_sent',
+            action: 'send',
+          },
+        );
+      }
+
       // --- Linear sub-issue create ---
       if (pending.action === 'create_linear_sub_issue') {
         const p = (pending as PendingCreateLinearSubIssue).payload;
@@ -5793,6 +6469,8 @@ export class ChatService {
         return 'email.create_draft';
       case 'send_slack_message':
         return 'slack.send_message';
+      case 'send_teams_message':
+        return 'teams.send_message';
       case 'create_linear_sub_issue':
         return 'linear.create_sub_issue';
       case 'update_linear_issue':
@@ -5812,12 +6490,15 @@ export class ChatService {
       case 'assign':
         return pending.providerType;
       case 'create_calendar_event':
+        return 'outlook_calendar';
       case 'update_calendar_event':
-        return 'google_calendar';
+        return pending.payload.provider === 'outlook' ? 'outlook_calendar' : 'google_calendar';
       case 'create_email':
         return 'gmail';
       case 'send_slack_message':
         return 'slack';
+      case 'send_teams_message':
+        return 'microsoft_teams';
       case 'create_linear_sub_issue':
       case 'update_linear_issue':
         return 'linear';
@@ -5856,6 +6537,8 @@ export class ChatService {
         return 'email';
       case 'send_slack_message':
         return 'slack_message';
+      case 'send_teams_message':
+        return 'teams_message';
       case 'create_linear_sub_issue':
       case 'update_linear_issue':
         return 'linear_issue';
@@ -6182,6 +6865,13 @@ export class ChatService {
       systemPrompt = this.buildSystemPrompt(userContext, tools, evidenceSection);
     }
 
+    // Progressive disclosure: the prompt above describes the warm-start tools; register
+    // the full authorized set + the search_tools/load_tools meta-tools so the model can
+    // discover and activate anything else on demand.
+    const dynamicTooling = this.buildDynamicToolingContext(allTools, routedPlan.selectedTools);
+    tools = dynamicTooling.tools;
+    systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
+
     conversationScope = await this.mergeAndSaveConversationScope(
       conversationId,
       conversationScope,
@@ -6231,12 +6921,13 @@ export class ChatService {
         currentRetryCount: number,
         currentUnavailableToolName?: string,
       ): AsyncGenerator<StreamEvent> => {
-        const effectiveMaxSteps = this.resolveMaxStepsForMessage(
-          safeMessage,
-          plan.intent,
-          plan.maxSteps,
-          attemptTools,
-        );
+        const effectiveMaxSteps =
+          this.resolveMaxStepsForMessage(
+            safeMessage,
+            plan.intent,
+            plan.maxSteps,
+            dynamicTooling.warmStartTools,
+          ) + DYNAMIC_TOOLING_STEP_HEADROOM;
 
         return this.aiService.streamChatWithTools({
           model: DEFAULT_CHAT_MODEL,
@@ -6246,8 +6937,14 @@ export class ChatService {
               ? `${currentSystemPrompt}${this.buildRetrySystemNote(currentUnavailableToolName)}`
               : currentSystemPrompt,
           tools: attemptTools,
+          activeTools: dynamicTooling.activeTools,
+          prepareStep: dynamicTooling.prepareStep,
           maxSteps: effectiveMaxSteps,
-          toolChoice: this.shouldRequireToolCallForPlan(safeMessage, plan, attemptTools)
+          toolChoice: this.shouldRequireToolCallForPlan(
+            safeMessage,
+            plan,
+            dynamicTooling.warmStartTools,
+          )
             ? 'required'
             : 'auto',
           analytics: this.buildHomepageAnalyticsContext(userContext, {
@@ -6558,6 +7255,17 @@ When the user asks to check, read, summarize, or observe Slack directly, use Sla
 - Use 'searchSlackMessages' when the user provides a topic, keyword, person, or phrase, or after Slack results provide concrete terms to search.
 - If a Slack tool fails, say the specific Slack operation failed and whether Slack returned a connect prompt or an access/error message.`);
     }
+    if (this.hasAnyTool(toolNames, TEAMS_TOOL_NAMES)) {
+      capabilities.push('- Microsoft Teams conversations');
+      toolGuidance.push('- For Microsoft Teams: Use Teams tools');
+      conditionalSections.push(`## Microsoft Teams Interaction Rules
+When the user asks to check, read, summarize, or observe Microsoft Teams directly, use Teams tools first.
+- Teams channels belong to a parent team, so most tools need both a teamId and a channelId. If either is unknown, call 'listTeamsChannels' first — it returns each channel's id, teamId, teamName, and name — then use 'getTeamsConversations' for the relevant team and channel.
+- Do not answer Teams-read requests from workspace memory or meeting transcripts when Teams tools are available.
+- Use 'searchTeamsMessages' when the user provides a topic, keyword, person, or phrase. Teams search reads monitored channels only, so mention that scope if results are empty.
+- For thread replies, use 'getTeamsThreadReplies' with the root message's id.
+- If a Teams tool fails, say the specific Teams operation failed and whether Teams returned a connect prompt or an access/error message.`);
+    }
     if (this.hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES)) {
       capabilities.push('- User feedback and product insights');
       toolGuidance.push('- For product questions: Use feedback/product insights tools');
@@ -6641,6 +7349,11 @@ PostHog tools are read-only and require a PostHog projectId for project data.
           `- Slack messages: use prepareSendSlackMessage first. Do NOT send messages directly.`,
         );
       }
+      if (toolNames.includes('prepareSendTeamsMessage')) {
+        mutationGuidelines.push(
+          `- Microsoft Teams messages: use prepareSendTeamsMessage first. Do NOT send messages directly.`,
+        );
+      }
       if (
         toolNames.includes('prepareCreateLinearSubIssue') ||
         toolNames.includes('prepareUpdateLinearIssue')
@@ -6686,6 +7399,7 @@ When the user asks to create a task, todo, or issue:
       (this.hasAnyTool(toolNames, VERCEL_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, POSTHOG_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, SLACK_TOOL_NAMES) ||
+        this.hasAnyTool(toolNames, TEAMS_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, MEETING_TOOL_NAMES) ||
         this.hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES))
     ) {
@@ -7166,7 +7880,7 @@ You can:
     const eventId =
       this.safeString(event.id) ??
       this.safeString(event.eventId) ??
-      this.safeString(event.googleEventId);
+      this.safeString(event.externalEventId);
     const eventTitle = this.safeString(event.title);
     const eventDate = this.safeString(event.startTime) ?? this.safeString(event.date);
 
@@ -8394,11 +9108,81 @@ You can:
     return Buffer.from(match[2], 'base64');
   }
 
+  async listHomeChatSessions(userId: string): Promise<HomeChatSessionSummary[]> {
+    return this.homeChatHistory.listSessions(userId);
+  }
+
+  async loadHomeChatSessionForResume(
+    sessionId: string,
+    userId: string,
+  ): Promise<{ sessionId: string; messages: HomeChatPersistedMessage[] }> {
+    const messages = await this.homeChatHistory.getSessionMessages(sessionId, userId);
+    const history = messages.map((message) => ({
+      role: message.role,
+      content: message.content,
+    }));
+    await this.saveConversationHistory(sessionId, history);
+    return { sessionId, messages };
+  }
+
+  async syncHomeChatSession(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+  ): Promise<void> {
+    await this.homeChatHistory.syncSession({
+      sessionId,
+      userId,
+      organizationId,
+      messages,
+    });
+  }
+
+  private resolveHomeChatUserContent(input: ChatMessageInput, textContent: string): string {
+    if (textContent.trim()) {
+      return textContent;
+    }
+
+    const hasAttachments = input.parts?.some((part) => part.type === 'file') ?? false;
+    if (hasAttachments) {
+      return '[Message with attachments]';
+    }
+
+    return textContent;
+  }
+
+  private async persistHomeChatTurnIfNeeded(
+    input: ChatMessageInput,
+    conversationId: string,
+    userContext: UserContext,
+    userContent: string,
+    assistantContent: string,
+  ): Promise<void> {
+    if (input.meetingId) {
+      return;
+    }
+
+    const resolvedUserContent = this.resolveHomeChatUserContent(input, userContent);
+    try {
+      await this.homeChatHistory.appendTurn({
+        sessionId: conversationId,
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        userContent: resolvedUserContent,
+        assistantContent,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `[HomeChatHistory] Failed to persist turn for ${conversationId}: ${error}`,
+      );
+    }
+  }
+
   private async saveConversationHistory(
     conversationId: string,
     history: ConversationMessage[],
   ): Promise<void> {
-    // Check if Redis is available before attempting to save history
     if (!this.redis.isAvailable()) {
       this.logger.warn(
         `[ConversationHistory] Redis not available, cannot save history for ${conversationId}`,
@@ -8877,6 +9661,437 @@ You can:
         type: 'slack_send_message',
         success: false,
         error: 'Failed to send Slack message. Slack may not be connected.',
+      };
+    }
+  }
+
+  // ============================================================================
+  // Microsoft Teams Tool Execution Methods
+  // ============================================================================
+
+  private async executeTeamsConversationsTool(
+    userContext: UserContext,
+    teamId: string,
+    channelId: string,
+    limit: number,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_conversations',
+        teamId,
+        channelId,
+        messages: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.getTeamsConversations(
+        { organizationId: userContext.organizationId },
+        teamId,
+        channelId,
+        limit,
+      );
+
+      if (result.error) {
+        return {
+          type: 'teams_conversations',
+          messages: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_conversations',
+        teamId,
+        channelId,
+        messages: result.messages.map((m) => ({
+          id: m.id,
+          text: m.text,
+          author: m.userName ?? m.userId,
+          timestamp: m.createdAt,
+          isReply: !!m.replyToId,
+        })),
+        messageCount: result.messages.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams conversations tool error: ${error}`);
+      return {
+        type: 'teams_conversations',
+        messages: [],
+        error: 'Failed to fetch Teams conversations. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsSearchTool(
+    userContext: UserContext,
+    query: string,
+    channelId: string | undefined,
+    limit: number,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_search',
+        query,
+        messages: [],
+        total: 0,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.searchTeamsMessages(
+        { organizationId: userContext.organizationId },
+        query,
+        { channelId, limit },
+      );
+
+      if (result.error) {
+        return {
+          type: 'teams_search',
+          query,
+          messages: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_search',
+        query,
+        messages: result.messages.map((m) => ({
+          id: m.id,
+          text: m.text,
+          author: m.userName ?? m.userId,
+          channelId: m.channelId,
+          teamId: m.teamId,
+          timestamp: m.createdAt,
+        })),
+        total: result.total,
+        resultCount: result.messages.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams search tool error: ${error}`);
+      return {
+        type: 'teams_search',
+        query,
+        messages: [],
+        error: 'Failed to search Teams messages. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsListChannelsTool(userContext: UserContext) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_channels',
+        channels: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.listTeamsChannels({
+        organizationId: userContext.organizationId,
+      });
+
+      if (result.error) {
+        return {
+          type: 'teams_channels',
+          channels: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_channels',
+        channels: result.channels.map((c) => ({
+          id: c.id,
+          teamId: c.teamId,
+          teamName: c.teamName,
+          name: c.name,
+          channelType: c.channelType,
+          appInstalled: c.appInstalled,
+        })),
+        channelCount: result.channels.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams list channels tool error: ${error}`);
+      return {
+        type: 'teams_channels',
+        channels: [],
+        error: 'Failed to list Teams channels. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsChannelInfoTool(
+    userContext: UserContext,
+    teamId: string,
+    channelId: string,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_channel_info',
+        channel: null,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.getTeamsChannelInfo(
+        { organizationId: userContext.organizationId },
+        teamId,
+        channelId,
+      );
+
+      if (result.error || !result.channel) {
+        return {
+          type: 'teams_channel_info',
+          channel: null,
+          error: result.error ?? 'Channel not found',
+        };
+      }
+
+      return {
+        type: 'teams_channel_info',
+        channel: {
+          id: result.channel.id,
+          teamId: result.channel.teamId,
+          teamName: result.channel.teamName,
+          name: result.channel.name,
+          channelType: result.channel.channelType,
+          appInstalled: result.channel.appInstalled,
+        },
+      };
+    } catch (error) {
+      this.logger.error(`Teams channel info tool error: ${error}`);
+      return {
+        type: 'teams_channel_info',
+        channel: null,
+        error: 'Failed to get Teams channel info. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsListUsersTool(userContext: UserContext, limit: number) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_users',
+        users: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.listTeamsUsers(
+        { organizationId: userContext.organizationId },
+        limit,
+      );
+
+      if (result.error) {
+        return {
+          type: 'teams_users',
+          users: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_users',
+        users: result.users.map((u) => ({
+          id: u.id,
+          name: u.displayName,
+          email: u.email,
+        })),
+        userCount: result.users.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams list users tool error: ${error}`);
+      return {
+        type: 'teams_users',
+        users: [],
+        error: 'Failed to list Teams users. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsUserInfoTool(userContext: UserContext, userId: string) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_user_info',
+        user: null,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.getTeamsUserInfo(
+        { organizationId: userContext.organizationId },
+        userId,
+      );
+
+      if (result.error || !result.user) {
+        return {
+          type: 'teams_user_info',
+          user: null,
+          error: result.error ?? 'User not found',
+        };
+      }
+
+      return {
+        type: 'teams_user_info',
+        user: {
+          id: result.user.id,
+          name: result.user.displayName,
+          email: result.user.email,
+          userPrincipalName: result.user.userPrincipalName,
+        },
+      };
+    } catch (error) {
+      this.logger.error(`Teams user info tool error: ${error}`);
+      return {
+        type: 'teams_user_info',
+        user: null,
+        error: 'Failed to get Teams user info. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsThreadRepliesTool(
+    userContext: UserContext,
+    teamId: string,
+    channelId: string,
+    messageId: string,
+    limit: number,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_thread_replies',
+        teamId,
+        channelId,
+        messageId,
+        messages: [],
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.getTeamsThreadReplies(
+        { organizationId: userContext.organizationId },
+        teamId,
+        channelId,
+        messageId,
+        limit,
+      );
+
+      if (result.error) {
+        return {
+          type: 'teams_thread_replies',
+          messages: [],
+          error: result.error,
+        };
+      }
+
+      return {
+        type: 'teams_thread_replies',
+        teamId,
+        channelId,
+        messageId,
+        messages: result.messages.map((m) => ({
+          id: m.id,
+          text: m.text,
+          author: m.userName ?? m.userId,
+          timestamp: m.createdAt,
+        })),
+        replyCount: result.messages.length,
+      };
+    } catch (error) {
+      this.logger.error(`Teams thread replies tool error: ${error}`);
+      return {
+        type: 'teams_thread_replies',
+        messages: [],
+        error: 'Failed to get Teams thread replies. Microsoft Teams may not be connected.',
+      };
+    }
+  }
+
+  private async executeTeamsSendMessageTool(
+    userContext: UserContext,
+    channelId: string,
+    text: string,
+    replyToId?: string,
+  ) {
+    const connectionStatus = await this.checkTeamsConnection(userContext.organizationId);
+    const unavailable = this.createTeamsUnavailableResponse(
+      {
+        type: 'teams_send_message',
+        success: false,
+        channelId,
+      },
+      connectionStatus,
+    );
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      const result = await this.communicationService.sendTeamsMessage(
+        { organizationId: userContext.organizationId },
+        channelId,
+        text,
+        replyToId,
+      );
+
+      if (result.error || !result.messageId) {
+        return {
+          type: 'teams_send_message',
+          success: false,
+          error: result.error ?? 'Failed to send message',
+        };
+      }
+
+      return {
+        type: 'teams_send_message',
+        success: true,
+        channelId,
+        messageId: result.messageId,
+        message: 'Message sent successfully',
+      };
+    } catch (error) {
+      this.logger.error(`Teams send message tool error: ${error}`);
+      return {
+        type: 'teams_send_message',
+        success: false,
+        error: 'Failed to send Teams message. Microsoft Teams may not be connected.',
       };
     }
   }
@@ -10876,6 +12091,19 @@ You can:
   private async checkGoogleCalendarConnection(
     userId: string,
   ): Promise<{ isConnected: boolean; error?: string }> {
+    return this.checkCalendarProviderConnection(userId, 'google');
+  }
+
+  private async checkOutlookCalendarConnection(
+    userId: string,
+  ): Promise<{ isConnected: boolean; error?: string }> {
+    return this.checkCalendarProviderConnection(userId, 'outlook');
+  }
+
+  private async checkCalendarProviderConnection(
+    userId: string,
+    provider: 'google' | 'outlook',
+  ): Promise<{ isConnected: boolean; error?: string }> {
     try {
       const gatewayUrl = process.env.API_GATEWAY_URL;
       const internalKey = process.env.INTERNAL_SERVICE_KEY;
@@ -10884,7 +12112,11 @@ You can:
         return { isConnected: false, error: 'Gateway not configured' };
       }
 
-      const response = await fetch(`${gatewayUrl}/api/google-oauth/access-token`, {
+      const endpoint =
+        provider === 'outlook'
+          ? `${gatewayUrl}/api/microsoft-oauth/access-token`
+          : `${gatewayUrl}/api/google-oauth/access-token`;
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -10896,7 +12128,7 @@ You can:
       if (!response.ok) {
         return {
           isConnected: false,
-          error: 'Failed to check Google Calendar status',
+          error: `Failed to check ${provider} calendar status`,
         };
       }
 
@@ -10911,10 +12143,10 @@ You can:
 
       return { isConnected: true };
     } catch (error) {
-      this.logger.error(`Failed to check Google Calendar connection: ${error}`);
+      this.logger.error(`Failed to check ${provider} calendar connection: ${error}`);
       return {
         isConnected: false,
-        error: 'Failed to check Google Calendar status',
+        error: `Failed to check ${provider} calendar status`,
       };
     }
   }
@@ -10964,6 +12196,44 @@ You can:
     return 'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
   }
 
+  private async checkTeamsConnection(
+    organizationId: string,
+  ): Promise<{ isConnected: boolean; error?: string }> {
+    try {
+      // Use the communication service to check Microsoft Teams connection
+      const result = await this.communicationService.getTeamsConnectionStatus({
+        organizationId,
+      });
+
+      return { isConnected: result.isConnected, error: result.error };
+    } catch (error) {
+      this.logger.error(`Failed to check Teams connection: ${error}`);
+      return { isConnected: false, error: 'Failed to check Microsoft Teams status' };
+    }
+  }
+
+  private createTeamsUnavailableResponse<T extends { type: string } & Record<string, unknown>>(
+    emptyResult: T,
+    connectionStatus: { isConnected: boolean; error?: string },
+  ): T | ReturnType<ChatService['createNotConnectedResponse']> | null {
+    if (connectionStatus.isConnected) {
+      return null;
+    }
+
+    if (!connectionStatus.error) {
+      return this.createNotConnectedResponse(emptyResult.type, 'TEAMS');
+    }
+
+    return {
+      ...emptyResult,
+      error: this.formatTeamsConnectionError(connectionStatus.error),
+    };
+  }
+
+  private formatTeamsConnectionError(_error: string): string {
+    return 'Microsoft Teams is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
+  }
+
   /**
    * Check if Vercel is connected for an organization
    */
@@ -10989,7 +12259,17 @@ You can:
    */
   private createNotConnectedResponse(
     toolName: string,
-    integrationType: 'LINEAR' | 'JIRA' | 'GOOGLE' | 'SLACK' | 'GMAIL' | 'VERCEL' | 'TASK_PROVIDER',
+    integrationType:
+      | 'LINEAR'
+      | 'JIRA'
+      | 'GOOGLE'
+      | 'OUTLOOK'
+      | 'CALENDAR'
+      | 'SLACK'
+      | 'TEAMS'
+      | 'GMAIL'
+      | 'VERCEL'
+      | 'TASK_PROVIDER',
   ) {
     const integrationMetadata: Record<
       typeof integrationType,
@@ -11022,12 +12302,33 @@ You can:
         requiredAction: 'connect',
         scope: 'calendar.read',
       },
+      OUTLOOK: {
+        provider: 'outlook_calendar',
+        name: 'Outlook Calendar',
+        reason: 'not_connected',
+        requiredAction: 'connect',
+        scope: 'calendar.write',
+      },
+      CALENDAR: {
+        provider: 'outlook_calendar',
+        name: 'Outlook Calendar',
+        reason: 'not_connected',
+        requiredAction: 'connect',
+        scope: 'calendar.read',
+      },
       SLACK: {
         provider: 'slack',
         name: 'Slack',
         reason: 'not_connected',
         requiredAction: 'connect',
         scope: 'slack',
+      },
+      TEAMS: {
+        provider: 'microsoft_teams',
+        name: 'Microsoft Teams',
+        reason: 'not_connected',
+        requiredAction: 'connect',
+        scope: 'microsoft_teams',
       },
       GMAIL: {
         provider: 'gmail',
@@ -11162,6 +12463,13 @@ User name: ${userContext.userName || 'User'}`;
       // Get existing history and append new messages
       history.push({ role: 'assistant', content: fullResponse });
       await this.saveConversationHistory(conversationId, history);
+      await this.persistHomeChatTurnIfNeeded(
+        input,
+        conversationId,
+        userContext,
+        textContent,
+        fullResponse,
+      );
       this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
 
       // Update trace
@@ -11256,6 +12564,7 @@ Respond with ONLY valid JSON:`;
         'meeting',
         'task',
         'slack',
+        'teams',
         'vercel',
         'posthog',
         'insights',
@@ -11443,7 +12752,7 @@ Result summary: ${params.resultSummary}`;
         filtered[name] = allTools[name];
       }
     }
-    if (intent !== 'slack' && allTools.fetchWorkspaceContext) {
+    if (intent !== 'slack' && intent !== 'teams' && allTools.fetchWorkspaceContext) {
       filtered.fetchWorkspaceContext = allTools.fetchWorkspaceContext;
     }
 
@@ -11451,121 +12760,6 @@ Result summary: ${params.resultSummary}`;
       `[Chat] Intent: ${intent}, using ${Object.keys(filtered).length} tools (${toolNames.join(', ')})`,
     );
     return filtered;
-  }
-
-  /**
-   * Step 3b: Tool router - choose the most relevant tools within the intent group
-   */
-  private async selectToolsForMessage(
-    message: string,
-    intent: ChatIntent,
-    tools: Record<string, ToolDefinition>,
-    candidateIntents: ChatIntent[] = [],
-  ): Promise<Record<string, ToolDefinition>> {
-    const alwaysInclude = tools.fetchWorkspaceContext
-      ? ({ fetchWorkspaceContext: tools.fetchWorkspaceContext } as Record<string, ToolDefinition>)
-      : {};
-    const toolNames = Object.keys(tools).filter((toolName) => toolName !== 'fetchWorkspaceContext');
-    const mixedIntent = candidateIntents.length > 1;
-    const maxTools = Math.min(mixedIntent ? 5 : 3, toolNames.length);
-
-    // Pin Vercel routing for common deployment/runtime workflows.
-    if (intent === 'vercel' && !mixedIntent) {
-      return {
-        ...this.applyVercelToolRouting(message, tools),
-        ...alwaysInclude,
-      };
-    }
-
-    if (intent === 'posthog' && !mixedIntent) {
-      return {
-        ...this.applyPosthogToolRouting(message, tools),
-        ...alwaysInclude,
-      };
-    }
-
-    if (toolNames.length <= maxTools) {
-      return tools;
-    }
-
-    const prompt = buildToolPickerPrompt(message, intent, tools, maxTools, {
-      candidateIntents,
-      mixedIntent,
-    });
-
-    try {
-      const response = await this.aiService.generateChatText({
-        model: FAST_CLASSIFY_MODEL,
-        messages: [{ role: 'user', content: prompt }],
-      });
-
-      const selectedNames = this.ensureConfirmationToolSelection(
-        message,
-        candidateIntents,
-        parseToolPickerResponse(response, toolNames),
-        toolNames,
-      );
-      if (selectedNames.length === 0) {
-        this.logger.debug('[Chat] Tool router returned no tools, using intent tools');
-        return tools;
-      }
-
-      const filtered: Record<string, ToolDefinition> = {};
-      for (const name of selectedNames) {
-        const tool = tools[name];
-        if (tool) {
-          filtered[name] = tool;
-        }
-      }
-      Object.assign(filtered, alwaysInclude);
-
-      this.logger.debug(
-        `[Chat] Tool router selected ${Object.keys(filtered).length} tools: ${Object.keys(filtered).join(', ')}`,
-      );
-
-      return Object.keys(filtered).length > 0 ? filtered : tools;
-    } catch (error) {
-      this.logger.warn(`Tool router failed: ${error}, using intent tools`);
-      return tools;
-    }
-  }
-
-  private buildRetryPlan(
-    allTools: Record<string, ToolDefinition>,
-    originalPlan: RoutedMessagePlan,
-    unavailableToolName: string,
-  ): RoutedMessagePlan {
-    const selectedToolSet = new Set(originalPlan.selectedTools);
-    const exhaustedEligiblePool = originalPlan.eligibleToolNames.every((toolName) =>
-      selectedToolSet.has(toolName),
-    );
-    const retryIntent = exhaustedEligiblePool ? 'general' : originalPlan.primaryIntent;
-    const retryEligibleToolNames = exhaustedEligiblePool
-      ? Object.keys(this.getToolsForIntent('general', allTools))
-      : originalPlan.eligibleToolNames;
-    const tools = this.pickToolsByNames(retryEligibleToolNames, allTools);
-    const selectedTools = Object.keys(tools);
-    const routeReason = exhaustedEligiblePool
-      ? `retry:general_after_eligible:${originalPlan.primaryIntent}`
-      : `retry:eligible_pool:${originalPlan.primaryIntent}`;
-    const maxSteps = exhaustedEligiblePool ? 4 : originalPlan.maxSteps;
-
-    return {
-      intent: retryIntent,
-      primaryIntent: retryIntent,
-      candidateIntents: exhaustedEligiblePool ? ['general'] : originalPlan.candidateIntents,
-      maxSteps,
-      routeReason,
-      retryMode: 'none',
-      eligibleToolNames: retryEligibleToolNames,
-      selectedTools,
-      tools,
-      detail:
-        `intent=${retryIntent}, routeReason=${routeReason}, unavailableToolName=${unavailableToolName}, ` +
-        `eligibleToolCount=${retryEligibleToolNames.length}, eligibleTools=${retryEligibleToolNames.join('|')}, ` +
-        `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
-      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
-    };
   }
 
   private buildRetrySystemNote(unavailableToolName: string): string {
@@ -11583,180 +12777,6 @@ Result summary: ${params.resultSummary}`;
 
     const matchedTool = errorValue.match(/unavailable tool ['"]([^'"]+)['"]/i)?.[1];
     return matchedTool || toolName;
-  }
-
-  private applyVercelToolRouting(
-    message: string,
-    tools: Record<string, ToolDefinition>,
-  ): Record<string, ToolDefinition> {
-    const normalized = message.toLowerCase();
-    const pick = (names: string[]): Record<string, ToolDefinition> => {
-      const selected: Record<string, ToolDefinition> = {};
-      for (const name of names) {
-        if (tools[name]) selected[name] = tools[name];
-      }
-      return Object.keys(selected).length > 0 ? selected : tools;
-    };
-
-    if (this.isVercelBillingQuery(normalized)) {
-      return pick([
-        'summarizeVercelBilling',
-        'findVercelBillingOptimizationGaps',
-        'getVercelBillingCharges',
-      ]);
-    }
-
-    if (
-      /build\s+fail|failed\s+deploy|deployment\s+fail|build\s+log|why\s+did\s+.*deploy/i.test(
-        normalized,
-      )
-    ) {
-      return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeploymentBuildLogs']);
-    }
-
-    if (/runtime|5xx|500|error\s+spike|incident|prod\s+error|request\s+id/i.test(normalized)) {
-      return pick(['listVercelProjects', 'getVercelRuntimeLogs', 'listVercelDeployments']);
-    }
-
-    if (/protected|preview|auth\s+protected|health\s+check|\/api\//i.test(normalized)) {
-      return pick(['getVercelAccessLink', 'fetchVercelUrl']);
-    }
-
-    if (
-      /deployment\s+status|latest\s+deploy|status\s+of\s+my\s+project|deployments?/i.test(
-        normalized,
-      )
-    ) {
-      return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeployment']);
-    }
-
-    return pick(['listVercelProjects', 'listVercelDeployments', 'getVercelDeployment']);
-  }
-
-  private applySlackToolRouting(
-    message: string,
-    tools: Record<string, ToolDefinition>,
-  ): Record<string, ToolDefinition> {
-    const normalized = message.toLowerCase();
-    const pick = (names: string[]): Record<string, ToolDefinition> => {
-      const selected: Record<string, ToolDefinition> = {};
-      for (const name of names) {
-        if (tools[name]) selected[name] = tools[name];
-      }
-      return Object.keys(selected).length > 0 ? selected : tools;
-    };
-
-    if (/\b(send|post|reply|dm)\b/.test(normalized)) {
-      return pick([
-        'listSlackChannels',
-        'listSlackUsers',
-        'getSlackConversations',
-        'prepareSendSlackMessage',
-        'confirmAction',
-      ]);
-    }
-
-    if (/\bthread|replies|reply chain\b/.test(normalized)) {
-      return pick(['listSlackChannels', 'getSlackConversations', 'getSlackThreadReplies']);
-    }
-
-    if (/\b(user|member|person|who is|teammate)\b/.test(normalized)) {
-      return pick(['listSlackUsers', 'getSlackUserInfo', 'searchSlackMessages']);
-    }
-
-    if (
-      /\b(search|find|look for|mentions?|said about|talking about|topic|keyword|phrase)\b/.test(
-        normalized,
-      )
-    ) {
-      return pick(['listSlackChannels', 'searchSlackMessages', 'getSlackConversations']);
-    }
-
-    return pick(['listSlackChannels', 'getSlackConversations', 'searchSlackMessages']);
-  }
-
-  private applyPosthogToolRouting(
-    message: string,
-    tools: Record<string, ToolDefinition>,
-  ): Record<string, ToolDefinition> {
-    const normalized = message.toLowerCase();
-    const pick = (names: string[]): Record<string, ToolDefinition> => {
-      const selected: Record<string, ToolDefinition> = {};
-      for (const name of names) {
-        if (tools[name]) selected[name] = tools[name];
-      }
-      return Object.keys(selected).length > 0 ? selected : tools;
-    };
-
-    if (/dashboard|board|saved\s+chart|saved\s+report/i.test(normalized)) {
-      return pick(['posthogListProjects', 'posthogListDashboards', 'posthogGetDashboard']);
-    }
-
-    if (
-      /latest|status|health|what\s+changed|how\s+is\s+.*doing|current\s+state/i.test(normalized)
-    ) {
-      return pick([
-        'posthogListProjects',
-        'posthogWebAnalyticsDigest',
-        'posthogListErrors',
-        'posthogListInsights',
-        'posthogAskAnalytics',
-      ]);
-    }
-
-    if (/insight|saved\s+insight|trend|funnel|path|retention|cohort/i.test(normalized)) {
-      return pick([
-        'posthogListProjects',
-        'posthogListInsights',
-        'posthogGetInsight',
-        'posthogAskAnalytics',
-      ]);
-    }
-
-    if (
-      /source|referrer|refer(?:er|rer)|utm|campaign|traffic|visitor|pageview|session|week\s*over\s*week|wow|last\s+week|this\s+week|compare|comparison|that\s+would\s+help|yes\b|please\s+do|do\s+that/i.test(
-        normalized,
-      )
-    ) {
-      return pick([
-        'posthogListProjects',
-        'posthogWebAnalyticsDigest',
-        'posthogAskAnalytics',
-        'posthogValidateQuery',
-        'posthogRunQuery',
-      ]);
-    }
-
-    if (
-      /hogql|sql|query|breakdown|segment|conversion|drop|dropped|dropoff|sign\s*up|signup/i.test(
-        normalized,
-      )
-    ) {
-      return pick([
-        'posthogListProjects',
-        'posthogAskAnalytics',
-        'posthogValidateQuery',
-        'posthogRunQuery',
-      ]);
-    }
-
-    if (/error|exception|issue|crash|stack|trace|bug/i.test(normalized)) {
-      return pick(['posthogListProjects', 'posthogListErrors', 'posthogGetError']);
-    }
-
-    if (/llm|token|model|cost|spend|generation|trace/i.test(normalized)) {
-      return pick(['posthogListProjects', 'posthogLlmCostSummary']);
-    }
-
-    if (/web\s+analytics|traffic|pageview|visitor|referrer|utm|bounce/i.test(normalized)) {
-      return pick(['posthogListProjects', 'posthogWebAnalyticsDigest']);
-    }
-
-    if (/docs?|how\s+to|posthog\s+documentation|reference/i.test(normalized)) {
-      return pick(['posthogSearchDocs']);
-    }
-
-    return pick(['posthogListProjects', 'posthogAskAnalytics', 'posthogListInsights']);
   }
 
   private resolveMaxStepsForMessage(

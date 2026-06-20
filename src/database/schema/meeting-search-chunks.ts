@@ -1,6 +1,7 @@
 import {
   customType,
   index,
+  jsonb,
   real,
   text,
   timestamp,
@@ -40,6 +41,8 @@ export const meetingSearchChunks = pgTable(
     startTime: real('start_time'),
     endTime: real('end_time'),
     speakerLabel: text('speaker_label'),
+    primarySegmentId: text('primary_segment_id'),
+    segmentIds: jsonb('segment_ids').$type<string[]>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
