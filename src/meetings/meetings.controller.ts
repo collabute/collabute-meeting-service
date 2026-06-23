@@ -35,6 +35,12 @@ import { RequirePermissions, Permission } from '../common/guards/permissions.gua
 import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
 import { MeetingAccessService } from './services/meeting-access.service';
 import { MeetingSearchService } from './services/meeting-search.service';
+import { MeetingActionsService } from './services/meeting-actions.service';
+import { ActionDetectorService } from '../context-graph/action-detector.service';
+import {
+  DetectActionSelectionSchema,
+  type DetectActionSelectionInput,
+} from './lib/detected-action.types';
 
 @Controller('meetings')
 export class MeetingsController {
@@ -44,6 +50,8 @@ export class MeetingsController {
     private readonly internalSharesService: MeetingInternalSharesService,
     private readonly accessService: MeetingAccessService,
     private readonly searchService: MeetingSearchService,
+    private readonly actionsService: MeetingActionsService,
+    private readonly actionDetector: ActionDetectorService,
   ) {}
 
   @Post()
@@ -120,6 +128,49 @@ export class MeetingsController {
     }
 
     return transcript;
+  }
+
+  @Get(':id/actions')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async getActions(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+    return this.actionsService.list(meetingId, user.organizationId);
+  }
+
+  @Post(':id/actions/detect')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async detectAction(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+    @Body(new ZodValidationPipe(DetectActionSelectionSchema)) input: DetectActionSelectionInput,
+  ) {
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+    const transcript = await this.transcriptionService.getTranscription(
+      meetingId,
+      user.organizationId,
+    );
+    if (!transcript) {
+      throw new NotFoundException('Transcript not found');
+    }
+    return this.actionDetector.detectFromSelection({
+      meetingId,
+      transcriptionId: transcript.id,
+      organizationId: user.organizationId,
+      text: input.text,
+      segmentId: input.segmentId ?? null,
+      startTime: input.startTime ?? null,
+      userId: user.id,
+    });
   }
 
   @Get(':id')
