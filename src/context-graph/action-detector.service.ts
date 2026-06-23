@@ -202,6 +202,9 @@ export class ActionDetectorService {
       prompt: `Classify this single selected passage into exactly one action.\nPassage:\n${input.text}`,
       output: Output.object({ schema: DetectedItemSchema }),
     });
+    if (!output) {
+      throw new Error('Unable to classify the selected text');
+    }
     const item = output as DetectedItem;
     const [row] = await this.drizzle.db
       .insert(meetingDetectedActions)

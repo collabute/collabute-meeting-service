@@ -23,7 +23,7 @@ export class MeetingActionsService {
     return {
       meetingId,
       actions: rows.map(toWireDetectedAction),
-      detectedAt: rows.at(-1)?.createdAt.toISOString() ?? null,
+      detectedAt: rows[0]?.createdAt.toISOString() ?? null,
       model: rows[0]?.aiModel ?? null,
     };
   }

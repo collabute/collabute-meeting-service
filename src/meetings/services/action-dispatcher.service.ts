@@ -54,13 +54,17 @@ export class ActionDispatcherService {
             dueDate: action.proposal.dueDate ?? undefined,
             sourceQuote: action.span.quote,
           });
-          result = {
-            success: true,
-            status: 'EXECUTED',
-            externalTaskId: created.externalTaskId,
-            externalTaskKey: created.externalTaskKey,
-            externalTaskUrl: created.externalTaskUrl,
-          };
+          if (!created?.externalTaskId) {
+            result = { success: false, status: 'PENDING', error: 'Task creation returned no task id' };
+          } else {
+            result = {
+              success: true,
+              status: 'EXECUTED',
+              externalTaskId: created.externalTaskId,
+              externalTaskKey: created.externalTaskKey,
+              externalTaskUrl: created.externalTaskUrl,
+            };
+          }
           break;
         }
 
@@ -72,7 +76,11 @@ export class ActionDispatcherService {
             recipientName: action.proposal.recipientName ?? undefined,
             text: action.proposal.title,
           });
-          result = { success: true, status: 'EXECUTED', messageUrl: sent.messageUrl };
+          if (!sent?.messageUrl) {
+            result = { success: false, status: 'PENDING', error: 'Message send returned no message url' };
+          } else {
+            result = { success: true, status: 'EXECUTED', messageUrl: sent.messageUrl };
+          }
           break;
         }
 
