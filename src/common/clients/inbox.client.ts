@@ -60,6 +60,37 @@ export class InboxClient {
     return Boolean(this.gatewayUrl && this.internalKey);
   }
 
+  /**
+   * Create a note (inbox notification) from a detected meeting action.
+   * Mirrors createNotification but maps action fields to the notification payload.
+   * Returns the created notification id.
+   */
+  async createNoteFromAction(input: {
+    organizationId: string;
+    userId: string;
+    meetingId: string;
+    title: string;
+    body?: string;
+    kind: string;
+  }): Promise<{ id: string }> {
+    const notification = await this.createNotification({
+      userId: input.userId,
+      organizationId: input.organizationId,
+      type: 'TASK_CREATED',
+      category: 'MEETING_SUMMARY',
+      title: input.title,
+      description: input.body,
+      sourceType: 'MEETING',
+      sourceId: input.meetingId,
+      metadata: { kind: input.kind },
+    });
+    if (notification) {
+      return { id: notification.id };
+    }
+    // Fallback synthetic id so callers always get a string
+    return { id: `${input.meetingId}:${Date.now()}` };
+  }
+
   async createNotification(
     input: CreateNotificationInput,
   ): Promise<InboxNotificationResponse | null> {

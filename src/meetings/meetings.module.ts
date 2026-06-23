@@ -7,6 +7,7 @@ import { MeetingAccessService } from './services/meeting-access.service';
 import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
 import { MeetingSearchService } from './services/meeting-search.service';
 import { MeetingActionsService } from './services/meeting-actions.service';
+import { ActionDispatcherService } from './services/action-dispatcher.service';
 import { ParticipantPreviewService } from './services/participant-preview.service';
 import { ShareGeneratorService } from './services/share-generator.service';
 import { ShareLinkService } from './services/share-link.service';
@@ -14,6 +15,9 @@ import { InngestModule } from '../inngest';
 import { TranscriptionModule } from '../transcription';
 import { AiModule } from '../ai';
 import { WebSocketModule } from '../websocket/websocket.module';
+import { TaskServiceClient } from '../common/clients/task-service.client';
+import { CommunicationServiceClient } from '../common/clients/communication-service.client';
+import { InboxClient } from '../common/clients/inbox.client';
 
 @Module({
   imports: [
@@ -29,10 +33,14 @@ import { WebSocketModule } from '../websocket/websocket.module';
     MeetingInternalSharesService,
     MeetingSearchService,
     MeetingActionsService,
+    ActionDispatcherService,
     ParticipantPreviewService,
     QualityAnalyzerService,
     ShareGeneratorService,
     ShareLinkService,
+    TaskServiceClient,
+    CommunicationServiceClient,
+    InboxClient,
   ],
   exports: [
     MeetingsService,

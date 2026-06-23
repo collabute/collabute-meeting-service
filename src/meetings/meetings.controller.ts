@@ -36,6 +36,7 @@ import { MeetingInternalSharesService } from './services/meeting-internal-shares
 import { MeetingAccessService } from './services/meeting-access.service';
 import { MeetingSearchService } from './services/meeting-search.service';
 import { MeetingActionsService } from './services/meeting-actions.service';
+import { ActionDispatcherService } from './services/action-dispatcher.service';
 import { ActionDetectorService } from '../context-graph/action-detector.service';
 import {
   DetectActionSelectionSchema,
@@ -51,6 +52,7 @@ export class MeetingsController {
     private readonly accessService: MeetingAccessService,
     private readonly searchService: MeetingSearchService,
     private readonly actionsService: MeetingActionsService,
+    private readonly dispatcher: ActionDispatcherService,
     private readonly actionDetector: ActionDetectorService,
   ) {}
 
@@ -140,6 +142,22 @@ export class MeetingsController {
       role: user.role,
     });
     return this.actionsService.list(meetingId, user.organizationId);
+  }
+
+  @Post(':id/actions/:actionId/dispatch')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async dispatchAction(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+    @Param('actionId') actionId: string,
+  ) {
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+    return this.dispatcher.dispatch(meetingId, actionId, user);
   }
 
   @Post(':id/actions/detect')
