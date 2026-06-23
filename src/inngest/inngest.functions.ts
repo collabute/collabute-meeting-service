@@ -17,6 +17,7 @@ import {
   createCalendarSyncWorkflow,
 } from './workflows/calendar.workflow';
 import { createSuggestionNotificationWorkflow } from './workflows/suggestion-notification.workflow';
+import { createLiveActionDetectionWorkflow } from './workflows/live-action-detection.workflow';
 
 export interface InngestDependencies {
   transcription: TranscriptionService;
@@ -42,7 +43,8 @@ export function createInngestFunctions(deps: InngestDependencies) {
     | typeof createCalendarReminderWorkflow
     | typeof createCalendarSyncWorkflow
     | typeof createSuggestionNotificationWorkflow
-  >[] = [createMeetingProcessorWorkflow(deps)];
+    | typeof createLiveActionDetectionWorkflow
+  >[] = [createMeetingProcessorWorkflow(deps), createLiveActionDetectionWorkflow(deps)];
 
   // Add calendar workflows if dependencies are provided
   if (deps.calendarSync && deps.calendarNotification) {

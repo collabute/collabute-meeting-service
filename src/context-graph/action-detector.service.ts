@@ -45,6 +45,8 @@ export interface DetectActionsInput {
   summary?: string;
   userId?: string;
   fromLivePass?: boolean;
+  /** Quotes already detected for this meeting — model will not re-emit them. */
+  excludeQuotes?: string[];
 }
 
 const SYSTEM_PROMPT = `You classify meeting moments into actionable intents. For each clear moment, emit ONE action.
@@ -153,9 +155,15 @@ export class ActionDetectorService {
       .map((s) => `[${s.speakerLabel || 'Unknown'}] ${s.text}`)
       .join('\n');
     if (transcript.length < 100) return [];
+    const doNotRepeatBlock =
+      input.excludeQuotes && input.excludeQuotes.length > 0
+        ? `\nDo NOT re-emit actions for these already-detected quotes:\n${input.excludeQuotes
+            .map((q) => `- "${q.slice(0, 80)}"`)
+            .join('\n')}\n`
+        : '';
     const userPrompt = `${
       input.summary ? `Meeting summary:\n${input.summary}\n\n` : ''
-    }Transcript:\n${transcript.slice(0, 15000)}`;
+    }${doNotRepeatBlock}Transcript:\n${transcript.slice(0, 15000)}`;
 
     if (!this.vercelAi.getGateway()) {
       this.logger.warn('AI gateway not available for action detection');
