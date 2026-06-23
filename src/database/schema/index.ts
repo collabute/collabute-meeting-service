@@ -11,3 +11,4 @@ export * from './home-chat';
 export * from './meeting-shares';
 export * from './meeting-internal-shares';
 export * from './meeting-search-chunks';
+export * from './meeting-detected-actions';
