@@ -317,6 +317,36 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           },
         );
 
+        await step.run('detect-smart-actions', async () => {
+          if (!deps.actionDetector?.isAvailable()) {
+            return { detected: 0 };
+          }
+          if (!transcription.fullText?.trim()) {
+            return { detected: 0 };
+          }
+          const segments = await deps.drizzle.db
+            .select({
+              id: transcriptionSegments.id,
+              text: transcriptionSegments.text,
+              startTime: transcriptionSegments.startTime,
+              endTime: transcriptionSegments.endTime,
+              speakerLabel: transcriptionSegments.speakerLabel,
+            })
+            .from(transcriptionSegments)
+            .where(eq(transcriptionSegments.transcriptionId, transcription.id));
+          const actions = await deps.actionDetector.detectActions({
+            meetingId,
+            transcriptionId: transcription.id,
+            organizationId,
+            fullText: transcription.fullText,
+            segments,
+            summary: briefResult?.summary,
+            userId: currentMeeting?.createdBy || undefined,
+            fromLivePass: false,
+          });
+          return { detected: actions.length };
+        });
+
         const backgroundMeetingInfo = await step.run('get-background-meeting-info', async () => {
           const [meeting] = await deps.drizzle.db
             .select({ title: meetings.title, createdBy: meetings.createdBy })

@@ -5,6 +5,7 @@ import type { CalendarNotificationService } from '../calendar/calendar-notificat
 import type { MeetingAiService, PosthogAnalyticsService } from '../ai';
 import type { WebSocketService } from '../websocket/websocket.service';
 import type { ContextGraphPublisherService, DecisionExtractorService } from '../context-graph';
+import type { ActionDetectorService } from '../context-graph/action-detector.service';
 import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
 import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
 import type { ShareLinkService } from '../meetings/services/share-link.service';
@@ -32,6 +33,7 @@ export interface InngestDependencies {
   shareLink?: ShareLinkService;
   meetingSearch?: MeetingSearchService;
   inboxClient?: InboxClient;
+  actionDetector?: ActionDetectorService;
 }
 
 export function createInngestFunctions(deps: InngestDependencies) {

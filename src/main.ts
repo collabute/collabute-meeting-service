@@ -13,6 +13,7 @@ import { CalendarSyncService } from './calendar/calendar-sync.service';
 import { CalendarNotificationService } from './calendar/calendar-notification.service';
 import { WebSocketService } from './websocket/websocket.service';
 import { ContextGraphPublisherService, DecisionExtractorService } from './context-graph';
+import { ActionDetectorService } from './context-graph/action-detector.service';
 import { QualityAnalyzerService } from './meetings/services/quality-analyzer.service';
 import { ShareGeneratorService } from './meetings/services/share-generator.service';
 import { ShareLinkService } from './meetings/services/share-link.service';
@@ -65,6 +66,7 @@ async function bootstrap() {
     shareLink: app.get(ShareLinkService),
     meetingSearch: app.get(MeetingSearchService),
     inboxClient: app.get(InboxClient),
+    actionDetector: app.get(ActionDetectorService),
   });
 
   app.use(
