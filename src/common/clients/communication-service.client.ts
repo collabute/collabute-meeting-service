@@ -217,6 +217,32 @@ export interface ServiceCallContext {
   organizationId: string;
 }
 
+/** Platforms that can receive a direct-message briefing. */
+export type DmPlatform = 'slack' | 'teams';
+
+/**
+ * Payload for a direct message to a Collabute user. The comms-service resolves
+ * userId -> platform identity. `blocks` is Slack Block Kit; `card` is a Teams
+ * adaptive card. `text` is always sent as the plain-text fallback.
+ */
+export interface DirectMessagePayload {
+  userId: string;
+  text: string;
+  blocks?: unknown[];
+  card?: unknown;
+}
+
+/**
+ * Response from POST /internal/{slack,teams}/dm. `delivered:false` (e.g.
+ * reason:"no_identity") is a normal "platform unavailable" outcome, not an error.
+ */
+export interface DirectMessageResponse {
+  delivered: boolean;
+  channelId?: string;
+  conversationId?: string;
+  reason?: string;
+}
+
 /**
  * Response type for Slack connection status check
  */
@@ -601,6 +627,86 @@ export class CommunicationServiceClient {
     } catch {
       return {};
     }
+  }
+
+  /**
+   * Send a direct message to a Collabute user on the given platform.
+   * The comms-service resolves userId -> platform identity and sends via the
+   * existing DM transport. Never throws: returns { delivered:false, reason } on
+   * any failure or missing identity so the briefing orchestrator can skip soft.
+   */
+  async sendDirectMessageToUser(
+    ctx: ServiceCallContext,
+    payload: DirectMessagePayload,
+    platform: DmPlatform,
+  ): Promise<DirectMessageResponse> {
+    const path = platform === 'slack' ? '/internal/slack/dm' : '/internal/teams/dm';
+    const body =
+      platform === 'slack'
+        ? { userId: payload.userId, text: payload.text, blocks: payload.blocks }
+        : { userId: payload.userId, text: payload.text, card: payload.card };
+
+    try {
+      const url = `${this.baseUrl}${path}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-organization-id': ctx.organizationId,
+          ...(this.serviceKey && { 'x-internal-service-key': this.serviceKey }),
+        },
+        body: JSON.stringify(body),
+      });
+
+      if (!response.ok) {
+        this.logger.warn(`${platform} DM returned non-OK response`, {
+          organizationId: ctx.organizationId,
+          status: response.status,
+        });
+        return { delivered: false, reason: `service_error_${response.status}` };
+      }
+
+      const data = (await response.json()) as Partial<DirectMessageResponse>;
+      return {
+        delivered: data.delivered === true,
+        channelId: data.channelId,
+        conversationId: data.conversationId,
+        reason: data.reason,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`Failed to send ${platform} DM`, {
+        organizationId: ctx.organizationId,
+        message,
+      });
+      return { delivered: false, reason: 'connection_failed' };
+    }
+  }
+
+  /**
+   * Decide which platform to DM the user on: prefer Slack when the org has it
+   * connected, else Teams when connected, else null (skip silently). Never throws.
+   */
+  async pickDeliveryPlatform(ctx: ServiceCallContext): Promise<DmPlatform | null> {
+    try {
+      const slack = await this.getConnectionStatus(ctx);
+      if (slack.isConnected) {
+        return 'slack';
+      }
+    } catch {
+      // fall through to Teams
+    }
+
+    try {
+      const teams = await this.getTeamsConnectionStatus(ctx);
+      if (teams.isConnected) {
+        return 'teams';
+      }
+    } catch {
+      // no platform available
+    }
+
+    return null;
   }
 
   /**

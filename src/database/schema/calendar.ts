@@ -52,6 +52,13 @@ export const calendarEvents = pgTable(
       withTimezone: true,
     }),
 
+    // Tracks when the pre-meeting briefing DM (Slack/Teams) was sent.
+    // Separate from the reminder columns so the WebSocket/inbox reminder and the
+    // briefing DM are de-duped independently (one briefing per event per window).
+    briefingSentAt: timestamp('briefing_sent_at', {
+      withTimezone: true,
+    }),
+
     // Whether user has dismissed/snoozed this event
     isDismissed: boolean('is_dismissed').notNull().default(false),
 

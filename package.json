@@ -18,6 +18,8 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/src/main.js",
+    "jobs:cron": "tsx src/jobs/cron-runner.job.ts",
+    "jobs:briefings": "COLLABUTE_CRON_TASKS=meeting-briefings tsx src/jobs/cron-runner.job.ts",
     "local:dev": "ENV_FILE=.env.development NODE_ENV=development pnpm run start:dev",
     "local:staging": "ENV_FILE=.env.staging NODE_ENV=production pnpm run start:dev",
     "local:prod": "ENV_FILE=.env.production NODE_ENV=production pnpm run start:dev",

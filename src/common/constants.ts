@@ -10,3 +10,5 @@ export const DEFAULT_EMBEDDING_MODEL = process.env.AI_EMBEDDING_MODEL ?? 'text-e
 export const EMBEDDING_DIMENSIONS = 1536;
 export const ACTION_DETECTION_MODEL =
   process.env.ACTION_DETECTION_MODEL ?? 'anthropic/claude-haiku-4-5';
+export const MEETING_BRIEFING_MODEL =
+  process.env.MEETING_BRIEFING_MODEL ?? 'bedrock/claude-haiku-4.5';

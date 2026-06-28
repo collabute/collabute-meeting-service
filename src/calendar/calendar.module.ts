@@ -7,10 +7,22 @@ import { CalendarController } from './calendar.controller';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
 import { CalendarAvatarService } from './calendar-avatar.service';
-import { GatewayMemoryClient, InboxClient } from '../common';
+import {
+  GatewayMemoryClient,
+  InboxClient,
+  ParticipantContextClient,
+  CommunicationServiceClient,
+} from '../common';
+import { BriefingModule } from '../briefing';
 
 @Module({
-  imports: [ConfigModule, DatabaseModule, AiModule, forwardRef(() => WebSocketModule)],
+  imports: [
+    ConfigModule,
+    DatabaseModule,
+    AiModule,
+    BriefingModule,
+    forwardRef(() => WebSocketModule),
+  ],
   controllers: [CalendarController],
   providers: [
     CalendarSyncService,
@@ -18,6 +30,8 @@ import { GatewayMemoryClient, InboxClient } from '../common';
     CalendarAvatarService,
     GatewayMemoryClient,
     InboxClient,
+    ParticipantContextClient,
+    CommunicationServiceClient,
   ],
   exports: [CalendarSyncService, CalendarNotificationService],
 })
