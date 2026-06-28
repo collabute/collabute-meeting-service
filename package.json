@@ -88,7 +88,7 @@
     "@types/pg": "^8.20.0",
     "@types/supertest": "^6.0.3",
     "drizzle-kit": "^0.31.10",
-    "esbuild": "^0.27.7",
+    "esbuild": "^0.28.1",
     "jest": "^30.3.0",
     "oxfmt": "^0.41.0",
     "oxlint": "^1.62.0",
@@ -113,7 +113,7 @@
       "multer": "^2.2.0",
       "ws": "^8.21.0",
       "@opentelemetry/core": "^2.8.0",
-      "esbuild": ">=0.25.0",
+      "esbuild": ">=0.28.1",
       "js-yaml": "^4.2.0",
       "uuid": "^11.1.1"
     }
