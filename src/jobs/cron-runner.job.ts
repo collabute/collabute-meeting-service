@@ -49,12 +49,22 @@ async function main(): Promise<void> {
       logger.log(`Pre-meeting briefing dispatch complete: ${JSON.stringify(result)}`);
     }
   } finally {
-    await app.close();
+    // Best-effort graceful shutdown; never let a destroy hook turn a successful
+    // run into a CRASHED deployment (which ON_FAILURE would retry → double-send).
+    try {
+      await app.close();
+    } catch (error) {
+      logger.warn(
+        `Shutdown error (ignored): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 }
 
-main().catch((error) => {
-  // eslint-disable-next-line no-console
-  console.error('Meeting service cron failed:', error);
-  process.exit(1);
-});
+main()
+  .then(() => process.exit(0))
+  .catch((error) => {
+    // eslint-disable-next-line no-console
+    console.error('Meeting service cron failed:', error);
+    process.exit(1);
+  });
