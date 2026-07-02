@@ -40,7 +40,9 @@ import { ActionDispatcherService } from './services/action-dispatcher.service';
 import { ActionDetectorService } from '../context-graph/action-detector.service';
 import {
   DetectActionSelectionSchema,
+  SetActionStatusSchema,
   type DetectActionSelectionInput,
+  type SetActionStatusInput,
 } from './lib/detected-action.types';
 
 @Controller('meetings')
@@ -158,6 +160,28 @@ export class MeetingsController {
       role: user.role,
     });
     return this.dispatcher.dispatch(meetingId, actionId, user);
+  }
+
+  @Patch(':id/actions/:actionId')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async setActionStatus(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+    @Param('actionId') actionId: string,
+    @Body(new ZodValidationPipe(SetActionStatusSchema)) input: SetActionStatusInput,
+  ) {
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+    return this.actionsService.setStatus(
+      meetingId,
+      actionId,
+      user.organizationId,
+      input.status,
+    );
   }
 
   @Post(':id/actions/detect')

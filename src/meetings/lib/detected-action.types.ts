@@ -38,3 +38,10 @@ export const DetectActionSelectionSchema = z.object({
   startTime: z.number().nullable().optional(),
 });
 export type DetectActionSelectionInput = z.infer<typeof DetectActionSelectionSchema>;
+
+// Only review-state transitions are allowed from the client; EXECUTED is
+// reserved for the dispatch pipeline so a status update can't fake execution.
+export const SetActionStatusSchema = z.object({
+  status: z.enum(['DISMISSED', 'PENDING']),
+});
+export type SetActionStatusInput = z.infer<typeof SetActionStatusSchema>;
