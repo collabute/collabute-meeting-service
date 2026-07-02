@@ -267,6 +267,16 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           },
         );
 
+        // Cache the public share link as soon as the summary exists
+        // (status is TRANSCRIPT_READY here) so the shareable link is available
+        // within ~1 min of the meeting ending, instead of waiting for the
+        // background enrichment below to reach COMPLETED. Idempotent: the late
+        // ensure-share-token step reuses this token. ensureShareTokenForMeeting
+        // no-ops safely if the brief failed and no summary was produced.
+        await step.run('ensure-share-token-early', async () => {
+          await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+        });
+
         // ============================================================
         // PHASE 2: Background enrichment - must complete before COMPLETED status
         // ============================================================
@@ -849,9 +859,11 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           return updated || backgroundMeetingInfo;
         });
 
-        // Generate the cached public share link now that the meeting is COMPLETED +
-        // summarized, so it travels with meeting data and copy is instant. Idempotent and
-        // self-contained (never throws), so it can't fail the workflow.
+        // Safety net: ensure the cached public share link exists by COMPLETED.
+        // Normally created earlier (ensure-share-token-early); this idempotently
+        // reuses the existing token, or creates it if the early attempt no-oped
+        // (e.g. the brief lagged). Self-contained (never throws), so it can't
+        // fail the workflow.
         await step.run('ensure-share-token', async () => {
           await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
         });
