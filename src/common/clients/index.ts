@@ -1,5 +1,6 @@
 export * from './communication-service.client';
 export * from './gateway-memory.client';
+export * from './participant-context.client';
 export * from './inbox.client';
 export * from './mcp-tool-bridge.client';
 export * from './vercel-mcp.client';

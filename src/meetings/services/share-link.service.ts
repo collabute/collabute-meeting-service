@@ -14,6 +14,7 @@ import {
   meetingSummaries,
   meetingShares,
   transcriptions,
+  type MeetingStatus,
 } from '../../database';
 import { TranscriptionService } from '../../transcription';
 import type {
@@ -22,6 +23,18 @@ import type {
   SharedMeetingContent,
   SharedMeetingTranscript,
 } from '../share-link.types';
+
+/**
+ * A meeting becomes shareable as soon as its transcript + summary exist
+ * (TRANSCRIPT_READY) — it does not need to wait for background enrichment
+ * (topics, embeddings, context graph) to advance the meeting to COMPLETED.
+ * The summary-existence check in createShareLink is the real guard for "there
+ * is something to share"; this set only ensures the meeting has actually ended.
+ */
+const SHAREABLE_MEETING_STATUSES = new Set<MeetingStatus>([
+  'TRANSCRIPT_READY',
+  'COMPLETED',
+]);
 
 @Injectable()
 export class ShareLinkService {
@@ -53,8 +66,8 @@ export class ShareLinkService {
       throw new ForbiddenException('Cannot access this meeting');
     }
 
-    if (meeting.status !== 'COMPLETED') {
-      throw new BadRequestException('Meeting must be completed to share');
+    if (!SHAREABLE_MEETING_STATUSES.has(meeting.status)) {
+      throw new BadRequestException('Meeting is not ready to share yet');
     }
 
     // Fetch summary
@@ -122,7 +135,8 @@ export class ShareLinkService {
   /**
    * Idempotently ensure the meeting has a cached public share token (meetings.share_token),
    * so the shareable link travels with meeting data and copy is instant. Called from the
-   * processing pipeline once the meeting is COMPLETED + summarized. Never throws — on any
+   * processing pipeline as soon as the meeting is summarized (TRANSCRIPT_READY), without
+   * waiting for background enrichment to reach COMPLETED. Never throws — on any
    * failure it logs and returns null so the pipeline is unaffected.
    */
   async ensureShareTokenForMeeting(meetingId: string): Promise<string | null> {
@@ -157,8 +171,11 @@ export class ShareLinkService {
         if (active) return meeting.shareToken;
       }
 
-      // Can only snapshot once completed and with a creator (created_by is NOT NULL).
-      if (meeting.status !== 'COMPLETED' || !meeting.createdBy) return null;
+      // Can only snapshot once the meeting has ended (transcript + summary ready)
+      // and has a creator (created_by is NOT NULL).
+      if (!SHAREABLE_MEETING_STATUSES.has(meeting.status) || !meeting.createdBy) {
+        return null;
+      }
 
       const result = await this.createShareLink(
         meetingId,

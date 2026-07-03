@@ -1,14 +1,20 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { eq, and, gte, lte, isNull } from 'drizzle-orm';
+import { eq, and, gt, gte, lte, isNull } from 'drizzle-orm';
 import { PosthogAnalyticsService } from '../ai';
 import {
   MEETING_ANALYTICS_EVENTS,
   trackMeetingEvent,
 } from '../analytics/collabute-analytics';
-import { DrizzleService, calendarEvents, type CalendarEvent } from '../database';
+import { DrizzleService, calendarEvents, users, type CalendarEvent } from '../database';
 import { isCalendarEventsSchemaMismatch } from '../database/pg-error';
 import { WebSocketService } from '../websocket/websocket.service';
-import { GatewayMemoryClient, InboxClient } from '../common';
+import {
+  GatewayMemoryClient,
+  InboxClient,
+  ParticipantContextClient,
+  CommunicationServiceClient,
+} from '../common';
+import { MeetingBriefingService } from '../briefing';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
 
 @Injectable()
@@ -21,6 +27,9 @@ export class CalendarNotificationService {
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly inboxClient: InboxClient,
     private readonly analytics: PosthogAnalyticsService,
+    private readonly participantContext: ParticipantContextClient,
+    private readonly commsClient: CommunicationServiceClient,
+    private readonly briefingService: MeetingBriefingService,
   ) {}
 
   /**
@@ -185,6 +194,208 @@ export class CalendarNotificationService {
     this.logger.debug(
       `Sent ${reminderType} reminder for event "${event.title}" to user ${event.userId}`,
     );
+  }
+
+  /**
+   * Pre-Meeting Briefing dispatch — driven by the Railway cron runner
+   * (src/jobs/cron-runner.job.ts), NOT by the Inngest reminder cron. Railway
+   * cron runs at a ~5-minute floor, so rather than a tight 10–11 min window we
+   * scan every upcoming event within a lead window (default 15 min) that hasn't
+   * been briefed yet, and rely on `briefingSentAt` to brief each event exactly
+   * once. Lead time therefore lands roughly 5–15 minutes before start.
+   * Entirely best-effort: a failure on one event logs and continues; the job
+   * never throws out of here.
+   */
+  async dispatchDueBriefings(): Promise<{ sent: number; errors: string[] }> {
+    const result = { sent: 0, errors: [] as string[] };
+    const now = new Date();
+    const leadMinutes = this.briefingLeadWindowMinutes();
+    const windowEnd = new Date(now.getTime() + leadMinutes * 60 * 1000);
+
+    let dueEvents: CalendarEvent[];
+    try {
+      dueEvents = await this.drizzle.db
+        .select()
+        .from(calendarEvents)
+        .where(
+          and(
+            gt(calendarEvents.startTime, now),
+            lte(calendarEvents.startTime, windowEnd),
+            isNull(calendarEvents.briefingSentAt),
+            eq(calendarEvents.isDismissed, false),
+          ),
+        );
+    } catch (error) {
+      if (isCalendarEventsSchemaMismatch(error)) {
+        this.logger.warn(
+          'calendar_events schema is outdated; skipping briefing dispatch until gateway migration is applied.',
+        );
+        return result;
+      }
+      throw error;
+    }
+
+    for (const event of dueEvents) {
+      try {
+        await this.maybeSendBriefing(event);
+        result.sent++;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        this.logger.warn(`Briefing failed for event ${event.id}: ${message}`);
+        result.errors.push(`briefing for ${event.id}: ${message}`);
+      }
+    }
+
+    if (result.sent > 0 || result.errors.length > 0) {
+      this.logger.log(
+        `Briefing dispatch: ${result.sent} processed, ${result.errors.length} errors`,
+      );
+    }
+
+    return result;
+  }
+
+  private briefingLeadWindowMinutes(): number {
+    const parsed = Number.parseInt(process.env.BRIEFING_LEAD_WINDOW_MINUTES ?? '', 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 15;
+  }
+
+  /**
+   * Pre-Meeting Briefing orchestration (10-min path only). Builds the
+   * non-self participant list, upserts entities + fetches relationship context
+   * from the gateway, generates a briefing, and DMs it (Slack-preferred) via the
+   * communication-service. Sets `briefingSentAt` on a successful or definitively
+   * skipped attempt so cron retries never double-send. Never throws.
+   */
+  private async maybeSendBriefing(event: CalendarEvent): Promise<void> {
+    if (!event.organizationId || event.briefingSentAt) {
+      return;
+    }
+
+    const ctx = { organizationId: event.organizationId };
+
+    // Resolve the organizer's own email so we never brief them about themselves.
+    let selfEmail: string | undefined;
+    try {
+      const [organizer] = await this.drizzle.db
+        .select({ email: users.email })
+        .from(users)
+        .where(eq(users.id, event.userId))
+        .limit(1);
+      selfEmail = organizer?.email?.toLowerCase().trim();
+    } catch {
+      this.logger.debug(`Could not resolve organizer email for user ${event.userId}`);
+    }
+
+    const participants = this.buildBriefingParticipants(event, selfEmail);
+    if (participants.length === 0) {
+      // No other attendees -> nothing useful to brief. Mark handled.
+      await this.markBriefingSent(event.id);
+      return;
+    }
+
+    // 1. Upsert participant entities into the gateway context graph (best-effort).
+    await this.participantContext.upsertParticipants({
+      organizationId: event.organizationId,
+      participants,
+      source: 'calendar',
+      meetingId: event.id,
+    });
+
+    // 2. Fetch relationship context (best-effort; null/thin drives a fallback).
+    const emailParticipants = participants
+      .filter((p) => Boolean(p.email))
+      .map((p) => ({ email: p.email as string, name: p.name }));
+    const relationship = await this.participantContext.getRelationshipContext({
+      userId: event.userId,
+      organizationId: event.organizationId,
+      meetingTitle: event.title,
+      participants: emailParticipants,
+    });
+
+    // 3. Generate the briefing (no tools in Phase 1).
+    const briefing = await this.briefingService.generate({
+      event,
+      relationship,
+      attendeeNames: participants
+        .map((p) => p.name ?? p.email ?? '')
+        .filter((n) => n.length > 0),
+    });
+
+    // 4. Pick a connected platform (prefer Slack) and deliver.
+    const platform = await this.commsClient.pickDeliveryPlatform(ctx);
+    if (!platform) {
+      this.logger.debug(
+        `No connected DM platform for org ${event.organizationId}; skipping briefing DM`,
+      );
+      await this.markBriefingSent(event.id);
+      return;
+    }
+
+    const delivery = await this.commsClient.sendDirectMessageToUser(
+      ctx,
+      {
+        userId: event.userId,
+        text: briefing.text,
+        blocks: briefing.blocks,
+        card: briefing.card,
+      },
+      platform,
+    );
+
+    this.logger.debug(
+      `Briefing DM for event ${event.id} via ${platform}: delivered=${delivery.delivered}` +
+        (delivery.reason ? ` (${delivery.reason})` : ''),
+    );
+
+    // 5. Mark sent so we send at most one briefing per event per window.
+    await this.markBriefingSent(event.id);
+  }
+
+  /**
+   * Build the de-duped briefing participant list from the event, excluding the
+   * organizer (self) by normalized email. Prefers `attendeeProfiles` (name +
+   * email); falls back to the `attendees` email array.
+   */
+  private buildBriefingParticipants(
+    event: CalendarEvent,
+    selfEmail?: string,
+  ): Array<{ email?: string; name?: string }> {
+    const seen = new Set<string>();
+    const result: Array<{ email?: string; name?: string }> = [];
+
+    const profiles = event.attendeeProfiles ?? [];
+    if (profiles.length > 0) {
+      for (const profile of profiles) {
+        const email = profile.email?.toLowerCase().trim();
+        if (email && selfEmail && email === selfEmail) continue;
+        if (email && seen.has(email)) continue;
+        if (email) seen.add(email);
+        result.push({
+          email: email || undefined,
+          name: profile.displayName ?? undefined,
+        });
+      }
+      return result;
+    }
+
+    for (const raw of event.attendees ?? []) {
+      const email = raw?.toLowerCase().trim();
+      if (!email) continue;
+      if (selfEmail && email === selfEmail) continue;
+      if (seen.has(email)) continue;
+      seen.add(email);
+      result.push({ email });
+    }
+
+    return result;
+  }
+
+  private async markBriefingSent(eventId: string): Promise<void> {
+    await this.drizzle.db
+      .update(calendarEvents)
+      .set({ briefingSentAt: new Date() })
+      .where(eq(calendarEvents.id, eventId));
   }
 
   /**

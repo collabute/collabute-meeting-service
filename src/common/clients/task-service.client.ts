@@ -265,6 +265,52 @@ export class TaskServiceClient {
   }
 
   /**
+   * Create a task from a detected meeting action.
+   * POSTs to /internal/tasks — assumed path (no confirmed create-task endpoint in codebase).
+   */
+  async createTaskFromAction(input: {
+    organizationId: string;
+    userId: string;
+    meetingId: string;
+    title: string;
+    assigneeName?: string;
+    dueDate?: string;
+    sourceQuote?: string;
+  }): Promise<{ externalTaskId?: string; externalTaskKey?: string; externalTaskUrl?: string }> {
+    try {
+      const result = await this.call<{
+        success: boolean;
+        externalTaskId?: string;
+        externalTaskKey?: string;
+        externalTaskUrl?: string;
+        issue?: LinearIssue;
+        error?: string;
+      }>(
+        { organizationId: input.organizationId, userId: input.userId },
+        '/internal/tasks',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            meetingId: input.meetingId,
+            title: input.title,
+            assigneeName: input.assigneeName,
+            dueDate: input.dueDate,
+            sourceQuote: input.sourceQuote,
+          }),
+        },
+      );
+      // Normalise: some providers return issue.url / issue.identifier
+      return {
+        externalTaskId: result.externalTaskId ?? result.issue?.id,
+        externalTaskKey: result.externalTaskKey ?? result.issue?.identifier,
+        externalTaskUrl: result.externalTaskUrl ?? result.issue?.url,
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  /**
    * Make HTTP call to Task Service
    */
   private async call<T>(

@@ -8,3 +8,7 @@ export const FAST_CLASSIFY_MODEL = DEFAULT_MODEL;
 export const BLOCKER_ESCALATION_DRAFT_MODEL = DEFAULT_MODEL;
 export const DEFAULT_EMBEDDING_MODEL = process.env.AI_EMBEDDING_MODEL ?? 'text-embedding-3-large';
 export const EMBEDDING_DIMENSIONS = 1536;
+export const ACTION_DETECTION_MODEL =
+  process.env.ACTION_DETECTION_MODEL ?? 'anthropic/claude-haiku-4-5';
+export const MEETING_BRIEFING_MODEL =
+  process.env.MEETING_BRIEFING_MODEL ?? 'bedrock/claude-haiku-4.5';

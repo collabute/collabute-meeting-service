@@ -5,6 +5,7 @@ import type { CalendarNotificationService } from '../calendar/calendar-notificat
 import type { MeetingAiService, PosthogAnalyticsService } from '../ai';
 import type { WebSocketService } from '../websocket/websocket.service';
 import type { ContextGraphPublisherService, DecisionExtractorService } from '../context-graph';
+import type { ActionDetectorService } from '../context-graph/action-detector.service';
 import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
 import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
 import type { ShareLinkService } from '../meetings/services/share-link.service';
@@ -16,6 +17,7 @@ import {
   createCalendarSyncWorkflow,
 } from './workflows/calendar.workflow';
 import { createSuggestionNotificationWorkflow } from './workflows/suggestion-notification.workflow';
+import { createLiveActionDetectionWorkflow } from './workflows/live-action-detection.workflow';
 
 export interface InngestDependencies {
   transcription: TranscriptionService;
@@ -32,6 +34,7 @@ export interface InngestDependencies {
   shareLink?: ShareLinkService;
   meetingSearch?: MeetingSearchService;
   inboxClient?: InboxClient;
+  actionDetector?: ActionDetectorService;
 }
 
 export function createInngestFunctions(deps: InngestDependencies) {
@@ -40,7 +43,8 @@ export function createInngestFunctions(deps: InngestDependencies) {
     | typeof createCalendarReminderWorkflow
     | typeof createCalendarSyncWorkflow
     | typeof createSuggestionNotificationWorkflow
-  >[] = [createMeetingProcessorWorkflow(deps)];
+    | typeof createLiveActionDetectionWorkflow
+  >[] = [createMeetingProcessorWorkflow(deps), createLiveActionDetectionWorkflow(deps)];
 
   // Add calendar workflows if dependencies are provided
   if (deps.calendarSync && deps.calendarNotification) {

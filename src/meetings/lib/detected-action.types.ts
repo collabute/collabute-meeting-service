@@ -1,0 +1,47 @@
+import { z } from 'zod';
+
+export type DetectedActionIntent =
+  | 'COMMITMENT' | 'DECISION' | 'OPEN_QUESTION' | 'FOLLOW_UP' | 'REFERENCE';
+export type DetectedActionRouting = 'DIRECT' | 'CHAT';
+export type DetectedActionKind =
+  | 'CREATE_TASK' | 'LOG_DECISION' | 'SAVE_NOTE' | 'SEND_MESSAGE' | 'ASK_AI';
+export type DetectedActionStatus = 'PENDING' | 'APPROVED' | 'DISMISSED' | 'EXECUTED';
+
+export interface DetectedActionSpan {
+  segmentId: string | null; startTime: number | null; endTime: number | null; quote: string;
+}
+export interface DetectedActionProposal {
+  kind: DetectedActionKind; title: string; body?: string | null;
+  destination?: string | null;
+  providerType?: 'LINEAR' | 'JIRA' | 'ASANA' | 'MONDAY' | null;
+  assigneeName?: string | null; assigneeExternalId?: string | null; dueDate?: string | null;
+  channel?: string | null; recipientName?: string | null;
+}
+export interface DetectedAction {
+  id: string; meetingId: string; intent: DetectedActionIntent; confidence: number;
+  routing: DetectedActionRouting; status: DetectedActionStatus; span: DetectedActionSpan;
+  overviewRef?: string | null; proposal: DetectedActionProposal;
+  suggestionId?: string | null; fromLivePass?: boolean; createdAt: string;
+}
+export interface MeetingActionsResponse {
+  meetingId: string; actions: DetectedAction[]; detectedAt: string | null; model: string | null;
+}
+export interface DetectedActionDispatchResponse {
+  success: boolean; status: DetectedActionStatus;
+  externalTaskId?: string; externalTaskKey?: string; externalTaskUrl?: string;
+  messageUrl?: string; noteId?: string; chatPrompt?: string; error?: string;
+}
+
+export const DetectActionSelectionSchema = z.object({
+  text: z.string().min(1),
+  segmentId: z.string().nullable().optional(),
+  startTime: z.number().nullable().optional(),
+});
+export type DetectActionSelectionInput = z.infer<typeof DetectActionSelectionSchema>;
+
+// Only review-state transitions are allowed from the client; EXECUTED is
+// reserved for the dispatch pipeline so a status update can't fake execution.
+export const SetActionStatusSchema = z.object({
+  status: z.enum(['DISMISSED', 'PENDING']),
+});
+export type SetActionStatusInput = z.infer<typeof SetActionStatusSchema>;

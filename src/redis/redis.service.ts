@@ -43,9 +43,26 @@ export class RedisService implements OnModuleDestroy {
     return this.client;
   }
 
-  onModuleDestroy(): void {
-    if (this.client) {
-      void this.client.quit();
+  async onModuleDestroy(): Promise<void> {
+    if (!this.client) {
+      return;
+    }
+    // quit() throws synchronously when the stream isn't writable (we run with
+    // enableOfflineQueue:false). Only quit() a ready connection; otherwise force
+    // a disconnect. Swallow any shutdown error so one-shot processes (e.g. the
+    // cron runner) exit cleanly instead of crashing after their work is done.
+    try {
+      if (this.client.status === 'ready') {
+        await this.client.quit();
+      } else {
+        this.client.disconnect();
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Redis shutdown error (ignored): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
   }
 

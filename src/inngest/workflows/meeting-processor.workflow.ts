@@ -267,6 +267,16 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           },
         );
 
+        // Cache the public share link as soon as the summary exists
+        // (status is TRANSCRIPT_READY here) so the shareable link is available
+        // within ~1 min of the meeting ending, instead of waiting for the
+        // background enrichment below to reach COMPLETED. Idempotent: the late
+        // ensure-share-token step reuses this token. ensureShareTokenForMeeting
+        // no-ops safely if the brief failed and no summary was produced.
+        await step.run('ensure-share-token-early', async () => {
+          await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+        });
+
         // ============================================================
         // PHASE 2: Background enrichment - must complete before COMPLETED status
         // ============================================================
@@ -316,6 +326,36 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             }
           },
         );
+
+        await step.run('detect-smart-actions', async () => {
+          if (!deps.actionDetector?.isAvailable()) {
+            return { detected: 0 };
+          }
+          if (!transcription.fullText?.trim()) {
+            return { detected: 0 };
+          }
+          const segments = await deps.drizzle.db
+            .select({
+              id: transcriptionSegments.id,
+              text: transcriptionSegments.text,
+              startTime: transcriptionSegments.startTime,
+              endTime: transcriptionSegments.endTime,
+              speakerLabel: transcriptionSegments.speakerLabel,
+            })
+            .from(transcriptionSegments)
+            .where(eq(transcriptionSegments.transcriptionId, transcription.id));
+          const actions = await deps.actionDetector.detectActions({
+            meetingId,
+            transcriptionId: transcription.id,
+            organizationId,
+            fullText: transcription.fullText,
+            segments,
+            summary: briefResult?.summary,
+            userId: currentMeeting?.createdBy || undefined,
+            fromLivePass: false,
+          });
+          return { detected: actions.length };
+        });
 
         const backgroundMeetingInfo = await step.run('get-background-meeting-info', async () => {
           const [meeting] = await deps.drizzle.db
@@ -819,9 +859,11 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           return updated || backgroundMeetingInfo;
         });
 
-        // Generate the cached public share link now that the meeting is COMPLETED +
-        // summarized, so it travels with meeting data and copy is instant. Idempotent and
-        // self-contained (never throws), so it can't fail the workflow.
+        // Safety net: ensure the cached public share link exists by COMPLETED.
+        // Normally created earlier (ensure-share-token-early); this idempotently
+        // reuses the existing token, or creates it if the early attempt no-oped
+        // (e.g. the brief lagged). Self-contained (never throws), so it can't
+        // fail the workflow.
         await step.run('ensure-share-token', async () => {
           await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
         });

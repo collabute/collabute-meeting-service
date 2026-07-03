@@ -18,6 +18,8 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/src/main.js",
+    "jobs:cron": "tsx src/jobs/cron-runner.job.ts",
+    "jobs:briefings": "COLLABUTE_CRON_TASKS=meeting-briefings tsx src/jobs/cron-runner.job.ts",
     "local:dev": "ENV_FILE=.env.development NODE_ENV=development pnpm run start:dev",
     "local:staging": "ENV_FILE=.env.staging NODE_ENV=production pnpm run start:dev",
     "local:prod": "ENV_FILE=.env.production NODE_ENV=production pnpm run start:dev",
@@ -86,7 +88,7 @@
     "@types/pg": "^8.20.0",
     "@types/supertest": "^6.0.3",
     "drizzle-kit": "^0.31.10",
-    "esbuild": "^0.27.7",
+    "esbuild": "^0.28.1",
     "jest": "^30.3.0",
     "oxfmt": "^0.41.0",
     "oxlint": "^1.62.0",
@@ -104,9 +106,16 @@
       "@xmldom/xmldom": "0.8.13",
       "lodash": "4.18.1",
       "path-to-regexp": "8.4.2",
-      "protobufjs": "7.5.6",
+      "protobufjs": "7.6.3",
       "socket.io-parser": "4.2.6",
-      "underscore": "1.13.8"
+      "underscore": "1.13.8",
+      "form-data": "^4.0.6",
+      "multer": "^2.2.0",
+      "ws": "^8.21.0",
+      "@opentelemetry/core": "^2.8.0",
+      "esbuild": ">=0.28.1",
+      "js-yaml": "^4.2.0",
+      "uuid": "^11.1.1"
     }
   },
   "jest": {
