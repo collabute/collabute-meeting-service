@@ -601,9 +601,8 @@ export class ChatService {
         has(
           /\bposthog\b|\banalytics\b|\bfunnel\b|\bfunnels\b|\bdashboard\b|\bdashboards\b|\bhogql\b|\binsight\b|\binsights\b|\bweb analytics\b|\bllm costs?\b|\bsignup drop\b|\bsign\s*up drop\b|\bconversion\b|\bretention\b|\bcohort\b|\berror tracking\b/,
         ),
-      hasNotion: has(
-        /\bnotion\b|\bnotion page\b|\bnotion doc\b|\bnotion database\b|\bwiki page\b/,
-      ),
+      // Negative lookahead avoids the common English "the notion of ..."
+      hasNotion: has(/\bnotion\b(?!\s+(?:of|that)\b)|\bwiki page\b/),
       hasCalendar:
         scopedHints.hasCalendar ||
         has(
@@ -5487,16 +5486,20 @@ export class ChatService {
         : undefined;
     const archived = typeof args.archived === 'boolean' ? args.archived : undefined;
 
+    const hasProperties = Boolean(properties && Object.keys(properties).length > 0);
+
     if (!pageId) {
       return { type: 'notion_page_preview', error: 'Page ID is required' };
     }
     if (mode === 'append' && !markdown?.trim()) {
       return { type: 'notion_page_preview', error: 'Markdown content is required to append' };
     }
-    if (mode === 'properties' && !properties && archived === undefined) {
+    // An empty properties object would deterministically fail the gateway's
+    // schema on confirm, so reject it at prepare time.
+    if (mode === 'properties' && !hasProperties && archived === undefined) {
       return {
         type: 'notion_page_preview',
-        error: 'Provide properties and/or archived to update',
+        error: 'Provide at least one property and/or archived to update',
       };
     }
 
@@ -5512,7 +5515,7 @@ export class ChatService {
       pageUrl,
       mode,
       markdown: mode === 'append' ? markdown : undefined,
-      properties: mode === 'properties' ? properties : undefined,
+      properties: mode === 'properties' && hasProperties ? properties : undefined,
       archived: mode === 'properties' ? archived : undefined,
     };
 
@@ -5544,6 +5547,9 @@ export class ChatService {
   /**
    * Executes a confirmed Notion write via the MCP bridge and unwraps the
    * MCP result envelope into the flat page payload ({pageId, url, title}).
+   * All bridge-level failures are normalized into { error } — the confirm
+   * dispatch clobbers result.type, so failures signaled only via `type`
+   * (connect_prompt / tool_error) would otherwise render as success.
    */
   private async executeNotionWrite(
     userContext: UserContext,
@@ -5556,9 +5562,20 @@ export class ChatService {
     }
 
     const record = result as Record<string, unknown>;
-    // Bridge-level connect prompts / tool errors pass through untouched.
-    if (record.type === 'connect_prompt' || record.type === 'tool_error') {
-      return record;
+    if (record.type === 'connect_prompt') {
+      return {
+        error: 'Notion is not connected. Connect Notion in Settings and try again.',
+        notConnected: true,
+        integrationType: 'notion',
+      };
+    }
+    if (record.type === 'tool_error') {
+      return {
+        error:
+          typeof record.message === 'string'
+            ? record.message
+            : 'Notion rejected the write action',
+      };
     }
 
     const data =
@@ -6809,7 +6826,11 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'create_notion_page':
         return 'notion.create_page';
       case 'update_notion_page':
-        return 'notion.update_page';
+        // Distinguish content appends from property/archive changes so trust
+        // learning tracks the real underlying operations.
+        return (pending as PendingUpdateNotionPage).payload.mode === 'append'
+          ? 'notion.append_to_page'
+          : 'notion.update_page_properties';
     }
   }
 

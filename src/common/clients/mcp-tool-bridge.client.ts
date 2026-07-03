@@ -67,12 +67,25 @@ const PROVIDER_CONFIGS: Record<McpBridgeProvider, McpProviderConfig> = {
     integrationType: 'notion',
     integrationName: 'Notion',
     scope: 'notion:read',
-    mintScopes: ['notion:read', 'notion:write'],
+    mintScopes: ['notion:read'],
   },
 };
 
+const NOTION_WRITE_MCP_TOOLS = new Set<McpToolName>([
+  'notion.create_page',
+  'notion.append_to_page',
+  'notion.update_page_properties',
+]);
+
 function providerForTool(toolName: McpToolName): McpProviderConfig {
   return toolName.startsWith('notion.') ? PROVIDER_CONFIGS.notion : PROVIDER_CONFIGS.posthog;
+}
+
+/** Least privilege: only confirmed write executions mint the write scope. */
+function mintScopesForTool(provider: McpProviderConfig, toolName: McpToolName): string[] {
+  return NOTION_WRITE_MCP_TOOLS.has(toolName)
+    ? ['notion:read', 'notion:write']
+    : provider.mintScopes;
 }
 
 const PROJECT_SCOPED_POSTHOG_TOOLS = new Set<McpToolName>([
@@ -413,8 +426,9 @@ export class McpToolBridgeClient {
       );
     }
 
-    const token = await this.mintToken(ctx, provider);
-    const availableTools = await this.discoverTools(ctx, token, provider);
+    const scopes = mintScopesForTool(provider, toolName);
+    const token = await this.mintToken(ctx, scopes);
+    const availableTools = await this.discoverTools(ctx, token, provider, scopes);
     if (!availableTools.has(toolName)) {
       return this.connectPrompt(provider, `Connect ${provider.integrationName} to continue.`);
     }
@@ -455,8 +469,11 @@ export class McpToolBridgeClient {
     ctx: McpBridgeContext,
     token: string,
     provider: McpProviderConfig,
+    scopes: string[],
   ): Promise<Set<string>> {
-    const cacheKey = `${ctx.organizationId}:${ctx.userId}:${provider.integrationType}`;
+    // Scope is part of the key: a read-only token's tools/list omits write
+    // tools, so read and write discoveries must never share a cache entry.
+    const cacheKey = `${ctx.organizationId}:${ctx.userId}:${provider.integrationType}:${scopes.join(',')}`;
     const cached = this.discoveryCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return cached.tools;
 
@@ -542,7 +559,7 @@ export class McpToolBridgeClient {
     return typeof value === 'string' && value.trim() ? value.trim() : undefined;
   }
 
-  private async mintToken(ctx: McpBridgeContext, provider: McpProviderConfig): Promise<string> {
+  private async mintToken(ctx: McpBridgeContext, scopes: string[]): Promise<string> {
     const response = await fetch(`${this.gatewayUrl}/internal/mcp/token`, {
       method: 'POST',
       headers: {
@@ -552,7 +569,7 @@ export class McpToolBridgeClient {
       body: JSON.stringify({
         userId: ctx.userId,
         organizationId: ctx.organizationId,
-        scopes: provider.mintScopes,
+        scopes,
         clientId: 'collabute-meeting-service',
         clientName: 'Collabute Meeting Service',
       }),
