@@ -40,6 +40,7 @@ const IntegrationMentionProviderSchema = z.enum([
   'vercel',
   'github',
   'posthog',
+  'notion',
 ]);
 
 export const ProviderContextSchema = z
@@ -183,6 +184,7 @@ export type ChatIntent =
   | 'teams' // Microsoft Teams messages, channels
   | 'vercel' // Vercel deployments and runtime logs
   | 'posthog' // PostHog analytics, dashboards, errors, and LLM costs
+  | 'notion' // Notion pages, databases, and workspace docs
   | 'insights' // Product feedback, insights
   | 'linearAgent' // Linear Agent context (issue management + meeting context)
   | 'jiraAgent' // Jira Agent context (issue management + meeting context)
@@ -262,6 +264,15 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'posthogWebAnalyticsDigest',
     'posthogLlmCostSummary',
     'posthogSearchDocs',
+  ],
+  notion: [
+    'searchNotion',
+    'getNotionPage',
+    'getNotionDataSource',
+    'queryNotionDataSource',
+    'prepareCreateNotionPage',
+    'prepareUpdateNotionPage',
+    'confirmAction',
   ],
   insights: [
     'getProductInsights',

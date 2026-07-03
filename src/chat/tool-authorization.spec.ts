@@ -19,6 +19,7 @@ const baseSettings = (overrides: Partial<OrganizationToolSettings> = {}): Organi
   hasTeamsConnected: true,
   hasVercelConnected: true,
   hasPosthogConnected: true,
+  hasNotionConnected: true,
   hasInsightsFeature: true,
   hasVercelBillingAccess: true,
   ...overrides,

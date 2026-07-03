@@ -36,6 +36,7 @@ const INTENT_KEYWORDS: Record<ChatIntent, RegExp[]> = {
   teams: [/\bteams|microsoft teams|channel|thread|reply|message|chat\b/i],
   vercel: [/\bvercel|deploy(?:ment)?|runtime|build|billing|logs?\b/i],
   posthog: [/\bposthog|analytics|funnel|dashboard|hogql|conversion|error tracking|llm cost\b/i],
+  notion: [/\bnotion|wiki|doc|docs|page|database\b/i],
   insights: [/\bfeedback|customer|user|insight|recommendation|pain point\b/i],
   linearAgent: [/\blinear|issue|sub-issue|comment\b/i],
   jiraAgent: [/\bjira|issue|sub-task|comment\b/i],
