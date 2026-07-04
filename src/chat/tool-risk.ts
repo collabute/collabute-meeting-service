@@ -119,6 +119,10 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
 
   // Workspace context (read)
   fetchWorkspaceContext: 'read',
+
+  // Web search (read-only, no integration required)
+  webSearch: 'read',
+  fetchWebPage: 'read',
 };
 
 export const REQUIRES_CONFIRMATION: Set<ToolRisk> = new Set([

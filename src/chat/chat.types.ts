@@ -185,6 +185,7 @@ export type ChatIntent =
   | 'vercel' // Vercel deployments and runtime logs
   | 'posthog' // PostHog analytics, dashboards, errors, and LLM costs
   | 'notion' // Notion pages, databases, and workspace docs
+  | 'web' // Public web search and page reading
   | 'insights' // Product feedback, insights
   | 'linearAgent' // Linear Agent context (issue management + meeting context)
   | 'jiraAgent' // Jira Agent context (issue management + meeting context)
@@ -274,6 +275,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareUpdateNotionPage',
     'confirmAction',
   ],
+  web: ['webSearch', 'fetchWebPage'],
   insights: [
     'getProductInsights',
     'getBuildRecommendations',

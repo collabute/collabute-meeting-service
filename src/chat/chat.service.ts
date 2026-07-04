@@ -25,6 +25,7 @@ import {
   TaskServiceClient,
   type TrustOutcome,
   VercelMcpClient,
+  WebSearchClient,
 } from '../common';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
 import {
@@ -293,6 +294,7 @@ export class ChatService {
     private readonly taskService: TaskServiceClient,
     private readonly vercelMcp: VercelMcpClient,
     private readonly mcpToolBridge: McpToolBridgeClient,
+    private readonly webSearchClient: WebSearchClient,
     private readonly runService: RunService,
     private readonly homeChatHistory: HomeChatHistoryService,
   ) {}
@@ -555,6 +557,8 @@ export class ChatService {
       queryNotionDataSource: 'Querying Notion database',
       prepareCreateNotionPage: 'Drafting Notion page',
       prepareUpdateNotionPage: 'Drafting Notion update',
+      webSearch: 'Searching the web',
+      fetchWebPage: 'Reading web page',
       getProductInsights: 'Loading product insights',
       getBuildRecommendations: 'Generating build recommendations',
       requestDisambiguation: 'Waiting for your selection',
@@ -871,7 +875,7 @@ export class ChatService {
         'Discover tools available for this request that are not already active. Call this ' +
         'whenever the user needs a capability your active tools do not cover (Slack, Microsoft ' +
         'Teams, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, ' +
-        'product insights). Returns ' +
+        'product insights, public web search). Returns ' +
         'matching tool names with one-line descriptions and their domain. Then call load_tools ' +
         'with the names you want. Only tools connected and permitted for this workspace appear.',
       inputSchema: z.object({
@@ -976,6 +980,7 @@ export class ChatService {
       vercel: 'Vercel deployments & billing',
       posthog: 'PostHog product analytics',
       notion: 'Notion pages & databases',
+      web: 'public web search',
       insights: 'product feedback & insights',
       general: 'workspace context',
     };
@@ -2155,6 +2160,15 @@ export class ChatService {
       };
     }
 
+    const rawWebSearchTools = this.webSearchClient.buildWebSearchTools();
+    const webSearchTools: Record<string, ToolDefinition> = {};
+    for (const [toolName, tool] of Object.entries(rawWebSearchTools)) {
+      webSearchTools[toolName] = {
+        ...tool,
+        execute: wrapWithSpan(toolName, tool.execute),
+      };
+    }
+
     const tools: Record<string, ToolDefinition> = {
       fetchWorkspaceContext: {
         description:
@@ -3297,6 +3311,8 @@ export class ChatService {
       },
 
       ...posthogTools,
+
+      ...webSearchTools,
 
       // Product Manager Tools
       getProductInsights: {
@@ -7630,6 +7646,12 @@ When the user asks to check, read, summarize, or observe Microsoft Teams directl
     }
     if (toolNames.includes('getBuildRecommendations')) {
       capabilities.push('- Build recommendations');
+    }
+    if (toolNames.includes('webSearch')) {
+      capabilities.push('- Public web search for current, external information (news, docs, competitors)');
+      toolGuidance.push(
+        '- For current external information outside the workspace (news, docs, prices, library versions): use webSearch, then fetchWebPage to read a specific result.',
+      );
     }
     if (toolNames.includes('fetchWorkspaceContext')) {
       capabilities.push('- Product context graph');
@@ -12907,7 +12929,7 @@ User name: ${userContext.userName || 'User'}`;
     const classifyPrompt = `Analyze this user message and respond with JSON:
 {
   "isCasual": true/false,
-  "intent": "calendar" | "meeting" | "task" | "slack" | "vercel" | "posthog" | "notion" | "insights" | "general"
+  "intent": "calendar" | "meeting" | "task" | "slack" | "vercel" | "posthog" | "notion" | "web" | "insights" | "general"
 }
 
 Rules:
@@ -12920,6 +12942,7 @@ Rules:
   - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
   - posthog: Product analytics, funnels, dashboards, insights, HogQL, web analytics, error tracking, LLM costs in PostHog
   - notion: Notion pages, docs, wikis, Notion databases; reading, creating, or updating Notion content
+  - web: Current events, news, public documentation, prices, or anything on the public internet outside the user's workspace
   - insights: Product feedback, user feedback, what to build, recommendations
   - general: Unclear or multiple categories
 - If the user is explicitly asking to create, update, assign, or confirm a task, classify as task even when the task title or description mentions another domain such as Vercel, Slack, meetings, billing, deployments, APIs, or logs.
@@ -12958,6 +12981,7 @@ Respond with ONLY valid JSON:`;
         'vercel',
         'posthog',
         'notion',
+        'web',
         'insights',
         'general',
       ];
