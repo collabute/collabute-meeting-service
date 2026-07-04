@@ -38,6 +38,8 @@ const ChatIntentSchema = z.enum([
   'slack',
   'vercel',
   'posthog',
+  'notion',
+  'web',
   'insights',
   'linearAgent',
   'jiraAgent',

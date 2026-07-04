@@ -12,6 +12,7 @@ export interface OrganizationToolSettings {
   hasTeamsConnected: boolean;
   hasVercelConnected: boolean;
   hasPosthogConnected: boolean;
+  hasNotionConnected: boolean;
   hasInsightsFeature: boolean;
   hasVercelBillingAccess: boolean;
 }
@@ -105,6 +106,15 @@ const POSTHOG_READ_TOOLS = new Set([
   'posthogSearchDocs',
 ]);
 
+const NOTION_READ_TOOLS = new Set([
+  'searchNotion',
+  'getNotionPage',
+  'getNotionDataSource',
+  'queryNotionDataSource',
+]);
+
+const NOTION_WRITE_TOOLS = new Set(['prepareCreateNotionPage', 'prepareUpdateNotionPage']);
+
 const INSIGHTS_TOOLS = new Set([
   'getProductInsights',
   'getBuildRecommendations',
@@ -121,6 +131,10 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
   'getRecentMeetings',
   'getMeetingSummary',
   'searchMeetings',
+  // Web search is read-only and needs no integration connection; the tools only
+  // exist when TAVILY_API_KEY is configured (WebSearchClient gates availability).
+  'webSearch',
+  'fetchWebPage',
   // Tool-discovery meta-tools (progressive disclosure). They only surface/activate
   // tools that already passed authorization, so they are always safe to expose.
   'search_tools',
@@ -133,7 +147,7 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
  * (gating already happened via authorizeToolAccess / filterAuthorizedTools).
  */
 export function getToolIntegrationMeta(toolName: string): {
-  requiredIntegration?: 'slack' | 'teams' | 'vercel' | 'linear' | 'jira' | 'posthog';
+  requiredIntegration?: 'slack' | 'teams' | 'vercel' | 'linear' | 'jira' | 'posthog' | 'notion';
   requiredFeature?: 'insights' | 'vercelBilling';
 } {
   if (SLACK_READ_TOOLS.has(toolName) || SLACK_WRITE_TOOLS.has(toolName)) {
@@ -150,6 +164,9 @@ export function getToolIntegrationMeta(toolName: string): {
   }
   if (POSTHOG_READ_TOOLS.has(toolName)) {
     return { requiredIntegration: 'posthog' };
+  }
+  if (NOTION_READ_TOOLS.has(toolName) || NOTION_WRITE_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'notion' };
   }
   if (LINEAR_READ_TOOLS.has(toolName) || LINEAR_WRITE_TOOLS.has(toolName)) {
     return { requiredIntegration: 'linear' };
@@ -365,6 +382,20 @@ export function authorizeToolAccess(
     return { allowed: true };
   }
 
+  if (NOTION_READ_TOOLS.has(toolName)) {
+    if (!canReadIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access Notion tools.' };
+    }
+    return { allowed: true };
+  }
+
+  if (NOTION_WRITE_TOOLS.has(toolName)) {
+    if (!canWriteIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to modify Notion content.' };
+    }
+    return { allowed: true };
+  }
+
   if (INSIGHTS_TOOLS.has(toolName)) {
     if (!orgSettings.hasInsightsFeature) {
       return { allowed: false, reason: 'Product insights tools are disabled for this organization.' };
@@ -378,6 +409,7 @@ export function authorizeToolAccess(
   if (toolName === 'confirmAction') {
     const allowed =
       (orgSettings.hasSlackConnected && canWriteIntegrations(userContext)) ||
+      (orgSettings.hasNotionConnected && canWriteIntegrations(userContext)) ||
       (orgSettings.activeTaskProvider !== null && canWriteTasks(userContext));
 
     return allowed

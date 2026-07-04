@@ -80,6 +80,16 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   getVercelAccessLink: 'read',
   fetchVercelUrl: 'read',
 
+  // Notion (read)
+  searchNotion: 'read',
+  getNotionPage: 'read',
+  getNotionDataSource: 'read',
+  queryNotionDataSource: 'read',
+
+  // Notion (mutations — gated by prepare+confirm)
+  prepareCreateNotionPage: 'mutate_external',
+  prepareUpdateNotionPage: 'mutate_external',
+
   // Insights (read-only)
   getProductInsights: 'read',
   getBuildRecommendations: 'read',
@@ -109,6 +119,10 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
 
   // Workspace context (read)
   fetchWorkspaceContext: 'read',
+
+  // Web search (read-only, no integration required)
+  webSearch: 'read',
+  fetchWebPage: 'read',
 };
 
 export const REQUIRES_CONFIRMATION: Set<ToolRisk> = new Set([
