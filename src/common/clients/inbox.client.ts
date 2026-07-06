@@ -13,7 +13,8 @@ export interface CreateNotificationInput {
     | 'MEETING_COMPLETED'
     | 'MEETING_STARTING_SOON'
     | 'TRANSCRIPT_READY'
-    | 'SYNC_COMPLETED';
+    | 'SYNC_COMPLETED'
+    | 'ACTION_ITEM_DETECTED';
   title: string;
   description?: string;
   sourceType?: 'MEETING' | 'SUGGESTION' | 'EXTERNAL_TASK' | 'SYSTEM';

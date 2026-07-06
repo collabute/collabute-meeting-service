@@ -15,6 +15,7 @@ import type { BriefResult, EnrichmentResult } from '../../ai';
 import { buildSpeakerUserMapping } from '../../transcription/speaker-attribution.util';
 import { detectBlockerSignal, detectDecisionRequest } from './meeting-signal-detection';
 import { resolveShareActionUrl } from './share-action-url';
+import { buildActionItemNotification } from './action-item-notification';
 
 const INTERNAL_CONTEXT_TTL_MS = 60_000;
 
@@ -360,6 +361,30 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             userId: currentMeeting?.createdBy || undefined,
             fromLivePass: false,
           });
+
+          if (currentMeeting?.createdBy && deps.inboxClient?.isAvailable()) {
+            const notificationPayload = buildActionItemNotification(actions, currentMeeting?.title);
+
+            if (notificationPayload) {
+              const actionShareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+              const actionShareUrl = resolveShareActionUrl(actionShareToken ?? null, (token) =>
+                deps.shareLink!.buildShareUrl(token),
+              );
+
+              await deps.inboxClient.createNotification({
+                userId: currentMeeting.createdBy,
+                organizationId,
+                category: 'MEETING_SUMMARY',
+                type: 'ACTION_ITEM_DETECTED',
+                title: notificationPayload.title,
+                sourceType: 'MEETING',
+                sourceId: meetingId,
+                actionUrl: actionShareUrl,
+                metadata: notificationPayload.metadata,
+              });
+            }
+          }
+
           return { detected: actions.length };
         });
 
