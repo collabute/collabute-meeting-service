@@ -371,7 +371,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 deps.shareLink!.buildShareUrl(token),
               );
 
-              await deps.inboxClient.createNotification({
+              const notification = await deps.inboxClient.createNotification({
                 userId: currentMeeting.createdBy,
                 organizationId,
                 category: 'MEETING_SUMMARY',
@@ -382,6 +382,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 actionUrl: actionShareUrl,
                 metadata: notificationPayload.metadata,
               });
+              if (notification && deps.websocket) {
+                deps.websocket.emitInboxNotification(currentMeeting.createdBy, notification);
+              }
             }
           }
 
@@ -918,7 +921,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             const shareUrl = resolveShareActionUrl(completionShareToken, (token) =>
               deps.shareLink!.buildShareUrl(token),
             );
-            await deps.inboxClient.createNotification({
+            const notification = await deps.inboxClient.createNotification({
               userId: finalMeetingInfo.createdBy,
               organizationId,
               category: 'MEETING_SUMMARY',
@@ -929,6 +932,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               sourceId: meetingId,
               actionUrl: shareUrl,
             });
+            if (notification && deps.websocket) {
+              deps.websocket.emitInboxNotification(finalMeetingInfo.createdBy, notification);
+            }
           }
         });
 
