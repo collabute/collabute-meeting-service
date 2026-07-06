@@ -870,23 +870,41 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
         // reuses the existing token, or creates it if the early attempt no-oped
         // (e.g. the brief lagged). Self-contained (never throws), so it can't
         // fail the workflow.
-        await step.run('ensure-share-token', async () => {
-          await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+        const completionShareToken = await step.run('ensure-share-token', async () => {
+          return (await deps.shareLink?.ensureShareTokenForMeeting(meetingId)) ?? null;
         });
 
         await step.run('notify-user-completed', async () => {
-          if (!finalMeetingInfo?.createdBy || !deps.websocket) {
+          if (!finalMeetingInfo?.createdBy) {
             return;
           }
 
-          deps.websocket.emitMeetingStatusChanged(finalMeetingInfo.createdBy, {
-            meetingId,
-            title: finalMeetingInfo.title || 'Untitled Meeting',
-            previousStatus: 'TRANSCRIPT_READY',
-            newStatus: 'COMPLETED',
-          });
+          if (deps.websocket) {
+            deps.websocket.emitMeetingStatusChanged(finalMeetingInfo.createdBy, {
+              meetingId,
+              title: finalMeetingInfo.title || 'Untitled Meeting',
+              previousStatus: 'TRANSCRIPT_READY',
+              newStatus: 'COMPLETED',
+            });
+            console.log(`Notified user ${finalMeetingInfo.createdBy} of final meeting completion`);
+          }
 
-          console.log(`Notified user ${finalMeetingInfo.createdBy} of final meeting completion`);
+          if (deps.inboxClient?.isAvailable()) {
+            const shareUrl = resolveShareActionUrl(completionShareToken, (token) =>
+              deps.shareLink!.buildShareUrl(token),
+            );
+            await deps.inboxClient.createNotification({
+              userId: finalMeetingInfo.createdBy,
+              organizationId,
+              category: 'MEETING_SUMMARY',
+              type: 'MEETING_COMPLETED',
+              title: `Meeting completed: ${finalMeetingInfo.title || 'Untitled Meeting'}`,
+              description: 'Your meeting has wrapped up.',
+              sourceType: 'MEETING',
+              sourceId: meetingId,
+              actionUrl: shareUrl,
+            });
+          }
         });
 
         trackMeetingEvent(deps.analytics, {
