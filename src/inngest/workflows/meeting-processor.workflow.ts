@@ -223,6 +223,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 aiModel: result.aiModel,
               });
 
+              const shareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+              const shareUrl = shareToken ? deps.shareLink!.buildShareUrl(shareToken) : undefined;
+
               if (deps.inboxClient?.isAvailable() && transcription.wordCount !== 0) {
                 const notification = await deps.inboxClient.createNotification({
                   userId,
@@ -233,7 +236,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                   description: 'Your meeting overview and transcript are ready to view.',
                   sourceType: 'MEETING',
                   sourceId: meetingId,
-                  actionUrl: `/meetings/${meetingId}`,
+                  actionUrl: shareUrl,
                 });
                 if (notification) {
                   deps.websocket.emitInboxNotification(userId, notification);
