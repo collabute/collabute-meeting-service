@@ -11,6 +11,7 @@ export interface CreateNotificationInput {
     | 'TASK_UPDATED'
     | 'TASK_CREATED'
     | 'MEETING_COMPLETED'
+    | 'MEETING_STARTING_SOON'
     | 'TRANSCRIPT_READY'
     | 'SYNC_COMPLETED';
   title: string;

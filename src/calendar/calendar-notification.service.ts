@@ -159,7 +159,8 @@ export class CalendarNotificationService {
       const notification = await this.inboxClient.createNotification({
         userId: event.userId,
         organizationId: event.organizationId,
-        type: 'MEETING_COMPLETED', // Reused; sourceType MEETING, metadata has reminderType
+        category: 'MEETING_SUMMARY',
+        type: 'MEETING_STARTING_SOON',
         title: `${reminderType === '10min' ? '10 min' : '1 min'} until: ${event.title}`,
         description: `Starts at ${event.startTime.toLocaleTimeString()}`,
         sourceType: 'MEETING',
