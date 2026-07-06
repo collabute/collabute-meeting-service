@@ -36,3 +36,7 @@ coverage/
 *.tsbuildinfo
 .eslintcache
 
+# Local git worktrees and scratch state
+.worktrees/
+.superpowers/
+
