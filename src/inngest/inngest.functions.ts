@@ -12,12 +12,8 @@ import type { ShareLinkService } from '../meetings/services/share-link.service';
 import type { MeetingSearchService } from '../meetings/services/meeting-search.service';
 import type { InboxClient } from '../common/clients/inbox.client';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
-import {
-  createCalendarReminderWorkflow,
-  createCalendarSyncWorkflow,
-} from './workflows/calendar.workflow';
+import { createCalendarSyncWorkflow } from './workflows/calendar.workflow';
 import { createSuggestionNotificationWorkflow } from './workflows/suggestion-notification.workflow';
-import { createLiveActionDetectionWorkflow } from './workflows/live-action-detection.workflow';
 
 export interface InngestDependencies {
   transcription: TranscriptionService;
@@ -40,19 +36,13 @@ export interface InngestDependencies {
 export function createInngestFunctions(deps: InngestDependencies) {
   const functions: ReturnType<
     | typeof createMeetingProcessorWorkflow
-    | typeof createCalendarReminderWorkflow
     | typeof createCalendarSyncWorkflow
     | typeof createSuggestionNotificationWorkflow
-    | typeof createLiveActionDetectionWorkflow
-  >[] = [createMeetingProcessorWorkflow(deps), createLiveActionDetectionWorkflow(deps)];
+  >[] = [createMeetingProcessorWorkflow(deps)];
 
   // Add calendar workflows if dependencies are provided
   if (deps.calendarSync && deps.calendarNotification) {
     functions.push(
-      createCalendarReminderWorkflow({
-        calendarSync: deps.calendarSync,
-        calendarNotification: deps.calendarNotification,
-      }),
       createCalendarSyncWorkflow({
         calendarSync: deps.calendarSync,
         calendarNotification: deps.calendarNotification,

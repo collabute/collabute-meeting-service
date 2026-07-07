@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { ConfigModule } from './config';
 import { DatabaseModule } from './database';
@@ -15,6 +16,7 @@ import { CalendarModule } from './calendar';
 import { ChatModule } from './chat';
 import { ContextGraphModule } from './context-graph';
 import { InternalModule } from './internal/internal.module';
+import { ScheduledJobsModule } from './scheduled-jobs/scheduled-jobs.module';
 import { AppController } from './app.controller';
 
 @Module({
@@ -51,6 +53,8 @@ import { AppController } from './app.controller';
     ChatModule,
     ContextGraphModule,
     InternalModule,
+    ScheduleModule.forRoot(),
+    ScheduledJobsModule,
   ],
   controllers: [AppController],
 })
