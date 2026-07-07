@@ -1,6 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { serve } from 'inngest/express';
+import type { Request, Response, NextFunction } from 'express';
 import { pino } from 'pino';
 import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
@@ -69,13 +70,20 @@ async function bootstrap() {
     actionDetector: app.get(ActionDetectorService),
   });
 
-  app.use(
-    '/api/inngest',
-    serve({
-      client: inngest,
-      functions: inngestFunctions,
-    }),
-  );
+  // Only the methods Inngest's serve API actually handles (GET/POST/PUT) may
+  // reach the handler; other verbs get a 405 (CVE-2026-42047 defense-in-depth
+  // — see https://www.inngest.com/blog/cve-2026-42047).
+  const inngestHandler = serve({
+    client: inngest,
+    functions: inngestFunctions,
+  });
+  app.use('/api/inngest', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'PUT') {
+      res.status(405).set('Allow', 'GET, POST, PUT').send('Method Not Allowed');
+      return;
+    }
+    inngestHandler(req, res, next);
+  });
 
   const port = process.env.PORT ?? 3001;
   await app.listen(port);
