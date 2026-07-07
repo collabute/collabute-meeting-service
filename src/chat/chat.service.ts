@@ -699,6 +699,7 @@ export class ChatService {
             intent === 'vercel' ||
             intent === 'posthog' ||
             intent === 'notion' ||
+            intent === 'web' ||
             candidates.length > 1
           ? 4
           : 2;
@@ -13011,7 +13012,8 @@ Respond with ONLY valid JSON:`;
           : intent === 'general' ||
               intent === 'vercel' ||
               intent === 'posthog' ||
-              intent === 'notion'
+              intent === 'notion' ||
+              intent === 'web'
             ? 4
             : 2;
 

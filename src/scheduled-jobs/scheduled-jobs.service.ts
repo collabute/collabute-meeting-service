@@ -69,7 +69,22 @@ export class ScheduledJobsService {
         `Live action detection: found ${recordingMeetings.length} recording meeting(s)`,
       );
 
-      for (const meeting of recordingMeetings) {
+      // Serial pass with unbounded LLM calls can outlive the 590s lock TTL,
+      // letting the next tick start against a stale excludeQuotes snapshot
+      // and re-detect the same actions. Stop with headroom before the lock
+      // expires; anything left over is picked up on the next tick.
+      const startedAt = Date.now();
+      const timeBudgetMs = 8 * 60 * 1000;
+
+      for (const [index, meeting] of recordingMeetings.entries()) {
+        if (Date.now() - startedAt > timeBudgetMs) {
+          const remaining = recordingMeetings.length - index;
+          this.logger.warn(
+            `Live action detection: time budget exceeded, skipping ${remaining} remaining meeting(s); they will be picked up next tick`,
+          );
+          break;
+        }
+
         try {
           const [transcription] = await this.drizzle.db
             .select({ id: transcriptions.id, fullText: transcriptions.fullText })

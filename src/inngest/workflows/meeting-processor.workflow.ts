@@ -225,12 +225,12 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 aiModel: result.aiModel,
               });
 
-              const shareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
-              const shareUrl = resolveShareActionUrl(shareToken ?? null, (token) =>
-                deps.shareLink!.buildShareUrl(token),
-              );
-
               if (deps.inboxClient?.isAvailable() && transcription.wordCount !== 0) {
+                const shareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+                const shareUrl = resolveShareActionUrl(shareToken ?? null, (token) =>
+                  deps.shareLink!.buildShareUrl(token),
+                );
+
                 const notification = await deps.inboxClient.createNotification({
                   userId,
                   organizationId,

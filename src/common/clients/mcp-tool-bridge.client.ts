@@ -77,6 +77,11 @@ const NOTION_WRITE_MCP_TOOLS = new Set<McpToolName>([
   'notion.update_page_properties',
 ]);
 
+// Both status checks are awaited on every chat/agent request (see
+// resolveOrganizationToolSettings), so a hung gateway socket must never be
+// allowed to stall the whole request — bound it like the other clients do.
+const STATUS_CHECK_TIMEOUT_MS = 8000;
+
 function providerForTool(toolName: McpToolName): McpProviderConfig {
   return toolName.startsWith('notion.') ? PROVIDER_CONFIGS.notion : PROVIDER_CONFIGS.posthog;
 }
@@ -306,6 +311,7 @@ export class McpToolBridgeClient {
           'x-internal-key': this.internalKey,
           'x-user-id': userId,
         },
+        signal: AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS),
       });
       const payload = (await response.json().catch(() => ({}))) as {
         status?: string;
@@ -347,6 +353,7 @@ export class McpToolBridgeClient {
           'x-internal-key': this.internalKey,
           'x-organization-id': organizationId,
         },
+        signal: AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS),
       });
       const payload = (await response.json().catch(() => ({}))) as {
         status?: string;

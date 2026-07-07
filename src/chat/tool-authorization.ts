@@ -407,10 +407,14 @@ export function authorizeToolAccess(
   }
 
   if (toolName === 'confirmAction') {
+    // Mirrors the per-provider gates above: any connected integration whose
+    // write tools (Slack/Teams/Notion) this user could authorize, or an
+    // active task provider (Linear/Jira) they can write to.
+    const hasIntegrationWriteAccess =
+      (orgSettings.hasSlackConnected || orgSettings.hasTeamsConnected || orgSettings.hasNotionConnected) &&
+      canWriteIntegrations(userContext);
     const allowed =
-      (orgSettings.hasSlackConnected && canWriteIntegrations(userContext)) ||
-      (orgSettings.hasNotionConnected && canWriteIntegrations(userContext)) ||
-      (orgSettings.activeTaskProvider !== null && canWriteTasks(userContext));
+      hasIntegrationWriteAccess || (orgSettings.activeTaskProvider !== null && canWriteTasks(userContext));
 
     return allowed
       ? { allowed: true }
