@@ -14,6 +14,7 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import { CurrentUser, type RequestUser, InternalAuthGuard } from '../common';
 import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
+import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { ChatService } from './chat.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import type { ReplayRunResult, Run } from './run.types';
@@ -167,7 +168,10 @@ export class ChatController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Chat stream error: ${message}`);
-      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+      // Raw error text (provider payloads, stack fragments) must not reach chat.
+      res.write(
+        `data: ${JSON.stringify({ type: 'error', error: toUserFacingStreamError(error) })}\n\n`,
+      );
     } finally {
       res.end();
     }
@@ -273,7 +277,10 @@ export class ChatController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Agent stream error: ${message}`);
-      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+      // Raw error text (provider payloads, stack fragments) must not reach chat.
+      res.write(
+        `data: ${JSON.stringify({ type: 'error', error: toUserFacingStreamError(error) })}\n\n`,
+      );
     } finally {
       res.end();
     }

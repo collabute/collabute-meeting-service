@@ -54,7 +54,8 @@ import {
   type DisambiguationOption,
   type PendingDisambiguation,
 } from './pending-disambiguation.types';
-import { buildFallbackResponse, buildToolSummary, isGenericResponse } from './response-guard';
+import { buildFallbackResponse, buildToolSummary } from './response-guard';
+import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
@@ -1764,6 +1765,10 @@ export class ChatService {
       });
 
       let fullResponse = '';
+      // Length of fullResponse when the last tool result arrived. Text past
+      // this offset is what the model wrote AFTER its final tool call — the
+      // actual answer. Empty means the model stopped without answering.
+      let responseLengthAtLastToolResult = 0;
       const toolCalls: ToolCallData[] = [];
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
@@ -1887,6 +1892,7 @@ export class ChatService {
 
           case 'tool_result': {
             if (!event.toolResult) break;
+            responseLengthAtLastToolResult = fullResponse.length;
             const result = event.toolResult.result as Record<string, unknown>;
             const toolName = event.toolResult.name || 'unknown';
             const uiResult = this.buildUiToolResult(toolName, result);
@@ -1991,18 +1997,19 @@ export class ChatService {
             trace?.end(event.error);
             this.analytics.flush().catch(() => {});
             this.aiService.flushLlmAnalytics().catch(() => {});
+            // Full detail stays in logs/traces; the client gets a safe message.
+            this.logger.error(`Chat model stream error: ${event.error ?? 'unknown'}`);
             yield {
               type: 'error',
-              error: this.sanitizePublicOutput(event.error ?? 'Failed to generate response'),
+              error: toUserFacingStreamError(event.error ?? 'Failed to generate response'),
             };
             return;
 
           case 'done': {
-            // Fallback: if tools ran but response is empty/generic, synthesize a summary
+            // Fallback: if tools ran but the model never answered, synthesize one.
             if (toolCalls.length > 0) {
               const failedTools = toolCalls.filter((t) => t.result && 'error' in t.result);
               const allToolsFailed = failedTools.length === toolCalls.length;
-              const summary = buildToolSummary(toolCalls);
 
               if (!fullResponse) {
                 const fallback = this.sanitizePublicOutput(
@@ -2010,10 +2017,18 @@ export class ChatService {
                 );
                 yield { type: 'chunk', content: fallback };
                 fullResponse = fallback;
-              } else if (summary && isGenericResponse(fullResponse)) {
-                const appended = this.sanitizePublicOutput(`\n\n${summary}`);
-                yield { type: 'chunk', content: appended };
-                fullResponse = `${fullResponse}${appended}`;
+              } else if (!fullResponse.slice(responseLengthAtLastToolResult).trim()) {
+                // The model wrote nothing after its last tool call (e.g. it
+                // emitted only a lead-in, then hit the step limit) — the user
+                // has no answer. Rescue with a tool summary. Never append to a
+                // real post-tool answer: a canned summary would duplicate or
+                // contradict it.
+                const summary = buildToolSummary(toolCalls);
+                if (summary) {
+                  const appended = this.sanitizePublicOutput(`\n\n${summary}`);
+                  yield { type: 'chunk', content: appended };
+                  fullResponse = `${fullResponse}${appended}`;
+                }
               }
             }
 
@@ -7458,9 +7473,11 @@ Return a concise ticket title, markdown description with one quoted meeting snip
             trace?.update({
               output: { error: event.error, retryCount, unavailableToolName },
             });
+            // Full detail stays in logs/traces; the client gets a safe message.
+            this.logger.error(`Agent model stream error: ${event.error ?? 'unknown'}`);
             yield {
               type: 'error',
-              error: this.sanitizePublicOutput(event.error ?? 'Failed to generate response'),
+              error: toUserFacingStreamError(event.error ?? 'Failed to generate response'),
             };
             return;
 
@@ -7599,9 +7616,9 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     const capabilities = ['You have access to:'];
     const conditionalSections: string[] = [];
     const toolGuidance = [
-      '- If tool use is necessary, one short natural lead-in is fine, but do not narrate internal reasoning or confidence.',
+      '- When you need tools, call them immediately. Never write a lead-in like "Let me check..." or "One moment" first — the UI already shows tool progress, and any text you emit becomes a permanent message in the conversation.',
       '- When you already have the answer, start with the answer or recommendation.',
-      '- After tool results arrive, continue the same answer naturally. Do not restart from scratch.',
+      '- After tool results arrive, write the answer directly. Do not restart from scratch or narrate what you just did.',
     ];
 
     if (
@@ -7777,7 +7794,8 @@ PostHog tools are read-only and require a PostHog projectId for project data.
       mutationGuidelines.push(
         ``,
         `- Show the preview to the user and wait for them to confirm in the UI (Confirm/Cancel buttons).`,
-        `- ONLY call confirmAction when the user explicitly confirms (e.g., "yes", "confirm", "create it", "go ahead"). Never call confirmAction without the user saying they want to proceed.`,
+        `- The preview card IS the confirmation UI. Do not also ask a yes/no question in your text (e.g. "Want me to go ahead?", "Should I proceed?"). Your text is a static snapshot that will NOT update when the user responds, so a live question becomes misleading and stale the instant they click Confirm/Cancel on the card — it will look like their click was never registered. End with a brief neutral statement instead (e.g. "Review the preview above and confirm when you're ready.").`,
+        `- ONLY call confirmAction when the user explicitly confirms in a follow-up message (e.g., "yes", "confirm", "create it", "go ahead") instead of using the card. Never call confirmAction without the user saying they want to proceed.`,
         `- If the user cancels or says "no", do NOT call confirmAction. Acknowledge the cancellation.`,
         `- If task titles, descriptions, or surrounding context mention Vercel, Slack, meetings, billing, deployments, logs, APIs, or other product domains, that does not change the requested action. Still use the appropriate mutation tools.`,
       );
