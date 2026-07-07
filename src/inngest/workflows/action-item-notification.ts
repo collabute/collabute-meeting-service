@@ -13,8 +13,7 @@ export interface ActionItemNotificationPayload {
  * Pulled out of meeting-processor.workflow.ts's `detect-smart-actions` step
  * so the pluralization/mapping logic has a small, synchronous, unit-testable
  * surface independent of the surrounding 900+ line Inngest workflow — same
- * rationale as `resolveShareActionUrl` (share-action-url.ts) and the
- * meeting-signal-detection.ts helpers.
+ * rationale as the meeting-signal-detection.ts helpers.
  */
 export function buildActionItemNotification(
   actions: DetectedAction[],

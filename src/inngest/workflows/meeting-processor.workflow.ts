@@ -14,7 +14,6 @@ import type { MeetingQualityResult } from '../../meetings/services/quality-analy
 import type { BriefResult, EnrichmentResult } from '../../ai';
 import { buildSpeakerUserMapping } from '../../transcription/speaker-attribution.util';
 import { detectBlockerSignal, detectDecisionRequest } from './meeting-signal-detection';
-import { resolveShareActionUrl } from './share-action-url';
 import { buildActionItemNotification } from './action-item-notification';
 
 const INTERNAL_CONTEXT_TTL_MS = 60_000;
@@ -227,9 +226,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
 
               if (deps.inboxClient?.isAvailable() && transcription.wordCount !== 0) {
                 const shareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
-                const shareUrl = resolveShareActionUrl(shareToken ?? null, (token) =>
-                  deps.shareLink!.buildShareUrl(token),
-                );
+                const shareUrl = shareToken ? deps.shareLink!.buildShareUrl(shareToken) : undefined;
 
                 const notification = await deps.inboxClient.createNotification({
                   userId,
@@ -367,9 +364,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
 
             if (notificationPayload) {
               const actionShareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
-              const actionShareUrl = resolveShareActionUrl(actionShareToken ?? null, (token) =>
-                deps.shareLink!.buildShareUrl(token),
-              );
+              const actionShareUrl = actionShareToken
+                ? deps.shareLink!.buildShareUrl(actionShareToken)
+                : undefined;
 
               const notification = await deps.inboxClient.createNotification({
                 userId: currentMeeting.createdBy,
@@ -918,9 +915,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
 
           if (deps.inboxClient?.isAvailable()) {
-            const shareUrl = resolveShareActionUrl(completionShareToken, (token) =>
-              deps.shareLink!.buildShareUrl(token),
-            );
+            const shareUrl = completionShareToken
+              ? deps.shareLink!.buildShareUrl(completionShareToken)
+              : undefined;
             const notification = await deps.inboxClient.createNotification({
               userId: finalMeetingInfo.createdBy,
               organizationId,

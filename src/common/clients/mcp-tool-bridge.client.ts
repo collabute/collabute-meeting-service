@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
 import type { ToolDefinition } from '../../ai';
+import { buildToolErrorEnvelope } from './tool-error-envelope';
 
 export interface McpBridgeContext {
   userId: string;
@@ -648,15 +649,13 @@ export class McpToolBridgeClient {
     provider: McpProviderConfig,
     httpStatus?: number,
   ): Record<string, unknown> {
-    return {
-      type: 'tool_error',
+    return buildToolErrorEnvelope({
       integrationType: provider.integrationType,
       integrationName: provider.integrationName,
       toolName,
-      retryable: true,
       httpStatus,
       message: this.providerErrorMessage(error, provider),
-    };
+    });
   }
 
   private providerErrorMessage(error: unknown, provider: McpProviderConfig): string {

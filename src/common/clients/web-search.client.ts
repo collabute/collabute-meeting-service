@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
 import type { ToolDefinition } from '../../ai';
+import { buildToolErrorEnvelope } from './tool-error-envelope';
 
 const TAVILY_SEARCH_URL = 'https://api.tavily.com/search';
 const TAVILY_EXTRACT_URL = 'https://api.tavily.com/extract';
@@ -216,15 +217,13 @@ export class WebSearchClient {
   }
 
   private toolError(toolName: string, error: unknown, httpStatus?: number): Record<string, unknown> {
-    return {
-      type: 'tool_error',
+    return buildToolErrorEnvelope({
       integrationType: 'web_search',
       integrationName: 'Web Search',
       toolName,
-      retryable: true,
       httpStatus,
       message: this.errorMessage(error),
-    };
+    });
   }
 
   private errorMessage(error: unknown): string {
