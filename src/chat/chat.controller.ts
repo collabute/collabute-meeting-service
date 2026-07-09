@@ -208,7 +208,7 @@ export class ChatController {
   }
 
   /**
-   * Stream chat for agent clients (Slack, API)
+   * Stream chat for agent clients (Slack, Teams, iMessage, API)
    * POST /api/chat/agent-stream
    *
    * Differences from /stream:
@@ -259,6 +259,8 @@ export class ChatController {
         validated.conversationId,
         validated.linearContext,
         validated.jiraContext,
+        validated.source,
+        validated.channelContext,
       );
 
       for await (const event of generator) {
@@ -327,10 +329,7 @@ export class ChatController {
 
   @Get('runs/:runId')
   @RequireAdminOrOwner()
-  async getRun(
-    @CurrentUser() user: RequestUser,
-    @Param('runId') runId: string,
-  ): Promise<Run> {
+  async getRun(@CurrentUser() user: RequestUser, @Param('runId') runId: string): Promise<Run> {
     if (!user.organizationId) {
       throw new BadRequestException('User must be part of an organization');
     }
@@ -450,7 +449,9 @@ export class ChatController {
 
   @Post('eval/failure/:failureId/resolve')
   @RequireAdminOrOwner()
-  async resolveEvalFailure(@Param('failureId') failureId: string): Promise<Record<string, unknown>> {
+  async resolveEvalFailure(
+    @Param('failureId') failureId: string,
+  ): Promise<Record<string, unknown>> {
     const record = await this.evalFailureService.resolveFailure(failureId);
     if (!record) {
       throw new BadRequestException('Eval failure not found');

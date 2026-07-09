@@ -126,6 +126,7 @@ const INSIGHTS_TOOLS = new Set([
 
 const ALWAYS_ALLOWED_TOOLS = new Set([
   'fetchWorkspaceContext',
+  'getWorkspaceContext',
   'getUpcomingCalendarEvents',
   'getCalendarEventsForDate',
   'getRecentMeetings',

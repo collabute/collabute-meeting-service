@@ -502,6 +502,74 @@ describe('ChatService smart routing', () => {
     );
   });
 
+  it('adds iMessage style while keeping the shared home-agent tool path', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([
+        { type: 'chunk', content: 'Review the preview above.' },
+        { type: 'done' },
+      ]),
+    );
+
+    for await (const _event of service.streamAgentChat(
+      'create a task to prep for my next customer call',
+      [],
+      userContext,
+      'conv_imessage',
+      undefined,
+      undefined,
+      'imessage',
+      { platformUserId: 'imessage-user-1', timezone: 'America/New_York', tone: 'funny' },
+    )) {
+      // Drain the stream.
+    }
+
+    expect(service.buildTools).toHaveBeenCalledTimes(1);
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
+    const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
+      system: string;
+      tools: Record<string, ToolDefinition>;
+      analytics?: {
+        properties?: Record<string, unknown>;
+      };
+    };
+
+    expect(Object.keys(firstCall.tools)).toEqual(
+      expect.arrayContaining(['prepareCreateTask', 'getTaskCreationContext']),
+    );
+    expect(firstCall.system).toContain('iMessage Channel Style');
+    expect(firstCall.system).toContain('Write plain text only');
+    expect(firstCall.system).toContain('confident, playful voice');
+    expect(firstCall.system).toContain('Mutation tools still require the normal confirmation flow');
+    expect(firstCall.analytics?.properties).toMatchObject({
+      aiSurface: 'homepage-agent-imessage',
+      source: 'imessage',
+      channelContext: {
+        platformUserId: 'imessage-user-1',
+        timezone: 'America/New_York',
+        tone: 'funny',
+      },
+    });
+  });
+
+  it('rejects iMessage agent requests that omit canonical permission claims', async () => {
+    const events = [];
+    for await (const event of service.streamAgentChat(
+      'show my tasks',
+      [],
+      { ...userContext, permissions: [] },
+      'conv_imessage_missing_auth',
+      undefined,
+      undefined,
+      'imessage',
+      { tone: 'concise' },
+    )) {
+      events.push(event);
+    }
+
+    expect(events).toEqual([{ type: 'error', error: 'Authorization context unavailable' }]);
+    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
+  });
+
   it('persists the user turn and stops when the model stream errors', async () => {
     service.aiService.streamChatWithTools.mockReturnValueOnce(
       makeAsyncGenerator([

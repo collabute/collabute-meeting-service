@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { buildSignedInternalHeaders } from '../utils/internal-context';
 
 /**
  * Linear issue from Task Service
@@ -285,20 +286,16 @@ export class TaskServiceClient {
         externalTaskUrl?: string;
         issue?: LinearIssue;
         error?: string;
-      }>(
-        { organizationId: input.organizationId, userId: input.userId },
-        '/internal/tasks',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            meetingId: input.meetingId,
-            title: input.title,
-            assigneeName: input.assigneeName,
-            dueDate: input.dueDate,
-            sourceQuote: input.sourceQuote,
-          }),
-        },
-      );
+      }>({ organizationId: input.organizationId, userId: input.userId }, '/internal/tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          meetingId: input.meetingId,
+          title: input.title,
+          assigneeName: input.assigneeName,
+          dueDate: input.dueDate,
+          sourceQuote: input.sourceQuote,
+        }),
+      });
       // Normalise: some providers return issue.url / issue.identifier
       return {
         externalTaskId: result.externalTaskId ?? result.issue?.id,
@@ -331,9 +328,13 @@ export class TaskServiceClient {
         method,
         headers: {
           'Content-Type': 'application/json',
-          'x-organization-id': ctx.organizationId,
-          ...(ctx.userId && { 'x-user-id': ctx.userId }),
-          ...(this.serviceKey && { 'x-internal-service-key': this.serviceKey }),
+          ...buildSignedInternalHeaders(
+            {
+              organizationId: ctx.organizationId,
+              userId: ctx.userId ?? 'service',
+            },
+            this.serviceKey,
+          ),
         },
         ...(options?.body && { body: options.body }),
         signal: controller.signal,

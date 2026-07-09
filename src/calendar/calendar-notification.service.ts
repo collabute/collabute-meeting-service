@@ -1,10 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { eq, and, gt, gte, lte, isNull } from 'drizzle-orm';
 import { PosthogAnalyticsService } from '../ai';
-import {
-  MEETING_ANALYTICS_EVENTS,
-  trackMeetingEvent,
-} from '../analytics/collabute-analytics';
+import { MEETING_ANALYTICS_EVENTS, trackMeetingEvent } from '../analytics/collabute-analytics';
 import { DrizzleService, calendarEvents, users, type CalendarEvent } from '../database';
 import { isCalendarEventsSchemaMismatch } from '../database/pg-error';
 import { WebSocketService } from '../websocket/websocket.service';
@@ -264,7 +261,8 @@ export class CalendarNotificationService {
   /**
    * Pre-Meeting Briefing orchestration (10-min path only). Builds the
    * non-self participant list, upserts entities + fetches relationship context
-   * from the gateway, generates a briefing, and DMs it (Slack-preferred) via the
+   * from the gateway, generates a briefing, and DMs it via the user's preferred
+   * connected direct channel (iMessage, then Slack, then Teams) via the
    * communication-service. Sets `briefingSentAt` on a successful or definitively
    * skipped attempt so cron retries never double-send. Never throws.
    */
@@ -273,7 +271,7 @@ export class CalendarNotificationService {
       return;
     }
 
-    const ctx = { organizationId: event.organizationId };
+    const ctx = { organizationId: event.organizationId, userId: event.userId };
 
     // Resolve the organizer's own email so we never brief them about themselves.
     let selfEmail: string | undefined;
@@ -318,12 +316,10 @@ export class CalendarNotificationService {
     const briefing = await this.briefingService.generate({
       event,
       relationship,
-      attendeeNames: participants
-        .map((p) => p.name ?? p.email ?? '')
-        .filter((n) => n.length > 0),
+      attendeeNames: participants.map((p) => p.name ?? p.email ?? '').filter((n) => n.length > 0),
     });
 
-    // 4. Pick a connected platform (prefer Slack) and deliver.
+    // 4. Pick a connected platform and deliver.
     const platform = await this.commsClient.pickDeliveryPlatform(ctx);
     if (!platform) {
       this.logger.debug(
@@ -340,6 +336,7 @@ export class CalendarNotificationService {
         text: briefing.text,
         blocks: briefing.blocks,
         card: briefing.card,
+        reason: 'meeting_prep',
       },
       platform,
     );

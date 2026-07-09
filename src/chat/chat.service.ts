@@ -43,6 +43,8 @@ import {
   type DisambiguationSelection,
   type ChatIntent,
   type StreamStepInfo,
+  type AgentChannelSource,
+  type AgentChannelContext,
   TOOL_GROUPS,
 } from './chat.types';
 import {
@@ -56,6 +58,7 @@ import {
 } from './pending-disambiguation.types';
 import { buildFallbackResponse, buildToolSummary } from './response-guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
+import { buildSignedInternalHeaders } from '../common/utils/internal-context';
 import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
@@ -589,7 +592,9 @@ export class ChatService {
     const hasTeamsContext =
       has(/\bmicrosoft teams\b|\bms teams\b/) ||
       (has(/\bteams\b/) &&
-        has(/\bchannel\b|\bmessage(?:s)?\b|\bchat\b|\bdm\b|\bpost\b|\breply\b|\bconversation(?:s)?\b/));
+        has(
+          /\bchannel\b|\bmessage(?:s)?\b|\bchat\b|\bdm\b|\bpost\b|\breply\b|\bconversation(?:s)?\b/,
+        ));
 
     return {
       hasVercel:
@@ -764,6 +769,10 @@ export class ChatService {
     plan: Pick<RoutedMessagePlan, 'candidateIntents' | 'selectedTools'>,
     tools: Record<string, ToolDefinition>,
   ): boolean {
+    if (/search slack,\s*meetings,\s*and tasks for/i.test(message)) {
+      return true;
+    }
+
     if (!plan.candidateIntents.includes('task')) {
       return false;
     }
@@ -955,6 +964,9 @@ export class ChatService {
     };
 
     const warmStart = warmStartNames.filter((name) => allTools[name]);
+    if (warmStart.includes('fetchWorkspaceContext') && allTools.getWorkspaceContext) {
+      warmStart.push('getWorkspaceContext');
+    }
     const warmStartTools: Record<string, ToolDefinition> = {};
     for (const name of warmStart) warmStartTools[name] = allTools[name];
 
@@ -1187,6 +1199,68 @@ export class ChatService {
       ) as T;
     }
     return value;
+  }
+
+  private resolveAgentSource(
+    requestedSource: AgentChannelSource | undefined,
+    linearContext?: unknown,
+    jiraContext?: unknown,
+  ): AgentChannelSource {
+    if (linearContext) return 'linear-agent';
+    if (jiraContext) return 'jira-agent';
+    if (requestedSource === 'linear-agent' || requestedSource === 'jira-agent') return 'agent';
+    return requestedSource ?? 'agent';
+  }
+
+  private redactChannelContextForTelemetry(
+    channelContext?: AgentChannelContext,
+  ): Record<string, unknown> | undefined {
+    if (!channelContext) return undefined;
+    return redactPiiInUnknown(channelContext, { keepEmails: false }) as Record<string, unknown>;
+  }
+
+  private buildAgentAnalyticsSurface(source: AgentChannelSource): string {
+    switch (source) {
+      case 'slack':
+        return 'homepage-agent-slack';
+      case 'teams':
+        return 'homepage-agent-teams';
+      case 'imessage':
+        return 'homepage-agent-imessage';
+      case 'linear-agent':
+        return 'homepage-agent-linear';
+      case 'jira-agent':
+        return 'homepage-agent-jira';
+      case 'agent':
+      default:
+        return 'homepage-agent';
+    }
+  }
+
+  private buildAgentChannelPromptAddendum(
+    source: AgentChannelSource,
+    channelContext?: AgentChannelContext,
+  ): string {
+    if (source !== 'imessage') {
+      return '';
+    }
+
+    const tone = channelContext?.tone;
+    const toneInstruction =
+      tone === 'concise'
+        ? 'Be especially concise. Lead with the answer and omit nonessential commentary.'
+        : tone === 'balanced'
+          ? 'Keep the voice warm and natural, with restrained humor.'
+          : 'Use a confident, playful voice with quick wit when the situation is low-stakes. Never force a joke.';
+
+    return `## iMessage Channel Style
+- You are replying in iMessage. Keep responses text-message friendly, concise, and easy to scan.
+- Write plain text only. Do not emit Markdown markers such as **, ##, backticks, or Markdown links.
+- ${toneInstruction}
+- Let a fun, cool character show in casual moments, but stay grounded and useful.
+- For high-stakes topics like security, money, legal, health, production incidents, data loss, deadlines, or customer commitments, be professional, direct, and cautious.
+- Avoid long tables or dense formatting. Prefer short paragraphs, compact bullets, or numbered steps.
+- This style guidance never overrides safety, privacy, grounding, tool-use, or confirmation policies. Mutation tools still require the normal confirmation flow.`;
   }
 
   private sanitizeMemoryInjectionResponse(
@@ -1776,9 +1850,9 @@ export class ChatService {
       const startTime = Date.now();
       let timeToFirstChunkMs: number | null = null;
       const llmStartedAt = Date.now();
-      let effectivePlan = effectiveRoutedPlan;
-      let effectiveTools = tools;
-      let retryCount = 0;
+      const effectivePlan = effectiveRoutedPlan;
+      const effectiveTools = tools;
+      const retryCount = 0;
       let unavailableToolName: string | undefined;
 
       yield this.createProgressStep(
@@ -2825,7 +2899,9 @@ export class ChatService {
         description:
           'Get recent messages from a Microsoft Teams channel. Use when the user asks about recent Teams messages in a channel. Requires teamId and channelId (get them from listTeamsChannels).',
         inputSchema: z.object({
-          teamId: z.string().describe('Teams team (group) ID. Get from listTeamsChannels if unknown.'),
+          teamId: z
+            .string()
+            .describe('Teams team (group) ID. Get from listTeamsChannels if unknown.'),
           channelId: z
             .string()
             .describe('Teams channel ID. Get from listTeamsChannels if unknown.'),
@@ -3285,7 +3361,9 @@ export class ChatService {
           parentPageId: z
             .string()
             .optional()
-            .describe('Parent page ID or URL (for a regular page). Provide this OR parentDataSourceId.'),
+            .describe(
+              'Parent page ID or URL (for a regular page). Provide this OR parentDataSourceId.',
+            ),
           parentDataSourceId: z
             .string()
             .optional()
@@ -3313,7 +3391,9 @@ export class ChatService {
           pageId: z.string().describe('Notion page ID or URL to update'),
           pageTitle: z.string().optional().describe('Page title for the confirmation preview'),
           pageUrl: z.string().optional().describe('Page URL for the confirmation preview'),
-          mode: z.enum(['append', 'properties']).describe('append = add markdown to the end; properties = update properties/archived'),
+          mode: z
+            .enum(['append', 'properties'])
+            .describe('append = add markdown to the end; properties = update properties/archived'),
           markdown: z.string().optional().describe('Markdown content to append (mode "append")'),
           properties: z
             .record(z.string(), z.unknown())
@@ -3476,6 +3556,12 @@ export class ChatService {
           return this.executeGetJiraIssueContextTool(userContext, issueId);
         }),
       },
+    };
+
+    tools.getWorkspaceContext = {
+      ...tools.fetchWorkspaceContext,
+      description:
+        'Compatibility alias for fetchWorkspaceContext. Load workspace-specific memory and organizational context for this request.',
     };
 
     return this.filterAuthorizedTools(tools, userContext, authorizationSettings);
@@ -4010,9 +4096,20 @@ export class ChatService {
   /**
    * Execute task suggestions tool - fetches pending suggestions from task service
    */
+  private buildTaskServiceHeaders(context: {
+    organizationId: string;
+    permissions?: string[];
+    role?: string;
+    userId: string;
+  }): Record<string, string> {
+    return {
+      'Content-Type': 'application/json',
+      ...buildSignedInternalHeaders(context, process.env.INTERNAL_SERVICE_KEY),
+    };
+  }
+
   private async executeTaskSuggestionsTool(userContext: UserContext, meetingId?: string) {
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!taskServiceUrl) {
       this.logger.warn('TASK_SERVICE_URL not configured');
@@ -4035,10 +4132,7 @@ export class ChatService {
       }
 
       const response = await fetch(`${taskServiceUrl}/suggestions?${params}`, {
-        headers: {
-          'Content-Type': 'application/json',
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-        },
+        headers: this.buildTaskServiceHeaders(userContext),
       });
 
       if (!response.ok) {
@@ -4101,7 +4195,6 @@ export class ChatService {
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!taskServiceUrl) {
       return {
@@ -4113,12 +4206,7 @@ export class ChatService {
 
     try {
       const response = await fetch(`${taskServiceUrl}/external-tasks/stats`, {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': userContext.userId,
-          'x-organization-id': userContext.organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-        },
+        headers: this.buildTaskServiceHeaders(userContext),
       });
 
       if (!response.ok) {
@@ -4163,7 +4251,6 @@ export class ChatService {
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!taskServiceUrl) {
       return {
@@ -4181,12 +4268,7 @@ export class ChatService {
       });
 
       const response = await fetch(`${taskServiceUrl}/external-tasks/my-tasks?${params}`, {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': userContext.userId,
-          'x-organization-id': userContext.organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-        },
+        headers: this.buildTaskServiceHeaders(userContext),
       });
 
       if (!response.ok) {
@@ -4242,7 +4324,6 @@ export class ChatService {
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!taskServiceUrl) {
       return {
@@ -4259,12 +4340,7 @@ export class ChatService {
       });
 
       const response = await fetch(`${taskServiceUrl}/external-tasks/activity?${params}`, {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': userContext.userId,
-          'x-organization-id': userContext.organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-        },
+        headers: this.buildTaskServiceHeaders(userContext),
       });
 
       if (!response.ok) {
@@ -4317,7 +4393,6 @@ export class ChatService {
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!taskServiceUrl) {
       return {
@@ -4334,12 +4409,7 @@ export class ChatService {
       });
 
       const response = await fetch(`${taskServiceUrl}/external-tasks/overdue?${params}`, {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': userContext.userId,
-          'x-organization-id': userContext.organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-        },
+        headers: this.buildTaskServiceHeaders(userContext),
       });
 
       if (!response.ok) {
@@ -4404,7 +4474,6 @@ export class ChatService {
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
 
     if (!taskServiceUrl) {
       return {
@@ -4425,12 +4494,7 @@ export class ChatService {
       }
 
       const response = await fetch(`${taskServiceUrl}/external-tasks?${params}`, {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': userContext.userId,
-          'x-organization-id': userContext.organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-        },
+        headers: this.buildTaskServiceHeaders(userContext),
       });
 
       if (!response.ok) {
@@ -4489,19 +4553,13 @@ export class ChatService {
     providerType: TaskProviderType = 'LINEAR',
   ): Promise<{ externalId: string; displayName: string } | null> {
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
     if (!taskServiceUrl) return null;
 
     try {
       const response = await fetch(
         `${taskServiceUrl}/external-tasks/team-members?providerType=${providerType}`,
         {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userId,
-            'x-organization-id': organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-          },
+          headers: this.buildTaskServiceHeaders({ organizationId, userId }),
         },
       );
       if (!response.ok) return null;
@@ -4529,7 +4587,6 @@ export class ChatService {
     taskIdentifier: string,
   ): Promise<{ taskId: string; taskKey?: string } | null> {
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
     if (!taskServiceUrl) return null;
 
     const trimmed = taskIdentifier.trim();
@@ -4539,12 +4596,7 @@ export class ChatService {
     if (isLikelyInternalId) {
       try {
         const res = await fetch(`${taskServiceUrl}/external-tasks/${encodeURIComponent(trimmed)}`, {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-user-id': userContext.userId,
-            'x-organization-id': userContext.organizationId,
-            ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-          },
+          headers: this.buildTaskServiceHeaders(userContext),
         });
         if (res.ok) {
           const data = (await res.json()) as {
@@ -4563,12 +4615,7 @@ export class ChatService {
     try {
       const params = new URLSearchParams({ limit: '50' });
       const res = await fetch(`${taskServiceUrl}/external-tasks?${params}`, {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': userContext.userId,
-          'x-organization-id': userContext.organizationId,
-          ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-        },
+        headers: this.buildTaskServiceHeaders(userContext),
       });
       if (!res.ok) return null;
 
@@ -5095,18 +5142,12 @@ export class ChatService {
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
     if (!taskServiceUrl) {
       return { type: 'task_preview', error: 'Task service not available' };
     }
 
     const res = await fetch(`${taskServiceUrl}/external-tasks/${resolved.taskId}`, {
-      headers: {
-        'Content-Type': 'application/json',
-        'x-user-id': userContext.userId,
-        'x-organization-id': userContext.organizationId,
-        ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-      },
+      headers: this.buildTaskServiceHeaders(userContext),
     });
     if (!res.ok) {
       return { type: 'task_preview', error: 'Failed to fetch task' };
@@ -5205,18 +5246,12 @@ export class ChatService {
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
     if (!taskServiceUrl) {
       return { type: 'task_preview', error: 'Task service not available' };
     }
 
     const taskRes = await fetch(`${taskServiceUrl}/external-tasks/${resolved.taskId}`, {
-      headers: {
-        'Content-Type': 'application/json',
-        'x-user-id': userContext.userId,
-        'x-organization-id': userContext.organizationId,
-        ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-      },
+      headers: this.buildTaskServiceHeaders(userContext),
     });
     if (!taskRes.ok) {
       return { type: 'task_preview', error: 'Failed to fetch task' };
@@ -5604,9 +5639,7 @@ export class ChatService {
     if (record.type === 'tool_error') {
       return {
         error:
-          typeof record.message === 'string'
-            ? record.message
-            : 'Notion rejected the write action',
+          typeof record.message === 'string' ? record.message : 'Notion rejected the write action',
       };
     }
 
@@ -5616,8 +5649,7 @@ export class ChatService {
         : record;
     if (record.isError === true) {
       return {
-        error:
-          typeof data.message === 'string' ? data.message : 'Notion rejected the write action',
+        error: typeof data.message === 'string' ? data.message : 'Notion rejected the write action',
       };
     }
     return data;
@@ -5965,16 +5997,11 @@ export class ChatService {
     );
 
     const meetingSummary =
-      creationContext &&
-      typeof creationContext === 'object' &&
-      'meetingSummary' in creationContext
+      creationContext && typeof creationContext === 'object' && 'meetingSummary' in creationContext
         ? (creationContext.meetingSummary as Record<string, unknown> | null)
         : null;
 
-    const snippets = this.extractBlockerMeetingSnippets(
-      meetingSummary,
-      input.blockerDescription,
-    );
+    const snippets = this.extractBlockerMeetingSnippets(meetingSummary, input.blockerDescription);
 
     const draft = await this.draftBlockerTicketFields({
       userContext,
@@ -5982,9 +6009,9 @@ export class ChatService {
       blockerTitle: input.blockerTitle,
       blockerDescription: input.blockerDescription,
       projectName: input.projectName,
-      meetingTitle: input.meetingTitle ?? (typeof meetingSummary?.title === 'string'
-        ? meetingSummary.title
-        : undefined),
+      meetingTitle:
+        input.meetingTitle ??
+        (typeof meetingSummary?.title === 'string' ? meetingSummary.title : undefined),
       snippets,
       creationContext,
     });
@@ -6250,7 +6277,6 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    const serviceKey = process.env.INTERNAL_SERVICE_KEY;
     if (!taskServiceUrl) {
       return this.withOptionalAutonomyMetadata(
         { type: 'task_executed', error: 'Task service not available' },
@@ -6259,12 +6285,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       );
     }
 
-    const headers = {
-      'Content-Type': 'application/json',
-      'x-user-id': userContext.userId,
-      'x-organization-id': userContext.organizationId,
-      ...(serviceKey && { 'x-internal-service-key': serviceKey }),
-    };
+    const headers = this.buildTaskServiceHeaders(userContext);
 
     try {
       // Resolve provider from pending action (backward compat: default to LINEAR)
@@ -7066,7 +7087,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
   }
 
   /**
-   * Stream chat for agent clients (Slack, API, Linear Agent, Jira Agent)
+   * Stream chat for agent clients (Slack, Teams, iMessage, API, Linear Agent, Jira Agent)
    * Uses externally-provided history instead of Redis lookup
    * Generates conversation ID for future context graph integration
    *
@@ -7092,6 +7113,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       projectKey?: string;
       siteUrl?: string;
     },
+    requestedSource?: AgentChannelSource,
+    channelContext?: AgentChannelContext,
   ): AsyncGenerator<ChatStreamEvent> {
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
@@ -7100,6 +7123,19 @@ Return a concise ticket title, markdown description with one quoted meeting snip
 
     // Generate or use existing conversation ID
     const conversationId = existingConversationId || `conv_${crypto.randomUUID()}`;
+    const source = this.resolveAgentSource(requestedSource, linearContext, jiraContext);
+    const safeChannelContext = this.redactChannelContextForTelemetry(channelContext);
+
+    // iMessage requests originate outside an authenticated app session. They must
+    // carry the canonical RBAC claims resolved by communication-service; never fall
+    // back to the legacy empty-permissions compatibility behavior for this channel.
+    if (source === 'imessage' && !userContext.permissions?.length) {
+      this.logger.error(
+        `Rejected iMessage agent request without RBAC claims for ${userContext.userId}`,
+      );
+      yield { type: 'error', error: 'Authorization context unavailable' };
+      return;
+    }
 
     // Up-front conversation id (mobile parses this; desktop ignores unknown
     // types and continues to read the id from `done.content` below).
@@ -7107,7 +7143,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
 
     const safeMessage =
       this.sanitizeUntrustedText(message, {
-        source: 'agent_user_message',
+        source: `${source}_user_message`,
         userContext,
         traceId: conversationId,
       }) || message.trim();
@@ -7143,21 +7179,29 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       );
     }
 
-    // Determine source and intent based on context
+    // Determine intent based on context. Channel source metadata should not alter
+    // the tool family unless provider-specific issue context is present.
     const isLinearAgent = Boolean(linearContext);
     const isJiraAgent = Boolean(jiraContext);
-    const source = isLinearAgent ? 'linear-agent' : isJiraAgent ? 'jira-agent' : 'agent';
 
     // Create PostHog trace
     const trace = this.analytics.createTrace({
       name: 'agent-chat',
       userId: userContext.userId,
       sessionId: conversationId,
-      input: { message: safeMessage, historyLength: history.length, linearContext, jiraContext },
+      input: {
+        message: safeMessage,
+        historyLength: history.length,
+        linearContext,
+        jiraContext,
+        source,
+        channelContext: safeChannelContext,
+      },
       metadata: {
         organizationId: userContext.organizationId,
         userName: userContext.userName,
         source,
+        channelContext: safeChannelContext,
       },
     });
 
@@ -7269,6 +7313,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     );
     systemPrompt = this.appendConversationSummaryToSystemPrompt(systemPrompt, conversationSummary);
     systemPrompt = this.appendScopeContextToSystemPrompt(systemPrompt, conversationScope);
+    const channelPromptAddendum = this.buildAgentChannelPromptAddendum(source, safeChannelContext);
+    if (channelPromptAddendum) {
+      systemPrompt = `${systemPrompt}\n\n${channelPromptAddendum}`;
+    }
 
     try {
       const messages = [
@@ -7299,9 +7347,9 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
       const startTime = Date.now();
-      let effectivePlan = routedPlan;
-      let effectiveTools = tools;
-      let retryCount = 0;
+      const effectivePlan = routedPlan;
+      const effectiveTools = tools;
+      const retryCount = 0;
       let unavailableToolName: string | undefined;
 
       const createAttemptStream = (
@@ -7339,9 +7387,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
             : 'auto',
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
-            surface: isLinearAgent ? 'homepage-agent-linear' : 'homepage-agent',
+            surface: this.buildAgentAnalyticsSurface(source),
             properties: {
               source,
+              channelContext: safeChannelContext,
               intent: plan.intent,
               primaryIntent: plan.primaryIntent,
               candidateIntents: plan.candidateIntents,
@@ -7493,6 +7542,14 @@ Return a concise ticket title, markdown description with one quoted meeting snip
                 allToolsFailed
                   ? "I'm having trouble connecting to some services right now. Please try again in a moment."
                   : "I found some information but need more context. Could you be more specific about what you'd like to know?",
+              );
+              fullResponse = fallback;
+              yield { type: 'chunk', content: fallback };
+            }
+
+            if (!fullResponse && toolCalls.length === 0) {
+              const fallback = this.sanitizePublicOutput(
+                "I got stuck before I could run the workspace lookup. Try that once more, and I'll search the connected workspace sources directly.",
               );
               fullResponse = fallback;
               yield { type: 'chunk', content: fallback };
@@ -7666,7 +7723,9 @@ When the user asks to check, read, summarize, or observe Microsoft Teams directl
       capabilities.push('- Build recommendations');
     }
     if (toolNames.includes('webSearch')) {
-      capabilities.push('- Public web search for current, external information (news, docs, competitors)');
+      capabilities.push(
+        '- Public web search for current, external information (news, docs, competitors)',
+      );
       toolGuidance.push(
         '- For current external information outside the workspace (news, docs, prices, library versions): use webSearch, then fetchWebPage to read a specific result.',
       );
@@ -9595,9 +9654,7 @@ You can:
         assistantContent,
       });
     } catch (error) {
-      this.logger.warn(
-        `[HomeChatHistory] Failed to persist turn for ${conversationId}: ${error}`,
-      );
+      this.logger.warn(`[HomeChatHistory] Failed to persist turn for ${conversationId}: ${error}`);
     }
   }
 
