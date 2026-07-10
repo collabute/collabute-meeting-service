@@ -139,6 +139,25 @@ describe('authorizeToolAccess', () => {
     expect(result.allowed).toBe(true);
   });
 
+  it.each(['webSearch', 'fetchWebPage'])(
+    'allows the read-only %s tool without a connected integration',
+    (toolName) => {
+      const result = authorizeToolAccess(
+        toolName,
+        baseUser(),
+        baseSettings({
+          hasSlackConnected: false,
+          hasTeamsConnected: false,
+          hasVercelConnected: false,
+          hasPosthogConnected: false,
+          hasNotionConnected: false,
+        }),
+      );
+
+      expect(result.allowed).toBe(true);
+    },
+  );
+
   it('denies insights tools when the feature is disabled', () => {
     const result = authorizeToolAccess(
       'getProductInsights',
