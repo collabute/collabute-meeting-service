@@ -10,8 +10,8 @@ import {
 } from '@nestjs/common';
 import { and, count, desc, eq, inArray } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
+import { DrizzleService } from '../database/drizzle.service';
 import {
-  DrizzleService,
   meetingParticipants,
   meetings,
   meetingSummaries,
@@ -20,8 +20,8 @@ import {
   users,
   type MeetingSource,
   type MeetingStatus,
-} from '../database';
-import { InngestService } from '../inngest';
+} from '../database/schema';
+import { InngestService } from '../inngest/inngest.service';
 import { MeetingAiService } from '../ai';
 import { WebSocketService } from '../websocket/websocket.service';
 import type {
@@ -54,6 +54,10 @@ export class MeetingsService {
   private readonly logger = new Logger(MeetingsService.name);
 
   constructor(
+    // Capture now returns to Meetings through Calendar/WebSocket while this
+    // service is being evaluated. Keep the global database token lazy too so
+    // emitted constructor metadata cannot freeze it as undefined at bootstrap.
+    @Inject(forwardRef(() => DrizzleService))
     private readonly drizzle: DrizzleService,
     @Inject(forwardRef(() => InngestService))
     private readonly inngest: InngestService,

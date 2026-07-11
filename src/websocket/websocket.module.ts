@@ -1,15 +1,18 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { AppWebSocketGateway } from './websocket.gateway';
 import { WebSocketService } from './websocket.service';
-import { TranscriptionModule } from '../transcription';
+import { TranscriptionModule } from '../transcription/transcription.module';
 import { MeetingsModule } from '../meetings';
 import { AudioModule } from '../audio/audio.module';
 import { CaptureModule } from '../capture/capture.module';
 
 @Module({
   imports: [
-    TranscriptionModule,
-    AudioModule,
+    // These two branches reach Capture -> Calendar -> WebSocket.  They must
+    // stay lazy at the module boundary; evaluating either eagerly recreates
+    // the Railway bootstrap cycle before Nest has a chance to resolve it.
+    forwardRef(() => TranscriptionModule),
+    forwardRef(() => AudioModule),
     forwardRef(() => CaptureModule),
     forwardRef(() => MeetingsModule),
   ],

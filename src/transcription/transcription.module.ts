@@ -11,7 +11,7 @@ import {
   REALTIME_TRANSCRIPTION_ACTIVE,
   type LiveTranscriptionProvider,
 } from './transcription.types';
-import { AudioModule } from '../audio';
+import { AudioModule } from '../audio/audio.module';
 import { TranscriptStoreModule } from '../transcript-store';
 import { AiModule } from '../ai';
 

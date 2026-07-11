@@ -2,7 +2,7 @@ import { forwardRef, Module } from '@nestjs/common';
 import { AudioService } from './audio.service';
 import { AudioStorageService } from './audio-storage.service';
 import { AudioController } from './audio.controller';
-import { TranscriptionModule } from '../transcription';
+import { TranscriptionModule } from '../transcription/transcription.module';
 import { MeetingAccessModule } from '../meetings/meeting-access.module';
 import { CaptureModule } from '../capture/capture.module';
 

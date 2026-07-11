@@ -101,9 +101,9 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
   // fence without constructing either side partially.
   imports: [
     forwardRef(() => CalendarModule),
-    ScheduledJobsModule,
+    forwardRef(() => ScheduledJobsModule),
     forwardRef(() => CaptureApiModule),
-    InngestModule,
+    forwardRef(() => InngestModule),
   ],
   controllers: [RecallWebhookController],
   providers: [

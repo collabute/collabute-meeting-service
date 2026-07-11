@@ -10,8 +10,8 @@ import { ActionDispatcherService } from './services/action-dispatcher.service';
 import { ParticipantPreviewService } from './services/participant-preview.service';
 import { ShareGeneratorService } from './services/share-generator.service';
 import { ShareLinkService } from './services/share-link.service';
-import { InngestModule } from '../inngest';
-import { TranscriptionModule } from '../transcription';
+import { InngestModule } from '../inngest/inngest.module';
+import { TranscriptionModule } from '../transcription/transcription.module';
 import { AiModule } from '../ai';
 import { WebSocketModule } from '../websocket/websocket.module';
 import { TaskServiceClient } from '../common/clients/task-service.client';
@@ -24,10 +24,10 @@ import { CaptureModule } from '../capture/capture.module';
 @Module({
   imports: [
     forwardRef(() => InngestModule),
-    TranscriptionModule,
+    forwardRef(() => TranscriptionModule),
     AiModule,
     forwardRef(() => WebSocketModule),
-    AudioModule,
+    forwardRef(() => AudioModule),
     MeetingAccessModule,
     forwardRef(() => CaptureModule),
   ],
