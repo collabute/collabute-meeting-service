@@ -1,4 +1,4 @@
-import { createHmac } from 'crypto';
+import { createHash, createHmac } from 'crypto';
 import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { InternalAuthGuard } from './internal-auth.guard';
@@ -11,8 +11,11 @@ function signContext(payload: Record<string, unknown>): string {
   return `${encodedPayload}.${signature}`;
 }
 
-function createContext(headers: Record<string, string | undefined>) {
-  const request = { headers };
+function createContext(
+  headers: Record<string, string | undefined>,
+  requestOverrides: Record<string, unknown> = {},
+) {
+  const request = { headers, ...requestOverrides };
   const context = {
     switchToHttp: () => ({
       getRequest: () => request,
@@ -107,5 +110,92 @@ describe('InternalAuthGuard', () => {
 
     expect(() => guard.canActivate(context)).toThrow(UnauthorizedException);
     expect(() => guard.canActivate(context)).toThrow('Expired signed internal context');
+  });
+
+  it('accepts only a request-bound v2 desktop capture provenance claim', () => {
+    const now = Date.now();
+    const userId = 'user-1';
+    const organizationId = 'org-1';
+    const membershipId = 'member-1';
+    const clientSessionId = 'capture-session-1';
+    const provenanceVersion = 3;
+    const { context, request } = createContext(
+      {
+        'x-collabute-internal-context': signContext({
+          version: 2,
+          audience: 'meeting',
+          method: 'POST',
+          path: '/meetings/quick-start',
+          jti: 'request-1',
+          userId,
+          organizationId,
+          iat: now,
+          exp: now + 60_000,
+          captureSurface: 'DESKTOP',
+          captureClientSessionId: clientSessionId,
+          captureInstallationIdSha256: 'a'.repeat(64),
+          captureMembershipId: membershipId,
+          captureProvenanceVersion: provenanceVersion,
+          captureProvenanceExpiresAt: now + 30_000,
+          captureBinding: createHash('sha256')
+            .update(
+              [
+                userId,
+                organizationId,
+                membershipId,
+                clientSessionId,
+                String(provenanceVersion),
+              ].join('\u0000'),
+            )
+            .digest('hex'),
+        }),
+      },
+      { method: 'POST', originalUrl: '/api/meetings/quick-start' },
+    );
+
+    expect(guard.canActivate(context)).toBe(true);
+    expect(
+      (request as typeof request & { user?: { captureProvenance?: unknown } }).user,
+    ).toMatchObject({
+      captureProvenance: {
+        trusted: true,
+        surface: 'DESKTOP',
+        clientSessionId,
+        membershipId,
+        installationIdSha256: 'a'.repeat(64),
+        provenanceVersion,
+      },
+    });
+  });
+
+  it('fails closed for legacy-labelled or malformed modern provenance claims', () => {
+    const now = Date.now();
+    const legacyWithModernField = signContext({
+      userId: 'user-1',
+      organizationId: 'org-1',
+      iat: now,
+      exp: now + 60_000,
+      captureSurface: 'LEGACY',
+      captureClientSessionId: 'capture-session-1',
+    });
+    const { context } = createContext({
+      'x-collabute-internal-context': legacyWithModernField,
+    });
+
+    expect(() => guard.canActivate(context)).toThrow('Invalid gateway capture provenance');
+  });
+
+  it('rejects signed context values with additional segments', () => {
+    const now = Date.now();
+    const { context } = createContext({
+      'x-collabute-internal-context': `${signContext({
+        userId: 'user-1',
+        organizationId: 'org-1',
+        iat: now,
+        exp: now + 60_000,
+      })}.ignored`,
+    });
+
+    expect(() => guard.canActivate(context)).toThrow('Invalid signed internal context');
   });
 });

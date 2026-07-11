@@ -1,0 +1,276 @@
+import {
+  calendarExactMatchEvidence,
+  captureSegmentLineageKey,
+  deterministicUnknownParticipant,
+  normalizeNullableEmail,
+  normalizeRecallParticipantV111,
+  normalizeRecallUtteranceV111,
+  normalizedEmailHmacSha256,
+  transcriptContentSha256,
+} from '../../database/schema/meeting-capture-attribution.contracts';
+import type {
+  ParsedCaptureParticipant,
+  ParsedCaptureSegment,
+  ParsedRecallFinalTranscript,
+  RecallTranscriptParseContext,
+  RecallV111FinalTranscript,
+} from './transcript-ingestion.types';
+
+const DEFAULT_MAX_PARTICIPANTS = 10_000;
+const DEFAULT_MAX_UTTERANCES = 50_000;
+const DEFAULT_MAX_TRANSCRIPT_BYTES = 100_000_000;
+const PROVIDER_ID_MAX = 512;
+
+function object(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${label} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function strictKeys(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+  label: string,
+): void {
+  if (Object.keys(value).some((key) => !allowed.includes(key))) {
+    throw new Error(`${label} contains unsupported fields`);
+  }
+}
+
+function boundedId(value: unknown, label: string): string {
+  if (
+    typeof value !== 'string' ||
+    value !== value.trim() ||
+    !value ||
+    value.length > PROVIDER_ID_MAX
+  ) {
+    throw new Error(`${label} is invalid`);
+  }
+  return value;
+}
+
+function positiveRevision(value: unknown): number {
+  if (!Number.isSafeInteger(value) || Number(value) < 1) {
+    throw new Error('Recall transcript revision is invalid');
+  }
+  return Number(value);
+}
+
+function optionalLanguage(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (
+    typeof value !== 'string' ||
+    value !== value.trim() ||
+    value.length > 35 ||
+    /\p{Cc}/u.test(value)
+  ) {
+    throw new Error('Recall transcript language is invalid');
+  }
+  return value;
+}
+
+function normalizedProviderEmail(value: unknown): string | null {
+  try {
+    return normalizeNullableEmail(value);
+  } catch {
+    // A provider's malformed optional email must never become inferred identity.
+    return null;
+  }
+}
+
+function mapParticipant(
+  raw: unknown,
+  context: RecallTranscriptParseContext,
+): ParsedCaptureParticipant {
+  const rawObject = object(raw, 'Recall participant');
+  strictKeys(rawObject, ['id', 'name', 'is_host', 'extra_data', 'email'], 'Recall participant');
+  const normalized = normalizeRecallParticipantV111(
+    { ...rawObject, email: normalizedProviderEmail(rawObject.email) },
+    context.platform,
+  );
+  const emailHmac = normalized.email
+    ? normalizedEmailHmacSha256(normalized.email, context.organizationId, context.emailHmacSecret)
+    : null;
+  const match = emailHmac
+    ? calendarExactMatchEvidence(emailHmac, context.calendarCandidates ?? [])
+    : null;
+  return {
+    providerParticipantId: normalized.providerParticipantId,
+    displayName: normalized.displayName,
+    platform: normalized.platform,
+    isHost: normalized.isHost,
+    extraData: normalized.extraData,
+    normalizedEmail: normalized.email,
+    normalizedEmailHmacSha256: emailHmac,
+    emailSource: match ? 'CALENDAR_EXACT' : normalized.email ? 'RECALL_IDENTIFICATION' : 'NONE',
+    emailConfidence: match ? 1 : normalized.email ? 1 : null,
+    emailMatchEvidenceSha256: match?.evidenceSha256 ?? null,
+    matchedUserId: match?.candidate.userId ?? null,
+    matchedMembershipId: match?.candidate.membershipId ?? null,
+    isUnknown: false,
+  };
+}
+
+function unknownParticipant(
+  context: RecallTranscriptParseContext,
+  providerRecordingId: string,
+  speakerCluster: string,
+): ParsedCaptureParticipant {
+  const identity = deterministicUnknownParticipant({
+    organizationId: context.organizationId,
+    provider: 'recall',
+    providerRecordingId,
+    speakerCluster,
+  });
+  return {
+    providerParticipantId: identity.providerParticipantId,
+    displayName: identity.displayName,
+    platform: context.platform,
+    isHost: null,
+    extraData: null,
+    normalizedEmail: null,
+    normalizedEmailHmacSha256: null,
+    emailSource: 'NONE',
+    emailConfidence: null,
+    emailMatchEvidenceSha256: null,
+    matchedUserId: null,
+    matchedMembershipId: null,
+    isUnknown: true,
+  };
+}
+
+/**
+ * Parses final Recall v1.11 data without carrying the raw provider payload or
+ * guessing identity from a name. A missing/unrecognized participant becomes a
+ * deterministic recording-scoped UNKNOWN participant.
+ */
+export function parseRecallV111FinalTranscript(
+  value: RecallV111FinalTranscript | unknown,
+  context: RecallTranscriptParseContext,
+): ParsedRecallFinalTranscript {
+  if (
+    !context.organizationId ||
+    context.organizationId.length > 200 ||
+    context.emailHmacSecret.length < 32
+  ) {
+    throw new Error('Recall transcript parse context is invalid');
+  }
+  if (
+    (context.calendarCandidates ?? []).some(
+      (candidate) => candidate.organizationId !== context.organizationId,
+    )
+  ) {
+    throw new Error('Recall calendar candidates must belong to the capture organization');
+  }
+  const root = object(value, 'Recall final transcript');
+  strictKeys(
+    root,
+    ['id', 'recording_id', 'revision', 'participants', 'utterances', 'language'],
+    'Recall final transcript',
+  );
+  if (!Array.isArray(root.participants) || !Array.isArray(root.utterances)) {
+    throw new Error('Recall final transcript participants and utterances are required');
+  }
+  const maxParticipants = context.maxParticipants ?? DEFAULT_MAX_PARTICIPANTS;
+  const maxUtterances = context.maxUtterances ?? DEFAULT_MAX_UTTERANCES;
+  const maxTranscriptBytes = context.maxTranscriptBytes ?? DEFAULT_MAX_TRANSCRIPT_BYTES;
+  if (
+    !Number.isSafeInteger(maxParticipants) ||
+    maxParticipants < 1 ||
+    !Number.isSafeInteger(maxUtterances) ||
+    maxUtterances < 1 ||
+    !Number.isSafeInteger(maxTranscriptBytes) ||
+    maxTranscriptBytes < 1 ||
+    root.participants.length > maxParticipants ||
+    root.utterances.length > maxUtterances
+  ) {
+    throw new Error('Recall final transcript exceeds parser limits');
+  }
+  const providerTranscriptId = boundedId(root.id, 'Recall transcript id');
+  const providerRecordingId = boundedId(root.recording_id, 'Recall recording id');
+  const providerRevision = positiveRevision(root.revision);
+  const participants = new Map<string, ParsedCaptureParticipant>();
+  for (const participant of root.participants) {
+    const parsed = mapParticipant(participant, context);
+    if (participants.has(parsed.providerParticipantId)) {
+      throw new Error('Recall recording contains duplicate participant ids');
+    }
+    participants.set(parsed.providerParticipantId, parsed);
+  }
+
+  const segments: ParsedCaptureSegment[] = [];
+  const sourceOrdinals = new Set<number>();
+  const utteranceIds = new Set<string>();
+  let transcriptBytes = 0;
+  for (const rawUtterance of root.utterances) {
+    const utterance = normalizeRecallUtteranceV111(rawUtterance);
+    if (!utterance.isFinal)
+      throw new Error('Recall final transcript contains a non-final utterance');
+    if (
+      utteranceIds.has(utterance.providerUtteranceId) ||
+      sourceOrdinals.has(utterance.sourceOrdinal)
+    ) {
+      throw new Error('Recall transcript has replayed utterance identity');
+    }
+    utteranceIds.add(utterance.providerUtteranceId);
+    sourceOrdinals.add(utterance.sourceOrdinal);
+    transcriptBytes += Buffer.byteLength(utterance.text, 'utf8');
+    if (segments.length > 0) transcriptBytes += 1; // Canonical newline separator.
+    if (transcriptBytes > maxTranscriptBytes) {
+      throw new Error('Recall final transcript exceeds parser limits');
+    }
+    let participant = utterance.providerParticipantId
+      ? participants.get(utterance.providerParticipantId)
+      : undefined;
+    if (!participant) {
+      const cluster = utterance.speakerCluster ?? `utterance:${utterance.providerUtteranceId}`;
+      const unknown = unknownParticipant(context, providerRecordingId, cluster);
+      participant = participants.get(unknown.providerParticipantId) ?? unknown;
+      participants.set(participant.providerParticipantId, participant);
+    }
+    const providerSource = participant.isUnknown
+      ? 'UNKNOWN'
+      : utterance.providerParticipantId
+        ? 'PROVIDER_PARTICIPANT_ID'
+        : 'SPEAKER_CLUSTER';
+    const effectiveSource =
+      participant.emailSource === 'CALENDAR_EXACT' ? 'CALENDAR_EXACT' : providerSource;
+    segments.push({
+      providerUtteranceId: utterance.providerUtteranceId,
+      providerParticipantId: participant.providerParticipantId,
+      effectiveParticipantId: participant.providerParticipantId,
+      speakerCluster: utterance.speakerCluster,
+      text: utterance.text,
+      startSeconds: utterance.startSeconds,
+      endSeconds: utterance.endSeconds,
+      sourceOrdinal: utterance.sourceOrdinal,
+      isFinal: true,
+      providerAttributionSource: providerSource,
+      providerAttributionConfidence: participant.isUnknown ? 0 : 1,
+      effectiveAttributionSource: effectiveSource,
+      effectiveAttributionConfidence:
+        effectiveSource === 'CALENDAR_EXACT' ? 1 : participant.isUnknown ? 0 : 1,
+      attributionVersion: 1,
+      lineageKeySha256: captureSegmentLineageKey({
+        providerRecordingId,
+        providerTranscriptId,
+        providerUtteranceId: utterance.providerUtteranceId,
+        sourceOrdinal: utterance.sourceOrdinal,
+      }),
+    });
+  }
+  const orderedSegments = segments.sort((left, right) => left.sourceOrdinal - right.sourceOrdinal);
+  const fullText = orderedSegments.map((segment) => segment.text).join('\n');
+  return {
+    provider: 'recall',
+    providerTranscriptId,
+    providerRecordingId,
+    providerRevision,
+    language: optionalLanguage(root.language),
+    participants: [...participants.values()],
+    segments: orderedSegments,
+    fullText,
+    contentSha256: transcriptContentSha256(fullText),
+  };
+}

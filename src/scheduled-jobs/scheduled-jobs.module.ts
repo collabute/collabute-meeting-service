@@ -8,5 +8,6 @@ import { ScheduledJobsService } from './scheduled-jobs.service';
 @Module({
   imports: [DatabaseModule, CalendarModule, ContextGraphModule],
   providers: [CronLockService, ScheduledJobsService],
+  exports: [CronLockService],
 })
 export class ScheduledJobsModule {}

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { and, eq, gte, isNotNull, lte, or, sql } from 'drizzle-orm';
@@ -12,6 +12,10 @@ import {
 import { WebSocketService } from '../websocket/websocket.service';
 import { CALENDAR_FRESHNESS } from './calendar.constants';
 import { CalendarAvatarService } from './calendar-avatar.service';
+import { CalendarCaptureOutboxRepository } from '../capture/persistence/calendar-capture-outbox.repository';
+import { canonicalizeMeetingUrl } from '../capture/scheduler/capture-eligibility';
+import type { CapturePlatform } from '../capture/contracts/capture.types';
+import type { Database } from '../database/drizzle.service';
 import type {
   CalendarAttendeeProfile,
   CalendarFreshnessStatus,
@@ -28,12 +32,22 @@ import type {
 } from './calendar.types';
 
 type CalendarSyncStateRecord = typeof calendarSyncState.$inferSelect;
+type CalendarTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+type WebhookAdmission =
+  | { accepted: true; state: CalendarSyncStateRecord }
+  | { accepted: false; reason: 'unknown' | 'disabled' | 'token' | 'resource' | 'identity' };
 type UpsertCalendarEventResult = 'created' | 'updated' | 'deleted' | 'skipped';
 type ProviderSyncResult = SyncResult & { syncToken?: string | null };
 
 const CALENDAR_ACCESS_UNAVAILABLE_ERROR = 'calendar_unavailable';
 const DISABLED_WATCH_STATUS = 'disabled';
 const MAX_CONSECUTIVE_CALENDAR_ACCESS_ERRORS = 5;
+
+interface CaptureMaterial {
+  fingerprint: string;
+  meetingUrl: string;
+  meetingPlatform: CapturePlatform;
+}
 
 class CalendarAccessUnavailableError extends Error {
   constructor(provider: CalendarProvider, status: number) {
@@ -53,6 +67,7 @@ export class CalendarSyncService {
     private readonly configService: ConfigService,
     private readonly wsService: WebSocketService,
     private readonly calendarAvatarService: CalendarAvatarService,
+    private readonly captureOutbox: CalendarCaptureOutboxRepository,
   ) {}
 
   private async getAccessToken(
@@ -180,7 +195,96 @@ export class CalendarSyncService {
     return created;
   }
 
-  private isWatchExpiringSoon(syncState: CalendarSyncStateRecord | null, now = new Date()): boolean {
+  private async withActiveProviderConnection<T>(
+    userId: string,
+    organizationId: string,
+    provider: CalendarProvider,
+    operation: (tx: CalendarTransaction) => Promise<T>,
+  ): Promise<T | null> {
+    return this.drizzle.db.transaction(async (tx) => {
+      const [state] = await tx
+        .select()
+        .from(calendarSyncState)
+        .where(and(eq(calendarSyncState.userId, userId), eq(calendarSyncState.provider, provider)))
+        .limit(1)
+        .for('update');
+      if (
+        !state ||
+        state.organizationId !== organizationId ||
+        state.watchStatus === DISABLED_WATCH_STATUS
+      ) {
+        return null;
+      }
+      return operation(tx);
+    });
+  }
+
+  private async finalizeActiveSyncState(
+    userId: string,
+    provider: CalendarProvider,
+    values: Partial<typeof calendarSyncState.$inferInsert>,
+  ): Promise<CalendarSyncStateRecord | null> {
+    return this.drizzle.db.transaction(async (tx) => {
+      const [state] = await tx
+        .select()
+        .from(calendarSyncState)
+        .where(and(eq(calendarSyncState.userId, userId), eq(calendarSyncState.provider, provider)))
+        .limit(1)
+        .for('update');
+      if (!state || state.watchStatus === DISABLED_WATCH_STATUS) return null;
+      const [updated] = await tx
+        .update(calendarSyncState)
+        .set(values)
+        .where(and(eq(calendarSyncState.userId, userId), eq(calendarSyncState.provider, provider)))
+        .returning();
+      return updated ?? null;
+    });
+  }
+
+  private async disableProviderConnection(
+    userId: string,
+    organizationId: string,
+    provider: CalendarProvider,
+    now: Date,
+  ): Promise<void> {
+    await this.drizzle.db.transaction(async (tx) => {
+      const [state] = await tx
+        .select()
+        .from(calendarSyncState)
+        .where(and(eq(calendarSyncState.userId, userId), eq(calendarSyncState.provider, provider)))
+        .limit(1)
+        .for('update');
+      if (!state || state.organizationId !== organizationId) {
+        throw new Error(`Calendar disconnect tenant fence failed for ${provider}`);
+      }
+      await tx
+        .update(calendarSyncState)
+        .set({
+          syncToken: null,
+          nextSyncAt: null,
+          watchChannelId: null,
+          watchResourceId: null,
+          watchResourceUri: null,
+          watchVerificationToken: null,
+          watchStatus: DISABLED_WATCH_STATUS,
+          watchExpiresAt: null,
+          watchLastError: 'integration_disconnected',
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(calendarSyncState.userId, userId),
+            eq(calendarSyncState.provider, provider),
+            eq(calendarSyncState.organizationId, organizationId),
+          ),
+        );
+    });
+  }
+
+  private isWatchExpiringSoon(
+    syncState: CalendarSyncStateRecord | null,
+    now = new Date(),
+  ): boolean {
     if (!syncState?.watchExpiresAt) return true;
     return (
       syncState.watchExpiresAt.getTime() - now.getTime() <= CALENDAR_FRESHNESS.watchRenewalBufferMs
@@ -225,7 +329,34 @@ export class CalendarSyncService {
     }
   }
 
-  async registerGoogleWatch(userId: string, organizationId?: string): Promise<CalendarFreshnessStatus> {
+  private async compensateGoogleWatch(
+    accessToken: string,
+    channelId: string,
+    resourceId: string,
+  ): Promise<void> {
+    try {
+      const response = await fetch('https://www.googleapis.com/calendar/v3/channels/stop', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ id: channelId, resourceId }),
+      });
+      if (!response.ok && response.status !== 404) {
+        this.logger.warn(
+          `Google Calendar compensating watch stop failed with status ${response.status}`,
+        );
+      }
+    } catch {
+      this.logger.warn('Google Calendar compensating watch stop failed');
+    }
+  }
+
+  async registerGoogleWatch(
+    userId: string,
+    organizationId?: string,
+  ): Promise<CalendarFreshnessStatus> {
     const accessToken = await this.getAccessToken(userId);
     if (!accessToken) {
       throw new Error('No valid access token');
@@ -256,20 +387,23 @@ export class CalendarSyncService {
     const verificationToken = `${userId}:${randomUUID()}`;
     const expiration = now.getTime() + CALENDAR_FRESHNESS.webhookTtlSeconds * 1000;
 
-    const response = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events/watch', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
+    const response = await fetch(
+      'https://www.googleapis.com/calendar/v3/calendars/primary/events/watch',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          id: channelId,
+          type: 'web_hook',
+          address: webhookAddress,
+          token: verificationToken,
+          expiration,
+        }),
       },
-      body: JSON.stringify({
-        id: channelId,
-        type: 'web_hook',
-        address: webhookAddress,
-        token: verificationToken,
-        expiration,
-      }),
-    });
+    );
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -278,7 +412,9 @@ export class CalendarSyncService {
         watchStatus: 'error',
         watchLastError: `register_failed:${response.status}:${errorText}`,
       });
-      throw new Error(`Google Calendar watch registration failed: ${response.status} - ${errorText}`);
+      throw new Error(
+        `Google Calendar watch registration failed: ${response.status} - ${errorText}`,
+      );
     }
 
     const payload = (await response.json()) as {
@@ -288,17 +424,23 @@ export class CalendarSyncService {
       expiration?: string;
     };
 
-    const updated = await this.updateSyncState(userId, 'google', {
+    const updated = await this.finalizeActiveSyncState(userId, 'google', {
       organizationId: organizationId ?? existing?.organizationId ?? null,
       watchChannelId: payload.id,
       watchResourceId: payload.resourceId,
       watchResourceUri: payload.resourceUri ?? null,
       watchVerificationToken: verificationToken,
       watchStatus: 'active',
-      watchExpiresAt: payload.expiration ? new Date(Number(payload.expiration)) : new Date(expiration),
+      watchExpiresAt: payload.expiration
+        ? new Date(Number(payload.expiration))
+        : new Date(expiration),
       watchLastRenewedAt: now,
       watchLastError: null,
     });
+    if (!updated) {
+      await this.compensateGoogleWatch(accessToken, payload.id, payload.resourceId);
+      throw new Error('Google calendar connection disabled during watch registration');
+    }
 
     this.logger.log(`Registered Google Calendar watch for user ${userId}`);
     return this.buildFreshnessStatus(updated, now);
@@ -335,6 +477,25 @@ export class CalendarSyncService {
     }
   }
 
+  private async compensateOutlookWatch(accessToken: string, subscriptionId: string): Promise<void> {
+    try {
+      const response = await fetch(
+        `https://graph.microsoft.com/v1.0/subscriptions/${encodeURIComponent(subscriptionId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+      );
+      if (!response.ok && response.status !== 404) {
+        this.logger.warn(
+          `Outlook compensating subscription stop failed with status ${response.status}`,
+        );
+      }
+    } catch {
+      this.logger.warn('Outlook compensating subscription stop failed');
+    }
+  }
+
   async registerOutlookWatch(
     userId: string,
     organizationId?: string,
@@ -364,9 +525,7 @@ export class CalendarSyncService {
     }
 
     const clientState = `${userId}:${randomUUID()}`;
-    const expiration = new Date(
-      now.getTime() + CALENDAR_FRESHNESS.outlookWebhookTtlSeconds * 1000,
-    );
+    const expiration = new Date(now.getTime() + CALENDAR_FRESHNESS.outlookWebhookTtlSeconds * 1000);
 
     const response = await fetch('https://graph.microsoft.com/v1.0/subscriptions', {
       method: 'POST',
@@ -404,7 +563,7 @@ export class CalendarSyncService {
       resource?: string;
       expirationDateTime?: string;
     };
-    const updated = await this.updateSyncState(userId, 'outlook', {
+    const updated = await this.finalizeActiveSyncState(userId, 'outlook', {
       organizationId: organizationId ?? existing?.organizationId ?? null,
       watchChannelId: payload.id,
       watchResourceId: payload.id,
@@ -417,6 +576,10 @@ export class CalendarSyncService {
       watchLastRenewedAt: now,
       watchLastError: null,
     });
+    if (!updated) {
+      await this.compensateOutlookWatch(accessToken, payload.id);
+      throw new Error('Outlook calendar connection disabled during watch registration');
+    }
 
     this.logger.log(`Registered Outlook Calendar subscription for user ${userId}`);
     return this.buildFreshnessStatus(updated, now);
@@ -427,6 +590,12 @@ export class CalendarSyncService {
     organizationId?: string,
     provider: CalendarProvider = 'google',
   ): Promise<CalendarFreshnessStatus> {
+    if (!organizationId) throw new Error('Calendar activation requires organization identity');
+    await this.updateSyncState(userId, provider, {
+      organizationId,
+      watchStatus: null,
+      watchLastError: null,
+    });
     await this.syncUserCalendar(userId, organizationId, provider);
     return provider === 'outlook'
       ? this.registerOutlookWatch(userId, organizationId)
@@ -442,7 +611,8 @@ export class CalendarSyncService {
     const syncState = await this.getSyncState(userId);
     const lastSyncAt = syncState?.lastSyncAt?.getTime() ?? 0;
     const isStale = !syncState?.lastSyncAt || now.getTime() - lastSyncAt > options.maxStalenessMs;
-    const shouldRenewWatch = options.renewWatch !== false && this.isWatchExpiringSoon(syncState, now);
+    const shouldRenewWatch =
+      options.renewWatch !== false && this.isWatchExpiringSoon(syncState, now);
 
     if (shouldRenewWatch) {
       try {
@@ -473,9 +643,11 @@ export class CalendarSyncService {
       return existing;
     }
 
-    const promise = this.syncUserCalendarForProviders(userId, organizationId, provider).finally(() => {
-      this.syncPromises.delete(key);
-    });
+    const promise = this.syncUserCalendarForProviders(userId, organizationId, provider).finally(
+      () => {
+        this.syncPromises.delete(key);
+      },
+    );
     this.syncPromises.set(key, promise);
     return promise;
   }
@@ -549,6 +721,10 @@ export class CalendarSyncService {
 
     try {
       const syncState = await this.getSyncState(userId, provider);
+      if (syncState?.watchStatus === DISABLED_WATCH_STATUS) {
+        result.freshness = this.buildFreshnessStatus(syncState, null);
+        return result;
+      }
       const existingSyncToken = syncState?.syncToken ?? undefined;
       const syncResult =
         provider === 'outlook'
@@ -563,7 +739,7 @@ export class CalendarSyncService {
 
       const now = new Date();
       const nextSync = new Date(now.getTime() + 2 * 60 * 60 * 1000);
-      const updatedState = await this.updateSyncState(userId, provider, {
+      const updatedState = await this.finalizeActiveSyncState(userId, provider, {
         organizationId: organizationId ?? syncState?.organizationId ?? null,
         syncToken: syncResult.syncToken ?? null,
         lastSyncAt: now,
@@ -572,8 +748,12 @@ export class CalendarSyncService {
         consecutiveErrors: result.errors.length
           ? String(syncState ? this.getNextConsecutiveErrorCount(syncState) : 1)
           : '0',
-        ...(syncState?.watchStatus === DISABLED_WATCH_STATUS ? { watchStatus: null } : {}),
       });
+
+      if (!updatedState) {
+        result.freshness = await this.getFreshnessStatus(userId, provider);
+        return result;
+      }
 
       if (this.isWatchExpiringSoon(updatedState, now)) {
         try {
@@ -800,17 +980,21 @@ export class CalendarSyncService {
     accessToken: string,
   ): Promise<UpsertCalendarEventResult> {
     if (event.status === 'cancelled') {
-      const result = await this.drizzle.db
-        .delete(calendarEvents)
-        .where(
-          and(
-            eq(calendarEvents.userId, userId),
-            eq(calendarEvents.provider, 'google'),
-            eq(calendarEvents.externalEventId, event.id),
-          ),
-        );
-      return (result.rowCount ?? 0) > 0 ? 'deleted' : 'skipped';
+      if (!organizationId) {
+        throw new Error('Google calendar cancellation requires organization identity');
+      }
+      const result = await this.withActiveProviderConnection(userId, organizationId, 'google', () =>
+        this.captureOutbox.cancelProviderEvent({
+          userId,
+          organizationId,
+          provider: 'google',
+          externalEventId: event.id,
+          reason: 'PROVIDER_CANCELLED',
+        }),
+      );
+      return result ? 'deleted' : 'skipped';
     }
+    if (!organizationId) return 'skipped';
 
     const startTime = event.start.dateTime
       ? new Date(event.start.dateTime)
@@ -830,24 +1014,26 @@ export class CalendarSyncService {
     }
 
     const meetingUrl = this.extractMeetingUrl(event);
+    const googleIdentity = event as GoogleCalendarEvent & {
+      organizer?: { email?: string; displayName?: string; self?: boolean };
+    };
+    const selfAttendee = event.attendees?.find((attendee) => attendee.self);
+    const organizerIsSelf = Boolean(googleIdentity.organizer?.self);
+    const selfResponseStatus = selfAttendee?.responseStatus ?? null;
+    const captureMaterial = this.captureMaterial({
+      meetingUrl,
+      startTime,
+      endTime,
+      organizerIsSelf,
+      selfResponseStatus,
+      eventStatus: event.status ?? 'confirmed',
+    });
     const attendees = event.attendees?.map((a) => a.email) ?? [];
     const attendeeProfiles = await this.calendarAvatarService.enrichProfiles(
       userId,
       accessToken,
       event.attendees ?? [],
     );
-
-    const existing = await this.drizzle.db
-      .select({ id: calendarEvents.id })
-      .from(calendarEvents)
-      .where(
-        and(
-          eq(calendarEvents.userId, userId),
-          eq(calendarEvents.provider, 'google'),
-          eq(calendarEvents.externalEventId, event.id),
-        ),
-      )
-      .limit(1);
 
     const baseEventData = {
       provider: 'google' as const,
@@ -858,11 +1044,19 @@ export class CalendarSyncService {
       startTime,
       endTime,
       meetingUrl,
+      meetingPlatform: captureMaterial?.meetingPlatform ?? null,
       sourceUrl: event.htmlLink ?? null,
+      organizerEmail: googleIdentity.organizer?.email?.trim().toLowerCase() ?? null,
+      organizerDisplayName: googleIdentity.organizer?.displayName?.trim() ?? null,
+      organizerIsSelf,
+      selfAttendeeEmail: selfAttendee?.email?.trim().toLowerCase() ?? null,
+      selfResponseStatus,
       attendees,
       location: event.location ?? null,
       lastSyncedAt: new Date(),
-      organizationId: organizationId ?? null,
+      organizationId,
+      eventStatus: event.status ?? 'confirmed',
+      isDismissed: false,
     };
 
     const eventDataWithProfiles = {
@@ -870,51 +1064,115 @@ export class CalendarSyncService {
       attendeeProfiles,
     };
 
-    if (existing.length) {
-      try {
-        await this.drizzle.db
-          .update(calendarEvents)
-          .set(eventDataWithProfiles)
-          .where(eq(calendarEvents.id, existing[0].id));
-      } catch (error) {
-        if (!this.isMissingAttendeeProfilesColumn(error)) {
-          throw error;
+    return (
+      (await this.withActiveProviderConnection(userId, organizationId, 'google', async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(calendarEvents)
+          .where(
+            and(
+              eq(calendarEvents.userId, userId),
+              eq(calendarEvents.organizationId, organizationId),
+              eq(calendarEvents.provider, 'google'),
+              eq(calendarEvents.externalEventId, event.id),
+            ),
+          )
+          .limit(1)
+          .for('update');
+
+        const now = new Date();
+        const revival = Boolean(
+          existing?.isDismissed && existing.eventStatus?.trim().toLowerCase() === 'cancelled',
+        );
+        const userDismissed = Boolean(existing?.isDismissed && !revival);
+        const supportedMaterialChange = Boolean(
+          captureMaterial &&
+          !userDismissed &&
+          (!existing || revival || existing.materialFingerprint !== captureMaterial.fingerprint),
+        );
+        const materialChange = supportedMaterialChange || revival;
+        const materialVersion = existing
+          ? existing.materialChangeVersion + (materialChange ? 1 : 0)
+          : materialChange
+            ? 1
+            : 0;
+        const materialData = {
+          materialFingerprint: captureMaterial?.fingerprint ?? null,
+          ...(materialChange
+            ? {
+                materialChangedAt: now,
+                materialChangeVersion: materialVersion,
+              }
+            : {}),
+        };
+        if (existing) {
+          const persistedEventData = userDismissed
+            ? { ...eventDataWithProfiles, isDismissed: true }
+            : eventDataWithProfiles;
+          const persistedBaseEventData = userDismissed
+            ? { ...baseEventData, isDismissed: true }
+            : baseEventData;
+          try {
+            await tx
+              .update(calendarEvents)
+              .set({ ...persistedEventData, ...materialData })
+              .where(
+                and(
+                  eq(calendarEvents.id, existing.id),
+                  eq(calendarEvents.organizationId, organizationId),
+                ),
+              );
+          } catch (error) {
+            if (!this.isMissingAttendeeProfilesColumn(error)) throw error;
+            this.logger.warn(
+              'calendar_events.attendee_profiles is missing; saving events without attendee profile enrichment.',
+            );
+            await tx
+              .update(calendarEvents)
+              .set({ ...persistedBaseEventData, ...materialData })
+              .where(
+                and(
+                  eq(calendarEvents.id, existing.id),
+                  eq(calendarEvents.organizationId, organizationId),
+                ),
+              );
+          }
+          if (supportedMaterialChange) {
+            await this.captureOutbox.reserveCalendarPlan(
+              tx,
+              { id: existing.id, organizationId, materialChangeVersion: materialVersion },
+              now,
+            );
+          }
+          return 'updated' as const;
         }
 
-        this.logger.warn(
-          'calendar_events.attendee_profiles is missing; saving events without attendee profile enrichment.',
-        );
-
-        await this.drizzle.db
-          .update(calendarEvents)
-          .set(baseEventData)
-          .where(eq(calendarEvents.id, existing[0].id));
-      }
-
-      return 'updated';
-    }
-
-    try {
-      await this.drizzle.db.insert(calendarEvents).values({
-        ...eventDataWithProfiles,
-        userId,
-      });
-    } catch (error) {
-      if (!this.isMissingAttendeeProfilesColumn(error)) {
-        throw error;
-      }
-
-      this.logger.warn(
-        'calendar_events.attendee_profiles is missing; saving events without attendee profile enrichment.',
-      );
-
-      await this.drizzle.db.insert(calendarEvents).values({
-        ...baseEventData,
-        userId,
-      });
-    }
-
-    return 'created';
+        let inserted: Array<{ id: string }>;
+        try {
+          inserted = await tx
+            .insert(calendarEvents)
+            .values({ ...eventDataWithProfiles, ...materialData, userId })
+            .returning({ id: calendarEvents.id });
+        } catch (error) {
+          if (!this.isMissingAttendeeProfilesColumn(error)) throw error;
+          this.logger.warn(
+            'calendar_events.attendee_profiles is missing; saving events without attendee profile enrichment.',
+          );
+          inserted = await tx
+            .insert(calendarEvents)
+            .values({ ...baseEventData, ...materialData, userId })
+            .returning({ id: calendarEvents.id });
+        }
+        if (supportedMaterialChange && inserted[0]) {
+          await this.captureOutbox.reserveCalendarPlan(
+            tx,
+            { id: inserted[0].id, organizationId, materialChangeVersion: materialVersion },
+            now,
+          );
+        }
+        return 'created' as const;
+      })) ?? 'skipped'
+    );
   }
 
   private async upsertOutlookCalendarEvent(
@@ -923,17 +1181,25 @@ export class CalendarSyncService {
     event: MicrosoftGraphEvent,
   ): Promise<UpsertCalendarEventResult> {
     if (event.isCancelled) {
-      const result = await this.drizzle.db
-        .delete(calendarEvents)
-        .where(
-          and(
-            eq(calendarEvents.userId, userId),
-            eq(calendarEvents.provider, 'outlook'),
-            eq(calendarEvents.externalEventId, event.id),
-          ),
-        );
-      return (result.rowCount ?? 0) > 0 ? 'deleted' : 'skipped';
+      if (!organizationId) {
+        throw new Error('Outlook calendar cancellation requires organization identity');
+      }
+      const result = await this.withActiveProviderConnection(
+        userId,
+        organizationId,
+        'outlook',
+        () =>
+          this.captureOutbox.cancelProviderEvent({
+            userId,
+            organizationId,
+            provider: 'outlook',
+            externalEventId: event.id,
+            reason: 'PROVIDER_CANCELLED',
+          }),
+      );
+      return result ? 'deleted' : 'skipped';
     }
+    if (!organizationId) return 'skipped';
 
     const startTime = this.parseMicrosoftGraphDateTime(event.start);
     const endTime = this.parseMicrosoftGraphDateTime(event.end);
@@ -945,18 +1211,22 @@ export class CalendarSyncService {
 
     const attendees = this.getOutlookAttendeeEmails(event);
     const attendeeProfiles = this.getOutlookAttendeeProfiles(event);
-    const existing = await this.drizzle.db
-      .select({ id: calendarEvents.id })
-      .from(calendarEvents)
-      .where(
-        and(
-          eq(calendarEvents.userId, userId),
-          eq(calendarEvents.provider, 'outlook'),
-          eq(calendarEvents.externalEventId, event.id),
-        ),
-      )
-      .limit(1);
-
+    const outlookIdentity = event as MicrosoftGraphEvent & {
+      isOrganizer?: boolean;
+      organizer?: { emailAddress?: { address?: string; name?: string } };
+      responseStatus?: { response?: string };
+    };
+    const meetingUrl = this.extractOutlookMeetingUrl(event);
+    const organizerIsSelf = Boolean(outlookIdentity.isOrganizer);
+    const selfResponseStatus = outlookIdentity.responseStatus?.response ?? null;
+    const captureMaterial = this.captureMaterial({
+      meetingUrl,
+      startTime,
+      endTime,
+      organizerIsSelf,
+      selfResponseStatus,
+      eventStatus: 'confirmed',
+    });
     const baseEventData = {
       provider: 'outlook' as const,
       externalEventId: event.id,
@@ -965,12 +1235,21 @@ export class CalendarSyncService {
       description: event.body?.content ?? event.bodyPreview ?? null,
       startTime,
       endTime,
-      meetingUrl: this.extractOutlookMeetingUrl(event),
+      meetingUrl,
+      meetingPlatform: captureMaterial?.meetingPlatform ?? null,
       sourceUrl: event.webLink ?? null,
+      organizerEmail:
+        outlookIdentity.organizer?.emailAddress?.address?.trim().toLowerCase() ?? null,
+      organizerDisplayName: outlookIdentity.organizer?.emailAddress?.name?.trim() ?? null,
+      organizerIsSelf,
+      selfAttendeeEmail: null,
+      selfResponseStatus,
       attendees,
       location: event.location?.displayName ?? null,
       lastSyncedAt: new Date(),
-      organizationId: organizationId ?? null,
+      organizationId,
+      eventStatus: 'confirmed',
+      isDismissed: false,
     };
 
     const eventDataWithProfiles = {
@@ -978,20 +1257,79 @@ export class CalendarSyncService {
       attendeeProfiles,
     };
 
-    if (existing.length) {
-      await this.drizzle.db
-        .update(calendarEvents)
-        .set(eventDataWithProfiles)
-        .where(eq(calendarEvents.id, existing[0].id));
-      return 'updated';
-    }
-
-    await this.drizzle.db.insert(calendarEvents).values({
-      ...eventDataWithProfiles,
-      userId,
-    });
-
-    return 'created';
+    return (
+      (await this.withActiveProviderConnection(userId, organizationId, 'outlook', async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(calendarEvents)
+          .where(
+            and(
+              eq(calendarEvents.userId, userId),
+              eq(calendarEvents.organizationId, organizationId),
+              eq(calendarEvents.provider, 'outlook'),
+              eq(calendarEvents.externalEventId, event.id),
+            ),
+          )
+          .limit(1)
+          .for('update');
+        const now = new Date();
+        const revival = Boolean(
+          existing?.isDismissed && existing.eventStatus?.trim().toLowerCase() === 'cancelled',
+        );
+        const userDismissed = Boolean(existing?.isDismissed && !revival);
+        const supportedMaterialChange = Boolean(
+          captureMaterial &&
+          !userDismissed &&
+          (!existing || revival || existing.materialFingerprint !== captureMaterial.fingerprint),
+        );
+        const materialChange = supportedMaterialChange || revival;
+        const materialVersion = existing
+          ? existing.materialChangeVersion + (materialChange ? 1 : 0)
+          : materialChange
+            ? 1
+            : 0;
+        const materialData = {
+          materialFingerprint: captureMaterial?.fingerprint ?? null,
+          ...(materialChange
+            ? { materialChangedAt: now, materialChangeVersion: materialVersion }
+            : {}),
+        };
+        if (existing) {
+          const persistedEventData = userDismissed
+            ? { ...eventDataWithProfiles, isDismissed: true }
+            : eventDataWithProfiles;
+          await tx
+            .update(calendarEvents)
+            .set({ ...persistedEventData, ...materialData })
+            .where(
+              and(
+                eq(calendarEvents.id, existing.id),
+                eq(calendarEvents.organizationId, organizationId),
+              ),
+            );
+          if (supportedMaterialChange) {
+            await this.captureOutbox.reserveCalendarPlan(
+              tx,
+              { id: existing.id, organizationId, materialChangeVersion: materialVersion },
+              now,
+            );
+          }
+          return 'updated' as const;
+        }
+        const inserted = await tx
+          .insert(calendarEvents)
+          .values({ ...eventDataWithProfiles, ...materialData, userId })
+          .returning({ id: calendarEvents.id });
+        if (supportedMaterialChange && inserted[0]) {
+          await this.captureOutbox.reserveCalendarPlan(
+            tx,
+            { id: inserted[0].id, organizationId, materialChangeVersion: materialVersion },
+            now,
+          );
+        }
+        return 'created' as const;
+      })) ?? 'skipped'
+    );
   }
 
   private isMissingAttendeeProfilesColumn(error: unknown): boolean {
@@ -999,6 +1337,39 @@ export class CalendarSyncService {
       error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
 
     return message.includes('attendee_profiles') && message.includes('column');
+  }
+
+  private captureMaterial(input: {
+    meetingUrl: string | null;
+    startTime: Date;
+    endTime: Date;
+    organizerIsSelf: boolean;
+    selfResponseStatus: string | null;
+    eventStatus: string | null;
+  }): CaptureMaterial | null {
+    if (!input.meetingUrl) return null;
+    let platform: CapturePlatform;
+    try {
+      const hostname = new URL(input.meetingUrl).hostname.toLowerCase();
+      platform = hostname === 'meet.google.com' ? 'GOOGLE_MEET' : 'ZOOM';
+      const meetingUrl = canonicalizeMeetingUrl(input.meetingUrl, platform);
+      const fingerprint = createHash('sha256')
+        .update(
+          JSON.stringify({
+            meetingUrl,
+            meetingPlatform: platform,
+            startTime: input.startTime.toISOString(),
+            endTime: input.endTime.toISOString(),
+            organizerIsSelf: input.organizerIsSelf,
+            selfResponseStatus: input.selfResponseStatus?.trim().toLowerCase() ?? null,
+            eventStatus: input.eventStatus?.trim().toLowerCase() ?? null,
+          }),
+        )
+        .digest('hex');
+      return { fingerprint, meetingUrl, meetingPlatform: platform };
+    } catch {
+      return null;
+    }
   }
 
   private buildAttendeeProfiles(
@@ -1029,34 +1400,28 @@ export class CalendarSyncService {
     const dateTime = value?.dateTime?.trim();
     if (!dateTime) return null;
 
-    const normalizedDateTime = dateTime.replace(
-      /\.(\d{3})\d*(?=Z|[+-]\d{2}:?\d{2}|$)/,
-      '.$1',
-    );
+    const normalizedDateTime = dateTime.replace(/\.(\d{3})\d*(?=Z|[+-]\d{2}:?\d{2}|$)/, '.$1');
     const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalizedDateTime);
     const isUtc = value?.timeZone?.toUpperCase() === 'UTC';
-    const parsed = new Date(
-      hasOffset || !isUtc ? normalizedDateTime : `${normalizedDateTime}Z`,
-    );
+    const parsed = new Date(hasOffset || !isUtc ? normalizedDateTime : `${normalizedDateTime}Z`);
 
     return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
 
   private getOutlookAttendeeProfiles(event: MicrosoftGraphEvent): CalendarAttendeeProfile[] {
     return (
-      event.attendees
-        ?.flatMap((attendee): CalendarAttendeeProfile[] => {
-          const email = attendee.emailAddress?.address?.trim().toLowerCase();
-          if (!email) return [];
+      event.attendees?.flatMap((attendee): CalendarAttendeeProfile[] => {
+        const email = attendee.emailAddress?.address?.trim().toLowerCase();
+        if (!email) return [];
 
-          return [
-            {
-              email,
-              displayName: attendee.emailAddress?.name?.trim() || null,
-              avatarUrl: null as string | null,
-            },
-          ];
-        }) ?? []
+        return [
+          {
+            email,
+            displayName: attendee.emailAddress?.name?.trim() || null,
+            avatarUrl: null as string | null,
+          },
+        ];
+      }) ?? []
     );
   }
 
@@ -1259,11 +1624,7 @@ export class CalendarSyncService {
       const attendees = new Set((event.attendees ?? []).map((attendee) => attendee.toLowerCase()));
       const attendeeKey = Array.from(attendees).sort().slice(0, 5).join(',');
       const timeBucket = Math.round(event.startTime.getTime() / (2 * 60 * 1000));
-      const fuzzyKey = [
-        event.title.trim().toLowerCase(),
-        timeBucket,
-        attendeeKey,
-      ].join(':');
+      const fuzzyKey = [event.title.trim().toLowerCase(), timeBucket, attendeeKey].join(':');
       const key = meetingKey ? `url:${meetingKey}` : `fuzzy:${fuzzyKey}`;
 
       if (seen.has(key)) continue;
@@ -1336,7 +1697,9 @@ export class CalendarSyncService {
 
       if (!response.ok) {
         const errorText = await response.text();
-        this.logger.error(`Outlook Calendar create event failed: ${response.status} - ${errorText}`);
+        this.logger.error(
+          `Outlook Calendar create event failed: ${response.status} - ${errorText}`,
+        );
         return null;
       }
 
@@ -1419,7 +1782,9 @@ export class CalendarSyncService {
 
       if (!response.ok) {
         const errorText = await response.text();
-        this.logger.error(`Outlook Calendar update event failed: ${response.status} - ${errorText}`);
+        this.logger.error(
+          `Outlook Calendar update event failed: ${response.status} - ${errorText}`,
+        );
         return null;
       }
 
@@ -1443,6 +1808,58 @@ export class CalendarSyncService {
     return event ?? null;
   }
 
+  private async admitWebhook(input: {
+    provider: CalendarProvider;
+    channelId: string;
+    verificationToken?: string;
+    resourceId?: string;
+    resourceUri?: string;
+  }): Promise<WebhookAdmission> {
+    return this.drizzle.db.transaction(async (tx) => {
+      const [state] = await tx
+        .select()
+        .from(calendarSyncState)
+        .where(
+          and(
+            eq(calendarSyncState.provider, input.provider),
+            eq(calendarSyncState.watchChannelId, input.channelId),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (!state) return { accepted: false, reason: 'unknown' };
+      if (state.watchStatus === DISABLED_WATCH_STATUS) {
+        return { accepted: false, reason: 'disabled' };
+      }
+      if (!state.organizationId) return { accepted: false, reason: 'identity' };
+      if (!input.verificationToken || state.watchVerificationToken !== input.verificationToken) {
+        return { accepted: false, reason: 'token' };
+      }
+      if (input.resourceId && state.watchResourceId !== input.resourceId) {
+        return { accepted: false, reason: 'resource' };
+      }
+
+      const [updated] = await tx
+        .update(calendarSyncState)
+        .set({
+          lastWebhookAt: new Date(),
+          watchResourceUri: input.resourceUri ?? state.watchResourceUri ?? null,
+          watchLastError: null,
+        })
+        .where(
+          and(
+            eq(calendarSyncState.id, state.id),
+            eq(calendarSyncState.userId, state.userId),
+            eq(calendarSyncState.provider, input.provider),
+            sql`${calendarSyncState.watchStatus} is distinct from ${DISABLED_WATCH_STATUS}`,
+          ),
+        )
+        .returning();
+      if (!updated) return { accepted: false, reason: 'disabled' };
+      return { accepted: true, state: updated };
+    });
+  }
+
   async handleGoogleWebhookNotification(
     headers: GoogleCalendarWebhookHeaders,
   ): Promise<{ accepted: boolean; queued: boolean; userId?: string }> {
@@ -1451,41 +1868,22 @@ export class CalendarSyncService {
       return { accepted: false, queued: false };
     }
 
-    const [syncState] = await this.drizzle.db
-      .select()
-      .from(calendarSyncState)
-      .where(
-        and(
-          eq(calendarSyncState.provider, 'google'),
-          eq(calendarSyncState.watchChannelId, headers.channelId),
-        ),
-      )
-      .limit(1);
-
-    if (!syncState) {
-      this.logger.warn(`Unknown Google Calendar watch channel received: ${headers.channelId}`);
-      return { accepted: false, queued: false };
-    }
-
-    if (
-      syncState.watchVerificationToken &&
-      syncState.watchVerificationToken !== headers.channelToken
-    ) {
-      this.logger.warn(`Google Calendar webhook token mismatch for user ${syncState.userId}`);
-      return { accepted: false, queued: false };
-    }
-
-    if (syncState.watchResourceId && syncState.watchResourceId !== headers.resourceId) {
-      this.logger.warn(`Google Calendar webhook resource mismatch for user ${syncState.userId}`);
-      return { accepted: false, queued: false };
-    }
-
-    await this.updateSyncState(syncState.userId, 'google', {
-      lastWebhookAt: new Date(),
-      watchStatus: 'active',
-      watchResourceUri: headers.resourceUri ?? syncState.watchResourceUri ?? null,
-      watchLastError: null,
+    const admission = await this.admitWebhook({
+      provider: 'google',
+      channelId: headers.channelId,
+      verificationToken: headers.channelToken,
+      resourceId: headers.resourceId,
+      resourceUri: headers.resourceUri,
     });
+    if (!admission.accepted) {
+      if (admission.reason === 'unknown') {
+        this.logger.warn(`Unknown Google Calendar watch channel received: ${headers.channelId}`);
+      } else {
+        this.logger.warn(`Rejected Google Calendar webhook: ${admission.reason}`);
+      }
+      return { accepted: false, queued: false };
+    }
+    const syncState = admission.state;
 
     const queued = this.queueWebhookSync(
       syncState.userId,
@@ -1505,41 +1903,27 @@ export class CalendarSyncService {
     for (const notification of notifications) {
       if (!notification.subscriptionId) continue;
 
-      const [syncState] = await this.drizzle.db
-        .select()
-        .from(calendarSyncState)
-        .where(
-          and(
-            eq(calendarSyncState.provider, 'outlook'),
-            eq(calendarSyncState.watchChannelId, notification.subscriptionId),
-          ),
-        )
-        .limit(1);
-
-      if (!syncState) {
-        this.logger.warn(`Unknown Outlook subscription received: ${notification.subscriptionId}`);
-        continue;
-      }
-
-      if (
-        !notification.clientState ||
-        syncState.watchVerificationToken !== notification.clientState
-      ) {
-        this.logger.warn(`Outlook webhook clientState mismatch for user ${syncState.userId}`);
-        continue;
-      }
-
-      await this.updateSyncState(syncState.userId, 'outlook', {
-        lastWebhookAt: new Date(),
-        watchStatus: 'active',
-        watchResourceUri: notification.resource ?? syncState.watchResourceUri ?? null,
-        watchLastError: null,
-      });
-
-      queued = this.queueWebhookSync(syncState.userId, syncState.organizationId ?? undefined, {
+      const admission = await this.admitWebhook({
         provider: 'outlook',
-        fullSync: notification.changeType === 'deleted',
-      }) || queued;
+        channelId: notification.subscriptionId,
+        verificationToken: notification.clientState,
+        resourceUri: notification.resource,
+      });
+      if (!admission.accepted) {
+        if (admission.reason === 'unknown') {
+          this.logger.warn(`Unknown Outlook subscription received: ${notification.subscriptionId}`);
+        } else {
+          this.logger.warn(`Rejected Outlook webhook: ${admission.reason}`);
+        }
+        continue;
+      }
+      const syncState = admission.state;
+
+      queued =
+        this.queueWebhookSync(syncState.userId, syncState.organizationId ?? undefined, {
+          provider: 'outlook',
+          fullSync: notification.changeType === 'deleted',
+        }) || queued;
     }
 
     return { success: notifications.length > 0, queued };
@@ -1551,7 +1935,9 @@ export class CalendarSyncService {
     input?: string | { provider?: CalendarProvider; fullSync?: boolean },
   ): boolean {
     const provider =
-      typeof input === 'object' && input?.provider ? input.provider : ('google' as CalendarProvider);
+      typeof input === 'object' && input?.provider
+        ? input.provider
+        : ('google' as CalendarProvider);
     const fullSync = typeof input === 'string' ? input === 'not_exists' : Boolean(input?.fullSync);
     const queueKey = `${userId}:${provider}`;
 
@@ -1604,28 +1990,29 @@ export class CalendarSyncService {
 
     for (const calendarProvider of providers) {
       const syncState = await this.getSyncState(userId, calendarProvider);
+      if (!syncState?.organizationId) {
+        throw new Error(
+          `Calendar disconnect requires organization identity for ${calendarProvider}`,
+        );
+      }
+      await this.disableProviderConnection(
+        userId,
+        syncState.organizationId,
+        calendarProvider,
+        new Date(),
+      );
       if (calendarProvider === 'outlook') {
         await this.stopOutlookWatch(userId, undefined, syncState);
       } else {
         await this.stopGoogleWatch(userId, undefined, syncState);
       }
 
-      await this.drizzle.db
-        .delete(calendarEvents)
-        .where(
-          and(
-            eq(calendarEvents.userId, userId),
-            eq(calendarEvents.provider, calendarProvider),
-          ),
-        );
-      await this.drizzle.db
-        .delete(calendarSyncState)
-        .where(
-          and(
-            eq(calendarSyncState.userId, userId),
-            eq(calendarSyncState.provider, calendarProvider),
-          ),
-        );
+      await this.captureOutbox.cancelProviderEvents({
+        userId,
+        organizationId: syncState.organizationId,
+        provider: calendarProvider,
+        reason: 'INTEGRATION_DISCONNECTED',
+      });
     }
 
     this.logger.log(`Cleaned up ${provider ?? 'all'} calendar data for user ${userId}`);

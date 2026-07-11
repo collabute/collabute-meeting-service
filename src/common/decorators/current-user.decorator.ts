@@ -11,6 +11,19 @@ export interface RequestUser {
   role: string;
   /** Effective permissions for the user */
   permissions: string[];
+  /** Gateway-signed capture provenance. It is absent for legacy sessions. */
+  captureProvenance?: {
+    trusted: true;
+    organizationId: string;
+    userId: string;
+    surface: 'WEB' | 'DESKTOP';
+    clientSessionId: string;
+    installationIdSha256: string | null;
+    membershipId: string;
+    provenanceVersion: number;
+    provenanceExpiresAt: Date;
+    requestId: string | null;
+  };
 }
 
 export const CurrentUser = createParamDecorator(

@@ -5,6 +5,11 @@ import type { Request, Response, NextFunction } from 'express';
 import { pino } from 'pino';
 import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
+import {
+  CAPTURE_WEBHOOK_CONFIG,
+  type CaptureWebhookRuntimeConfig,
+} from './capture/webhooks/recall-webhook.service';
+import { registerRecallWebhookRawBody } from './capture/webhooks/recall-webhook.raw-body';
 import { inngest } from './inngest/inngest.client';
 import { createInngestFunctions } from './inngest/inngest.functions';
 import { TranscriptionService } from './transcription';
@@ -43,6 +48,7 @@ async function bootstrap() {
 
   app.useLogger(new PinoLoggerService(logger));
   app.use(cookieParser());
+  registerRecallWebhookRawBody(app, app.get<CaptureWebhookRuntimeConfig>(CAPTURE_WEBHOOK_CONFIG));
   app.useBodyParser('json', { limit: '50mb' }); // Larger limit for audio chunks
 
   // Enable CORS for API Gateway

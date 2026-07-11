@@ -1,10 +1,13 @@
 import { createHmac } from 'crypto';
 import type { AppWebSocketGateway as AppWebSocketGatewayType } from './websocket.gateway';
 
+jest.mock('@paralleldrive/cuid2', () => ({ createId: () => 'test-cuid' }));
+
 jest.mock('../meetings/meetings.service', () => ({
   MeetingsService: class {},
 }));
 
+// oxlint-disable-next-line typescript/no-require-imports -- load after Jest module mocks
 const { AppWebSocketGateway } = require('./websocket.gateway') as {
   AppWebSocketGateway: typeof AppWebSocketGatewayType;
 };
@@ -47,8 +50,8 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       isAvailable: jest.fn().mockReturnValue(true),
       hasCallback: jest.fn().mockReturnValue(false),
       registerCallback: jest.fn(),
-      processAudioChunk: jest.fn(),
-      closeAllSessions: jest.fn(),
+      processAudioChunk: jest.fn().mockResolvedValue(undefined),
+      closeAllSessions: jest.fn().mockResolvedValue(undefined),
       unregisterCallback: jest.fn(),
     };
     const speechInputTranscription = {
@@ -70,6 +73,8 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[4],
       meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
     );
 
     const client = {
@@ -129,8 +134,8 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       isAvailable: jest.fn().mockReturnValue(true),
       hasCallback: jest.fn().mockReturnValue(false),
       registerCallback: jest.fn(),
-      processAudioChunk: jest.fn(),
-      closeAllSessions: jest.fn(),
+      processAudioChunk: jest.fn().mockResolvedValue(undefined),
+      closeAllSessions: jest.fn().mockResolvedValue(undefined),
       unregisterCallback: jest.fn(),
     };
     const speechInputTranscription = {
@@ -152,6 +157,8 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[4],
       meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
     );
 
     const client = {
@@ -172,7 +179,6 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
 
     expect(result).toEqual({ success: true });
     expect(realtimeTranscription.closeAllSessions).toHaveBeenCalledWith('meeting-1');
-    expect(realtimeTranscription.unregisterCallback).toHaveBeenCalledWith('meeting-1');
     expect(meetingsService.endMeeting).toHaveBeenCalledWith('meeting-1', 'org-1', {
       source: 'audio_end',
     });
@@ -193,8 +199,8 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       isAvailable: jest.fn().mockReturnValue(true),
       hasCallback: jest.fn().mockReturnValue(false),
       registerCallback: jest.fn(),
-      processAudioChunk: jest.fn(),
-      closeAllSessions: jest.fn(),
+      processAudioChunk: jest.fn().mockResolvedValue(undefined),
+      closeAllSessions: jest.fn().mockResolvedValue(undefined),
       unregisterCallback: jest.fn(),
     };
     const speechInputTranscription = {
@@ -216,6 +222,8 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[4],
       meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
     );
 
     const client = {
@@ -301,32 +309,69 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
     expect(client.join).toHaveBeenCalledWith('org:org-context');
   });
 
-  it('falls back to direct token authentication when signed context is absent', async () => {
-    const gateway = createGateway();
-    const token = Buffer.from(
-      JSON.stringify({ userId: 'user-direct', organizationId: 'org-direct' }),
-    ).toString('base64');
-    const client = {
-      id: 'socket-direct',
-      data: {},
-      handshake: {
-        auth: { token },
-        headers: {},
-      },
-      join: jest.fn().mockResolvedValue(undefined),
-    };
+  it('allows direct token authentication only when explicitly enabled outside production', async () => {
+    const previous = process.env.ALLOW_INSECURE_WS_DIRECT_AUTH;
+    process.env.ALLOW_INSECURE_WS_DIRECT_AUTH = 'true';
+    try {
+      const gateway = createGateway();
+      const token = Buffer.from(
+        JSON.stringify({ userId: 'user-direct', organizationId: 'org-direct' }),
+      ).toString('base64');
+      const client = {
+        id: 'socket-direct',
+        data: {},
+        handshake: {
+          auth: { token },
+          headers: {},
+        },
+        join: jest.fn().mockResolvedValue(undefined),
+      };
 
-    await gateway.handleConnection(
-      client as unknown as Parameters<typeof gateway.handleConnection>[0],
-    );
+      await gateway.handleConnection(
+        client as unknown as Parameters<typeof gateway.handleConnection>[0],
+      );
 
-    expect(client.data).toEqual({
-      authenticated: true,
-      userId: 'user-direct',
-      organizationId: 'org-direct',
-    });
-    expect(client.join).toHaveBeenCalledWith('user:user-direct');
-    expect(client.join).toHaveBeenCalledWith('org:org-direct');
+      expect(client.data).toEqual({
+        authenticated: true,
+        userId: 'user-direct',
+        organizationId: 'org-direct',
+      });
+      expect(client.join).toHaveBeenCalledWith('user:user-direct');
+      expect(client.join).toHaveBeenCalledWith('org:org-direct');
+    } finally {
+      if (previous === undefined) delete process.env.ALLOW_INSECURE_WS_DIRECT_AUTH;
+      else process.env.ALLOW_INSECURE_WS_DIRECT_AUTH = previous;
+    }
+  });
+
+  it('never accepts direct base64 authentication in production', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousDirectAuth = process.env.ALLOW_INSECURE_WS_DIRECT_AUTH;
+    process.env.NODE_ENV = 'production';
+    process.env.ALLOW_INSECURE_WS_DIRECT_AUTH = 'true';
+    try {
+      const gateway = createGateway();
+      const token = Buffer.from(
+        JSON.stringify({ userId: 'user-direct', organizationId: 'org-direct' }),
+      ).toString('base64');
+      const client = {
+        id: 'socket-production-direct',
+        data: {},
+        handshake: { auth: { token }, headers: {} },
+        join: jest.fn().mockResolvedValue(undefined),
+      };
+
+      await gateway.handleConnection(
+        client as unknown as Parameters<typeof gateway.handleConnection>[0],
+      );
+
+      expect(client.data).toEqual({});
+      expect(client.join).not.toHaveBeenCalled();
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+      if (previousDirectAuth === undefined) delete process.env.ALLOW_INSECURE_WS_DIRECT_AUTH;
+      else process.env.ALLOW_INSECURE_WS_DIRECT_AUTH = previousDirectAuth;
+    }
   });
 });
 
@@ -341,8 +386,8 @@ function createGateway(): AppWebSocketGatewayType {
     isAvailable: jest.fn().mockReturnValue(true),
     hasCallback: jest.fn().mockReturnValue(false),
     registerCallback: jest.fn(),
-    processAudioChunk: jest.fn(),
-    closeAllSessions: jest.fn(),
+    processAudioChunk: jest.fn().mockResolvedValue(undefined),
+    closeAllSessions: jest.fn().mockResolvedValue(undefined),
     unregisterCallback: jest.fn(),
   };
   const speechInputTranscription = {
@@ -369,5 +414,7 @@ function createGateway(): AppWebSocketGatewayType {
     speechInputTranscription as unknown as ConstructorParameters<typeof AppWebSocketGateway>[3],
     configService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[4],
     meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
+    {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
+    {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
   );
 }

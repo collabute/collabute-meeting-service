@@ -51,6 +51,7 @@ export class TranscriptionService {
       const [transcription] = await this.drizzle.db
         .insert(transcriptions)
         .values({
+          organizationId,
           meetingId,
           fullText: '',
           language: 'en',
@@ -97,6 +98,7 @@ export class TranscriptionService {
     const [transcription] = await this.drizzle.db
       .insert(transcriptions)
       .values({
+        organizationId,
         meetingId,
         fullText: rawTranscript,
         language: 'en',
@@ -188,8 +190,8 @@ export class TranscriptionService {
     const err = error as { code?: string; message?: string };
     return Boolean(
       err?.code === '23505' ||
-        err?.message?.includes('duplicate key') ||
-        err?.message?.includes('unique constraint'),
+      err?.message?.includes('duplicate key') ||
+      err?.message?.includes('unique constraint'),
     );
   }
 

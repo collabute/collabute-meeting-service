@@ -5,6 +5,7 @@ type Events = {
     data: {
       meetingId: string;
       organizationId: string;
+      reindexRevisionId?: string;
     };
   };
 

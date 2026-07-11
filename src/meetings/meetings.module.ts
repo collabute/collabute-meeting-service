@@ -3,7 +3,6 @@ import { MeetingsController } from './meetings.controller';
 import { ShareLinkController } from './share-link.controller';
 import { MeetingsService } from './meetings.service';
 import { QualityAnalyzerService } from './services/quality-analyzer.service';
-import { MeetingAccessService } from './services/meeting-access.service';
 import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
 import { MeetingSearchService } from './services/meeting-search.service';
 import { MeetingActionsService } from './services/meeting-actions.service';
@@ -18,6 +17,9 @@ import { WebSocketModule } from '../websocket/websocket.module';
 import { TaskServiceClient } from '../common/clients/task-service.client';
 import { CommunicationServiceClient } from '../common/clients/communication-service.client';
 import { InboxClient } from '../common/clients/inbox.client';
+import { AudioModule } from '../audio/audio.module';
+import { MeetingAccessModule } from './meeting-access.module';
+import { CaptureModule } from '../capture/capture.module';
 
 @Module({
   imports: [
@@ -25,11 +27,13 @@ import { InboxClient } from '../common/clients/inbox.client';
     TranscriptionModule,
     AiModule,
     forwardRef(() => WebSocketModule),
+    AudioModule,
+    MeetingAccessModule,
+    forwardRef(() => CaptureModule),
   ],
   controllers: [MeetingsController, ShareLinkController],
   providers: [
     MeetingsService,
-    MeetingAccessService,
     MeetingInternalSharesService,
     MeetingSearchService,
     MeetingActionsService,
@@ -44,7 +48,7 @@ import { InboxClient } from '../common/clients/inbox.client';
   ],
   exports: [
     MeetingsService,
-    MeetingAccessService,
+    MeetingAccessModule,
     MeetingInternalSharesService,
     MeetingSearchService,
     QualityAnalyzerService,

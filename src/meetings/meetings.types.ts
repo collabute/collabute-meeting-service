@@ -10,15 +10,12 @@ const sanitizedStr = (minLen: number, maxLen: number) =>
   );
 
 const optionalSanitizedStr = (maxLen: number) =>
-  z.preprocess(
-    (val) => {
-      if (val == null) return undefined;
-      if (typeof val !== 'string') return val;
-      const sanitized = sanitizeText(val).trim();
-      return sanitized.length > 0 ? sanitized : undefined;
-    },
-    z.string().max(maxLen).optional(),
-  );
+  z.preprocess((val) => {
+    if (val == null) return undefined;
+    if (typeof val !== 'string') return val;
+    const sanitized = sanitizeText(val).trim();
+    return sanitized.length > 0 ? sanitized : undefined;
+  }, z.string().max(maxLen).optional());
 
 export const QuickStartParticipantSchema = z
   .object({
@@ -66,18 +63,35 @@ export const MeetingSearchQuerySchema = z.object({
   limit: z.coerce.number().min(1).max(50).default(20),
 });
 
-export const QuickStartMeetingSchema = z.object({
-  title: sanitizedStr(1, 200).optional(),
-  source: z.enum(meetingSourceEnum.enumValues).default('MANUAL'),
-  externalId: z.string().optional(),
-  meetingUrl: z.string().url().nullable().optional(),
-  participants: z.array(QuickStartParticipantSchema).max(2).optional(),
-  calendarEventId: z.string().optional(),
-  calendarAttendees: z.array(z.string().email()).max(10).optional(),
-  calendarAttendeeDetails: z.array(CalendarAttendeeDetailSchema).max(10).optional(),
-  calendarCounterpartEmail: z.string().email().optional().nullable(),
-  twoAttendeeSpeakerAttribution: z.boolean().optional(),
-});
+export const QuickStartMeetingSchema = z
+  .object({
+    title: sanitizedStr(1, 200).optional(),
+    source: z.enum(meetingSourceEnum.enumValues).default('MANUAL'),
+    externalId: z.string().optional(),
+    meetingUrl: z.string().url().nullable().optional(),
+    participants: z.array(QuickStartParticipantSchema).max(2).optional(),
+    calendarEventId: z.string().optional(),
+    calendarAttendees: z.array(z.string().email()).max(10).optional(),
+    calendarAttendeeDetails: z.array(CalendarAttendeeDetailSchema).max(10).optional(),
+    calendarCounterpartEmail: z.string().email().optional().nullable(),
+    twoAttendeeSpeakerAttribution: z.boolean().optional(),
+    ownership: z
+      .object({
+        expectedGeneration: z.number().int().nonnegative(),
+        leaseToken: z.string().trim().min(32).max(512),
+        scheduledAnchor: z.coerce.date(),
+      })
+      .optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.ownership && !value.meetingUrl) {
+      context.addIssue({
+        code: 'custom',
+        path: ['meetingUrl'],
+        message: 'A direct meeting URL is required for ownership-enforced capture',
+      });
+    }
+  });
 
 export const CreateMeetingInternalSharesSchema = z.union([
   z.object({
@@ -164,6 +178,12 @@ export interface MeetingResponse {
   mode: 'STANDARD' | 'MEETING_ROOM';
   participantsPreview?: MeetingParticipantPreview[];
   viewerAccess: MeetingViewerAccess;
+  ownership?: {
+    ownershipId: string;
+    generation: number;
+    leaseExpiresAt: Date;
+    heartbeatIntervalMs: number;
+  };
 }
 
 export interface MeetingTopic {

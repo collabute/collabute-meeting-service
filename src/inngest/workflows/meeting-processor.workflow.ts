@@ -692,7 +692,12 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               .update(meetings)
               .set({
                 qualityScore: result.score,
-                qualitySignals: JSON.stringify(result.signals),
+                qualitySignals: result.signals.map((signal) => ({
+                  type: signal.type,
+                  label: signal.message,
+                  score:
+                    signal.severity === 'positive' ? 1 : signal.severity === 'neutral' ? 0.5 : 0,
+                })),
               })
               .where(eq(meetings.id, meetingId));
 
