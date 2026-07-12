@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { and, desc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { DrizzleService } from '../../database';
 import {
+  calendarEvents,
   createId,
   meetingCaptureCommands,
   meetingCaptureConsentReceipts,
@@ -95,6 +96,8 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
       }
       if (!current && input.expectedVersion !== 1) throw new CaptureRepositoryConflictError();
       const policyId = current?.id ?? createId();
+      const now = new Date();
+      const nextPolicyVersion = current ? current.version + 1 : 1;
       const values = {
         mode: input.mode,
         botDisplayName: input.botDisplayName,
@@ -102,7 +105,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
         retentionHours: input.retentionHours,
         joinLeadSeconds: input.joinLeadSeconds,
         consentVersion: input.consentVersion,
-        updatedAt: new Date(),
+        updatedAt: now,
       };
       // The receipt has a tenant-scoped FK to the policy, so create a new
       // policy first while keeping both writes in this transaction.
@@ -132,8 +135,108 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
           .returning({ id: meetingCapturePolicies.id });
         if (changed.length !== 1) throw new CaptureRepositoryConflictError();
       }
+
+      if (input.mode === 'HOSTED_ONLY' || input.mode === 'ALL_ELIGIBLE') {
+        await this.reserveAutomaticCalendarPlans(tx, {
+          organizationId: input.organizationId,
+          userId: input.actorUserId,
+          policyVersion: nextPolicyVersion,
+          now,
+        });
+      }
     });
     return this.getEffectivePolicy(input.organizationId, input.actorUserId);
+  }
+
+  private async reserveAutomaticCalendarPlans(
+    tx: Transaction,
+    input: {
+      organizationId: string;
+      userId: string;
+      policyVersion: number;
+      now: Date;
+    },
+  ): Promise<void> {
+    const events = await tx
+      .select({
+        id: calendarEvents.id,
+        organizationId: calendarEvents.organizationId,
+        materialChangeVersion: calendarEvents.materialChangeVersion,
+      })
+      .from(calendarEvents)
+      .where(
+        and(
+          eq(calendarEvents.organizationId, input.organizationId),
+          eq(calendarEvents.userId, input.userId),
+          gt(calendarEvents.endTime, input.now),
+          gt(calendarEvents.materialChangeVersion, 0),
+        ),
+      )
+      .limit(200);
+
+    for (const event of events) {
+      const payload = { materialChangeVersion: event.materialChangeVersion } as const;
+      const target = { kind: 'CALENDAR' as const, calendarEventId: event.id };
+      const requestFingerprint = captureCommandFingerprint({
+        type: 'PLAN',
+        target,
+        payloadVersion: 1,
+        payload,
+      });
+      const idempotencyKey = `calendar-policy-plan:${sha256(
+        [
+          input.organizationId,
+          input.userId,
+          event.id,
+          event.materialChangeVersion,
+          input.policyVersion,
+        ].join(':'),
+      )}`;
+      const [existing] = await tx
+        .select()
+        .from(meetingCaptureCommands)
+        .where(
+          and(
+            eq(meetingCaptureCommands.organizationId, input.organizationId),
+            eq(meetingCaptureCommands.idempotencyKey, idempotencyKey),
+          ),
+        )
+        .limit(1);
+      if (
+        resolveCaptureCommandReplay(existing, {
+          organizationId: input.organizationId,
+          idempotencyKey,
+          requestFingerprint,
+        })
+      ) {
+        continue;
+      }
+
+      const actor = reserveCaptureCommandActor(
+        'CALENDAR_AUTOMATION',
+        'PLAN',
+        'CALENDAR',
+        null,
+        null,
+        input.organizationId,
+      );
+      await tx.insert(meetingCaptureCommands).values({
+        id: createId(),
+        organizationId: input.organizationId,
+        calendarEventId: event.id,
+        actorKind: actor.actorKind,
+        actorMembershipIdSnapshot: actor.actorMembershipIdSnapshot,
+        actorUserIdSnapshot: actor.actorUserIdSnapshot,
+        type: 'PLAN',
+        targetKind: 'CALENDAR',
+        status: 'PENDING',
+        idempotencyKey,
+        requestFingerprint,
+        payloadVersion: 1,
+        requestPayload: payload,
+        nextRunAt: input.now,
+      });
+    }
   }
 
   async reserveManual(input: Parameters<CaptureApiRepository['reserveManual']>[0]) {

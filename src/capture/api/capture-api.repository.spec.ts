@@ -5,6 +5,13 @@ jest.mock('../../database/schema', () => {
   const table = (name: string, fields: string[]) =>
     Object.fromEntries([['name', name], ...fields.map((field) => [field, `${name}.${field}`])]);
   return {
+    calendarEvents: table('calendar_events', [
+      'id',
+      'organizationId',
+      'userId',
+      'endTime',
+      'materialChangeVersion',
+    ]),
     createId: jest.fn(() => `generated-${++id}`),
     members: table('members', ['id', 'organizationId', 'userId']),
     meetingCapturePolicies: table('policies', [
@@ -36,6 +43,7 @@ jest.mock('../../database/schema', () => {
 });
 
 import {
+  calendarEvents,
   meetingCaptureCommands,
   meetingCaptureConsentReceipts,
   meetingCaptureDisclosures,
@@ -108,6 +116,7 @@ function policyView(policy: CapturePolicyView = organizationPolicy): CapturePoli
 function fakeDatabase(options: {
   policies?: Array<Record<string, unknown>>;
   commands?: Array<Record<string, unknown>>;
+  calendarEvents?: Array<Record<string, unknown>>;
   failSessionInsert?: boolean;
   failPolicyCas?: boolean;
 }) {
@@ -145,6 +154,7 @@ function fakeDatabase(options: {
     ] as Array<Record<string, unknown>>,
     sessions: [] as Array<Record<string, unknown>>,
     commands: [...(options.commands ?? [])],
+    calendarEvents: structuredClone(options.calendarEvents ?? []),
   };
   const operations: string[] = [];
   const db = {
@@ -160,6 +170,7 @@ function fakeDatabase(options: {
               if (table === meetingCaptureDisclosures) return working.disclosures;
               if (table === meetingCaptureConsentReceipts) return working.receipts;
               if (table === meetingCaptureCommands) return working.commands;
+              if (table === calendarEvents) return working.calendarEvents;
               return [];
             }),
         }),
@@ -325,6 +336,45 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
     // Policy CAS failure cannot synthesize or mutate a consent receipt.
     expect(fake.committed.receipts).toHaveLength(1);
     expect(fake.committed.policies[0]?.version).toBe(3);
+  });
+
+  it('reserves fresh plans for existing upcoming events when automatic policy is enabled', async () => {
+    const fake = fakeDatabase({
+      calendarEvents: [
+        {
+          id: 'calendar-event-1',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          endTime: new Date('2026-07-12T12:00:00.000Z'),
+          materialChangeVersion: 2,
+        },
+      ],
+    });
+    const repository = new DrizzleCaptureApiRepository({ db: fake.db } as never);
+
+    await repository.updatePolicy({
+      organizationId: 'org-1',
+      actorUserId: 'user-1',
+      scope: 'USER',
+      expectedVersion: 1,
+      mode: 'ALL_ELIGIBLE',
+      botDisplayName: 'Collabute Notetaker',
+      captureVideo: false,
+      retentionHours: 168,
+      joinLeadSeconds: 0,
+      consentVersion: 'v1',
+    });
+
+    expect(fake.operations).toEqual(['policy-insert', 'command']);
+    expect(fake.committed.commands[0]).toEqual(
+      expect.objectContaining({
+        calendarEventId: 'calendar-event-1',
+        targetKind: 'CALENDAR',
+        status: 'PENDING',
+        requestPayload: { materialChangeVersion: 2 },
+      }),
+    );
+    expect(String(fake.committed.commands[0]?.idempotencyKey)).toMatch(/^calendar-policy-plan:/);
   });
 
   it('returns an exact replay and rejects the same key with a different fingerprint', async () => {

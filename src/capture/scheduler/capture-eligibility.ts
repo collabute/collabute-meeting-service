@@ -54,7 +54,9 @@ export function evaluateCalendarCapture(
   if (!['HOSTED_ONLY', 'ALL_ELIGIBLE'].includes(authorization.policyMode)) {
     return { reason: 'automatic_policy_disabled' };
   }
-  if (!event.organizerIsSelf) return { reason: 'organizer_is_not_self' };
+  if (authorization.policyMode === 'HOSTED_ONLY' && !event.organizerIsSelf) {
+    return { reason: 'organizer_is_not_self' };
+  }
   if (event.isDismissed) return { reason: 'event_dismissed' };
   if (CANCELLED_STATUSES.has(event.eventStatus?.toLowerCase() ?? '')) {
     return { reason: 'event_cancelled' };

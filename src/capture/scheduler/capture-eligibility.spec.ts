@@ -82,4 +82,23 @@ describe('capture calendar eligibility', () => {
         .reason,
     ).toBe('active_consent_missing');
   });
+
+  it('allows accepted non-host meetings only for ALL_ELIGIBLE policies', () => {
+    const invitedEvent = { ...event, organizerIsSelf: false };
+
+    expect(
+      evaluateCalendarCapture(
+        invitedEvent,
+        { ...authorization, policyMode: 'ALL_ELIGIBLE' },
+        config,
+        now,
+      ),
+    ).toEqual({
+      eligible: {
+        canonicalMeetingUrl: 'https://meet.google.com/abc-defg-hij',
+        platform: 'GOOGLE_MEET',
+        scheduledJoinAt: event.startTime,
+      },
+    });
+  });
 });
