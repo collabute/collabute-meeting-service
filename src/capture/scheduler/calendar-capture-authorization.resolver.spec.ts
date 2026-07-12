@@ -8,8 +8,10 @@ jest.mock('../../database', () => ({
   meetingCaptureConsentReceipts: {
     organizationId: 'receipt.organizationId',
     userId: 'receipt.userId',
-    policyId: 'receipt.policyId',
     disclosureVersion: 'receipt.disclosureVersion',
+    action: 'receipt.action',
+    revokedAt: 'receipt.revokedAt',
+    expiresAt: 'receipt.expiresAt',
     occurredAt: 'receipt.occurredAt',
   },
 }));
@@ -77,6 +79,8 @@ const receipt = {
   disclosureVersion: 'v1',
   disclosureSha256: 'a'.repeat(64),
   occurredAt: new Date('2026-07-10T10:00:00.000Z'),
+  revokedAt: null,
+  expiresAt: new Date('2027-07-10T10:00:00.000Z'),
 };
 
 function resolver(policies: unknown[], receipts: unknown[]) {
@@ -124,6 +128,15 @@ describe('CalendarCaptureAuthorizationResolver', () => {
         }),
       }),
     );
+  });
+
+  it('accepts the policy-bound disclosure grant even before the policy has a receipt foreign key', async () => {
+    await expect(
+      resolver([policy('USER')], [{ ...receipt, policyId: null }]).resolve(event),
+    ).resolves.toMatchObject({
+      policyId: 'policy-USER',
+      consentReceiptId: 'receipt-1',
+    });
   });
 
   it.each(['DISABLED', 'ASK_EACH', 'SELECTED'])(

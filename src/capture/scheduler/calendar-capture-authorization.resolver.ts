@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import {
   DrizzleService,
   meetingCaptureConsentReceipts,
@@ -60,8 +60,10 @@ export class CalendarCaptureAuthorizationResolver implements CaptureAuthorizatio
         and(
           eq(meetingCaptureConsentReceipts.organizationId, event.organizationId),
           eq(meetingCaptureConsentReceipts.userId, event.userId),
-          eq(meetingCaptureConsentReceipts.policyId, policy.id),
           eq(meetingCaptureConsentReceipts.disclosureVersion, policy.consentVersion),
+          eq(meetingCaptureConsentReceipts.action, 'GRANTED'),
+          isNull(meetingCaptureConsentReceipts.revokedAt),
+          gt(meetingCaptureConsentReceipts.expiresAt, new Date()),
         ),
       )
       .orderBy(desc(meetingCaptureConsentReceipts.occurredAt))
