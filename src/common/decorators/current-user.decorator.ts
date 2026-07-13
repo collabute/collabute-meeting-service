@@ -16,7 +16,7 @@ export interface RequestUser {
     trusted: true;
     organizationId: string;
     userId: string;
-    surface: 'WEB' | 'DESKTOP';
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION';
     clientSessionId: string;
     installationIdSha256: string | null;
     membershipId: string;

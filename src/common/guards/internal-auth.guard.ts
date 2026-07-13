@@ -24,7 +24,7 @@ interface SignedInternalContext {
   requestId?: string;
   iat?: number;
   exp?: number;
-  captureSurface?: 'WEB' | 'DESKTOP' | 'LEGACY';
+  captureSurface?: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION' | 'LEGACY';
   captureClientSessionId?: string;
   captureInstallationIdSha256?: string;
   captureMembershipId?: string;
@@ -141,8 +141,10 @@ export class InternalAuthGuard implements CanActivate {
       (payload.captureProvenanceVersion ?? 0) < 1 ||
       !Number.isFinite(expiry) ||
       expiry! <= Date.now() ||
-      (payload.captureSurface !== 'WEB' && payload.captureSurface !== 'DESKTOP') ||
-      (payload.captureSurface === 'DESKTOP' &&
+      (payload.captureSurface !== 'WEB' &&
+        payload.captureSurface !== 'DESKTOP' &&
+        payload.captureSurface !== 'BROWSER_EXTENSION') ||
+      ((payload.captureSurface === 'DESKTOP' || payload.captureSurface === 'BROWSER_EXTENSION') &&
         !/^[0-9a-f]{64}$/.test(payload.captureInstallationIdSha256 ?? '')) ||
       (payload.captureSurface === 'WEB' && payload.captureInstallationIdSha256 !== undefined)
     ) {

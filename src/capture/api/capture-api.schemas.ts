@@ -30,9 +30,13 @@ export const ManualCaptureSchema = z
   })
   .strict();
 
+/** Browser companions may report only the Meet URL observed after joining. */
+export const BrowserCaptureSchema = z.object({ meetingUrl: z.string().min(1).max(2048) }).strict();
+
 /** Acceptance is intentionally bodyless: the server selects the active disclosure. */
 export const CaptureConsentAcceptSchema = z.object({}).strict();
 
 export type CapturePolicyUpdateInput = z.infer<typeof CapturePolicyUpdateSchema>;
 export type UpcomingCaptureQuery = z.infer<typeof UpcomingCaptureQuerySchema>;
 export type ManualCaptureInput = z.infer<typeof ManualCaptureSchema>;
+export type BrowserCaptureInput = z.infer<typeof BrowserCaptureSchema>;

@@ -475,7 +475,7 @@ export function captureCommandErrorMessage(code: CaptureCommandErrorCode): strin
 }
 
 export type CapturePreferredMode = 'BOT' | 'LOCAL_SYSTEM_AUDIO' | 'DISABLED';
-export type CaptureSurface = 'WEB' | 'DESKTOP' | 'AUTOMATION' | 'LEGACY';
+export type CaptureSurface = 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION' | 'AUTOMATION' | 'LEGACY';
 export type CaptureOwnerMode = Exclude<CapturePreferredMode, 'DISABLED'>;
 export type CaptureOwnershipState =
   | 'RESERVED'
@@ -791,7 +791,7 @@ export function hashCaptureOwnershipLeaseToken(token: string): string {
 
 function assertOwnerSurface(mode: CaptureOwnerMode, surface: CaptureSurface): void {
   const valid =
-    (mode === 'BOT' && ['WEB', 'DESKTOP', 'AUTOMATION'].includes(surface)) ||
+    (mode === 'BOT' && ['WEB', 'DESKTOP', 'BROWSER_EXTENSION', 'AUTOMATION'].includes(surface)) ||
     (mode === 'LOCAL_SYSTEM_AUDIO' && ['DESKTOP', 'LEGACY'].includes(surface));
   if (!valid) throw new Error('Capture owner mode is not allowed on this surface');
 }

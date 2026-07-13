@@ -6,7 +6,11 @@ import {
   type BotExecutionReserver,
 } from '../bot-execution/bot-execution.types';
 import { CaptureApiException } from './capture-api.error';
-import type { CapturePolicyUpdateInput, ManualCaptureInput } from './capture-api.schemas';
+import type {
+  BrowserCaptureInput,
+  CapturePolicyUpdateInput,
+  ManualCaptureInput,
+} from './capture-api.schemas';
 import {
   CAPTURE_API_CONFIG,
   CAPTURE_API_REPOSITORY,
@@ -152,6 +156,57 @@ export class CaptureApiService {
         'conflict',
         'Capture reservation was not created.',
       );
+    return this.reserveBotExecution(actor, intent.captureId, {
+      action: 'MANUAL_CREATE',
+      idempotencyKey,
+    });
+  }
+
+  async createBrowser(actor: CaptureActor, idempotencyKey: string, input: BrowserCaptureInput) {
+    this.assertEnabled();
+    this.assertPermission(actor, CaptureApiPermission.USE);
+    await this.assertEntitled(actor);
+    if (actor.captureProvenance!.surface !== 'BROWSER_EXTENSION') {
+      throw new CaptureApiException(
+        'CAPTURE_FORBIDDEN',
+        'forbidden',
+        'Only a paired browser companion can report an in-browser meeting.',
+      );
+    }
+    const platform = this.validateBrowserTarget(input);
+    const policy = (await this.repository.getEffectivePolicy(actor.organizationId, actor.id))
+      .effective;
+    if (policy.mode !== 'ALL_ELIGIBLE') {
+      throw new CaptureApiException(
+        'CAPTURE_CONFLICT',
+        'conflict',
+        'Set the notetaker to all eligible meetings before enabling browser auto-capture.',
+      );
+    }
+    await this.assertUsablePolicy(actor, policy);
+    const intent = await this.runRepository(() =>
+      this.repository.reserveManual({
+        organizationId: actor.organizationId,
+        userId: actor.id,
+        surface: actor.captureProvenance!.surface,
+        clientSessionId: actor.captureProvenance!.clientSessionId,
+        idempotencyKey,
+        meetingUrl: input.meetingUrl,
+        platform,
+        source: 'BROWSER',
+        policy,
+      }),
+    );
+    if (!intent.captureId) {
+      throw new CaptureApiException(
+        'CAPTURE_CONFLICT',
+        'conflict',
+        'Capture reservation was not created.',
+      );
+    }
+    // A calendar reservation for this same active meeting has already fenced
+    // the bot execution. Returning it avoids a second bot command.
+    if (intent.replayed) return intent;
     return this.reserveBotExecution(actor, intent.captureId, {
       action: 'MANUAL_CREATE',
       idempotencyKey,
@@ -314,6 +369,26 @@ export class CaptureApiService {
     return platform;
   }
 
+  private validateBrowserTarget(input: BrowserCaptureInput): 'GOOGLE_MEET' {
+    try {
+      const url = new URL(input.meetingUrl);
+      if (url.protocol !== 'https:' || url.hostname !== 'meet.google.com') throw new Error();
+      captureCommandFingerprint({
+        type: 'PLAN',
+        target: { kind: 'MANUAL' },
+        payloadVersion: 1,
+        payload: { meetingUrl: input.meetingUrl, platform: 'GOOGLE_MEET' },
+      });
+      return 'GOOGLE_MEET';
+    } catch {
+      throw new CaptureApiException(
+        'CAPTURE_INVALID_MEETING_URL',
+        'invalid',
+        'Browser auto-capture only accepts a direct HTTPS Google Meet link.',
+      );
+    }
+  }
+
   private async assertUsablePolicy(actor: CaptureActor, policy: CapturePolicyView): Promise<void> {
     if (policy.mode === 'DISABLED') {
       throw new CaptureApiException(
@@ -418,13 +493,13 @@ export class CaptureApiService {
       provenance.trusted !== true ||
       provenance.organizationId !== actor.organizationId ||
       provenance.userId !== actor.id ||
-      !['WEB', 'DESKTOP'].includes(provenance.surface) ||
+      !['WEB', 'DESKTOP', 'BROWSER_EXTENSION'].includes(provenance.surface) ||
       provenance.provenanceExpiresAt.getTime() <= Date.now()
     ) {
       throw new CaptureApiException(
         'CAPTURE_FORBIDDEN',
         'forbidden',
-        'A current trusted web or desktop capture session is required.',
+        'A current trusted web, desktop, or browser companion capture session is required.',
       );
     }
   }

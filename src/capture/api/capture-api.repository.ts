@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
 import { DrizzleService } from '../../database';
 import {
   calendarEvents,
@@ -265,6 +265,31 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
         if (existing)
           return this.replay(existing, input.organizationId, input.idempotencyKey, fingerprint);
 
+        if (input.source === 'BROWSER') {
+          const [alreadyReserved] = await tx
+            .select({ id: meetingCaptureSessions.id })
+            .from(meetingCaptureSessions)
+            .where(
+              and(
+                eq(meetingCaptureSessions.organizationId, input.organizationId),
+                eq(meetingCaptureSessions.meetingUrlSha256, sha256(input.meetingUrl)),
+                notInArray(meetingCaptureSessions.status, ['COMPLETED', 'CANCELLED', 'FAILED']),
+                gte(meetingCaptureSessions.scheduledJoinAt, new Date(now.getTime() - 4 * 60 * 60 * 1000)),
+                lte(meetingCaptureSessions.scheduledJoinAt, new Date(now.getTime() + 4 * 60 * 60 * 1000)),
+              ),
+            )
+            .limit(1)
+            .for('update');
+          if (alreadyReserved) {
+            return {
+              commandId: alreadyReserved.id,
+              status: 'PENDING' as const,
+              replayed: true,
+              captureId: alreadyReserved.id,
+            };
+          }
+        }
+
         // The API service proved a current, server-owned receipt before entering
         // this transaction. Re-read it under the membership lock so a concurrent
         // revocation/expiry can never be snapshotted into a new session.
@@ -323,7 +348,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
           consentDisclosureSha256: receipt.disclosureSha256,
           platform: input.platform,
           provider: policy.provider,
-          source: 'MANUAL',
+          source: input.source ?? 'MANUAL',
           status: 'REQUESTED',
           meetingUrl: input.meetingUrl,
           meetingUrlSha256: sha256(input.meetingUrl),
@@ -359,7 +384,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
   }
 
   async getActiveDisclosure(
-    surface: 'WEB' | 'DESKTOP',
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION',
     now: Date,
   ): Promise<PublicCaptureDisclosure | null> {
     const [disclosure] = await this.drizzle.db
@@ -384,7 +409,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
   async hasCurrentConsent(input: {
     organizationId: string;
     userId: string;
-    surface: 'WEB' | 'DESKTOP';
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION';
     clientSessionId: string;
     now: Date;
   }): Promise<boolean> {
@@ -422,7 +447,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
   async acceptActiveDisclosure(input: {
     organizationId: string;
     userId: string;
-    surface: 'WEB' | 'DESKTOP';
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION';
     clientSessionId: string;
     idempotencyKey: string;
     now: Date;
@@ -717,7 +742,11 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
     return policy;
   }
 
-  private async requireActiveDisclosure(tx: Transaction, surface: 'WEB' | 'DESKTOP', now: Date) {
+  private async requireActiveDisclosure(
+    tx: Transaction,
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION',
+    now: Date,
+  ) {
     const [disclosure] = await tx
       .select()
       .from(meetingCaptureDisclosures)
@@ -743,7 +772,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
     tx: Transaction,
     organizationId: string,
     userId: string,
-    surface: 'WEB' | 'DESKTOP',
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION',
     clientSessionId: string,
     now: Date,
   ) {
