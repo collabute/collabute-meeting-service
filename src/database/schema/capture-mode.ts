@@ -86,6 +86,98 @@ export const meetingCaptureClientSessions = pgTable(
   }),
 );
 
+/**
+ * A browser companion is deliberately a separate, revocable device from the
+ * WorkOS browser session that pairs it.  The plaintext credential is returned
+ * exactly once to the extension; the database only retains a SHA-256 hash.
+ */
+export const browserCompanionInstallations = pgTable(
+  'browser_companion_installations',
+  {
+    id: text('id').primaryKey().$defaultFn(createId),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    membershipId: text('membership_id').notNull(),
+    credentialSha256: text('credential_sha256'),
+    extensionVersion: text('extension_version'),
+    pairedAt: timestamp('paired_at', { withTimezone: true }),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    version: integer('version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    credentialUidx: uniqueIndex('browser_companion_installations_credential_uidx').on(
+      table.credentialSha256,
+    ),
+    tenantIdentityUidx: uniqueIndex('browser_companion_installations_id_org_uidx').on(
+      table.id,
+      table.organizationId,
+    ),
+    organizationUserIdx: index('browser_companion_installations_org_user_idx').on(
+      table.organizationId,
+      table.userId,
+      table.revokedAt,
+    ),
+    // A dashboard account has one authoritative browser companion. Re-pairing
+    // replaces it rather than leaving undiscoverable credentials active.
+    currentUserUidx: uniqueIndex('browser_companion_installations_current_user_uidx')
+      .on(table.organizationId, table.userId)
+      .where(sql`${table.revokedAt} is null`),
+    membershipTenantFk: foreignKey({
+      columns: [table.membershipId, table.organizationId, table.userId],
+      foreignColumns: [members.id, members.organizationId, members.userId],
+      name: 'browser_companion_installations_membership_tenant_fk',
+    }).onDelete('cascade'),
+    credentialHashCheck: check(
+      'browser_companion_installations_credential_hash_check',
+      sql`${table.credentialSha256} is null or ${table.credentialSha256} ~ '^[0-9a-f]{64}$'`,
+    ),
+    pairedCredentialCheck: check(
+      'browser_companion_installations_paired_credential_check',
+      sql`(${table.revokedAt} is not null and ${table.credentialSha256} is null) or (${table.revokedAt} is null and ${table.pairedAt} is null and ${table.credentialSha256} is null) or (${table.revokedAt} is null and ${table.pairedAt} is not null and ${table.credentialSha256} is not null)`,
+    ),
+    versionCheck: check('browser_companion_installations_version_check', sql`${table.version} > 0`),
+  }),
+);
+
+/** A short-lived, one-time code created in the dashboard and consumed by an extension. */
+export const browserCompanionPairings = pgTable(
+  'browser_companion_pairings',
+  {
+    id: text('id').primaryKey().$defaultFn(createId),
+    installationId: text('installation_id').notNull(),
+    organizationId: text('organization_id').notNull(),
+    userId: text('user_id').notNull(),
+    codeSha256: text('code_sha256').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    codeUidx: uniqueIndex('browser_companion_pairings_code_uidx').on(table.codeSha256),
+    expiryIdx: index('browser_companion_pairings_expiry_idx').on(table.expiresAt, table.consumedAt),
+    installationTenantFk: foreignKey({
+      columns: [table.installationId, table.organizationId],
+      foreignColumns: [browserCompanionInstallations.id, browserCompanionInstallations.organizationId],
+      name: 'browser_companion_pairings_installation_tenant_fk',
+    }).onDelete('cascade'),
+    codeHashCheck: check(
+      'browser_companion_pairings_code_hash_check',
+      sql`${table.codeSha256} ~ '^[0-9a-f]{64}$'`,
+    ),
+    expiryCheck: check(
+      'browser_companion_pairings_expiry_check',
+      sql`${table.expiresAt} > ${table.createdAt}`,
+    ),
+  }),
+);
+
 export const meetingCapturePreferences = pgTable(
   'meeting_capture_preferences',
   {
@@ -270,6 +362,8 @@ export const meetingCaptureOccurrenceCalendarEvents = pgTable(
 );
 
 export type MeetingCaptureClientSession = typeof meetingCaptureClientSessions.$inferSelect;
+export type BrowserCompanionInstallation = typeof browserCompanionInstallations.$inferSelect;
+export type BrowserCompanionPairing = typeof browserCompanionPairings.$inferSelect;
 export type MeetingCapturePreference = typeof meetingCapturePreferences.$inferSelect;
 export type MeetingCaptureModeControl = typeof meetingCaptureModeControls.$inferSelect;
 export type MeetingCaptureOccurrence = typeof meetingCaptureOccurrences.$inferSelect;

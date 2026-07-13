@@ -266,6 +266,12 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
           return this.replay(existing, input.organizationId, input.idempotencyKey, fingerprint);
 
         if (input.source === 'BROWSER') {
+          // A row lock cannot protect the empty-result case. Serialize browser
+          // reports by tenant + canonical URL before querying so concurrent
+          // extension event IDs converge on one capture session.
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${`${input.organizationId}|browser|${sha256(input.meetingUrl)}`}, 0))`,
+          );
           const [alreadyReserved] = await tx
             .select({ id: meetingCaptureSessions.id })
             .from(meetingCaptureSessions)

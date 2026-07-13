@@ -657,7 +657,7 @@ export function resolvePreferredCaptureMode(input: {
   decisionSource: 'SURFACE_DEFAULT' | 'USER_PREFERENCE' | 'ORGANIZATION_POLICY' | 'LEGACY';
   enforced: boolean;
 } {
-  if (!['WEB', 'DESKTOP', 'AUTOMATION', 'LEGACY'].includes(input.surface)) {
+  if (!['WEB', 'DESKTOP', 'BROWSER_EXTENSION', 'AUTOMATION', 'LEGACY'].includes(input.surface)) {
     throw new Error('Capture surface is invalid');
   }
   if (
@@ -684,7 +684,7 @@ export function resolvePreferredCaptureMode(input: {
       enforced,
     };
   }
-  if (input.surface === 'WEB') {
+  if (input.surface === 'WEB' || input.surface === 'BROWSER_EXTENSION') {
     if (controls.forcedWebMode) {
       if (controls.forcedWebMode === 'BOT' && !controls.allowWebBot) {
         throw new Error('Forced web BOT mode conflicts with organization controls');

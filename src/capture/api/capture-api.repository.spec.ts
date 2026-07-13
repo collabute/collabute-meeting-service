@@ -161,6 +161,10 @@ function fakeDatabase(options: {
     transaction: jest.fn(async <T>(callback: (tx: unknown) => Promise<T>) => {
       const working = structuredClone(committed);
       const tx = {
+        execute: jest.fn(async () => {
+          operations.push('advisory-lock');
+          return [];
+        }),
         select: () => ({
           from: (table: unknown) =>
             new FakeQuery(() => {
@@ -169,6 +173,7 @@ function fakeDatabase(options: {
               if (table === meetingCapturePolicies) return working.policies;
               if (table === meetingCaptureDisclosures) return working.disclosures;
               if (table === meetingCaptureConsentReceipts) return working.receipts;
+              if (table === meetingCaptureSessions) return working.sessions;
               if (table === meetingCaptureCommands) return working.commands;
               if (table === calendarEvents) return working.calendarEvents;
               return [];
@@ -298,6 +303,18 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
         actorUserIdSnapshot: 'user-1',
       }),
     );
+  });
+
+  it('serializes distinct browser event IDs for the same meeting before checking for a replay', async () => {
+    const fake = fakeDatabase({ policies: [organizationPolicy] });
+    const repository = new DrizzleCaptureApiRepository({ db: fake.db } as never);
+    await repository.reserveManual({
+      ...manualInput(policyView()),
+      surface: 'BROWSER_EXTENSION',
+      clientSessionId: 'browser-installation-1',
+      source: 'BROWSER',
+    });
+    expect(fake.operations).toEqual(['advisory-lock', 'session', 'command']);
   });
 
   it('rolls back ASK_EACH receipt when session reservation fails', async () => {

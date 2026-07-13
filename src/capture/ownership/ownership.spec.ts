@@ -9,6 +9,7 @@ import {
   heartbeatCaptureOwnership,
   recoverCaptureOwnership,
   recoverCaptureOwnershipAtomically,
+  resolvePreferredCaptureMode,
 } from '../../database/schema/meeting-capture.contracts';
 import { BotOwnershipFence } from './bot-ownership-fence';
 import { BotCommandOwnershipGuard } from './bot-command-fence';
@@ -20,6 +21,48 @@ const replacement = 'r'.repeat(32);
 const now = new Date('2026-07-11T00:00:00.000Z');
 
 describe('capture ownership core', () => {
+  it('treats a browser companion as a web bot surface', () => {
+    expect(
+      resolvePreferredCaptureMode({
+        surface: 'BROWSER_EXTENSION',
+        cohortKey: 'browser-installation-1',
+      }),
+    ).toMatchObject({ mode: 'BOT', decisionSource: 'SURFACE_DEFAULT' });
+  });
+
+  it('revalidates a browser companion against its paired installation, not a web client session', async () => {
+    const repository = {
+      assertActiveBrowserCompanionInstallation: jest.fn().mockResolvedValue({ id: 'browser-1' }),
+      assertActiveClientSession: jest.fn(),
+    };
+    const service = new CaptureOwnershipService(repository as never);
+    const provenance = {
+      trusted: true as const,
+      organizationId: 'org-1',
+      userId: 'user-1',
+      membershipId: 'member-1',
+      clientSessionId: 'browser-1',
+      provenanceVersion: 2,
+      provenanceExpiresAt: new Date('2099-01-01T00:00:00.000Z'),
+      surface: 'BROWSER_EXTENSION' as const,
+      installationIdSha256: 'b'.repeat(64),
+      requestId: 'request-1',
+    };
+
+    await expect(service.assertTrustedProvenance(provenance)).resolves.toEqual(provenance);
+    expect(repository.assertActiveBrowserCompanionInstallation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'browser-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        membershipId: 'member-1',
+        installationIdSha256: 'b'.repeat(64),
+        version: 2,
+      }),
+    );
+    expect(repository.assertActiveClientSession).not.toHaveBeenCalled();
+  });
+
   it('pins the 15/45/90 timing boundaries', () => {
     expect(CAPTURE_HEARTBEAT_INTERVAL_MS).toBe(15_000);
     expect(CAPTURE_OWNERSHIP_LEASE_MS).toBe(45_000);

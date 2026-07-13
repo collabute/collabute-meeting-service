@@ -204,9 +204,10 @@ export class CaptureApiService {
         'Capture reservation was not created.',
       );
     }
-    // A calendar reservation for this same active meeting has already fenced
-    // the bot execution. Returning it avoids a second bot command.
-    if (intent.replayed) return intent;
+    // The reservation may have converged with another browser event or a
+    // calendar-backed session. Re-enter the server-derived BOT reservation so
+    // its own durable idempotency key returns the real command ID instead of
+    // exposing a session ID as a fake command acknowledgement.
     return this.reserveBotExecution(actor, intent.captureId, {
       action: 'MANUAL_CREATE',
       idempotencyKey,

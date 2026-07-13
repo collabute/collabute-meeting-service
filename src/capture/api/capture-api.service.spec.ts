@@ -259,6 +259,47 @@ describe('CaptureApiService', () => {
     expect(repository.reserveManual).not.toHaveBeenCalled();
   });
 
+  it('returns the durable bot command when a concurrent browser event reuses a capture session', async () => {
+    const { service, repository, botReservations } = setup();
+    repository.reserveManual.mockResolvedValue({
+      commandId: 'legacy-placeholder',
+      status: 'PENDING',
+      replayed: true,
+      captureId: 'capture-1',
+    });
+    botReservations.reserve.mockResolvedValue({
+      commandId: 'bot-command-existing',
+      authorityId: 'authority-1',
+      ownershipId: 'ownership-1',
+      occurrenceId: 'occurrence-1',
+      generation: 1,
+      status: 'PENDING',
+      replayed: true,
+    });
+    const browserActor = {
+      ...actor,
+      captureProvenance: {
+        ...actor.captureProvenance,
+        surface: 'BROWSER_EXTENSION' as const,
+        clientSessionId: 'browser-installation-1',
+        installationIdSha256: 'a'.repeat(64),
+      },
+    };
+
+    await expect(
+      service.createBrowser(browserActor, 'browser-request-456', {
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      }),
+    ).resolves.toMatchObject({
+      commandId: 'bot-command-existing',
+      captureId: 'capture-1',
+      replayed: true,
+    });
+    expect(botReservations.reserve).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'capture-1' }),
+    );
+  });
+
   it('rejects non-direct and non-canonical URLs before persistence', async () => {
     const { service, repository } = setup();
     await expect(
