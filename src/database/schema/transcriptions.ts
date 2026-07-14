@@ -2,6 +2,7 @@ import { pgTable, text, timestamp, index, integer, real } from 'drizzle-orm/pg-c
 import { relations, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
 import { meetings } from './meetings';
+import { organizations } from './auth';
 
 export const transcriptions = pgTable(
   'transcriptions',
@@ -23,12 +24,19 @@ export const transcriptions = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
 
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
     meetingId: text('meeting_id').notNull().unique(),
   },
   (table) => [index('transcriptions_meeting_id_idx').on(table.meetingId)],
 );
 
 export const transcriptionsRelations = relations(transcriptions, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [transcriptions.organizationId],
+    references: [organizations.id],
+  }),
   meeting: one(meetings, {
     fields: [transcriptions.meetingId],
     references: [meetings.id],
