@@ -54,6 +54,27 @@ describe('BOT execution action intent', () => {
     ).not.toBe(base);
   });
 
+  it('derives a distinct server-only intent for calendar automation', () => {
+    const automated = normalizeBotExecutionIntent({
+      action: 'CALENDAR_AUTOMATION',
+      idempotencyKey: key,
+    });
+    expect(automated.reasonCode).toBe('AUTOMATIC_POLICY');
+    expect(
+      deriveBotExecutionIdempotencyKey({
+        organizationId: 'org-1',
+        sessionId: 'session-1',
+        intent: automated,
+      }),
+    ).not.toBe(
+      deriveBotExecutionIdempotencyKey({
+        organizationId: 'org-1',
+        sessionId: 'session-1',
+        intent: normalizeBotExecutionIntent({ action: 'MANUAL_CREATE', idempotencyKey: key }),
+      }),
+    );
+  });
+
   it('allows only server-known actions and bounded header keys', () => {
     expect(() =>
       normalizeBotExecutionIntent({ action: 'BOT' as never, idempotencyKey: key }),

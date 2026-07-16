@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, gt, gte, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
 import { DrizzleService } from '../../database';
 import {
   calendarEvents,
@@ -140,6 +140,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
         await this.reserveAutomaticCalendarPlans(tx, {
           organizationId: input.organizationId,
           userId: input.actorUserId,
+          scope: input.scope,
           policyVersion: nextPolicyVersion,
           now,
         });
@@ -153,89 +154,99 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
     input: {
       organizationId: string;
       userId: string;
+      scope: 'ORGANIZATION' | 'USER';
       policyVersion: number;
       now: Date;
     },
   ): Promise<void> {
-    const events = await tx
-      .select({
-        id: calendarEvents.id,
-        organizationId: calendarEvents.organizationId,
-        materialChangeVersion: calendarEvents.materialChangeVersion,
-      })
-      .from(calendarEvents)
-      .where(
-        and(
-          eq(calendarEvents.organizationId, input.organizationId),
-          eq(calendarEvents.userId, input.userId),
-          gt(calendarEvents.endTime, input.now),
-          gt(calendarEvents.materialChangeVersion, 0),
-        ),
-      )
-      .limit(200);
+    const pageSize = 200;
+    let offset = 0;
+    for (;;) {
+      const filters = [
+        eq(calendarEvents.organizationId, input.organizationId),
+        gt(calendarEvents.endTime, input.now),
+        gt(calendarEvents.materialChangeVersion, 0),
+      ];
+      if (input.scope === 'USER') filters.push(eq(calendarEvents.userId, input.userId));
+      const events = await tx
+        .select({
+          id: calendarEvents.id,
+          organizationId: calendarEvents.organizationId,
+          userId: calendarEvents.userId,
+          materialChangeVersion: calendarEvents.materialChangeVersion,
+        })
+        .from(calendarEvents)
+        .where(and(...filters))
+        .orderBy(asc(calendarEvents.id))
+        .limit(pageSize)
+        .offset(offset);
 
-    for (const event of events) {
-      const payload = { materialChangeVersion: event.materialChangeVersion } as const;
-      const target = { kind: 'CALENDAR' as const, calendarEventId: event.id };
-      const requestFingerprint = captureCommandFingerprint({
-        type: 'PLAN',
-        target,
-        payloadVersion: 1,
-        payload,
-      });
-      const idempotencyKey = `calendar-policy-plan:${sha256(
-        [
+      for (const event of events) {
+        const payload = { materialChangeVersion: event.materialChangeVersion } as const;
+        const target = { kind: 'CALENDAR' as const, calendarEventId: event.id };
+        const requestFingerprint = captureCommandFingerprint({
+          type: 'PLAN',
+          target,
+          payloadVersion: 1,
+          payload,
+        });
+        const idempotencyKey = `calendar-policy-plan:${sha256(
+          [
+            input.organizationId,
+            event.userId,
+            event.id,
+            event.materialChangeVersion,
+            input.policyVersion,
+          ].join(':'),
+        )}`;
+        const [existing] = await tx
+          .select()
+          .from(meetingCaptureCommands)
+          .where(
+            and(
+              eq(meetingCaptureCommands.organizationId, input.organizationId),
+              eq(meetingCaptureCommands.idempotencyKey, idempotencyKey),
+            ),
+          )
+          .limit(1);
+        if (
+          resolveCaptureCommandReplay(existing, {
+            organizationId: input.organizationId,
+            idempotencyKey,
+            requestFingerprint,
+          })
+        ) {
+          continue;
+        }
+
+        const actor = reserveCaptureCommandActor(
+          'CALENDAR_AUTOMATION',
+          'PLAN',
+          'CALENDAR',
+          null,
+          null,
           input.organizationId,
-          input.userId,
-          event.id,
-          event.materialChangeVersion,
-          input.policyVersion,
-        ].join(':'),
-      )}`;
-      const [existing] = await tx
-        .select()
-        .from(meetingCaptureCommands)
-        .where(
-          and(
-            eq(meetingCaptureCommands.organizationId, input.organizationId),
-            eq(meetingCaptureCommands.idempotencyKey, idempotencyKey),
-          ),
-        )
-        .limit(1);
-      if (
-        resolveCaptureCommandReplay(existing, {
+        );
+        await tx.insert(meetingCaptureCommands).values({
+          id: createId(),
           organizationId: input.organizationId,
+          calendarEventId: event.id,
+          actorKind: actor.actorKind,
+          actorMembershipIdSnapshot: actor.actorMembershipIdSnapshot,
+          actorUserIdSnapshot: actor.actorUserIdSnapshot,
+          type: 'PLAN',
+          targetKind: 'CALENDAR',
+          status: 'PENDING',
           idempotencyKey,
           requestFingerprint,
-        })
-      ) {
-        continue;
+          payloadVersion: 1,
+          requestPayload: payload,
+          nextRunAt: input.now,
+        });
       }
 
-      const actor = reserveCaptureCommandActor(
-        'CALENDAR_AUTOMATION',
-        'PLAN',
-        'CALENDAR',
-        null,
-        null,
-        input.organizationId,
-      );
-      await tx.insert(meetingCaptureCommands).values({
-        id: createId(),
-        organizationId: input.organizationId,
-        calendarEventId: event.id,
-        actorKind: actor.actorKind,
-        actorMembershipIdSnapshot: actor.actorMembershipIdSnapshot,
-        actorUserIdSnapshot: actor.actorUserIdSnapshot,
-        type: 'PLAN',
-        targetKind: 'CALENDAR',
-        status: 'PENDING',
-        idempotencyKey,
-        requestFingerprint,
-        payloadVersion: 1,
-        requestPayload: payload,
-        nextRunAt: input.now,
-      });
+      if (events.length < pageSize) return;
+      offset += events.length;
     }
   }
 

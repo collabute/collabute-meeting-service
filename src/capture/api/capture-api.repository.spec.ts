@@ -59,25 +59,65 @@ import {
   type CapturePolicyView,
 } from './capture-api.types';
 
-class FakeQuery<T> implements PromiseLike<T[]> {
-  constructor(private readonly rows: () => T[]) {}
-  where(): this {
+function equalsValueFor(condition: unknown, field: string): string | undefined {
+  if (!condition || typeof condition !== 'object' || !('queryChunks' in condition))
+    return undefined;
+  const chunks = (condition as { queryChunks: unknown[] }).queryChunks;
+  for (let index = 0; index < chunks.length; index += 1) {
+    if (chunks[index] === field && typeof chunks[index + 2] === 'string') {
+      return chunks[index + 2] as string;
+    }
+    const nested = equalsValueFor(chunks[index], field);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+class FakeQuery<T extends Record<string, unknown>> implements PromiseLike<T[]> {
+  private condition: unknown;
+  private take: number | undefined;
+  private skip = 0;
+
+  constructor(
+    private readonly rows: () => T[],
+    private readonly tableName?: string,
+  ) {}
+  where(condition: unknown): this {
+    this.condition = condition;
     return this;
   }
-  limit(): this {
+  limit(count: number): this {
+    this.take = count;
+    return this;
+  }
+  offset(count: number): this {
+    this.skip = count;
     return this;
   }
   orderBy(): this {
     return this;
   }
   for(): Promise<T[]> {
-    return Promise.resolve(this.rows());
+    return Promise.resolve(this.resolve());
   }
   then<TResult1 = T[], TResult2 = never>(
     onfulfilled?: ((value: T[]) => TResult1 | PromiseLike<TResult1>) | null,
     onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
   ): Promise<TResult1 | TResult2> {
-    return Promise.resolve(this.rows()).then(onfulfilled, onrejected);
+    return Promise.resolve(this.resolve()).then(onfulfilled, onrejected);
+  }
+
+  private resolve(): T[] {
+    let rows = this.rows();
+    if (this.tableName === 'calendar_events') {
+      const userId = equalsValueFor(this.condition, 'calendar_events.userId');
+      if (userId) rows = rows.filter((row) => row.userId === userId);
+    }
+    if (this.tableName === 'commands') {
+      const idempotencyKey = equalsValueFor(this.condition, 'commands.idempotencyKey');
+      if (idempotencyKey) rows = rows.filter((row) => row.idempotencyKey === idempotencyKey);
+    }
+    return rows.slice(this.skip, this.take === undefined ? undefined : this.skip + this.take);
   }
 }
 
@@ -167,17 +207,24 @@ function fakeDatabase(options: {
         }),
         select: () => ({
           from: (table: unknown) =>
-            new FakeQuery(() => {
-              if (table === members)
-                return [{ id: 'member-1', organizationId: 'org-1', userId: 'user-1' }];
-              if (table === meetingCapturePolicies) return working.policies;
-              if (table === meetingCaptureDisclosures) return working.disclosures;
-              if (table === meetingCaptureConsentReceipts) return working.receipts;
-              if (table === meetingCaptureSessions) return working.sessions;
-              if (table === meetingCaptureCommands) return working.commands;
-              if (table === calendarEvents) return working.calendarEvents;
-              return [];
-            }),
+            new FakeQuery(
+              () => {
+                if (table === members)
+                  return [{ id: 'member-1', organizationId: 'org-1', userId: 'user-1' }];
+                if (table === meetingCapturePolicies) return working.policies;
+                if (table === meetingCaptureDisclosures) return working.disclosures;
+                if (table === meetingCaptureConsentReceipts) return working.receipts;
+                if (table === meetingCaptureSessions) return working.sessions;
+                if (table === meetingCaptureCommands) return working.commands;
+                if (table === calendarEvents) return working.calendarEvents;
+                return [];
+              },
+              table === calendarEvents
+                ? 'calendar_events'
+                : table === meetingCaptureCommands
+                  ? 'commands'
+                  : undefined,
+            ),
         }),
         insert: (table: unknown) => ({
           values: (values: Record<string, unknown>) => {
@@ -392,6 +439,36 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
       }),
     );
     expect(String(fake.committed.commands[0]?.idempotencyKey)).toMatch(/^calendar-policy-plan:/);
+  });
+
+  it('backfills every upcoming workspace event when an organization policy enables automation', async () => {
+    const calendarEvents = Array.from({ length: 201 }, (_, index) => ({
+      id: `calendar-event-${String(index).padStart(3, '0')}`,
+      organizationId: 'org-1',
+      userId: index % 2 === 0 ? 'user-1' : 'user-2',
+      endTime: new Date('2026-07-12T12:00:00.000Z'),
+      materialChangeVersion: 2,
+    }));
+    const fake = fakeDatabase({ calendarEvents });
+    const repository = new DrizzleCaptureApiRepository({ db: fake.db } as never);
+
+    await repository.updatePolicy({
+      organizationId: 'org-1',
+      actorUserId: 'user-1',
+      scope: 'ORGANIZATION',
+      expectedVersion: 1,
+      mode: 'ALL_ELIGIBLE',
+      botDisplayName: 'Collabute Notetaker',
+      captureVideo: false,
+      retentionHours: 168,
+      joinLeadSeconds: 0,
+      consentVersion: 'v1',
+    });
+
+    expect(fake.committed.commands).toHaveLength(201);
+    expect(fake.committed.commands.map((command) => command.calendarEventId)).toContain(
+      'calendar-event-200',
+    );
   });
 
   it('returns an exact replay and rejects the same key with a different fingerprint', async () => {

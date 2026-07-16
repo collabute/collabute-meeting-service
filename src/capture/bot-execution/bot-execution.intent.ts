@@ -4,7 +4,7 @@ import type { BotExecutionIntent } from './bot-execution.types';
 export interface NormalizedBotExecutionIntent {
   action: BotExecutionIntent['action'];
   idempotencyKey: string;
-  reasonCode: 'USER_REQUESTED' | 'PROVIDER_RETRY' | 'RECOVERY';
+  reasonCode: 'USER_REQUESTED' | 'PROVIDER_RETRY' | 'RECOVERY' | 'AUTOMATIC_POLICY';
 }
 
 /**
@@ -29,6 +29,8 @@ export function normalizeBotExecutionIntent(
       return { ...input, reasonCode: 'PROVIDER_RETRY' };
     case 'REJOIN':
       return { ...input, reasonCode: 'RECOVERY' };
+    case 'CALENDAR_AUTOMATION':
+      return { ...input, reasonCode: 'AUTOMATIC_POLICY' };
     default:
       throw new Error('BOT execution intent action is invalid');
   }

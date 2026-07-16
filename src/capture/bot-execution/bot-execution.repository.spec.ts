@@ -47,6 +47,14 @@ describe('BOT execution persistence contract', () => {
     expect(source).toContain('gt(meetingCaptureConsentReceipts.expiresAt, input.now)');
   });
 
+  it('rechecks the persisted calendar session, policy, receipt, and disclosure for automation', () => {
+    expect(source).toContain('assertCurrentCalendarAutomationConsentInTransaction');
+    expect(source).toContain('session.calendarEventId !== input.calendarEventId');
+    expect(source).toContain("!['HOSTED_ONLY', 'ALL_ELIGIBLE'].includes(policy.mode)");
+    expect(source).toContain('eq(meetingCaptureConsentReceipts.id, session.consentReceiptId)');
+    expect(source).toContain('eq(meetingCaptureDisclosures.id, receipt.disclosureId)');
+  });
+
   it('reports replayed command metadata instead of manufacturing a new acknowledgement', () => {
     expect(source).toContain('status: replay.status');
     expect(source).toContain('replayed: true');

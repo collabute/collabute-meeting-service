@@ -51,7 +51,10 @@ import {
   CAPTURE_BOT_EXECUTION_CONFIG,
   BotExecutionReservationService,
 } from './bot-execution/bot-execution.service';
-import { BOT_EXECUTION_RESERVATION } from './bot-execution/bot-execution.types';
+import {
+  BOT_EXECUTION_RESERVATION,
+  CALENDAR_BOT_EXECUTION_RESERVATION,
+} from './bot-execution/bot-execution.types';
 import { TranscriptIngestionJobRepository } from './transcript-ingestion/transcript-ingestion-job.repository';
 import {
   TRANSCRIPT_INGESTION_EXECUTOR,
@@ -123,6 +126,10 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
     { provide: BOT_TERMINALIZER, useExisting: BotTerminalizerService },
     BotExecutionReservationService,
     { provide: BOT_EXECUTION_RESERVATION, useExisting: BotExecutionReservationService },
+    {
+      provide: CALENDAR_BOT_EXECUTION_RESERVATION,
+      useExisting: BotExecutionReservationService,
+    },
     TranscriptIngestionJobRepository,
     TranscriptIngestionWorker,
     TranscriptReindexOutboxRepository,

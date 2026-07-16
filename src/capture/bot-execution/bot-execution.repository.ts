@@ -79,6 +79,7 @@ export class BotExecutionRepository {
     occurrenceId: string;
     decision: CaptureOwnershipDecision;
     intent: BotExecutionIntent;
+    calendarAutomation?: { calendarEventId: string };
     now: Date;
   }): Promise<BotExecutionReservation> {
     if (input.decision.mode !== 'BOT' || !input.decision.providerAllowed) {
@@ -97,7 +98,7 @@ export class BotExecutionRepository {
           installationIdSha256: input.provenance.installationIdSha256!,
           version: input.provenance.provenanceVersion,
         });
-      } else {
+      } else if (input.provenance.surface !== 'AUTOMATION') {
         await this.ownership.assertActiveClientSessionInTransaction(tx, {
           id: input.provenance.clientSessionId,
           organizationId: input.provenance.organizationId,
@@ -139,13 +140,23 @@ export class BotExecutionRepository {
         .limit(1)
         .for('update');
       if (!occurrence) throw new Error('BOT execution occurrence is stale');
-      await this.assertCurrentBotConsentAndPolicyInTransaction(tx, {
-        organizationId: input.provenance.organizationId,
-        userId: input.provenance.userId,
-        surface: input.provenance.surface as 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION',
-        clientSessionId: input.provenance.clientSessionId,
-        now: input.now,
-      });
+      if (input.provenance.surface === 'AUTOMATION') {
+        await this.assertCurrentCalendarAutomationConsentInTransaction(tx, {
+          organizationId: input.provenance.organizationId,
+          userId: input.provenance.userId,
+          sessionId: input.sessionId,
+          calendarEventId: input.calendarAutomation?.calendarEventId,
+          now: input.now,
+        });
+      } else {
+        await this.assertCurrentBotConsentAndPolicyInTransaction(tx, {
+          organizationId: input.provenance.organizationId,
+          userId: input.provenance.userId,
+          surface: input.provenance.surface as 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION',
+          clientSessionId: input.provenance.clientSessionId,
+          now: input.now,
+        });
+      }
       const [currentOwnership] = await tx
         .select({ generation: meetingCaptureOwnerships.generation })
         .from(meetingCaptureOwnerships)
@@ -435,6 +446,120 @@ export class BotExecutionRepository {
       receipt.disclosureSha256 !== disclosure.sha256
     ) {
       throw new BotExecutionConsentError('BOT execution consent is no longer current');
+    }
+  }
+
+  private async assertCurrentCalendarAutomationConsentInTransaction(
+    tx: Parameters<Parameters<DrizzleService['db']['transaction']>[0]>[0],
+    input: {
+      organizationId: string;
+      userId: string;
+      sessionId: string;
+      calendarEventId: string | undefined;
+      now: Date;
+    },
+  ): Promise<void> {
+    if (!input.calendarEventId) {
+      throw new BotExecutionConsentError('Calendar automation target is missing');
+    }
+    const [session] = await tx
+      .select({
+        createdBy: meetingCaptureSessions.createdBy,
+        calendarEventId: meetingCaptureSessions.calendarEventId,
+        consentReceiptId: meetingCaptureSessions.consentReceiptId,
+        policyId: meetingCaptureSessions.policyId,
+      })
+      .from(meetingCaptureSessions)
+      .where(
+        and(
+          eq(meetingCaptureSessions.id, input.sessionId),
+          eq(meetingCaptureSessions.organizationId, input.organizationId),
+        ),
+      )
+      .limit(1)
+      .for('share');
+    if (
+      !session ||
+      session.createdBy !== input.userId ||
+      session.calendarEventId !== input.calendarEventId ||
+      !session.consentReceiptId ||
+      !session.policyId
+    ) {
+      throw new BotExecutionConsentError('Calendar automation session is stale');
+    }
+
+    const policies = await tx
+      .select()
+      .from(meetingCapturePolicies)
+      .where(
+        and(
+          eq(meetingCapturePolicies.organizationId, input.organizationId),
+          or(
+            and(
+              eq(meetingCapturePolicies.scope, 'USER'),
+              eq(meetingCapturePolicies.userId, input.userId),
+            ),
+            and(
+              eq(meetingCapturePolicies.scope, 'ORGANIZATION'),
+              sql`${meetingCapturePolicies.userId} is null`,
+            ),
+          ),
+        ),
+      )
+      .for('share');
+    const policy =
+      policies.find((candidate) => candidate.scope === 'USER') ??
+      policies.find((candidate) => candidate.scope === 'ORGANIZATION') ??
+      null;
+    if (
+      !policy ||
+      policy.id !== session.policyId ||
+      !['HOSTED_ONLY', 'ALL_ELIGIBLE'].includes(policy.mode) ||
+      !policy.consentVersion
+    ) {
+      throw new BotExecutionConsentError('Calendar automation policy is no longer enabled');
+    }
+
+    const [receipt] = await tx
+      .select()
+      .from(meetingCaptureConsentReceipts)
+      .where(
+        and(
+          eq(meetingCaptureConsentReceipts.id, session.consentReceiptId),
+          eq(meetingCaptureConsentReceipts.organizationId, input.organizationId),
+          eq(meetingCaptureConsentReceipts.userId, input.userId),
+          eq(meetingCaptureConsentReceipts.action, 'GRANTED'),
+          isNull(meetingCaptureConsentReceipts.revokedAt),
+          gt(meetingCaptureConsentReceipts.expiresAt, input.now),
+          eq(meetingCaptureConsentReceipts.disclosureVersion, policy.consentVersion),
+        ),
+      )
+      .limit(1)
+      .for('share');
+    if (!receipt || !receipt.disclosureId || !receipt.surface) {
+      throw new BotExecutionConsentError('Calendar automation consent is no longer current');
+    }
+
+    const [disclosure] = await tx
+      .select()
+      .from(meetingCaptureDisclosures)
+      .where(
+        and(
+          eq(meetingCaptureDisclosures.id, receipt.disclosureId),
+          eq(meetingCaptureDisclosures.surface, receipt.surface),
+          eq(meetingCaptureDisclosures.version, policy.consentVersion),
+          lte(meetingCaptureDisclosures.publishedAt, input.now),
+          isNull(meetingCaptureDisclosures.revokedAt),
+          or(
+            isNull(meetingCaptureDisclosures.expiresAt),
+            gt(meetingCaptureDisclosures.expiresAt, input.now),
+          ),
+        ),
+      )
+      .limit(1)
+      .for('share');
+    if (!disclosure || receipt.disclosureSha256 !== disclosure.sha256) {
+      throw new BotExecutionConsentError('Calendar automation disclosure is no longer current');
     }
   }
 }

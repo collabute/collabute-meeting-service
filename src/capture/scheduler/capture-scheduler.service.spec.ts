@@ -106,6 +106,38 @@ function storeMock(): jest.Mocked<CaptureSchedulerStore> {
 
 describe('CaptureSchedulerService', () => {
   const resolver: CaptureAuthorizationResolver = { resolve: jest.fn().mockResolvedValue(auth) };
+  const calendarAutomation = () => ({
+    reserveCalendar: jest.fn().mockResolvedValue({ commandId: 'command-1' }),
+  });
+
+  it('reserves a fenced BOT command after planning an automatic calendar capture', async () => {
+    const store = storeMock();
+    const automation = {
+      reserveCalendar: jest.fn().mockResolvedValue({ commandId: 'command-1' }),
+    };
+    const service = new CaptureSchedulerService(
+      store,
+      resolver,
+      new Map(),
+      config,
+      () => now,
+      automation,
+    );
+
+    await expect(service.onCalendarEventChanged(event())).resolves.toEqual({
+      status: 'planned',
+      sessionId: 'session',
+      action: 'created',
+    });
+
+    expect(automation.reserveCalendar).toHaveBeenCalledWith({
+      organizationId: 'org',
+      userId: 'user',
+      sessionId: 'session',
+      calendarEventId: 'event-1',
+      materialChangeVersion: 1,
+    });
+  });
 
   it('is inert when the feature flag is off', async () => {
     const store = storeMock();
@@ -127,7 +159,14 @@ describe('CaptureSchedulerService', () => {
       .mockResolvedValueOnce({ sessionId: 'one', action: 'created' })
       .mockResolvedValueOnce({ sessionId: 'one', action: 'unchanged' })
       .mockResolvedValueOnce({ sessionId: 'two', action: 'created' });
-    const service = new CaptureSchedulerService(store, resolver, new Map(), config, () => now);
+    const service = new CaptureSchedulerService(
+      store,
+      resolver,
+      new Map(),
+      config,
+      () => now,
+      calendarAutomation(),
+    );
     await service.onCalendarEventChanged(event('occurrence-1'));
     await service.onCalendarEventChanged(event('occurrence-1'));
     await service.onCalendarEventChanged(event('occurrence-2'));
@@ -313,6 +352,7 @@ describe('CaptureSchedulerService', () => {
       new Map([['recall', provider]]),
       config,
       () => now,
+      calendarAutomation(),
     );
     await service.onCalendarEventChanged(event());
     await service.cancelCalendarEvent('org', 'event-1', 1);

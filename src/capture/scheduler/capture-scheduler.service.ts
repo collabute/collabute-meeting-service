@@ -1,4 +1,8 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import {
+  CALENDAR_BOT_EXECUTION_RESERVATION,
+  type CalendarBotExecutionReserver,
+} from '../bot-execution/bot-execution.types';
 import { RecallProviderError } from '../provider/recall/recall-http-adapter';
 import { calendarCaptureIdempotencyKey, evaluateCalendarCapture } from './capture-eligibility';
 import type {
@@ -36,6 +40,9 @@ export class CaptureSchedulerService {
     @Inject(CAPTURE_PROVIDER) private readonly providers: CaptureProviderRegistry,
     @Inject(CAPTURE_SCHEDULER_CONFIG) private readonly config: CaptureSchedulerConfig,
     @Inject(CAPTURE_CLOCK) private readonly clock: CaptureClock = () => new Date(),
+    @Optional()
+    @Inject(CALENDAR_BOT_EXECUTION_RESERVATION)
+    private readonly calendarBotExecution?: CalendarBotExecutionReserver,
   ) {}
 
   /** Called after a committed calendar upsert. Duplicate notifications are safe. */
@@ -82,6 +89,16 @@ export class CaptureSchedulerService {
       consentVersion: auth.consentVersion,
       consentDisclosureSha256: auth.consentDisclosureSha256,
       consentOccurredAt: auth.consentOccurredAt,
+    });
+    if (!this.calendarBotExecution) {
+      throw new Error('Calendar BOT execution reservation is unavailable');
+    }
+    await this.calendarBotExecution.reserveCalendar({
+      organizationId: event.organizationId,
+      userId: event.userId,
+      sessionId: result.sessionId,
+      calendarEventId: event.id,
+      materialChangeVersion: event.materialChangeVersion,
     });
     if (result.replacementPending) {
       await this.cancelProviderAttempt(

@@ -32,6 +32,7 @@
     "evals": "tsx src/chat/evals/run-evals.ts",
     "evals:failures": "tsx src/chat/evals/list-failures.ts",
     "backfill:meeting-search": "tsx scripts/backfill-meeting-search.ts",
+    "schema:parity": "tsx scripts/check-gateway-schema-parity.ts",
     "drizzle:generate": "tsx scripts/schema-owner-guard.ts drizzle:generate",
     "drizzle:migrate": "tsx scripts/schema-owner-guard.ts drizzle:migrate",
     "drizzle:push": "tsx scripts/schema-owner-guard.ts drizzle:push",

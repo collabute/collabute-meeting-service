@@ -3,6 +3,7 @@ import type { CaptureCommandStatus } from '../../database/schema/meeting-capture
 
 /** Narrow public seam: HTTP code can request a reservation, never authority material. */
 export const BOT_EXECUTION_RESERVATION = Symbol('BOT_EXECUTION_RESERVATION');
+export const CALENDAR_BOT_EXECUTION_RESERVATION = Symbol('CALENDAR_BOT_EXECUTION_RESERVATION');
 
 /** A safe, non-provider-specific reason for refusing a fresh BOT authority. */
 export class BotExecutionConsentError extends Error {}
@@ -12,7 +13,7 @@ export class BotExecutionConsentError extends Error {}
  * header key is used only to derive a server-side hash; it is never persisted
  * as bot command payload or authority material.
  */
-export type BotExecutionActionIntent = 'MANUAL_CREATE' | 'RETRY' | 'REJOIN';
+export type BotExecutionActionIntent = 'MANUAL_CREATE' | 'RETRY' | 'REJOIN' | 'CALENDAR_AUTOMATION';
 
 export interface BotExecutionIntent {
   action: BotExecutionActionIntent;
@@ -24,6 +25,26 @@ export interface BotExecutionReserver {
     provenance: TrustedCaptureProvenance;
     sessionId: string;
     intent: BotExecutionIntent;
+    now?: Date;
+  }): Promise<{
+    commandId: string;
+    authorityId: string;
+    ownershipId: string;
+    occurrenceId: string;
+    generation: number;
+    status: CaptureCommandStatus;
+    replayed: boolean;
+  }>;
+}
+
+/** Server-side calendar automation can mint BOT authority without a live client request. */
+export interface CalendarBotExecutionReserver {
+  reserveCalendar(input: {
+    organizationId: string;
+    userId: string;
+    sessionId: string;
+    calendarEventId: string;
+    materialChangeVersion: number;
     now?: Date;
   }): Promise<{
     commandId: string;
