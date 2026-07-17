@@ -216,6 +216,17 @@ export class CaptureOwnershipService {
 
   async assertTrustedProvenance(provenance: TrustedCaptureProvenance, now = new Date()) {
     const trusted = assertTrustedBotProvenance(provenance);
+    if (trusted.surface === 'BROWSER_EXTENSION') {
+      await this.repository.assertActiveBrowserCompanionInstallation({
+        id: trusted.clientSessionId,
+        organizationId: trusted.organizationId,
+        userId: trusted.userId,
+        membershipId: trusted.membershipId,
+        installationIdSha256: trusted.installationIdSha256!,
+        version: trusted.provenanceVersion,
+      });
+      return trusted;
+    }
     await this.repository.assertActiveClientSession({
       id: trusted.clientSessionId,
       organizationId: trusted.organizationId,

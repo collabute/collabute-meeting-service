@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
+  browserCompanionInstallations,
   DrizzleService,
   meetingCaptureClientSessions,
   meetingCaptureModeControls,
@@ -815,6 +817,28 @@ export class CaptureOwnershipRepository {
     return row;
   }
 
+  /**
+   * Browser devices are paired independently of WorkOS browser sessions. The
+   * signed envelope binds the raw installation ID to its SHA-256 so a valid
+   * gateway signature cannot be replayed against a different installation.
+   */
+  async assertActiveBrowserCompanionInstallation(input: {
+    id: string;
+    organizationId: string;
+    userId: string;
+    membershipId: string;
+    installationIdSha256: string;
+    version: number;
+  }) {
+    const [row] = await this.drizzle.db
+      .select({ id: browserCompanionInstallations.id })
+      .from(browserCompanionInstallations)
+      .where(this.activeBrowserCompanionInstallationWhere(input))
+      .limit(1);
+    if (!row) throw new Error('Trusted browser companion provenance is stale');
+    return row;
+  }
+
   /** Locks the gateway-attested client session inside ownership-changing work. */
   async assertActiveClientSessionInTransaction(
     tx: CaptureOwnershipTransaction,
@@ -851,6 +875,54 @@ export class CaptureOwnershipRepository {
       .for('update');
     if (!row) throw new Error('Trusted capture provenance is stale');
     return row;
+  }
+
+  /** Locks the paired device identity inside the authority-issuing transaction. */
+  async assertActiveBrowserCompanionInstallationInTransaction(
+    tx: CaptureOwnershipTransaction,
+    input: {
+      id: string;
+      organizationId: string;
+      userId: string;
+      membershipId: string;
+      installationIdSha256: string;
+      version: number;
+    },
+  ) {
+    const [row] = await tx
+      .select({ id: browserCompanionInstallations.id })
+      .from(browserCompanionInstallations)
+      .where(this.activeBrowserCompanionInstallationWhere(input))
+      .limit(1)
+      .for('update');
+    if (!row) throw new Error('Trusted browser companion provenance is stale');
+    return row;
+  }
+
+  private activeBrowserCompanionInstallationWhere(input: {
+    id: string;
+    organizationId: string;
+    userId: string;
+    membershipId: string;
+    installationIdSha256: string;
+    version: number;
+  }) {
+    if (
+      !/^[0-9a-f]{64}$/.test(input.installationIdSha256) ||
+      createHash('sha256').update(input.id).digest('hex') !== input.installationIdSha256
+    ) {
+      throw new Error('Trusted browser companion provenance is stale');
+    }
+    return and(
+      eq(browserCompanionInstallations.id, input.id),
+      eq(browserCompanionInstallations.organizationId, input.organizationId),
+      eq(browserCompanionInstallations.userId, input.userId),
+      eq(browserCompanionInstallations.membershipId, input.membershipId),
+      eq(browserCompanionInstallations.version, input.version),
+      isNotNull(browserCompanionInstallations.credentialSha256),
+      isNotNull(browserCompanionInstallations.pairedAt),
+      isNull(browserCompanionInstallations.revokedAt),
+    );
   }
 
   private async mutateWithToken(

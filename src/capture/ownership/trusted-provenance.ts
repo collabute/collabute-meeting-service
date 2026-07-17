@@ -16,7 +16,7 @@ export function assertTrustedBotProvenance(
     !Number.isFinite(value.provenanceExpiresAt.getTime()) ||
     value.provenanceExpiresAt.getTime() <= Date.now() ||
     value.surface === ('LEGACY' as never) ||
-    !['WEB', 'DESKTOP', 'AUTOMATION'].includes(value.surface)
+    !['WEB', 'DESKTOP', 'BROWSER_EXTENSION', 'AUTOMATION'].includes(value.surface)
   ) {
     throw new Error('Trusted bot capture provenance is required');
   }

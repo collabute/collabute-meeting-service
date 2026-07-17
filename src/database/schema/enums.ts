@@ -161,6 +161,7 @@ export const meetingCapturePreferredModeEnum = pgEnum('MeetingCapturePreferredMo
 export const meetingCaptureSurfaceEnum = pgEnum('MeetingCaptureSurface', [
   'WEB',
   'DESKTOP',
+  'BROWSER_EXTENSION',
   'AUTOMATION',
   'LEGACY',
 ]);

@@ -88,16 +88,27 @@ export class BotExecutionRepository {
       throw new Error('BOT authority encryption is not configured');
     const intent = normalizeBotExecutionIntent(input.intent);
     return this.drizzle.db.transaction(async (tx) => {
-      await this.ownership.assertActiveClientSessionInTransaction(tx, {
-        id: input.provenance.clientSessionId,
-        organizationId: input.provenance.organizationId,
-        userId: input.provenance.userId,
-        membershipId: input.provenance.membershipId,
-        surface: input.provenance.surface as 'WEB' | 'DESKTOP',
-        installationIdSha256: input.provenance.installationIdSha256,
-        version: input.provenance.provenanceVersion,
-        now: input.now,
-      });
+      if (input.provenance.surface === 'BROWSER_EXTENSION') {
+        await this.ownership.assertActiveBrowserCompanionInstallationInTransaction(tx, {
+          id: input.provenance.clientSessionId,
+          organizationId: input.provenance.organizationId,
+          userId: input.provenance.userId,
+          membershipId: input.provenance.membershipId,
+          installationIdSha256: input.provenance.installationIdSha256!,
+          version: input.provenance.provenanceVersion,
+        });
+      } else {
+        await this.ownership.assertActiveClientSessionInTransaction(tx, {
+          id: input.provenance.clientSessionId,
+          organizationId: input.provenance.organizationId,
+          userId: input.provenance.userId,
+          membershipId: input.provenance.membershipId,
+          surface: input.provenance.surface as 'WEB' | 'DESKTOP',
+          installationIdSha256: input.provenance.installationIdSha256,
+          version: input.provenance.provenanceVersion,
+          now: input.now,
+        });
+      }
       const [session] = await tx
         .select({
           id: meetingCaptureSessions.id,
@@ -131,7 +142,7 @@ export class BotExecutionRepository {
       await this.assertCurrentBotConsentAndPolicyInTransaction(tx, {
         organizationId: input.provenance.organizationId,
         userId: input.provenance.userId,
-        surface: input.provenance.surface as 'WEB' | 'DESKTOP',
+        surface: input.provenance.surface as 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION',
         clientSessionId: input.provenance.clientSessionId,
         now: input.now,
       });
@@ -346,7 +357,7 @@ export class BotExecutionRepository {
     input: {
       organizationId: string;
       userId: string;
-      surface: 'WEB' | 'DESKTOP';
+      surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION';
       clientSessionId: string;
       now: Date;
     },

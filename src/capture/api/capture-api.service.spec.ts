@@ -203,6 +203,103 @@ describe('CaptureApiService', () => {
     );
   });
 
+  it('reserves a joined browser Meet through the same bot authority and marks its source', async () => {
+    const { service, repository, botReservations } = setup();
+    const browserActor = {
+      ...actor,
+      captureProvenance: {
+        ...actor.captureProvenance,
+        surface: 'BROWSER_EXTENSION' as const,
+        clientSessionId: 'browser-installation-1',
+        installationIdSha256: 'a'.repeat(64),
+      },
+    };
+    await expect(
+      service.createBrowser(browserActor, 'browser-request-123', {
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      }),
+    ).resolves.toMatchObject({ captureId: 'capture-1' });
+    expect(repository.reserveManual).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'BROWSER',
+        surface: 'BROWSER_EXTENSION',
+        clientSessionId: 'browser-installation-1',
+        platform: 'GOOGLE_MEET',
+      }),
+    );
+    expect(botReservations.reserve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        intent: { action: 'MANUAL_CREATE', idempotencyKey: 'browser-request-123' },
+      }),
+    );
+  });
+
+  it('does not auto-capture browser meetings when the policy is not automatic', async () => {
+    const { service, repository } = setup();
+    repository.getEffectivePolicy.mockResolvedValue({
+      source: 'USER_OVERRIDE',
+      effective: { ...policy, mode: 'HOSTED_ONLY' },
+      organizationDefault: null,
+      userOverride: { ...policy, mode: 'HOSTED_ONLY' },
+    });
+    const browserActor = {
+      ...actor,
+      captureProvenance: {
+        ...actor.captureProvenance,
+        surface: 'BROWSER_EXTENSION' as const,
+        clientSessionId: 'browser-installation-1',
+        installationIdSha256: 'a'.repeat(64),
+      },
+    };
+    await expect(
+      service.createBrowser(browserActor, 'browser-request-123', {
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      }),
+    ).rejects.toMatchObject({ code: 'CAPTURE_CONFLICT' });
+    expect(repository.reserveManual).not.toHaveBeenCalled();
+  });
+
+  it('returns the durable bot command when a concurrent browser event reuses a capture session', async () => {
+    const { service, repository, botReservations } = setup();
+    repository.reserveManual.mockResolvedValue({
+      commandId: 'legacy-placeholder',
+      status: 'PENDING',
+      replayed: true,
+      captureId: 'capture-1',
+    });
+    botReservations.reserve.mockResolvedValue({
+      commandId: 'bot-command-existing',
+      authorityId: 'authority-1',
+      ownershipId: 'ownership-1',
+      occurrenceId: 'occurrence-1',
+      generation: 1,
+      status: 'PENDING',
+      replayed: true,
+    });
+    const browserActor = {
+      ...actor,
+      captureProvenance: {
+        ...actor.captureProvenance,
+        surface: 'BROWSER_EXTENSION' as const,
+        clientSessionId: 'browser-installation-1',
+        installationIdSha256: 'a'.repeat(64),
+      },
+    };
+
+    await expect(
+      service.createBrowser(browserActor, 'browser-request-456', {
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      }),
+    ).resolves.toMatchObject({
+      commandId: 'bot-command-existing',
+      captureId: 'capture-1',
+      replayed: true,
+    });
+    expect(botReservations.reserve).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'capture-1' }),
+    );
+  });
+
   it('rejects non-direct and non-canonical URLs before persistence', async () => {
     const { service, repository } = setup();
     await expect(

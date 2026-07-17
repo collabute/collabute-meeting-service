@@ -475,7 +475,7 @@ export function captureCommandErrorMessage(code: CaptureCommandErrorCode): strin
 }
 
 export type CapturePreferredMode = 'BOT' | 'LOCAL_SYSTEM_AUDIO' | 'DISABLED';
-export type CaptureSurface = 'WEB' | 'DESKTOP' | 'AUTOMATION' | 'LEGACY';
+export type CaptureSurface = 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION' | 'AUTOMATION' | 'LEGACY';
 export type CaptureOwnerMode = Exclude<CapturePreferredMode, 'DISABLED'>;
 export type CaptureOwnershipState =
   | 'RESERVED'
@@ -657,7 +657,7 @@ export function resolvePreferredCaptureMode(input: {
   decisionSource: 'SURFACE_DEFAULT' | 'USER_PREFERENCE' | 'ORGANIZATION_POLICY' | 'LEGACY';
   enforced: boolean;
 } {
-  if (!['WEB', 'DESKTOP', 'AUTOMATION', 'LEGACY'].includes(input.surface)) {
+  if (!['WEB', 'DESKTOP', 'BROWSER_EXTENSION', 'AUTOMATION', 'LEGACY'].includes(input.surface)) {
     throw new Error('Capture surface is invalid');
   }
   if (
@@ -684,7 +684,7 @@ export function resolvePreferredCaptureMode(input: {
       enforced,
     };
   }
-  if (input.surface === 'WEB') {
+  if (input.surface === 'WEB' || input.surface === 'BROWSER_EXTENSION') {
     if (controls.forcedWebMode) {
       if (controls.forcedWebMode === 'BOT' && !controls.allowWebBot) {
         throw new Error('Forced web BOT mode conflicts with organization controls');
@@ -791,7 +791,7 @@ export function hashCaptureOwnershipLeaseToken(token: string): string {
 
 function assertOwnerSurface(mode: CaptureOwnerMode, surface: CaptureSurface): void {
   const valid =
-    (mode === 'BOT' && ['WEB', 'DESKTOP', 'AUTOMATION'].includes(surface)) ||
+    (mode === 'BOT' && ['WEB', 'DESKTOP', 'BROWSER_EXTENSION', 'AUTOMATION'].includes(surface)) ||
     (mode === 'LOCAL_SYSTEM_AUDIO' && ['DESKTOP', 'LEGACY'].includes(surface));
   if (!valid) throw new Error('Capture owner mode is not allowed on this surface');
 }

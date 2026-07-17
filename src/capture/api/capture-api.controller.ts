@@ -19,6 +19,7 @@ import {
 } from '../../common/guards/permissions.guard';
 import { CaptureApiException } from './capture-api.error';
 import {
+  BrowserCaptureSchema,
   CaptureIdSchema,
   CaptureConsentAcceptSchema,
   CapturePolicyUpdateSchema,
@@ -26,6 +27,7 @@ import {
   ManualCaptureSchema,
   UpcomingCaptureQuerySchema,
   type CapturePolicyUpdateInput,
+  type BrowserCaptureInput,
   type ManualCaptureInput,
   type UpcomingCaptureQuery,
 } from './capture-api.schemas';
@@ -102,6 +104,18 @@ export class CaptureApiController {
     @Body(new ZodValidationPipe(ManualCaptureSchema)) input: ManualCaptureInput,
   ) {
     return this.captureApi.createManual(user, this.requireIdempotencyKey(idempotencyKey), input);
+  }
+
+  @Post('browser')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ short: { limit: 12, ttl: 60_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  createBrowser(
+    @CurrentUser() user: RequestUser,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Body(new ZodValidationPipe(BrowserCaptureSchema)) input: BrowserCaptureInput,
+  ) {
+    return this.captureApi.createBrowser(user, this.requireIdempotencyKey(idempotencyKey), input);
   }
 
   @Get('commands/:commandId')

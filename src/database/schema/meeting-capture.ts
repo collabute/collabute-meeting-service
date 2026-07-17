@@ -40,7 +40,7 @@ import { meetingCaptureOccurrenceCalendarEvents, meetingCaptureOccurrences } fro
 import { createId } from './utils';
 
 export type CaptureProviderName = 'recall' | 'fake' | (string & {});
-export type CaptureSessionSource = 'CALENDAR' | 'MANUAL' | 'POLICY' | 'RETRY';
+export type CaptureSessionSource = 'CALENDAR' | 'MANUAL' | 'BROWSER' | 'POLICY' | 'RETRY';
 
 export interface MeetingNoteDocument {
   summary?: string;
@@ -370,7 +370,7 @@ export const meetingCaptureSessions = pgTable(
     ),
     sourceCheck: check(
       'capture_sessions_source_check',
-      sql`${table.source} in ('CALENDAR', 'MANUAL', 'POLICY', 'RETRY')`,
+      sql`${table.source} in ('CALENDAR', 'MANUAL', 'BROWSER', 'POLICY', 'RETRY')`,
     ),
     meetingUrlHashCheck: check(
       'capture_sessions_meeting_url_hash_check',

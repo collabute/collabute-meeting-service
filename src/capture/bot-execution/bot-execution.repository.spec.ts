@@ -6,6 +6,8 @@ describe('BOT execution persistence contract', () => {
 
   it('locks trusted tenant/session state before ownership, authority, and command writes', () => {
     expect(source).toContain('assertActiveClientSessionInTransaction');
+    expect(source).toContain('assertActiveBrowserCompanionInstallationInTransaction');
+    expect(source).toContain("input.provenance.surface === 'BROWSER_EXTENSION'");
     expect(source).toContain(
       'eq(meetingCaptureSessions.organizationId, input.provenance.organizationId)',
     );

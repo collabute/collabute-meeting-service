@@ -168,6 +168,44 @@ describe('InternalAuthGuard', () => {
     });
   });
 
+  it('accepts a request-bound browser companion claim only with its installation hash', () => {
+    const now = Date.now();
+    const userId = 'user-1';
+    const organizationId = 'org-1';
+    const membershipId = 'member-1';
+    const clientSessionId = 'browser-installation-1';
+    const provenanceVersion = 1;
+    const { context, request } = createContext(
+      {
+        'x-collabute-internal-context': signContext({
+          version: 2,
+          audience: 'meeting',
+          method: 'POST',
+          path: '/meeting-capture/browser',
+          jti: 'request-browser-1',
+          userId,
+          organizationId,
+          iat: now,
+          exp: now + 60_000,
+          captureSurface: 'BROWSER_EXTENSION',
+          captureClientSessionId: clientSessionId,
+          captureInstallationIdSha256: 'b'.repeat(64),
+          captureMembershipId: membershipId,
+          captureProvenanceVersion: provenanceVersion,
+          captureProvenanceExpiresAt: now + 30_000,
+          captureBinding: createHash('sha256')
+            .update([userId, organizationId, membershipId, clientSessionId, '1'].join('\u0000'))
+            .digest('hex'),
+        }),
+      },
+      { method: 'POST', originalUrl: '/meeting-capture/browser' },
+    );
+    expect(guard.canActivate(context)).toBe(true);
+    expect((request as typeof request & { user?: { captureProvenance?: unknown } }).user).toMatchObject({
+      captureProvenance: { surface: 'BROWSER_EXTENSION', installationIdSha256: 'b'.repeat(64) },
+    });
+  });
+
   it('fails closed for legacy-labelled or malformed modern provenance claims', () => {
     const now = Date.now();
     const legacyWithModernField = signContext({

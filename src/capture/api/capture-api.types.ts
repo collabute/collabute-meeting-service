@@ -70,22 +70,23 @@ export interface CaptureApiRepository {
   reserveManual(input: {
     organizationId: string;
     userId: string;
-    surface: 'WEB' | 'DESKTOP';
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION';
     clientSessionId: string;
     idempotencyKey: string;
     meetingUrl: string;
     platform: 'GOOGLE_MEET' | 'ZOOM';
     scheduledJoinAt?: string;
+    source?: 'MANUAL' | 'BROWSER';
     policy: CapturePolicyView;
   }): Promise<CaptureCommandAck>;
   getActiveDisclosure(
-    surface: 'WEB' | 'DESKTOP',
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION',
     now: Date,
   ): Promise<PublicCaptureDisclosure | null>;
   acceptActiveDisclosure(input: {
     organizationId: string;
     userId: string;
-    surface: 'WEB' | 'DESKTOP';
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION';
     clientSessionId: string;
     idempotencyKey: string;
     now: Date;
@@ -93,7 +94,7 @@ export interface CaptureApiRepository {
   hasCurrentConsent(input: {
     organizationId: string;
     userId: string;
-    surface: 'WEB' | 'DESKTOP';
+    surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION';
     clientSessionId: string;
     now: Date;
   }): Promise<boolean>;
@@ -144,7 +145,7 @@ export type CaptureActor = Pick<
 >;
 
 export interface PublicCaptureReadiness {
-  trustedSurface: 'WEB' | 'DESKTOP';
+  trustedSurface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION';
   rolloutEnabled: boolean;
   permissionGranted: boolean;
   entitlement: 'ALLOWED' | 'PLAN_REQUIRED' | 'UNAVAILABLE';
