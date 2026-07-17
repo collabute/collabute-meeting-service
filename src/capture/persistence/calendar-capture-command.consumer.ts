@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { CronLockService } from '../../scheduled-jobs/cron-lock.service';
 import { CaptureSchedulerService } from '../scheduler/capture-scheduler.service';
@@ -15,6 +15,7 @@ import {
 @Injectable()
 export class CalendarCaptureCommandConsumer {
   private running = false;
+  private readonly logger = new Logger(CalendarCaptureCommandConsumer.name);
 
   constructor(
     private readonly commands: CaptureCommandRepository,
@@ -57,8 +58,16 @@ export class CalendarCaptureCommandConsumer {
     try {
       await this.execute(claim, now);
       await this.commands.complete(claim, new Date());
-    } catch {
+    } catch (error) {
       const failedAt = new Date();
+      // Commands are intentionally durable and provider-neutral, so never
+      // persist or log an arbitrary error message here. A raw exception can
+      // contain provider response data. The original implementation silently
+      // retried, which made a failed calendar reservation indistinguishable
+      // from a worker that had never run.
+      this.logger.error(
+        `Calendar capture command failed commandId=${claim.commandId} type=${claim.type} target=${claim.targetKind} reason=${this.failureReason(error)}`,
+      );
       await this.commands.retry(
         claim,
         failedAt,
@@ -66,6 +75,33 @@ export class CalendarCaptureCommandConsumer {
       );
     }
     return true;
+  }
+
+  private failureReason(error: unknown): string {
+    const message = error instanceof Error ? error.message : '';
+    const knownReasons: Record<string, string> = {
+      'Calendar BOT execution reservation is unavailable': 'BOT_RESERVATION_UNAVAILABLE',
+      'BOT execution rollout is disabled': 'BOT_EXECUTION_DISABLED',
+      'Calendar automation is not selected by trusted policy': 'CALENDAR_POLICY_REJECTED',
+      'BOT execution is not enabled by trusted policy': 'BOT_POLICY_REJECTED',
+      'BOT authority encryption is not configured': 'BOT_AUTHORITY_NOT_CONFIGURED',
+      'BOT execution session is stale': 'BOT_SESSION_STALE',
+      'BOT execution occurrence is stale': 'BOT_OCCURRENCE_STALE',
+      'Calendar automation target is missing': 'CALENDAR_TARGET_MISSING',
+      'Calendar automation session is stale': 'CALENDAR_SESSION_STALE',
+      'Calendar automation policy is no longer enabled': 'CALENDAR_POLICY_STALE',
+      'Calendar automation consent is no longer current': 'CALENDAR_CONSENT_STALE',
+      'Calendar automation disclosure is no longer current': 'CALENDAR_DISCLOSURE_STALE',
+    };
+    if (knownReasons[message]) return knownReasons[message];
+
+    // Database and infrastructure errors may carry SQL or provider payloads.
+    // Keep the log safe but distinguish their class for production triage.
+    const code =
+      error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : null;
+    return code ? `UNCLASSIFIED_CODE_${code.replace(/[^A-Z0-9_]/gi, '_')}` : 'UNCLASSIFIED';
   }
 
   private async execute(command: ClaimedCaptureCommand, now: Date): Promise<void> {
