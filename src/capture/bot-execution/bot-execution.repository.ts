@@ -56,6 +56,7 @@ export class BotExecutionRepository {
         meetingUrl: meetingCaptureSessions.meetingUrl,
         scheduledJoinAt: meetingCaptureSessions.scheduledJoinAt,
         occurrenceId: meetingCaptureSessions.occurrenceId,
+        policyMode: meetingCaptureSessions.policyModeSnapshot,
       })
       .from(meetingCaptureSessions)
       .where(
@@ -70,6 +71,7 @@ export class BotExecutionRepository {
       meetingUrl: row.meetingUrl,
       scheduledAnchor: row.scheduledJoinAt,
       occurrenceId: row.occurrenceId,
+      policyMode: row.policyMode,
     };
   }
 

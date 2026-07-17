@@ -40,6 +40,8 @@ export class BotExecutionReservationService {
     const decision = await this.ownership.resolveDecision({
       provenance,
       cohortKey: provenance.clientSessionId,
+      allowOptedInDesktopBot:
+        input.intent.action === 'MANUAL_CREATE' && context.policyMode === 'ALL_ELIGIBLE',
       occurrence: {
         organizationId: provenance.organizationId,
         meetingUrl: context.meetingUrl,

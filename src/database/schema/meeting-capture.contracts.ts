@@ -636,15 +636,18 @@ export interface CaptureModeControlsContract {
 
 export const DEFAULT_CAPTURE_MODE_CONTROLS: CaptureModeControlsContract = {
   allowWebBot: true,
-  allowDesktopBot: false,
+  // A desktop BOT still requires an explicit, persisted user policy. Keeping
+  // this capability enabled lets the profile-level meeting-bot opt-in take
+  // effect without changing the default desktop preference (local audio).
+  allowDesktopBot: true,
   allowDesktopLocal: true,
-  // Calendar capture remains individually opt-in through a user's
-  // ALL_ELIGIBLE policy. This default only permits that opted-in path.
+  // Calendar capture and explicit desktop bot requests remain individually
+  // opt-in through a user's ALL_ELIGIBLE policy.
   allowCalendarAutomation: true,
   forcedWebMode: null,
   forcedDesktopMode: null,
   webBotRolloutPercent: 100,
-  desktopBotRolloutPercent: 0,
+  desktopBotRolloutPercent: 100,
   ownershipEnforcementPercent: 0,
 };
 

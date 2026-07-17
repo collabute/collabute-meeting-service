@@ -307,6 +307,50 @@ describe('capture ownership core', () => {
     ).resolves.toBeNull();
   });
 
+  it('honors the persisted all-eligible policy for an explicit desktop bot action', async () => {
+    const repository = {
+      loadPreferenceAndControls: jest.fn().mockResolvedValue({ preference: null, controls: null }),
+      resolveOccurrence: jest.fn().mockResolvedValue({ id: 'occurrence-1' }),
+    };
+    const service = new CaptureOwnershipService(repository as never, {
+      masterEnabled: true,
+      shadowMode: false,
+      providerEnabled: true,
+      webBotEnabled: true,
+      desktopBotEnabled: true,
+    });
+    const provenance = {
+      trusted: true,
+      organizationId: 'org-1',
+      userId: 'user-1',
+      membershipId: 'member-1',
+      clientSessionId: 'desktop-session-1',
+      provenanceVersion: 1,
+      provenanceExpiresAt: new Date('2099-01-01T00:00:00.000Z'),
+      surface: 'DESKTOP',
+      installationIdSha256: null,
+      requestId: 'request-1',
+    } as const;
+    const decision = await service.resolveDecision({
+      provenance,
+      cohortKey: provenance.clientSessionId,
+      allowOptedInDesktopBot: true,
+      occurrence: {
+        organizationId: provenance.organizationId,
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        scheduledAnchor: now,
+        desiredMode: 'BOT',
+        decisionSource: 'USER_PREFERENCE',
+      },
+    });
+
+    expect(decision).toMatchObject({
+      mode: 'BOT',
+      decisionSource: 'USER_PREFERENCE',
+      providerAllowed: true,
+    });
+  });
+
   it('uses explicit two-phase bot release and never recovers cross-mode', async () => {
     const order: string[] = [];
     const ownership = {

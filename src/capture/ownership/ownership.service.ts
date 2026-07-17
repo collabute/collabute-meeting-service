@@ -48,6 +48,12 @@ export class CaptureOwnershipService {
     provenance: TrustedCaptureProvenance;
     occurrence: CaptureOccurrenceRequest;
     cohortKey: string;
+    /**
+     * Internal-only manual desktop path for a session whose persisted capture
+     * policy has already opted into eligible meeting bots. This is never
+     * accepted from an HTTP or IPC payload.
+     */
+    allowOptedInDesktopBot?: boolean;
   }): Promise<CaptureOwnershipDecision> {
     const provenance = assertTrustedBotProvenance(input.provenance);
     const { preference, controls } = await this.repository.loadPreferenceAndControls(
@@ -76,12 +82,22 @@ export class CaptureOwnershipService {
           ownershipEnforcementPercent: controls.ownershipEnforcementPercent,
         }
       : DEFAULT_CAPTURE_MODE_CONTROLS;
-    const decision = resolvePreferredCaptureMode({
+    const baseDecision = resolvePreferredCaptureMode({
       surface: provenance.surface,
       preference: effectivePreference,
       controls: effectiveControls,
       cohortKey: input.cohortKey,
     });
+    const optedInDesktopBot =
+      input.allowOptedInDesktopBot === true &&
+      provenance.surface === 'DESKTOP' &&
+      effectiveControls.forcedDesktopMode === null &&
+      effectiveControls.allowDesktopBot &&
+      effectivePreference?.desktopMode !== 'DISABLED' &&
+      baseDecision.mode === 'LOCAL_SYSTEM_AUDIO';
+    const decision = optedInDesktopBot
+      ? { ...baseDecision, mode: 'BOT' as const, decisionSource: 'USER_PREFERENCE' as const }
+      : baseDecision;
     const occurrence = await this.repository.resolveOccurrence({
       ...input.occurrence,
       organizationId: provenance.organizationId,
