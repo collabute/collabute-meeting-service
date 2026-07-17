@@ -386,6 +386,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
           // must never reach a provider through PLAN; the server-owned BOT
           // reservation emits the sole executable BOT_EXECUTION command.
           status: 'CANCELLED',
+          nextRunAt: null,
           processedAt: now,
         });
         return { commandId, status: 'CANCELLED' as const, replayed: false, captureId: sessionId };

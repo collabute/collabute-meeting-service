@@ -348,6 +348,9 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
         actorKind: 'USER',
         actorMembershipIdSnapshot: 'member-1',
         actorUserIdSnapshot: 'user-1',
+        status: 'CANCELLED',
+        nextRunAt: null,
+        processedAt: expect.any(Date),
       }),
     );
   });
