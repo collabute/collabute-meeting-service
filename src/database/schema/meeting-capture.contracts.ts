@@ -638,7 +638,9 @@ export const DEFAULT_CAPTURE_MODE_CONTROLS: CaptureModeControlsContract = {
   allowWebBot: true,
   allowDesktopBot: false,
   allowDesktopLocal: true,
-  allowCalendarAutomation: false,
+  // Calendar capture remains individually opt-in through a user's
+  // ALL_ELIGIBLE policy. This default only permits that opted-in path.
+  allowCalendarAutomation: true,
   forcedWebMode: null,
   forcedDesktopMode: null,
   webBotRolloutPercent: 100,
