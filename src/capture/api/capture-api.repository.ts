@@ -937,6 +937,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
     })();
     return {
       id: row.id,
+      meetingId: row.meetingId,
       platform: row.platform,
       source: row.source,
       status: row.status,
