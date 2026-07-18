@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 
 jest.mock('drizzle-orm', () => ({
   and: jest.fn(() => 'and-condition'),
@@ -104,12 +104,19 @@ function createService(selectResults: unknown[], updateResult: unknown[] = []) {
     db: {
       select,
       update: jest.fn().mockReturnValue(updateReturning(updateResult)),
+      delete: jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue(undefined) }),
     },
   };
   const inngest = {
     triggerMeetingProcessing: jest.fn().mockResolvedValue(undefined),
   };
+  const audioService = {
+    deleteChunks: jest.fn().mockResolvedValue({ deleted: 0 }),
+  };
 
+  const ownership = {
+    requiresLocalOwnershipForUnmappedDesktopStart: jest.fn().mockResolvedValue(false),
+  };
   const service = new MeetingsService(
     drizzle as never,
     inngest as never,
@@ -118,9 +125,11 @@ function createService(selectResults: unknown[], updateResult: unknown[] = []) {
     {} as never,
     {} as never,
     {} as never,
+    audioService as never,
+    ownership as never,
   );
 
-  return { service, drizzle, inngest };
+  return { service, drizzle, inngest, audioService, ownership };
 }
 
 describe('MeetingsService.endMeeting', () => {
@@ -143,7 +152,7 @@ describe('MeetingsService.endMeeting', () => {
     });
   });
 
-  it('returns the current state when the meeting is already ending', async () => {
+  it('re-dispatches with the idempotent event when the meeting is already ending', async () => {
     const meeting = createMeeting('PROCESSING', {
       actualEnd: new Date('2026-05-15T09:19:00.000Z'),
     });
@@ -158,10 +167,13 @@ describe('MeetingsService.endMeeting', () => {
     expect(result.status).toBe('PROCESSING');
     expect(result.hasTranscription).toBe(true);
     expect(drizzle.db.update).not.toHaveBeenCalled();
-    expect(inngest.triggerMeetingProcessing).not.toHaveBeenCalled();
+    expect(inngest.triggerMeetingProcessing).toHaveBeenCalledWith({
+      meetingId: 'meeting-1',
+      organizationId: 'org-1',
+    });
   });
 
-  it('does not trigger processing twice when another end request wins the update race', async () => {
+  it('re-dispatches safely when another end request wins the update race', async () => {
     const meeting = createMeeting('IN_PROGRESS');
     const current = createMeeting('PROCESSING', {
       actualEnd: new Date('2026-05-15T09:19:00.000Z'),
@@ -179,7 +191,10 @@ describe('MeetingsService.endMeeting', () => {
     const result = await service.endMeeting('meeting-1', 'org-1');
 
     expect(result.status).toBe('PROCESSING');
-    expect(inngest.triggerMeetingProcessing).not.toHaveBeenCalled();
+    expect(inngest.triggerMeetingProcessing).toHaveBeenCalledWith({
+      meetingId: 'meeting-1',
+      organizationId: 'org-1',
+    });
   });
 
   it('still rejects meetings that have not started', async () => {
@@ -187,5 +202,192 @@ describe('MeetingsService.endMeeting', () => {
     const { service } = createService([selectLimit([meeting])]);
 
     await expect(service.endMeeting('meeting-1', 'org-1')).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects the generic end lifecycle for an ownership-backed meeting', async () => {
+    const meeting = createMeeting('IN_PROGRESS', { captureOccurrenceId: 'occurrence-1' });
+    const { service, drizzle } = createService([selectLimit([meeting])]);
+
+    await expect(service.endMeeting('meeting-1', 'org-1')).rejects.toThrow(ConflictException);
+    expect(drizzle.db.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('MeetingsService.delete', () => {
+  it('purges durable raw audio before deleting the meeting row', async () => {
+    const meeting = createMeeting('COMPLETED');
+    const { service, drizzle, audioService } = createService([selectLimit([meeting])]);
+
+    await service.delete('meeting-1', 'org-1');
+
+    expect(audioService.deleteChunks).toHaveBeenCalledWith('meeting-1', 'org-1');
+    expect(audioService.deleteChunks.mock.invocationCallOrder[0]).toBeLessThan(
+      drizzle.db.delete.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('rejects generic deletion for an ownership-backed meeting', async () => {
+    const meeting = createMeeting('COMPLETED', { captureOccurrenceId: 'occurrence-1' });
+    const { service, audioService, drizzle } = createService([selectLimit([meeting])]);
+
+    await expect(service.delete('meeting-1', 'org-1')).rejects.toThrow(ConflictException);
+    expect(audioService.deleteChunks).not.toHaveBeenCalled();
+    expect(drizzle.db.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe('MeetingsService.update', () => {
+  it('rejects generic status mutation for an ownership-backed meeting', async () => {
+    const meeting = createMeeting('IN_PROGRESS', { captureOccurrenceId: 'occurrence-1' });
+    const { service, drizzle } = createService([selectLimit([meeting])]);
+
+    await expect(service.update('meeting-1', 'org-1', { status: 'PROCESSING' })).rejects.toThrow(
+      ConflictException,
+    );
+    expect(drizzle.db.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('MeetingsService.quickStart ownership', () => {
+  const ownershipInput = {
+    source: 'MANUAL' as const,
+    meetingUrl: 'https://meet.google.com/abc-defg-hij',
+    ownership: {
+      expectedGeneration: 0,
+      leaseToken: 'l'.repeat(32),
+      scheduledAnchor: new Date('2026-07-11T10:00:00.000Z'),
+    },
+  };
+
+  it('fails closed instead of downgrading a claimed local capture without desktop provenance', async () => {
+    const { service } = createService([]);
+
+    await expect(
+      service.quickStart(
+        {
+          id: 'user-1',
+          organizationId: 'org-1',
+          role: 'member',
+          permissions: [],
+        },
+        ownershipInput,
+      ),
+    ).rejects.toThrow('trusted DESKTOP provenance');
+  });
+
+  it('fails closed for an enforced trusted desktop quick-start without a normalized occurrence', async () => {
+    const { service, ownership } = createService([]);
+    ownership.requiresLocalOwnershipForUnmappedDesktopStart.mockResolvedValue(true);
+    const user = {
+      id: 'user-1',
+      organizationId: 'org-1',
+      role: 'member',
+      permissions: [],
+      captureProvenance: {
+        trusted: true as const,
+        organizationId: 'org-1',
+        userId: 'user-1',
+        surface: 'DESKTOP' as const,
+        clientSessionId: 'capture-session-1',
+        installationIdSha256: 'a'.repeat(64),
+        membershipId: 'member-1',
+        provenanceVersion: 1,
+        provenanceExpiresAt: new Date('2026-07-11T11:00:00.000Z'),
+        requestId: 'request-1',
+      },
+    };
+
+    await expect(service.quickStart(user, { source: 'MANUAL' })).rejects.toThrow(
+      ForbiddenException,
+    );
+  });
+
+  it('creates the meeting only through the ownership transaction and emits after it commits', async () => {
+    const meeting = createMeeting('IN_PROGRESS', {
+      meetingUrl: ownershipInput.meetingUrl,
+      captureOccurrenceId: 'occurrence-1',
+    });
+    const transaction = {
+      insert: jest
+        .fn()
+        .mockReturnValueOnce({
+          values: jest.fn().mockReturnValue({
+            returning: jest.fn().mockResolvedValue([meeting]),
+          }),
+        })
+        .mockReturnValueOnce({ values: jest.fn().mockResolvedValue(undefined) }),
+    };
+    const drizzle = {
+      db: {
+        select: jest.fn().mockReturnValue({
+          from: jest.fn().mockReturnValue({
+            innerJoin: jest.fn().mockReturnValue({
+              where: jest.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+        insert: jest.fn(),
+      },
+    };
+    const ownership = {
+      claimAndActivateLocal: jest.fn(async (input) => {
+        const created = await input.createLocalMeeting(transaction, 'occurrence-1');
+        return {
+          ownershipId: 'ownership-1',
+          generation: 1,
+          leaseExpiresAt: new Date('2026-07-11T10:00:45.000Z'),
+          value: created.value,
+        };
+      }),
+    };
+    const wsService = { emitMeetingStarted: jest.fn() };
+    const service = new MeetingsService(
+      drizzle as never,
+      { triggerMeetingProcessing: jest.fn() } as never,
+      {} as never,
+      wsService as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { deleteChunks: jest.fn() } as never,
+      ownership as never,
+    );
+    const user = {
+      id: 'user-1',
+      organizationId: 'org-1',
+      email: 'user@example.com',
+      name: 'User One',
+      role: 'member',
+      permissions: [],
+      captureProvenance: {
+        trusted: true as const,
+        organizationId: 'org-1',
+        userId: 'user-1',
+        surface: 'DESKTOP' as const,
+        clientSessionId: 'capture-session-1',
+        installationIdSha256: 'a'.repeat(64),
+        membershipId: 'member-1',
+        provenanceVersion: 1,
+        provenanceExpiresAt: new Date('2026-07-11T11:00:00.000Z'),
+        requestId: 'request-1',
+      },
+    };
+
+    const result = await service.quickStart(user, ownershipInput, 'idem-quick-start');
+
+    expect(drizzle.db.insert).not.toHaveBeenCalled();
+    expect(ownership.claimAndActivateLocal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedGeneration: 0,
+        leaseToken: ownershipInput.ownership.leaseToken,
+        cohortKey: 'idem-quick-start',
+      }),
+    );
+    expect(transaction.insert).toHaveBeenCalledTimes(2);
+    expect(wsService.emitMeetingStarted).toHaveBeenCalledWith(
+      'meeting-1',
+      expect.objectContaining({ meetingId: 'meeting-1' }),
+    );
+    expect(result.ownership).toMatchObject({ ownershipId: 'ownership-1', generation: 1 });
   });
 });

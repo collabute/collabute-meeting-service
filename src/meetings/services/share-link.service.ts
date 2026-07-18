@@ -121,8 +121,7 @@ export class ShareLinkService {
       createdBy: userId,
     });
 
-    const baseUrl = process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
-    const shareUrl = `${baseUrl}/${token}`;
+    const shareUrl = this.buildShareUrl(token);
 
     return {
       token,
@@ -130,6 +129,11 @@ export class ShareLinkService {
       accessMode: input.accessMode,
       expiresAt: expiresAt.toISOString(),
     };
+  }
+
+  buildShareUrl(token: string): string {
+    const baseUrl = process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
+    return `${baseUrl}/${token}`;
   }
 
   /**
@@ -216,11 +220,9 @@ export class ShareLinkService {
 
     if (!share) return null;
 
-    const baseUrl = process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
-
     return {
       token: share.token,
-      shareUrl: `${baseUrl}/${share.token}`,
+      shareUrl: this.buildShareUrl(share.token),
       accessMode: share.accessMode as 'public' | 'private',
       expiresAt: share.expiresAt.toISOString(),
     };

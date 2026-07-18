@@ -1,7 +1,19 @@
-import { pgTable, text, timestamp, index, unique, boolean, jsonb } from 'drizzle-orm/pg-core';
-import { relations, type InferSelectModel } from 'drizzle-orm';
+import {
+  pgTable,
+  text,
+  timestamp,
+  index,
+  unique,
+  boolean,
+  jsonb,
+  integer,
+  uniqueIndex,
+  check,
+} from 'drizzle-orm/pg-core';
+import { relations, sql, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
-import { users, organizations } from './auth';
+import { user, organization } from './auth';
+import { meetingCapturePlatformEnum } from './enums';
 
 export type CalendarProvider = 'google' | 'outlook';
 
@@ -28,6 +40,27 @@ export const calendarEvents = pgTable(
     // Meeting link (Google Meet, Zoom, etc.)
     meetingUrl: text('meeting_url'),
     sourceUrl: text('source_url'),
+    meetingPlatform: meetingCapturePlatformEnum('meeting_platform'),
+
+    // Provider-normalized ownership and the connected user's attendance state.
+    organizerEmail: text('organizer_email'),
+    organizerDisplayName: text('organizer_display_name'),
+    organizerIsSelf: boolean('organizer_is_self').notNull().default(false),
+    selfAttendeeEmail: text('self_attendee_email'),
+    // Kept as text because Google/Microsoft may introduce response states.
+    selfResponseStatus: text('self_response_status'),
+    eventStatus: text('event_status'),
+
+    // Recurrence identity and the occurrence's original scheduled start.
+    recurringEventId: text('recurring_event_id'),
+    recurrenceRule: text('recurrence_rule'),
+    originalStartTime: timestamp('original_start_time', { withTimezone: true }),
+
+    // Detect schedule/link/attendee changes that require bot reconciliation.
+    materialFingerprint: text('material_fingerprint'),
+    materialChangeVersion: integer('material_change_version').notNull().default(0),
+    materialChangedAt: timestamp('material_changed_at', { withTimezone: true }),
+    providerUpdatedAt: timestamp('provider_updated_at', { withTimezone: true }),
 
     // Attendees stored as JSON array of emails
     attendees: text('attendees').array(),
@@ -51,10 +84,8 @@ export const calendarEvents = pgTable(
     reminder1minSentAt: timestamp('reminder_1min_sent_at', {
       withTimezone: true,
     }),
-
-    // Tracks when the pre-meeting briefing DM (Slack/Teams) was sent.
-    // Separate from the reminder columns so the WebSocket/inbox reminder and the
-    // briefing DM are de-duped independently (one briefing per event per window).
+    // Pre-meeting Slack/Teams briefing delivery (10-min window), tracked
+    // independently of the desktop reminder columns above.
     briefingSentAt: timestamp('briefing_sent_at', {
       withTimezone: true,
     }),
@@ -67,8 +98,12 @@ export const calendarEvents = pgTable(
     lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }).notNull().defaultNow(),
 
     // Ownership
-    userId: text('user_id').notNull(),
-    organizationId: text('organization_id'),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organization.id, { onDelete: 'cascade' }),
 
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
@@ -76,30 +111,69 @@ export const calendarEvents = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (table) => [
+  (table) => ({
+    tenantIdentityUidx: uniqueIndex('calendar_events_id_org_uidx').on(
+      table.id,
+      table.organizationId,
+    ),
     // Unique constraint on user + provider event ID
-    unique('calendar_events_user_provider_event_unique').on(
+    userProviderEventUnique: unique('calendar_events_user_provider_event_unique').on(
       table.userId,
       table.provider,
       table.externalEventId,
     ),
     // Index for querying upcoming events
-    index('calendar_events_user_start_time_idx').on(table.userId, table.startTime),
+    userStartTimeIdx: index('calendar_events_user_start_time_idx').on(
+      table.userId,
+      table.startTime,
+    ),
     // Index for reminder queries
-    index('calendar_events_start_time_idx').on(table.startTime),
+    startTimeIdx: index('calendar_events_start_time_idx').on(table.startTime),
     // Index for organization queries
-    index('calendar_events_organization_id_idx').on(table.organizationId),
-  ],
+    organizationIdIdx: index('calendar_events_organization_id_idx').on(table.organizationId),
+    organizationMaterialChangeIdx: index('calendar_events_org_material_change_idx').on(
+      table.organizationId,
+      table.materialChangedAt,
+    ),
+    recurringEventIdx: index('calendar_events_recurring_event_idx').on(
+      table.organizationId,
+      table.provider,
+      table.recurringEventId,
+    ),
+    recurringOccurrenceUidx: uniqueIndex('calendar_events_recurring_occurrence_uidx')
+      .on(
+        table.organizationId,
+        table.userId,
+        table.provider,
+        table.externalCalendarId,
+        table.recurringEventId,
+        table.originalStartTime,
+      )
+      .where(sql`${table.recurringEventId} is not null and ${table.originalStartTime} is not null`),
+    organizationStatusStartIdx: index('calendar_events_org_status_start_idx').on(
+      table.organizationId,
+      table.eventStatus,
+      table.startTime,
+    ),
+    materialChangeVersionCheck: check(
+      'calendar_events_material_change_version_check',
+      sql`${table.materialChangeVersion} >= 0`,
+    ),
+    softCancellationCheck: check(
+      'calendar_events_soft_cancellation_check',
+      sql`lower(trim(coalesce(${table.eventStatus}, ''))) not in ('cancelled', 'canceled', 'deleted') or (${table.isDismissed} = true and ${table.materialChangedAt} is not null and ${table.materialChangeVersion} > 0)`,
+    ),
+  }),
 );
 
 export const calendarEventsRelations = relations(calendarEvents, ({ one }) => ({
-  user: one(users, {
+  user: one(user, {
     fields: [calendarEvents.userId],
-    references: [users.id],
+    references: [user.id],
   }),
-  organization: one(organizations, {
+  organization: one(organization, {
     fields: [calendarEvents.organizationId],
-    references: [organizations.id],
+    references: [organization.id],
   }),
 }));
 
@@ -147,16 +221,19 @@ export const calendarSyncState = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (table) => [
-    unique('calendar_provider_sync_state_user_provider_unique').on(table.userId, table.provider),
-    index('calendar_provider_sync_state_next_sync_idx').on(table.nextSyncAt),
-  ],
+  (table) => ({
+    userProviderUnique: unique('calendar_provider_sync_state_user_provider_unique').on(
+      table.userId,
+      table.provider,
+    ),
+    nextSyncIdx: index('calendar_provider_sync_state_next_sync_idx').on(table.nextSyncAt),
+  }),
 );
 
 export const calendarSyncStateRelations = relations(calendarSyncState, ({ one }) => ({
-  user: one(users, {
+  user: one(user, {
     fields: [calendarSyncState.userId],
-    references: [users.id],
+    references: [user.id],
   }),
 }));
 

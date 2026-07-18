@@ -80,6 +80,8 @@ export interface AudioChunkPayload {
   channels: number;
   samples: number;
   data: string; // Base64 encoded Float32Array
+  /** Ownership generation; 0 is the legacy/non-owned capture namespace. */
+  captureGeneration?: number;
 }
 
 // Real-time transcript payload (WebSocket event)
@@ -98,6 +100,8 @@ export interface RealtimeTranscriptPayload {
 export type MeetingMode = 'STANDARD' | 'MEETING_ROOM';
 
 export type RealtimeTranscriptCallback = (payload: RealtimeTranscriptPayload) => void;
+/** Returns true only while the capture generation remains allowed to persist. */
+export type RealtimeTranscriptPersistenceFence = () => Promise<boolean>;
 
 /**
  * Shared contract implemented by every live-transcription provider
@@ -108,14 +112,19 @@ export type RealtimeTranscriptCallback = (payload: RealtimeTranscriptPayload) =>
 export interface LiveTranscriptionProvider {
   readonly providerName: 'deepgram' | 'xai';
   isAvailable(): boolean;
-  registerCallback(meetingId: string, callback: RealtimeTranscriptCallback): void;
-  unregisterCallback(meetingId: string): void;
-  hasCallback(meetingId: string): boolean;
-  setMeetingMode(meetingId: string, mode: MeetingMode): void;
-  getMeetingMode(meetingId: string): MeetingMode;
-  processAudioChunk(chunk: AudioChunkPayload): void;
-  closeSession(meetingId: string, source: 'system' | 'microphone'): void;
-  closeAllSessions(meetingId: string): void;
+  registerCallback(
+    meetingId: string,
+    callback: RealtimeTranscriptCallback,
+    generation?: number,
+    persistenceFence?: RealtimeTranscriptPersistenceFence,
+  ): void;
+  unregisterCallback(meetingId: string, generation?: number): void;
+  hasCallback(meetingId: string, generation?: number): boolean;
+  setMeetingMode(meetingId: string, mode: MeetingMode, generation?: number): void;
+  getMeetingMode(meetingId: string, generation?: number): MeetingMode;
+  processAudioChunk(chunk: AudioChunkPayload): Promise<void>;
+  closeSession(meetingId: string, source: 'system' | 'microphone', generation?: number): void;
+  closeAllSessions(meetingId: string, generation?: number): Promise<void>;
 }
 
 export const REALTIME_TRANSCRIPTION_ACTIVE = 'REALTIME_TRANSCRIPTION_ACTIVE';

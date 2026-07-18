@@ -12,6 +12,10 @@ export class InngestService {
     this.logger.debug(`Inngest base URL: ${process.env.INNGEST_BASE_URL || 'default'}`);
     try {
       const result = await this.client.send({
+        // Normal finalization remains meeting-scoped. A canonical Recall
+        // revision gets its own durable idempotency key, so a later revision
+        // cannot be silently deduplicated behind an earlier one.
+        id: `meeting-processing:${data.meetingId}:${data.reindexRevisionId ?? 'current'}`,
         name: 'meeting/processing.started',
         data,
       });

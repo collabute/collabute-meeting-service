@@ -4,6 +4,8 @@ import { PERMISSIONS_KEY, Permission } from '../common/guards/permissions.guard'
 import type { RequestUser } from '../common';
 import type { MeetingsController as MeetingsControllerType } from './meetings.controller';
 
+jest.mock('@paralleldrive/cuid2', () => ({ createId: () => 'test-cuid' }));
+
 jest.mock('./meetings.service', () => ({
   MeetingsService: class {},
 }));
@@ -31,6 +33,7 @@ jest.mock('./services/meeting-search.service', () => ({
   MeetingSearchService: class {},
 }));
 
+// oxlint-disable-next-line typescript/no-require-imports -- load after Jest module mocks
 const { MeetingsController } = require('./meetings.controller') as {
   MeetingsController: typeof MeetingsControllerType;
 };
@@ -44,16 +47,18 @@ describe('MeetingsController', () => {
     permissions: [Permission.MEETING_CREATE],
   };
 
-  let meetingsService: { endMeeting: jest.Mock };
+  let meetingsService: { endMeeting: jest.Mock; delete: jest.Mock };
   let accessService: {
     isAdminOrOwner: jest.Mock;
     assertViewerCanAccessMeeting: jest.Mock;
   };
   let controller: MeetingsControllerType;
+  let realtimeTranscription: { closeAllSessions: jest.Mock };
 
   beforeEach(() => {
     meetingsService = {
       endMeeting: jest.fn().mockResolvedValue({ id: 'meeting-1' }),
+      delete: jest.fn().mockResolvedValue(undefined),
     };
     accessService = {
       isAdminOrOwner: jest.fn().mockReturnValue(false),
@@ -64,6 +69,7 @@ describe('MeetingsController', () => {
         canRegenerateSummary: true,
       }),
     };
+    realtimeTranscription = { closeAllSessions: jest.fn().mockResolvedValue(undefined) };
 
     controller = new MeetingsController(
       meetingsService as never,
@@ -71,6 +77,10 @@ describe('MeetingsController', () => {
       {} as never,
       accessService as never,
       {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      realtimeTranscription as never,
     );
   });
 
@@ -94,6 +104,7 @@ describe('MeetingsController', () => {
       role: 'member',
     });
     expect(meetingsService.endMeeting).toHaveBeenCalledWith('meeting-1', 'org-1');
+    expect(realtimeTranscription.closeAllSessions).toHaveBeenCalledWith('meeting-1');
   });
 
   it('still blocks members without meeting write access', async () => {
@@ -108,5 +119,25 @@ describe('MeetingsController', () => {
       ForbiddenException,
     );
     expect(meetingsService.endMeeting).not.toHaveBeenCalled();
+    expect(realtimeTranscription.closeAllSessions).not.toHaveBeenCalled();
+    await expect(controller.delete(memberUser, 'meeting-1')).rejects.toThrow(ForbiddenException);
+    expect(meetingsService.delete).not.toHaveBeenCalled();
+  });
+
+  it('waits for the provider tail flush before starting final processing', async () => {
+    let finishClose: (() => void) | undefined;
+    realtimeTranscription.closeAllSessions.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finishClose = resolve;
+      }),
+    );
+
+    const ending = controller.endMeeting(memberUser, 'meeting-1');
+    await Promise.resolve();
+    expect(meetingsService.endMeeting).not.toHaveBeenCalled();
+
+    finishClose?.();
+    await ending;
+    expect(meetingsService.endMeeting).toHaveBeenCalledWith('meeting-1', 'org-1');
   });
 });

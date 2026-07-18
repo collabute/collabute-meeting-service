@@ -7,32 +7,9 @@ export interface CalendarDependencies {
   calendarNotification: CalendarNotificationService;
 }
 
-/**
- * Cron job that runs every minute to check for and send calendar reminders
- * Sends reminders at 10 minutes and 1 minute before meeting start
- */
-export function createCalendarReminderWorkflow(deps: CalendarDependencies) {
-  return inngest.createFunction(
-    {
-      id: 'calendar-reminder-check',
-      retries: 1,
-    },
-    { cron: '* * * * *' }, // Every minute
-    async ({ step, logger }) => {
-      const result = await step.run('check-and-send-reminders', async () => {
-        return deps.calendarNotification.checkAndSendReminders();
-      });
-
-      logger.info('Calendar reminder check completed', {
-        sent10min: result.sent10min,
-        sent1min: result.sent1min,
-        errors: result.errors.length,
-      });
-
-      return result;
-    },
-  );
-}
+// The every-minute calendar-reminder-check cron moved in-process to
+// ScheduledJobsService (@nestjs/schedule) — its tick volume alone dominated
+// the Inngest plan quota.
 
 /**
  * Cron job that runs every 2 hours to sync calendar events from Google

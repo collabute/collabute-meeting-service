@@ -150,6 +150,7 @@ const extractFallbackTopics = (messages: ConversationSummaryMessage[]): string[]
     ['meeting', /\bmeeting|meetings|summary|recap\b/],
     ['slack', /\bslack|channel|thread|#\w+/],
     ['vercel', /\bvercel|deployment|runtime|build\b/],
+    ['notion', /\bnotion\b/],
     ['calendar', /\bcalendar|schedule|event\b/],
     ['jira', /\bjira\b/],
     ['linear', /\blinear\b/],

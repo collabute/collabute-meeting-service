@@ -14,6 +14,7 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import { CurrentUser, type RequestUser, InternalAuthGuard } from '../common';
 import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
+import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { ChatService } from './chat.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import type { ReplayRunResult, Run } from './run.types';
@@ -38,6 +39,8 @@ const ChatIntentSchema = z.enum([
   'slack',
   'vercel',
   'posthog',
+  'notion',
+  'web',
   'insights',
   'linearAgent',
   'jiraAgent',
@@ -165,7 +168,10 @@ export class ChatController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Chat stream error: ${message}`);
-      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+      // Raw error text (provider payloads, stack fragments) must not reach chat.
+      res.write(
+        `data: ${JSON.stringify({ type: 'error', error: toUserFacingStreamError(error) })}\n\n`,
+      );
     } finally {
       res.end();
     }
@@ -202,7 +208,7 @@ export class ChatController {
   }
 
   /**
-   * Stream chat for agent clients (Slack, API)
+   * Stream chat for agent clients (Slack, Teams, iMessage, API)
    * POST /api/chat/agent-stream
    *
    * Differences from /stream:
@@ -253,6 +259,8 @@ export class ChatController {
         validated.conversationId,
         validated.linearContext,
         validated.jiraContext,
+        validated.source,
+        validated.channelContext,
       );
 
       for await (const event of generator) {
@@ -271,7 +279,10 @@ export class ChatController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Agent stream error: ${message}`);
-      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+      // Raw error text (provider payloads, stack fragments) must not reach chat.
+      res.write(
+        `data: ${JSON.stringify({ type: 'error', error: toUserFacingStreamError(error) })}\n\n`,
+      );
     } finally {
       res.end();
     }
@@ -318,10 +329,7 @@ export class ChatController {
 
   @Get('runs/:runId')
   @RequireAdminOrOwner()
-  async getRun(
-    @CurrentUser() user: RequestUser,
-    @Param('runId') runId: string,
-  ): Promise<Run> {
+  async getRun(@CurrentUser() user: RequestUser, @Param('runId') runId: string): Promise<Run> {
     if (!user.organizationId) {
       throw new BadRequestException('User must be part of an organization');
     }
@@ -441,7 +449,9 @@ export class ChatController {
 
   @Post('eval/failure/:failureId/resolve')
   @RequireAdminOrOwner()
-  async resolveEvalFailure(@Param('failureId') failureId: string): Promise<Record<string, unknown>> {
+  async resolveEvalFailure(
+    @Param('failureId') failureId: string,
+  ): Promise<Record<string, unknown>> {
     const record = await this.evalFailureService.resolveFailure(failureId);
     if (!record) {
       throw new BadRequestException('Eval failure not found');

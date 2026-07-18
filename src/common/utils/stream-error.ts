@@ -82,6 +82,48 @@ function formatWithCode(
   return base;
 }
 
+const USER_FACING_ERROR_RULES: Array<{ pattern: RegExp; message: string }> = [
+  {
+    pattern: /interrupted before it finished|aborted|abort/i,
+    message: 'The response was interrupted before it finished. Please try again.',
+  },
+  {
+    pattern: /rate.?limit|too many requests|overloaded|\b429\b/i,
+    message: 'The AI service is a bit overloaded right now. Please try again in a moment.',
+  },
+  {
+    pattern: /quota|billing|payment|insufficient|\b402\b/i,
+    message: 'The AI service is temporarily unavailable. Please try again shortly.',
+  },
+  {
+    pattern:
+      /timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|fetch failed|network|socket/i,
+    message: 'The connection to the AI service was interrupted. Please try again.',
+  },
+  {
+    pattern: /context.?length|prompt is too long|maximum.*tokens|token limit/i,
+    message: 'This conversation has grown too long to continue. Please start a new chat.',
+  },
+];
+
+const DEFAULT_USER_FACING_STREAM_ERROR =
+  'Something went wrong while generating a response. Please try again.';
+
+/**
+ * Maps any stream/provider error to a message safe to show end users in chat.
+ * Provider payloads (status codes, request IDs, stack fragments, model names)
+ * must never surface verbatim — use formatStreamErrorMessage for logs instead.
+ */
+export function toUserFacingStreamError(error: unknown): string {
+  const message = formatStreamErrorMessage(error);
+  for (const rule of USER_FACING_ERROR_RULES) {
+    if (rule.pattern.test(message)) {
+      return rule.message;
+    }
+  }
+  return DEFAULT_USER_FACING_STREAM_ERROR;
+}
+
 /**
  * Normalizes provider/SSE error payloads (including nested OpenAI envelopes) for logs and clients.
  */

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
 import type { ToolDefinition } from '../../ai';
+import { buildToolErrorEnvelope } from './tool-error-envelope';
 
 export interface McpBridgeContext {
   userId: string;
@@ -30,7 +31,68 @@ type McpToolName =
   | 'posthog.get_error'
   | 'posthog.web_analytics_digest'
   | 'posthog.llm_cost_summary'
-  | 'posthog.search_docs';
+  | 'posthog.search_docs'
+  | 'notion.search'
+  | 'notion.get_page'
+  | 'notion.get_data_source'
+  | 'notion.query_data_source'
+  | 'notion.create_page'
+  | 'notion.append_to_page'
+  | 'notion.update_page_properties';
+
+export type NotionWriteToolName =
+  | 'notion.create_page'
+  | 'notion.append_to_page'
+  | 'notion.update_page_properties';
+
+type McpBridgeProvider = 'posthog' | 'notion';
+
+interface McpProviderConfig {
+  prefix: string;
+  integrationType: McpBridgeProvider;
+  integrationName: string;
+  scope: string;
+  mintScopes: string[];
+}
+
+const PROVIDER_CONFIGS: Record<McpBridgeProvider, McpProviderConfig> = {
+  posthog: {
+    prefix: 'posthog.',
+    integrationType: 'posthog',
+    integrationName: 'PostHog',
+    scope: 'posthog:read',
+    mintScopes: ['posthog:read'],
+  },
+  notion: {
+    prefix: 'notion.',
+    integrationType: 'notion',
+    integrationName: 'Notion',
+    scope: 'notion:read',
+    mintScopes: ['notion:read'],
+  },
+};
+
+const NOTION_WRITE_MCP_TOOLS = new Set<McpToolName>([
+  'notion.create_page',
+  'notion.append_to_page',
+  'notion.update_page_properties',
+]);
+
+// Both status checks are awaited on every chat/agent request (see
+// resolveOrganizationToolSettings), so a hung gateway socket must never be
+// allowed to stall the whole request — bound it like the other clients do.
+const STATUS_CHECK_TIMEOUT_MS = 8000;
+
+function providerForTool(toolName: McpToolName): McpProviderConfig {
+  return toolName.startsWith('notion.') ? PROVIDER_CONFIGS.notion : PROVIDER_CONFIGS.posthog;
+}
+
+/** Least privilege: only confirmed write executions mint the write scope. */
+function mintScopesForTool(provider: McpProviderConfig, toolName: McpToolName): string[] {
+  return NOTION_WRITE_MCP_TOOLS.has(toolName)
+    ? ['notion:read', 'notion:write']
+    : provider.mintScopes;
+}
 
 const PROJECT_SCOPED_POSTHOG_TOOLS = new Set<McpToolName>([
   'posthog.project_status',
@@ -173,6 +235,106 @@ export class McpToolBridgeClient {
     };
   }
 
+  buildNotionTools(ctx: McpBridgeContext): Record<string, ToolDefinition> {
+    return {
+      searchNotion: this.tool(
+        'Search Notion pages and databases by title in the connected workspace. Notion search only matches page/database titles, not body text — search first, then read matching pages with getNotionPage.',
+        z.object({
+          query: z.string().min(1).describe('Title text to search for'),
+          limit: z.number().int().min(1).max(25).optional(),
+          objectType: z
+            .enum(['page', 'data_source'])
+            .optional()
+            .describe('Restrict results to pages or databases'),
+        }),
+        ctx,
+        'notion.search',
+      ),
+      getNotionPage: this.tool(
+        'Fetch a Notion page by ID or URL. Returns title, url, flattened properties, and the page body as markdown.',
+        z.object({
+          pageId: z.string().min(1).describe('Notion page ID or URL'),
+          maxBlocks: z.number().int().min(1).max(1000).optional(),
+        }),
+        ctx,
+        'notion.get_page',
+      ),
+      getNotionDataSource: this.tool(
+        'Fetch a Notion database schema (property names, types, and select/status options). Call this before querying with filters or preparing database-row writes.',
+        z.object({
+          dataSourceId: z.string().min(1).optional(),
+          databaseId: z.string().min(1).optional().describe('Database ID or URL'),
+        }),
+        ctx,
+        'notion.get_data_source',
+      ),
+      queryNotionDataSource: this.tool(
+        'Query rows of a Notion database with optional Notion filter/sorts JSON. Returns rows with flattened property values and a nextCursor for pagination.',
+        z.object({
+          dataSourceId: z.string().min(1).optional(),
+          databaseId: z.string().min(1).optional(),
+          filter: z.record(z.string(), z.unknown()).optional(),
+          sorts: z.array(z.record(z.string(), z.unknown())).optional(),
+          limit: z.number().int().min(1).max(100).optional(),
+          cursor: z.string().min(1).optional(),
+        }),
+        ctx,
+        'notion.query_data_source',
+      ),
+    };
+  }
+
+  /**
+   * Executes a Notion write tool. Used by the chat confirm-action dispatch —
+   * write tools are never exposed to the model directly; they run behind the
+   * prepare -> confirm flow.
+   */
+  async callNotionTool(
+    ctx: McpBridgeContext,
+    toolName: NotionWriteToolName,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    return this.callTool(ctx, toolName, args);
+  }
+
+  /** Notion connections are per-user (unlike org-scoped PostHog). */
+  async getNotionStatus(
+    userId: string,
+  ): Promise<{ isConnected: boolean; workspaceName?: string; error?: string }> {
+    if (!this.gatewayUrl || !this.internalKey) {
+      return { isConnected: false, error: 'Notion bridge is not configured' };
+    }
+
+    try {
+      const response = await fetch(`${this.gatewayUrl}/internal/notion/status`, {
+        method: 'GET',
+        headers: {
+          'x-internal-key': this.internalKey,
+          'x-user-id': userId,
+        },
+        signal: AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        status?: string;
+        workspaceName?: string;
+        error?: string;
+      };
+      if (!response.ok) {
+        return {
+          isConnected: false,
+          error: payload.error ?? `Notion status failed with ${response.status}`,
+        };
+      }
+      return {
+        isConnected: payload.status === 'connected',
+        workspaceName: payload.workspaceName,
+      };
+    } catch (error) {
+      this.logger.warn(`Failed to check Notion status: ${String(error)}`);
+      return { isConnected: false, error: 'Failed to check Notion status' };
+    }
+  }
+
   private projectIdSchema(ctx: McpBridgeContext): z.ZodType<string | undefined> {
     const schema = z.string().min(1);
     return ctx.posthogProjectId ? schema.optional() : schema;
@@ -192,6 +354,7 @@ export class McpToolBridgeClient {
           'x-internal-key': this.internalKey,
           'x-organization-id': organizationId,
         },
+        signal: AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS),
       });
       const payload = (await response.json().catch(() => ({}))) as {
         status?: string;
@@ -263,14 +426,19 @@ export class McpToolBridgeClient {
     toolName: McpToolName,
     args: Record<string, unknown>,
   ): Promise<unknown> {
+    const provider = providerForTool(toolName);
     if (!this.gatewayUrl || !this.internalKey) {
-      return this.connectPrompt('PostHog tools are not configured for this environment.');
+      return this.connectPrompt(
+        provider,
+        `${provider.integrationName} tools are not configured for this environment.`,
+      );
     }
 
-    const token = await this.mintToken(ctx);
-    const availableTools = await this.discoverTools(ctx, token);
+    const scopes = mintScopesForTool(provider, toolName);
+    const token = await this.mintToken(ctx, scopes);
+    const availableTools = await this.discoverTools(ctx, token, provider, scopes);
     if (!availableTools.has(toolName)) {
-      return this.connectPrompt('Connect PostHog to continue.');
+      return this.connectPrompt(provider, `Connect ${provider.integrationName} to continue.`);
     }
 
     const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
@@ -281,26 +449,39 @@ export class McpToolBridgeClient {
       },
       body: JSON.stringify({
         jsonrpc: '2.0',
-        id: `posthog_${Date.now()}`,
+        id: `${provider.integrationType}_${Date.now()}`,
         method: 'tools/call',
         params: { name: toolName, arguments: args },
       }),
     });
     const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok || payload.error) {
-      this.logger.warn(`PostHog MCP tool call failed: ${JSON.stringify(payload).slice(0, 500)}`);
-      const connectPrompt = this.connectPromptFromMcpPayload(payload.error ?? payload, toolName);
+      this.logger.warn(
+        `${provider.integrationName} MCP tool call failed: ${JSON.stringify(payload).slice(0, 500)}`,
+      );
+      const connectPrompt = this.connectPromptFromMcpPayload(
+        payload.error ?? payload,
+        toolName,
+        provider,
+      );
       if (connectPrompt) return connectPrompt;
-      return this.toolError(toolName, payload.error ?? payload, response.status);
+      return this.toolError(toolName, payload.error ?? payload, provider, response.status);
     }
     const result = (payload.result as Record<string, unknown> | undefined) ?? payload;
-    const connectPrompt = this.connectPromptFromMcpPayload(result, toolName);
+    const connectPrompt = this.connectPromptFromMcpPayload(result, toolName, provider);
     if (connectPrompt) return connectPrompt;
     return result;
   }
 
-  private async discoverTools(ctx: McpBridgeContext, token: string): Promise<Set<string>> {
-    const cacheKey = `${ctx.organizationId}:${ctx.userId}:posthog`;
+  private async discoverTools(
+    ctx: McpBridgeContext,
+    token: string,
+    provider: McpProviderConfig,
+    scopes: string[],
+  ): Promise<Set<string>> {
+    // Scope is part of the key: a read-only token's tools/list omits write
+    // tools, so read and write discoveries must never share a cache entry.
+    const cacheKey = `${ctx.organizationId}:${ctx.userId}:${provider.integrationType}:${scopes.join(',')}`;
     const cached = this.discoveryCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return cached.tools;
 
@@ -323,7 +504,7 @@ export class McpToolBridgeClient {
     const tools = new Set(
       (payload.result?.tools ?? [])
         .map((tool) => tool.name)
-        .filter((name): name is string => Boolean(name?.startsWith('posthog.'))),
+        .filter((name): name is string => Boolean(name?.startsWith(provider.prefix))),
     );
     this.discoveryCache.set(cacheKey, { expiresAt: Date.now() + 60_000, tools });
     return tools;
@@ -386,7 +567,7 @@ export class McpToolBridgeClient {
     return typeof value === 'string' && value.trim() ? value.trim() : undefined;
   }
 
-  private async mintToken(ctx: McpBridgeContext): Promise<string> {
+  private async mintToken(ctx: McpBridgeContext, scopes: string[]): Promise<string> {
     const response = await fetch(`${this.gatewayUrl}/internal/mcp/token`, {
       method: 'POST',
       headers: {
@@ -396,7 +577,7 @@ export class McpToolBridgeClient {
       body: JSON.stringify({
         userId: ctx.userId,
         organizationId: ctx.organizationId,
-        scopes: ['posthog:read'],
+        scopes,
         clientId: 'collabute-meeting-service',
         clientName: 'Collabute Meeting Service',
       }),
@@ -409,15 +590,19 @@ export class McpToolBridgeClient {
     return data.accessToken;
   }
 
-  private connectPrompt(message: string, toolName?: McpToolName): Record<string, unknown> {
+  private connectPrompt(
+    provider: McpProviderConfig,
+    message: string,
+    toolName?: McpToolName,
+  ): Record<string, unknown> {
     return {
       type: 'connect_prompt',
       notConnected: true,
-      integrationType: 'posthog',
-      integrationName: 'PostHog',
+      integrationType: provider.integrationType,
+      integrationName: provider.integrationName,
       reason: 'not_connected',
       requiredAction: 'connect',
-      scope: 'posthog:read',
+      scope: provider.scope,
       toolName,
       message,
     };
@@ -426,6 +611,7 @@ export class McpToolBridgeClient {
   private connectPromptFromMcpPayload(
     payload: unknown,
     toolName: McpToolName,
+    provider: McpProviderConfig,
   ): Record<string, unknown> | null {
     const unwrapped = this.unwrapMcpResult(payload);
     if (!unwrapped || typeof unwrapped !== 'object') return null;
@@ -445,34 +631,34 @@ export class McpToolBridgeClient {
     return {
       type: 'connect_prompt',
       notConnected: true,
-      integrationType: this.safeString(data.integrationType) ?? 'posthog',
-      integrationName: this.safeString(data.integrationName) ?? 'PostHog',
+      integrationType: this.safeString(data.integrationType) ?? provider.integrationType,
+      integrationName: this.safeString(data.integrationName) ?? provider.integrationName,
       reason: this.safeString(data.reason) ?? 'not_connected',
       requiredAction: this.safeString(data.requiredAction) ?? 'connect',
-      scope: this.safeString(data.scope) ?? 'posthog:read',
+      scope: this.safeString(data.scope) ?? provider.scope,
       toolName,
       message:
-        this.safeString(data.message ?? record.message) ?? 'Connect PostHog to continue.',
+        this.safeString(data.message ?? record.message) ??
+        `Connect ${provider.integrationName} to continue.`,
     };
   }
 
   private toolError(
     toolName: McpToolName,
     error: unknown,
+    provider: McpProviderConfig,
     httpStatus?: number,
   ): Record<string, unknown> {
-    return {
-      type: 'tool_error',
-      integrationType: 'posthog',
-      integrationName: 'PostHog',
+    return buildToolErrorEnvelope({
+      integrationType: provider.integrationType,
+      integrationName: provider.integrationName,
       toolName,
-      retryable: true,
       httpStatus,
-      message: this.providerErrorMessage(error),
-    };
+      message: this.providerErrorMessage(error, provider),
+    });
   }
 
-  private providerErrorMessage(error: unknown): string {
+  private providerErrorMessage(error: unknown, provider: McpProviderConfig): string {
     if (error && typeof error === 'object') {
       const record = error as Record<string, unknown>;
       const nested = record.error;
@@ -485,6 +671,6 @@ export class McpToolBridgeClient {
       }
       if (typeof record.message === 'string') return record.message;
     }
-    return 'PostHog returned an error while running this tool.';
+    return `${provider.integrationName} returned an error while running this tool.`;
   }
 }

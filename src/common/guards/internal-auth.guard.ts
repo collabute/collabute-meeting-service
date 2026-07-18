@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
@@ -9,6 +9,11 @@ const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_CLOCK_SKEW_MS = 5_000;
 
 interface SignedInternalContext {
+  version?: number;
+  audience?: string;
+  method?: string;
+  path?: string;
+  jti?: string;
   userId?: string;
   organizationId?: string;
   userEmail?: string;
@@ -19,6 +24,13 @@ interface SignedInternalContext {
   requestId?: string;
   iat?: number;
   exp?: number;
+  captureSurface?: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION' | 'LEGACY';
+  captureClientSessionId?: string;
+  captureInstallationIdSha256?: string;
+  captureMembershipId?: string;
+  captureProvenanceVersion?: number;
+  captureProvenanceExpiresAt?: number;
+  captureBinding?: string;
 }
 
 /**
@@ -48,8 +60,9 @@ export class InternalAuthGuard implements CanActivate {
 
     const request = context.switchToHttp().getRequest<Request>();
 
+    const rawSignedContext = request.headers[INTERNAL_CONTEXT_HEADER];
     const signedContext = this.verifySignedContext(
-      request.headers[INTERNAL_CONTEXT_HEADER] as string | undefined,
+      typeof rawSignedContext === 'string' ? rawSignedContext : undefined,
     );
 
     const userId = signedContext.userId;
@@ -83,9 +96,89 @@ export class InternalAuthGuard implements CanActivate {
       organizationName,
       role: userRole,
       permissions,
+      ...this.captureProvenanceForRequest(signedContext, request, userId, organizationId),
     };
 
     return true;
+  }
+
+  private captureProvenanceForRequest(
+    payload: SignedInternalContext,
+    request: Request,
+    userId: string,
+    organizationId: string,
+  ): Pick<RequestUser, 'captureProvenance'> {
+    // Legacy contexts intentionally remain unfenced during rollout. Any attempt
+    // to supply a modern capture claim must be a complete gateway v2 envelope;
+    // never silently downgrade a malformed modern claim to legacy behavior.
+    const hasModernCaptureFields = [
+      payload.captureClientSessionId,
+      payload.captureInstallationIdSha256,
+      payload.captureMembershipId,
+      payload.captureProvenanceVersion,
+      payload.captureProvenanceExpiresAt,
+      payload.captureBinding,
+    ].some((value) => value !== undefined);
+    if (!payload.captureSurface || payload.captureSurface === 'LEGACY') {
+      if (hasModernCaptureFields) {
+        throw new UnauthorizedException('Invalid gateway capture provenance');
+      }
+      return {};
+    }
+    const normalizedPath = ((request.originalUrl || request.url || '/').split('?')[0] || '/')
+      .replace(/^\/api/, '')
+      .replace(/\/{2,}/g, '/');
+    const expiry = payload.captureProvenanceExpiresAt;
+    if (
+      payload.version !== 2 ||
+      payload.audience !== 'meeting' ||
+      payload.method !== request.method.toUpperCase() ||
+      payload.path !== normalizedPath ||
+      !payload.jti ||
+      !payload.captureClientSessionId ||
+      !payload.captureMembershipId ||
+      !Number.isSafeInteger(payload.captureProvenanceVersion) ||
+      (payload.captureProvenanceVersion ?? 0) < 1 ||
+      !Number.isFinite(expiry) ||
+      expiry! <= Date.now() ||
+      (payload.captureSurface !== 'WEB' &&
+        payload.captureSurface !== 'DESKTOP' &&
+        payload.captureSurface !== 'BROWSER_EXTENSION') ||
+      ((payload.captureSurface === 'DESKTOP' || payload.captureSurface === 'BROWSER_EXTENSION') &&
+        !/^[0-9a-f]{64}$/.test(payload.captureInstallationIdSha256 ?? '')) ||
+      (payload.captureSurface === 'WEB' && payload.captureInstallationIdSha256 !== undefined)
+    ) {
+      throw new UnauthorizedException('Invalid gateway capture provenance');
+    }
+    const provenanceVersion = payload.captureProvenanceVersion!;
+    const binding = createHash('sha256')
+      .update(
+        [
+          userId,
+          organizationId,
+          payload.captureMembershipId,
+          payload.captureClientSessionId,
+          String(provenanceVersion),
+        ].join('\u0000'),
+      )
+      .digest('hex');
+    if (payload.captureBinding !== binding) {
+      throw new UnauthorizedException('Invalid gateway capture provenance binding');
+    }
+    return {
+      captureProvenance: {
+        trusted: true,
+        organizationId,
+        userId,
+        surface: payload.captureSurface,
+        clientSessionId: payload.captureClientSessionId,
+        installationIdSha256: payload.captureInstallationIdSha256 ?? null,
+        membershipId: payload.captureMembershipId,
+        provenanceVersion,
+        provenanceExpiresAt: new Date(expiry!),
+        requestId: payload.requestId ?? null,
+      },
+    };
   }
 
   private verifySignedContext(header: string | undefined): SignedInternalContext {
@@ -97,7 +190,11 @@ export class InternalAuthGuard implements CanActivate {
       throw new UnauthorizedException('Missing signed internal context');
     }
 
-    const [encodedPayload, signature] = header.split('.');
+    const parts = header.split('.');
+    if (parts.length !== 2) {
+      throw new UnauthorizedException('Invalid signed internal context');
+    }
+    const [encodedPayload, signature] = parts;
     if (!encodedPayload || !signature) {
       throw new UnauthorizedException('Invalid signed internal context');
     }

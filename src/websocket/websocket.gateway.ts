@@ -11,7 +11,7 @@ import { Logger, Inject, forwardRef } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { eq } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { DrizzleService, meetings } from '../database';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -33,6 +33,8 @@ import {
 } from '../transcription/transcription.types';
 import { WebSocketService } from './websocket.service';
 import { MeetingsService } from '../meetings/meetings.service';
+import { AudioService } from '../audio/audio.service';
+import { CaptureOwnershipService } from '../capture/ownership/ownership.service';
 
 const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
@@ -42,14 +44,39 @@ interface AuthenticatedSocket extends Socket {
     userId?: string;
     organizationId?: string;
     authenticated?: boolean;
+    captureProvenance?: {
+      trusted: true;
+      organizationId: string;
+      userId: string;
+      surface: 'WEB' | 'DESKTOP';
+      clientSessionId: string;
+      installationIdSha256: string | null;
+      membershipId: string;
+      provenanceVersion: number;
+      provenanceExpiresAt: Date;
+      requestId: string | null;
+    };
   };
 }
 
 interface SignedInternalContext {
+  version?: number;
+  audience?: string;
+  method?: string;
+  path?: string;
+  jti?: string;
   userId?: string;
   organizationId?: string;
   iat?: number;
   exp?: number;
+  captureSurface?: 'WEB' | 'DESKTOP' | 'LEGACY';
+  captureClientSessionId?: string;
+  captureInstallationIdSha256?: string;
+  captureMembershipId?: string;
+  captureProvenanceVersion?: number;
+  captureProvenanceExpiresAt?: number;
+  captureBinding?: string;
+  requestId?: string;
 }
 
 function getAllowedOrigins(): string[] {
@@ -144,6 +171,8 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     private readonly configService: ConfigService,
     @Inject(forwardRef(() => MeetingsService))
     private readonly meetingsService: MeetingsService,
+    private readonly audioService: AudioService,
+    private readonly ownership: CaptureOwnershipService,
   ) {}
 
   async handleConnection(client: AuthenticatedSocket): Promise<void> {
@@ -210,6 +239,7 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
       }
 
       await client.join(`meeting:${meetingId}`);
+      this.ensureCallbackRegistered(meetingId);
       this.logger.log(`Client ${client.id} joined meeting ${meetingId}`);
 
       return { success: true };
@@ -280,14 +310,72 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
         return { success: false, error: 'Meeting is not in progress' };
       }
 
+      await this.assertSocketLocalOwnership(client, meeting, chunk.ownership);
+
       const meetingRoom = `meeting:${chunk.meetingId}`;
       if (!client.rooms.has(meetingRoom)) {
         await client.join(meetingRoom);
         this.logger.log(`Client ${client.id} auto-joined meeting ${chunk.meetingId}`);
       }
 
-      this.ensureCallbackRegistered(chunk.meetingId);
-      this.realtimeTranscription.processAudioChunk(chunk);
+      this.ensureCallbackRegistered(
+        chunk.meetingId,
+        chunk.ownership?.generation ?? 0,
+        meeting.captureOccurrenceId && client.data.captureProvenance && chunk.ownership
+          ? {
+              provenance: client.data.captureProvenance,
+              occurrenceId: meeting.captureOccurrenceId,
+              meetingId: meeting.id,
+              fence: chunk.ownership,
+            }
+          : undefined,
+      );
+      let durableClaimed = false;
+      if (chunk.durable) {
+        const startTime = chunk.sequenceNumber * chunk.duration;
+        const uploaded = await this.audioService.uploadChunk(
+          chunk.meetingId,
+          client.data.organizationId!,
+          {
+            sequenceNumber: chunk.sequenceNumber,
+            data: chunk.data,
+            mimeType: 'audio/x-float32',
+            duration: chunk.duration,
+            startTime,
+            endTime: startTime + chunk.duration,
+            source: chunk.source,
+            timestamp: chunk.timestamp,
+            sampleRate: chunk.sampleRate,
+            channels: chunk.channels,
+            samples: chunk.samples,
+          },
+          () => this.assertSocketLocalOwnership(client, meeting, chunk.ownership),
+        );
+        if (uploaded.status === 'TRANSCRIBED') {
+          return { success: true };
+        }
+        durableClaimed = await this.audioService.claimForRealtime(
+          chunk.meetingId,
+          chunk.sequenceNumber,
+        );
+        if (!durableClaimed) {
+          return { success: false, error: 'Audio chunk is awaiting retry' };
+        }
+      }
+      try {
+        await this.realtimeTranscription.processAudioChunk({
+          ...chunk,
+          captureGeneration: chunk.ownership?.generation ?? 0,
+        });
+        if (durableClaimed) {
+          await this.audioService.markRealtimeTranscribed(chunk.meetingId, chunk.sequenceNumber);
+        }
+      } catch (error) {
+        if (durableClaimed) {
+          await this.audioService.releaseRealtimeClaim(chunk.meetingId, chunk.sequenceNumber);
+        }
+        throw error;
+      }
 
       if (!this.firstAcceptedAudioChunkLoggedMeetings.has(chunk.meetingId)) {
         this.firstAcceptedAudioChunkLoggedMeetings.add(chunk.meetingId);
@@ -326,7 +414,8 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     }
 
     try {
-      const { meetingId } = AudioEndSchema.parse(data);
+      const payload = AudioEndSchema.parse(data);
+      const { meetingId } = payload;
 
       const [meeting] = await this.drizzle.db
         .select()
@@ -338,11 +427,29 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
         return { success: false, error: 'Meeting not found' };
       }
 
-      this.realtimeTranscription.closeAllSessions(meetingId);
-      this.realtimeTranscription.unregisterCallback(meetingId);
-      await this.meetingsService.endMeeting(meetingId, meeting.organizationId, {
-        source: 'audio_end',
-      });
+      await this.assertSocketLocalOwnership(client, meeting, payload.ownership);
+
+      if (meeting.captureOccurrenceId && client.data.captureProvenance && payload.ownership) {
+        // Flush only this ownership generation, then atomically transition the
+        // meeting to PROCESSING and release the exact same generation/token.
+        // Retrying after a crash is safe: PROCESSING + COMPLETED is a durable
+        // completed command that endMeeting() re-dispatches.
+        await this.realtimeTranscription.closeAllSessions(meetingId, payload.ownership.generation);
+        await this.ownership.finishLocalAudioEnd({
+          provenance: client.data.captureProvenance,
+          occurrenceId: meeting.captureOccurrenceId,
+          meetingId,
+          fence: payload.ownership,
+        });
+        await this.meetingsService.endMeeting(meetingId, meeting.organizationId, {
+          source: 'audio_end',
+        });
+      } else {
+        await this.realtimeTranscription.closeAllSessions(meetingId);
+        await this.meetingsService.endMeeting(meetingId, meeting.organizationId, {
+          source: 'audio_end',
+        });
+      }
 
       this.logger.log(`Audio stream ended for meeting ${meetingId}`);
       return { success: true };
@@ -523,14 +630,47 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     }
   }
 
-  private ensureCallbackRegistered(meetingId: string): void {
-    if (this.realtimeTranscription.hasCallback(meetingId)) {
+  private ensureCallbackRegistered(
+    meetingId: string,
+    generation = 0,
+    fence?: {
+      provenance: NonNullable<AuthenticatedSocket['data']['captureProvenance']>;
+      occurrenceId: string;
+      meetingId: string;
+      fence: NonNullable<ReturnType<typeof AudioChunkSchema.parse>['ownership']>;
+    },
+  ): void {
+    if (this.realtimeTranscription.hasCallback(meetingId, generation)) {
       return;
     }
 
-    this.realtimeTranscription.registerCallback(meetingId, (payload) => {
-      this.wsService.emitRealtimeTranscript(meetingId, payload);
-    });
+    this.realtimeTranscription.registerCallback(
+      meetingId,
+      (payload) => {
+        if (!fence) {
+          this.wsService.emitRealtimeTranscript(meetingId, payload);
+          return;
+        }
+        // A provider may deliver a final result after its old socket was
+        // flushed. Verify the captured generation/token again before exposing
+        // it to clients; replacement ownership cannot receive stale output.
+        void this.ownership
+          .assertLocalFence(fence)
+          .then(() => this.wsService.emitRealtimeTranscript(meetingId, payload))
+          .catch(() => undefined);
+      },
+      generation,
+      fence
+        ? async () => {
+            try {
+              await this.ownership.assertLocalFence(fence);
+              return true;
+            } catch {
+              return false;
+            }
+          }
+        : undefined,
+    );
   }
 
   /**
@@ -543,8 +683,18 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
       const internalKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
 
       if (!apiGatewayUrl) {
-        this.logger.warn('API_GATEWAY_URL not configured - using token as user info');
-        // Fallback: Parse token as JSON containing user info (for development)
+        // This deliberately requires an explicit, non-production opt-in. A
+        // missing gateway URL must never turn arbitrary base64 JSON into a
+        // production identity.
+        const insecureDirectAuthEnabled =
+          process.env.NODE_ENV !== 'production' &&
+          process.env.ALLOW_INSECURE_WS_DIRECT_AUTH === 'true';
+        if (!insecureDirectAuthEnabled) {
+          this.logger.error('API_GATEWAY_URL is required for WebSocket authentication');
+          return false;
+        }
+        this.logger.warn('Using explicitly enabled insecure direct WebSocket auth');
+        // Test/development-only fallback.
         try {
           const userInfo = JSON.parse(Buffer.from(token, 'base64').toString());
           if (userInfo.userId && userInfo.organizationId) {
@@ -621,10 +771,22 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
 
     client.data.userId = context.userId;
     client.data.organizationId = context.organizationId;
+    const capture = this.captureProvenanceFromContext(context);
+    if (context.captureSurface && context.captureSurface !== 'LEGACY' && !capture) {
+      return false;
+    }
+    if (capture) client.data.captureProvenance = capture;
     client.data.authenticated = true;
 
     await client.join(`user:${context.userId}`);
     await client.join(`org:${context.organizationId}`);
+
+    if (capture) {
+      const delay = capture.provenanceExpiresAt.getTime() - Date.now();
+      const expiryTimer = setTimeout(() => client.disconnect(true), Math.max(0, delay));
+      expiryTimer.unref?.();
+      client.once('disconnect', () => clearTimeout(expiryTimer));
+    }
 
     this.logger.log(`Client ${client.id} authenticated from gateway context`);
     return true;
@@ -671,5 +833,91 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     } catch {
       return null;
     }
+  }
+
+  private captureProvenanceFromContext(
+    context: SignedInternalContext,
+  ): AuthenticatedSocket['data']['captureProvenance'] | undefined {
+    if (!context.captureSurface || context.captureSurface === 'LEGACY') return undefined;
+    const expiresAt = context.captureProvenanceExpiresAt;
+    if (
+      context.version !== 2 ||
+      context.audience !== 'meeting' ||
+      context.method !== 'GET' ||
+      !context.path?.startsWith('/ws') ||
+      !context.jti ||
+      !context.userId ||
+      !context.organizationId ||
+      !context.captureClientSessionId ||
+      !context.captureMembershipId ||
+      !Number.isSafeInteger(context.captureProvenanceVersion) ||
+      (context.captureProvenanceVersion ?? 0) < 1 ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt! <= Date.now() ||
+      (context.captureSurface !== 'WEB' && context.captureSurface !== 'DESKTOP') ||
+      (context.captureSurface === 'DESKTOP' &&
+        !/^[0-9a-f]{64}$/.test(context.captureInstallationIdSha256 ?? '')) ||
+      (context.captureSurface === 'WEB' && context.captureInstallationIdSha256 !== undefined)
+    )
+      return undefined;
+    const provenanceVersion = context.captureProvenanceVersion!;
+    const binding = createHash('sha256')
+      .update(
+        [
+          context.userId,
+          context.organizationId,
+          context.captureMembershipId,
+          context.captureClientSessionId,
+          String(provenanceVersion),
+        ].join('\u0000'),
+      )
+      .digest('hex');
+    if (context.captureBinding !== binding) return undefined;
+    return {
+      trusted: true,
+      organizationId: context.organizationId,
+      userId: context.userId,
+      surface: context.captureSurface,
+      clientSessionId: context.captureClientSessionId,
+      installationIdSha256: context.captureInstallationIdSha256 ?? null,
+      membershipId: context.captureMembershipId,
+      provenanceVersion,
+      provenanceExpiresAt: new Date(expiresAt!),
+      requestId: context.requestId ?? null,
+    };
+  }
+
+  private async assertSocketLocalOwnership(
+    client: AuthenticatedSocket,
+    meeting: { id: string; captureOccurrenceId?: string | null },
+    fence: { ownershipId: string; generation: number; leaseToken: string } | undefined,
+  ): Promise<void> {
+    if (!meeting.captureOccurrenceId) {
+      if (
+        client.data.captureProvenance?.surface === 'DESKTOP' &&
+        (await this.ownership.requiresLocalOwnershipForUnmappedDesktopStart({
+          provenance: client.data.captureProvenance,
+          cohortKey: client.data.captureProvenance.clientSessionId,
+        }))
+      ) {
+        throw new Error(
+          'A normalized capture occurrence and current desktop ownership lease are required',
+        );
+      }
+      return;
+    }
+    if (
+      !client.data.captureProvenance ||
+      client.data.captureProvenance.surface !== 'DESKTOP' ||
+      !fence
+    ) {
+      throw new Error('A current desktop capture ownership lease is required');
+    }
+    await this.ownership.assertLocalFence({
+      provenance: client.data.captureProvenance,
+      occurrenceId: meeting.captureOccurrenceId,
+      meetingId: meeting.id,
+      fence,
+    });
   }
 }

@@ -18,6 +18,7 @@ import {
   McpToolBridgeClient,
   TaskServiceClient,
   VercelMcpClient,
+  WebSearchClient,
 } from '../common';
 
 @Module({
@@ -41,6 +42,7 @@ import {
     McpToolBridgeClient,
     TaskServiceClient,
     VercelMcpClient,
+    WebSearchClient,
   ],
   exports: [ChatService, HomeChatHistoryService, EvalFailureService, RunService],
 })

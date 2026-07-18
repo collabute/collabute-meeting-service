@@ -29,6 +29,7 @@ jest.mock('../common', () => ({
   McpToolBridgeClient: class {},
   TaskServiceClient: class {},
   VercelMcpClient: class {},
+  WebSearchClient: class {},
 }));
 
 jest.mock('../context-graph', () => ({
@@ -105,6 +106,8 @@ describe('ChatService smart routing', () => {
     getSlackThreadReplies: makeTool(),
     prepareSendSlackMessage: makeTool(),
     sendSlackMessage: makeTool(),
+    webSearch: makeTool(),
+    fetchWebPage: makeTool(),
   };
 
   beforeEach(() => {
@@ -156,6 +159,16 @@ describe('ChatService smart routing', () => {
       getPosthogStatus: jest.fn().mockResolvedValue({ isConnected: true, status: 'connected' }),
       buildPosthogTools: jest.fn().mockReturnValue({}),
     };
+    service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
+      activeTaskProvider: 'LINEAR',
+      hasSlackConnected: true,
+      hasTeamsConnected: true,
+      hasVercelConnected: true,
+      hasPosthogConnected: true,
+      hasNotionConnected: true,
+      hasInsightsFeature: true,
+      hasVercelBillingAccess: true,
+    });
     service.buildTools = jest.fn().mockReturnValue(allTools);
     service.saveConversationHistory = jest.fn().mockResolvedValue(undefined);
   });
@@ -500,6 +513,115 @@ describe('ChatService smart routing', () => {
     expect(events).toEqual(
       expect.arrayContaining([{ type: 'chunk', content: 'Prepared the tasks.' }]),
     );
+  });
+
+  it('adds iMessage style while keeping the shared home-agent tool path', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([
+        { type: 'chunk', content: 'Review the preview above.' },
+        { type: 'done' },
+      ]),
+    );
+
+    for await (const _event of service.streamAgentChat(
+      'create a task to prep for my next customer call',
+      [],
+      { ...userContext, permissions: ['task:create'] },
+      'conv_imessage',
+      undefined,
+      undefined,
+      'imessage',
+      { platformUserId: 'imessage-user-1', timezone: 'America/New_York', tone: 'funny' },
+    )) {
+      // Drain the stream.
+    }
+
+    expect(service.buildTools).toHaveBeenCalledTimes(1);
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
+    const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
+      system: string;
+      tools: Record<string, ToolDefinition>;
+      analytics?: {
+        properties?: Record<string, unknown>;
+      };
+    };
+
+    expect(Object.keys(firstCall.tools)).toEqual(
+      expect.arrayContaining([
+        'prepareCreateTask',
+        'getTaskCreationContext',
+        'webSearch',
+        'fetchWebPage',
+      ]),
+    );
+    expect(firstCall.system).toContain('public web search');
+    expect(firstCall.system).toContain('iMessage Channel Style');
+    expect(firstCall.system).toContain('Write plain text only');
+    expect(firstCall.system).toContain('confident, playful voice');
+    expect(firstCall.system).toContain('Mutation tools still require the normal confirmation flow');
+    expect(firstCall.analytics?.properties).toMatchObject({
+      aiSurface: 'homepage-agent-imessage',
+      source: 'imessage',
+      channelContext: {
+        platformUserId: 'imessage-user-1',
+        timezone: 'America/New_York',
+        tone: 'funny',
+      },
+    });
+  });
+
+  it('activates public web tools for an iMessage web request', async () => {
+    service.aiService.generateChatText.mockResolvedValueOnce(
+      JSON.stringify({ isCasual: false, intent: 'web' }),
+    );
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Here is the latest.' }, { type: 'done' }]),
+    );
+
+    for await (const _event of service.streamAgentChat(
+      'What is the latest stable Node.js release?',
+      [],
+      { ...userContext, permissions: ['org:view'] },
+      'conv_imessage_web',
+      undefined,
+      undefined,
+      'imessage',
+      { tone: 'funny' },
+    )) {
+      // Drain the stream.
+    }
+
+    const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
+      activeTools: string[];
+      system: string;
+      tools: Record<string, ToolDefinition>;
+    };
+
+    expect(firstCall.activeTools).toEqual(expect.arrayContaining(['webSearch', 'fetchWebPage']));
+    expect(Object.keys(firstCall.tools)).toEqual(
+      expect.arrayContaining(['webSearch', 'fetchWebPage']),
+    );
+    expect(firstCall.system).toContain('iMessage Channel Style');
+    expect(firstCall.system).toContain('use webSearch, then fetchWebPage');
+  });
+
+  it('rejects iMessage agent requests that omit canonical permission claims', async () => {
+    const events = [];
+    for await (const event of service.streamAgentChat(
+      'show my tasks',
+      [],
+      { ...userContext, permissions: [] },
+      'conv_imessage_missing_auth',
+      undefined,
+      undefined,
+      'imessage',
+      { tone: 'concise' },
+    )) {
+      events.push(event);
+    }
+
+    expect(events).toEqual([{ type: 'error', error: 'Authorization context unavailable' }]);
+    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
   });
 
   it('persists the user turn and stops when the model stream errors', async () => {

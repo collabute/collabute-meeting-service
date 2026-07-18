@@ -14,6 +14,7 @@ import {
   CommunicationServiceClient,
 } from '../common';
 import { BriefingModule } from '../briefing';
+import { CalendarCaptureOutboxRepository } from '../capture/persistence/calendar-capture-outbox.repository';
 
 @Module({
   imports: [
@@ -28,11 +29,12 @@ import { BriefingModule } from '../briefing';
     CalendarSyncService,
     CalendarNotificationService,
     CalendarAvatarService,
+    CalendarCaptureOutboxRepository,
     GatewayMemoryClient,
     InboxClient,
     ParticipantContextClient,
     CommunicationServiceClient,
   ],
-  exports: [CalendarSyncService, CalendarNotificationService],
+  exports: [CalendarSyncService, CalendarNotificationService, CalendarCaptureOutboxRepository],
 })
 export class CalendarModule {}

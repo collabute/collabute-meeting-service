@@ -187,12 +187,20 @@ export class TranscriptionService {
   }
 
   private isDuplicateTranscriptionError(error: unknown): boolean {
-    const err = error as { code?: string; message?: string };
-    return Boolean(
-      err?.code === '23505' ||
-        err?.message?.includes('duplicate key') ||
-        err?.message?.includes('unique constraint'),
-    );
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+      const candidate = current as { code?: unknown; message?: unknown; cause?: unknown };
+      if (
+        candidate.code === '23505' ||
+        (typeof candidate.message === 'string' &&
+          (candidate.message.includes('duplicate key') ||
+            candidate.message.includes('unique constraint')))
+      ) {
+        return true;
+      }
+      current = candidate.cause;
+    }
+    return false;
   }
 
   private async getTranscriptWithEmptyRetry(meetingId: string): Promise<string | null> {

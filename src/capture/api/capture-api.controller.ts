@@ -1,0 +1,195 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Put,
+  Query,
+} from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { CurrentUser, type RequestUser, ZodValidationPipe } from '../../common';
+import {
+  Permission,
+  RequireAdminOrOwner,
+  RequirePermissions,
+} from '../../common/guards/permissions.guard';
+import { CaptureApiException } from './capture-api.error';
+import {
+  BrowserCaptureSchema,
+  CaptureIdSchema,
+  CaptureConsentAcceptSchema,
+  CapturePolicyUpdateSchema,
+  IdempotencyKeySchema,
+  ManualCaptureSchema,
+  UpcomingCaptureQuerySchema,
+  type CapturePolicyUpdateInput,
+  type BrowserCaptureInput,
+  type ManualCaptureInput,
+  type UpcomingCaptureQuery,
+} from './capture-api.schemas';
+import { CaptureApiService } from './capture-api.service';
+
+@Controller('meeting-capture')
+export class CaptureApiController {
+  constructor(private readonly captureApi: CaptureApiService) {}
+
+  @Get('policy')
+  @RequirePermissions(Permission.MEETING_CAPTURE_VIEW)
+  getEffectivePolicy(@CurrentUser() user: RequestUser) {
+    return this.captureApi.getEffectivePolicy(user);
+  }
+
+  @Get('readiness')
+  @RequirePermissions(Permission.MEETING_CAPTURE_VIEW)
+  getReadiness(@CurrentUser() user: RequestUser) {
+    return this.captureApi.getPublicReadiness(user);
+  }
+
+  @Post('consent/accept')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ short: { limit: 3, ttl: 1_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  acceptConsent(
+    @CurrentUser() user: RequestUser,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Body(new ZodValidationPipe(CaptureConsentAcceptSchema)) _input: Record<string, never>,
+  ) {
+    return this.captureApi.acceptCurrentDisclosure(
+      user,
+      this.requireIdempotencyKey(idempotencyKey),
+    );
+  }
+
+  @Put('policy')
+  @Throttle({ short: { limit: 5, ttl: 1_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  updateEffectivePolicy(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(CapturePolicyUpdateSchema)) input: CapturePolicyUpdateInput,
+  ) {
+    return this.captureApi.updateEffectivePolicy(user, { ...input, scope: 'USER' });
+  }
+
+  @Put('policy/organization')
+  @Throttle({ short: { limit: 5, ttl: 1_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_MANAGE)
+  @RequireAdminOrOwner()
+  updateOrganizationPolicy(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(CapturePolicyUpdateSchema)) input: CapturePolicyUpdateInput,
+  ) {
+    return this.captureApi.updateEffectivePolicy(user, { ...input, scope: 'ORGANIZATION' });
+  }
+
+  @Get('upcoming')
+  @RequirePermissions(Permission.MEETING_CAPTURE_VIEW)
+  listUpcoming(
+    @CurrentUser() user: RequestUser,
+    @Query(new ZodValidationPipe(UpcomingCaptureQuerySchema)) query: UpcomingCaptureQuery,
+  ) {
+    return this.captureApi.listUpcoming(user, query.limit);
+  }
+
+  @Post('manual')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ short: { limit: 3, ttl: 1_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  createManual(
+    @CurrentUser() user: RequestUser,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Body(new ZodValidationPipe(ManualCaptureSchema)) input: ManualCaptureInput,
+  ) {
+    return this.captureApi.createManual(user, this.requireIdempotencyKey(idempotencyKey), input);
+  }
+
+  @Post('browser')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ short: { limit: 12, ttl: 60_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  createBrowser(
+    @CurrentUser() user: RequestUser,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Body(new ZodValidationPipe(BrowserCaptureSchema)) input: BrowserCaptureInput,
+  ) {
+    return this.captureApi.createBrowser(user, this.requireIdempotencyKey(idempotencyKey), input);
+  }
+
+  @Get('commands/:commandId')
+  @RequirePermissions(Permission.MEETING_CAPTURE_VIEW)
+  getCommand(
+    @CurrentUser() user: RequestUser,
+    @Param('commandId', new ZodValidationPipe(CaptureIdSchema)) commandId: string,
+  ) {
+    return this.captureApi.getCommand(user, commandId);
+  }
+
+  @Get(':captureId')
+  @RequirePermissions(Permission.MEETING_CAPTURE_VIEW)
+  getCapture(
+    @CurrentUser() user: RequestUser,
+    @Param('captureId', new ZodValidationPipe(CaptureIdSchema)) captureId: string,
+  ) {
+    return this.captureApi.getCapture(user, captureId);
+  }
+
+  @Post(':captureId/cancel')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ short: { limit: 5, ttl: 1_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  cancel(
+    @CurrentUser() user: RequestUser,
+    @Param('captureId', new ZodValidationPipe(CaptureIdSchema)) captureId: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+  ) {
+    return this.captureApi.cancel(user, captureId, this.requireIdempotencyKey(idempotencyKey));
+  }
+
+  @Post(':captureId/retry')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ short: { limit: 5, ttl: 1_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  retry(
+    @CurrentUser() user: RequestUser,
+    @Param('captureId', new ZodValidationPipe(CaptureIdSchema)) captureId: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+  ) {
+    return this.captureApi.retry(user, captureId, this.requireIdempotencyKey(idempotencyKey));
+  }
+
+  @Post(':captureId/rejoin')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ short: { limit: 5, ttl: 1_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  rejoin(
+    @CurrentUser() user: RequestUser,
+    @Param('captureId', new ZodValidationPipe(CaptureIdSchema)) captureId: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+  ) {
+    return this.captureApi.rejoin(user, captureId, this.requireIdempotencyKey(idempotencyKey));
+  }
+
+  @Get(':captureId/notes')
+  @RequirePermissions(Permission.MEETING_CAPTURE_VIEW)
+  getNotes(
+    @CurrentUser() user: RequestUser,
+    @Param('captureId', new ZodValidationPipe(CaptureIdSchema)) captureId: string,
+  ) {
+    return this.captureApi.getNotes(user, captureId);
+  }
+
+  private requireIdempotencyKey(value: string | undefined): string {
+    const parsed = IdempotencyKeySchema.safeParse(value);
+    if (!parsed.success) {
+      throw new CaptureApiException(
+        'CAPTURE_INVALID_REQUEST',
+        'invalid',
+        'A trimmed 8–128 character Idempotency-Key header is required.',
+      );
+    }
+    return parsed.data;
+  }
+}

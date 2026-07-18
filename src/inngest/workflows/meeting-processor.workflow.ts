@@ -14,6 +14,7 @@ import type { MeetingQualityResult } from '../../meetings/services/quality-analy
 import type { BriefResult, EnrichmentResult } from '../../ai';
 import { buildSpeakerUserMapping } from '../../transcription/speaker-attribution.util';
 import { detectBlockerSignal, detectDecisionRequest } from './meeting-signal-detection';
+import { buildActionItemNotification } from './action-item-notification';
 
 const INTERNAL_CONTEXT_TTL_MS = 60_000;
 
@@ -224,6 +225,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               });
 
               if (deps.inboxClient?.isAvailable() && transcription.wordCount !== 0) {
+                const shareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+                const shareUrl = shareToken ? deps.shareLink!.buildShareUrl(shareToken) : undefined;
+
                 const notification = await deps.inboxClient.createNotification({
                   userId,
                   organizationId,
@@ -233,7 +237,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                   description: 'Your meeting overview and transcript are ready to view.',
                   sourceType: 'MEETING',
                   sourceId: meetingId,
-                  actionUrl: `/meetings/${meetingId}`,
+                  actionUrl: shareUrl,
                 });
                 if (notification) {
                   deps.websocket.emitInboxNotification(userId, notification);
@@ -254,8 +258,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               console.log(`Overview streamed and saved for meeting ${meetingId}`);
               return result;
             } catch (error) {
-              const message = error instanceof Error ? error.message : 'Overview generation failed';
-              console.error('Overview stream failed:', error);
+              const message = 'Overview generation failed';
+              const errorName = error instanceof Error ? error.name : 'UnknownError';
+              console.error(`Overview stream failed for meeting ${meetingId}: ${errorName}`);
               if (deps.websocket && userId) {
                 deps.websocket.emitMeetingOverviewFailed(userId, {
                   meetingId,
@@ -354,6 +359,33 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             userId: currentMeeting?.createdBy || undefined,
             fromLivePass: false,
           });
+
+          if (currentMeeting?.createdBy && deps.inboxClient?.isAvailable()) {
+            const notificationPayload = buildActionItemNotification(actions, currentMeeting?.title);
+
+            if (notificationPayload) {
+              const actionShareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+              const actionShareUrl = actionShareToken
+                ? deps.shareLink!.buildShareUrl(actionShareToken)
+                : undefined;
+
+              const notification = await deps.inboxClient.createNotification({
+                userId: currentMeeting.createdBy,
+                organizationId,
+                category: 'MEETING_SUMMARY',
+                type: 'ACTION_ITEM_DETECTED',
+                title: notificationPayload.title,
+                sourceType: 'MEETING',
+                sourceId: meetingId,
+                actionUrl: actionShareUrl,
+                metadata: notificationPayload.metadata,
+              });
+              if (notification && deps.websocket) {
+                deps.websocket.emitInboxNotification(currentMeeting.createdBy, notification);
+              }
+            }
+          }
+
           return { detected: actions.length };
         });
 
@@ -661,7 +693,12 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               .update(meetings)
               .set({
                 qualityScore: result.score,
-                qualitySignals: JSON.stringify(result.signals),
+                qualitySignals: result.signals.map((signal) => ({
+                  type: signal.type,
+                  label: signal.message,
+                  score:
+                    signal.severity === 'positive' ? 1 : signal.severity === 'neutral' ? 0.5 : 0,
+                })),
               })
               .where(eq(meetings.id, meetingId));
 
@@ -864,23 +901,44 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
         // reuses the existing token, or creates it if the early attempt no-oped
         // (e.g. the brief lagged). Self-contained (never throws), so it can't
         // fail the workflow.
-        await step.run('ensure-share-token', async () => {
-          await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+        const completionShareToken = await step.run('ensure-share-token', async () => {
+          return (await deps.shareLink?.ensureShareTokenForMeeting(meetingId)) ?? null;
         });
 
         await step.run('notify-user-completed', async () => {
-          if (!finalMeetingInfo?.createdBy || !deps.websocket) {
+          if (!finalMeetingInfo?.createdBy) {
             return;
           }
 
-          deps.websocket.emitMeetingStatusChanged(finalMeetingInfo.createdBy, {
-            meetingId,
-            title: finalMeetingInfo.title || 'Untitled Meeting',
-            previousStatus: 'TRANSCRIPT_READY',
-            newStatus: 'COMPLETED',
-          });
+          if (deps.websocket) {
+            deps.websocket.emitMeetingStatusChanged(finalMeetingInfo.createdBy, {
+              meetingId,
+              title: finalMeetingInfo.title || 'Untitled Meeting',
+              previousStatus: 'TRANSCRIPT_READY',
+              newStatus: 'COMPLETED',
+            });
+            console.log(`Notified user ${finalMeetingInfo.createdBy} of final meeting completion`);
+          }
 
-          console.log(`Notified user ${finalMeetingInfo.createdBy} of final meeting completion`);
+          if (deps.inboxClient?.isAvailable()) {
+            const shareUrl = completionShareToken
+              ? deps.shareLink!.buildShareUrl(completionShareToken)
+              : undefined;
+            const notification = await deps.inboxClient.createNotification({
+              userId: finalMeetingInfo.createdBy,
+              organizationId,
+              category: 'MEETING_SUMMARY',
+              type: 'MEETING_COMPLETED',
+              title: `Meeting completed: ${finalMeetingInfo.title || 'Untitled Meeting'}`,
+              description: 'Your meeting has wrapped up.',
+              sourceType: 'MEETING',
+              sourceId: meetingId,
+              actionUrl: shareUrl,
+            });
+            if (notification && deps.websocket) {
+              deps.websocket.emitInboxNotification(finalMeetingInfo.createdBy, notification);
+            }
+          }
         });
 
         trackMeetingEvent(deps.analytics, {

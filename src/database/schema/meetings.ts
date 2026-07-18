@@ -1,10 +1,30 @@
-import { pgTable, text, timestamp, index, real, unique } from 'drizzle-orm/pg-core';
-import { relations, type InferSelectModel } from 'drizzle-orm';
+import {
+  pgTable,
+  text,
+  timestamp,
+  index,
+  real,
+  unique,
+  uniqueIndex,
+  jsonb,
+  foreignKey,
+} from 'drizzle-orm/pg-core';
+import { relations, sql, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
-import { meetingSourceEnum, meetingStatusEnum, meetingModeEnum } from './enums';
+import {
+  meetingSourceEnum,
+  meetingStatusEnum,
+  meetingQualityScoreEnum,
+  meetingModeEnum,
+} from './enums';
 import { organizations, users } from './auth';
-import { audioChunks } from './audio';
-import { transcriptions } from './transcriptions';
+import { meetingCaptureOccurrences } from './capture-mode';
+
+export interface QualitySignal {
+  type: string;
+  label: string;
+  score: number;
+}
 
 export const meetings = pgTable(
   'meetings',
@@ -35,23 +55,44 @@ export const meetings = pgTable(
     createdBy: text('created_by').references(() => users.id, {
       onDelete: 'set null',
     }),
+    // Additive/shadow-ready: legacy local meetings remain null until the
+    // ownership-enforcement rollout reaches their organization.
+    captureOccurrenceId: text('capture_occurrence_id'),
 
     // Meeting quality signals (populated by post-meeting analysis)
-    qualityScore: text('quality_score'), // 'productive' | 'moderate' | 'needs-attention'
-    qualitySignals: text('quality_signals'), // JSON array of quality signals
+    qualityScore: meetingQualityScoreEnum('quality_score'),
+    qualitySignals: jsonb('quality_signals').$type<QualitySignal[]>(),
 
-    // Capture mode — STANDARD (system + mic), MEETING_ROOM (mic only, Nova streaming diarization)
+    // Capture mode — STANDARD (system + mic), MEETING_ROOM (mic only, no speaker labels)
     mode: meetingModeEnum('mode').notNull().default('STANDARD'),
 
     // Cached public share token — points to the meeting's active public meeting_shares
     // row so the shareable link travels with meeting data (instant copy, no round-trip).
     shareToken: text('share_token'),
   },
-  (table) => [
-    index('meetings_organization_id_idx').on(table.organizationId),
-    index('meetings_external_id_idx').on(table.externalId),
-    index('meetings_status_idx').on(table.status),
-  ],
+  (table) => ({
+    tenantIdentityUidx: uniqueIndex('meetings_id_org_uidx').on(table.id, table.organizationId),
+    captureOccurrenceTenantIdentityUnique: unique('meetings_id_org_capture_occurrence_unique').on(
+      table.id,
+      table.organizationId,
+      table.captureOccurrenceId,
+    ),
+    captureOccurrenceUidx: uniqueIndex('meetings_org_capture_occurrence_uidx')
+      .on(table.organizationId, table.captureOccurrenceId)
+      .where(sql`${table.captureOccurrenceId} is not null`),
+    organizationIdIdx: index('meetings_organization_id_idx').on(table.organizationId),
+    externalIdIdx: index('meetings_external_id_idx').on(table.externalId),
+    statusIdx: index('meetings_status_idx').on(table.status),
+    organizationExternalIdUnique: unique('meetings_organization_external_id_unique').on(
+      table.organizationId,
+      table.externalId,
+    ),
+    captureOccurrenceTenantFk: foreignKey({
+      columns: [table.captureOccurrenceId, table.organizationId],
+      foreignColumns: [meetingCaptureOccurrences.id, meetingCaptureOccurrences.organizationId],
+      name: 'meetings_capture_occurrence_tenant_fk',
+    }).onDelete('restrict'),
+  }),
 );
 
 export const meetingsRelations = relations(meetings, ({ one, many }) => ({
@@ -81,10 +122,13 @@ export const meetingParticipants = pgTable(
 
     meetingId: text('meeting_id').notNull(),
   },
-  (table) => [
-    index('meeting_participants_meeting_id_idx').on(table.meetingId),
-    unique('meeting_participants_meeting_email_unique').on(table.meetingId, table.email),
-  ],
+  (table) => ({
+    meetingIdIdx: index('meeting_participants_meeting_id_idx').on(table.meetingId),
+    meetingEmailUnique: unique('meeting_participants_meeting_email_unique').on(
+      table.meetingId,
+      table.email,
+    ),
+  }),
 );
 
 export const meetingParticipantsRelations = relations(meetingParticipants, ({ one }) => ({
@@ -98,5 +142,9 @@ export const meetingParticipantsRelations = relations(meetingParticipants, ({ on
   }),
 }));
 
+import { audioChunks } from './audio';
+import { transcriptions } from './transcriptions';
+
+/** Meeting-service compatibility exports; gateway omits these aliases. */
 export type Meeting = InferSelectModel<typeof meetings>;
 export type MeetingParticipant = InferSelectModel<typeof meetingParticipants>;

@@ -92,6 +92,41 @@ const extractLatestVercelBillingResult = (
   return null;
 };
 
+const extractLatestWebSearchSummary = (toolCalls: ToolCallData[]): string | null => {
+  for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
+    const result = toolCalls[i]?.result;
+    if (!result || typeof result !== 'object') continue;
+    if ((result as Record<string, unknown>).type !== 'web_search_results') continue;
+
+    const record = result as Record<string, unknown>;
+    const answer = typeof record.answer === 'string' ? record.answer.trim() : '';
+    if (answer) return answer;
+
+    const results = Array.isArray(record.results)
+      ? (record.results as Array<{ title?: unknown; url?: unknown }>)
+      : [];
+    const top = results.find((r) => typeof r.title === 'string' && r.title.trim());
+    if (top) {
+      return `Here's what I found on the web: ${(top.title as string).trim()} (${String(top.url ?? '')}).`;
+    }
+
+    return "I searched the web but didn't find a clear answer.";
+  }
+  return null;
+};
+
+const extractLatestWebPageSummary = (toolCalls: ToolCallData[]): string | null => {
+  for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
+    const result = toolCalls[i]?.result;
+    if (!result || typeof result !== 'object') continue;
+    if ((result as Record<string, unknown>).type !== 'web_page') continue;
+
+    const url = (result as Record<string, unknown>).url;
+    return typeof url === 'string' && url ? `I read the page at ${url}.` : 'I read the requested web page.';
+  }
+  return null;
+};
+
 const extractLatestNotConnectedMessage = (toolCalls: ToolCallData[]): string | null => {
   for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
     const result = toolCalls[i]?.result;
@@ -221,6 +256,16 @@ export const buildToolSummary = (toolCalls: ToolCallData[]): string | null => {
   if (recentTitles.length > 0) {
     const lines = recentTitles.slice(0, 5).map((title) => `- ${title}`);
     return `Here are your most recent meetings:\n${lines.join('\n')}`;
+  }
+
+  const webSearchSummary = extractLatestWebSearchSummary(toolCalls);
+  if (webSearchSummary) {
+    return webSearchSummary;
+  }
+
+  const webPageSummary = extractLatestWebPageSummary(toolCalls);
+  if (webPageSummary) {
+    return webPageSummary;
   }
 
   return null;

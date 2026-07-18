@@ -70,6 +70,10 @@ export const EnvSchema = z.object({
   // Internal service authentication
   INTERNAL_SERVICE_KEY: z.string().min(32).optional(),
 
+  // Tavily web search for the chat agent (optional — web search tools are
+  // disabled when absent)
+  TAVILY_API_KEY: z.string().optional(),
+
   // App URLs
   APP_URL: z
     .url()
