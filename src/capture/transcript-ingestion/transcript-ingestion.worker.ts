@@ -96,6 +96,22 @@ function errorCode(error: unknown): TranscriptIngestionJobErrorCode {
   return 'INTERNAL_RETRYABLE';
 }
 
+/** Never log provider payloads, signed URLs, or database query text. */
+function safeFailureReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  if (/^Recall (artifact|transcript|completed transcript)/.test(message)) return message;
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+    const candidate = current as { code?: unknown; constraint?: unknown; cause?: unknown };
+    const code = typeof candidate.code === 'string' ? candidate.code : null;
+    const constraint = typeof candidate.constraint === 'string' ? candidate.constraint : null;
+    if (constraint) return code ? `database:${code}:${constraint}` : `database:${constraint}`;
+    if (code) return `database:${code}`;
+    current = candidate.cause;
+  }
+  return error instanceof Error ? error.name : 'unknown';
+}
+
 @Injectable()
 export class TranscriptIngestionWorker {
   private readonly logger = new Logger(TranscriptIngestionWorker.name);
@@ -152,6 +168,10 @@ export class TranscriptIngestionWorker {
           const recovered = await this.jobs.retryOrDeadLetter(claim, code, retryAt, new Date());
           if (!recovered)
             this.logger.warn(`Transcript ingestion recovery fence lost for job ${claim.jobId}`);
+          else
+            this.logger.warn(
+              `Transcript ingestion failed job=${claim.jobId} code=${code} reason=${safeFailureReason(error)}`,
+            );
         }
       }
       return processed;
