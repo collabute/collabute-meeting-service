@@ -199,7 +199,8 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
         .for('update');
       if (
         existingRevision?.contentSha256 !== null &&
-        existingRevision?.contentSha256 !== input.transcript.contentSha256
+        existingRevision?.contentSha256 !== input.transcript.contentSha256 &&
+        existingRevision?.status === 'CANONICAL'
       ) {
         throw new Error('Recall transcript immutable revision conflicts');
       }
