@@ -36,7 +36,7 @@ jest.mock('../../database/schema', () => {
       'expiresAt',
       'revokedAt',
     ]),
-    meetingCaptureSessions: table('sessions', ['id', 'organizationId']),
+    meetingCaptureSessions: table('sessions', ['id', 'organizationId', 'idempotencyKey']),
     meetingCaptureCommands: table('commands', ['id', 'organizationId', 'idempotencyKey']),
     meetingNotes: table('notes', ['organizationId', 'captureSessionId', 'version']),
   };
@@ -117,6 +117,10 @@ class FakeQuery<T extends Record<string, unknown>> implements PromiseLike<T[]> {
       const idempotencyKey = equalsValueFor(this.condition, 'commands.idempotencyKey');
       if (idempotencyKey) rows = rows.filter((row) => row.idempotencyKey === idempotencyKey);
     }
+    if (this.tableName === 'sessions') {
+      const idempotencyKey = equalsValueFor(this.condition, 'sessions.idempotencyKey');
+      if (idempotencyKey) rows = rows.filter((row) => row.idempotencyKey === idempotencyKey);
+    }
     return rows.slice(this.skip, this.take === undefined ? undefined : this.skip + this.take);
   }
 }
@@ -156,6 +160,7 @@ function policyView(policy: CapturePolicyView = organizationPolicy): CapturePoli
 function fakeDatabase(options: {
   policies?: Array<Record<string, unknown>>;
   commands?: Array<Record<string, unknown>>;
+  sessions?: Array<Record<string, unknown>>;
   calendarEvents?: Array<Record<string, unknown>>;
   failSessionInsert?: boolean;
   failPolicyCas?: boolean;
@@ -192,7 +197,7 @@ function fakeDatabase(options: {
         occurredAt: now,
       },
     ] as Array<Record<string, unknown>>,
-    sessions: [] as Array<Record<string, unknown>>,
+    sessions: structuredClone(options.sessions ?? []) as Array<Record<string, unknown>>,
     commands: [...(options.commands ?? [])],
     calendarEvents: structuredClone(options.calendarEvents ?? []),
   };
@@ -223,6 +228,8 @@ function fakeDatabase(options: {
                 ? 'calendar_events'
                 : table === meetingCaptureCommands
                   ? 'commands'
+                  : table === meetingCaptureSessions
+                    ? 'sessions'
                   : undefined,
             ),
         }),
@@ -497,6 +504,7 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
       commandId: 'command-existing',
       status: 'PENDING',
       replayed: true,
+      captureId: null,
     });
 
     const conflict = fakeDatabase({
@@ -508,5 +516,48 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
         manualInput(policyView()),
       ),
     ).rejects.toBeInstanceOf(CaptureRepositoryConflictError);
+  });
+
+  it('recovers the session for a legacy unlinked manual replay', async () => {
+    const fingerprint = captureCommandFingerprint({
+      type: 'PLAN',
+      target: { kind: 'MANUAL' },
+      payloadVersion: 1,
+      payload: {
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        platform: 'GOOGLE_MEET',
+      },
+    });
+    const fake = fakeDatabase({
+      policies: [organizationPolicy],
+      commands: [
+        {
+          id: 'command-existing',
+          organizationId: 'org-1',
+          idempotencyKey: 'manual-request-123',
+          requestFingerprint: fingerprint,
+          status: 'CANCELLED',
+          sessionId: null,
+        },
+      ],
+      sessions: [
+        {
+          id: 'session-existing',
+          organizationId: 'org-1',
+          idempotencyKey: 'manual-request-123',
+        },
+      ],
+    });
+
+    await expect(
+      new DrizzleCaptureApiRepository({ db: fake.db } as never).reserveManual(
+        manualInput(policyView()),
+      ),
+    ).resolves.toEqual({
+      commandId: 'command-existing',
+      status: 'CANCELLED',
+      replayed: true,
+      captureId: 'session-existing',
+    });
   });
 });

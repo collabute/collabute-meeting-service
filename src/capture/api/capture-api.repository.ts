@@ -273,8 +273,32 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
           input.policy,
         );
         const existing = await this.findCommand(tx, input.organizationId, input.idempotencyKey);
-        if (existing)
-          return this.replay(existing, input.organizationId, input.idempotencyKey, fingerprint);
+        if (existing) {
+          const replay = this.replay(
+            existing,
+            input.organizationId,
+            input.idempotencyKey,
+            fingerprint,
+          );
+          if (replay.captureId) return replay;
+
+          // PLAN/MANUAL commands intentionally have no session_id so they
+          // cannot be dispatched by the worker. Their session uses the same
+          // tenant-scoped idempotency key. Resolve it on replay so a previous
+          // reservation can continue into the server-owned BOT command.
+          const [session] = await tx
+            .select({ id: meetingCaptureSessions.id })
+            .from(meetingCaptureSessions)
+            .where(
+              and(
+                eq(meetingCaptureSessions.organizationId, input.organizationId),
+                eq(meetingCaptureSessions.idempotencyKey, input.idempotencyKey),
+              ),
+            )
+            .limit(1)
+            .for('update');
+          return { ...replay, captureId: session?.id ?? null };
+        }
 
         if (input.source === 'BROWSER') {
           // A row lock cannot protect the empty-result case. Serialize browser
