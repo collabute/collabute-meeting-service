@@ -40,6 +40,7 @@ const IntegrationMentionProviderSchema = z.enum([
   'vercel',
   'github',
   'posthog',
+  'notion',
 ]);
 
 export const ProviderContextSchema = z
@@ -105,7 +106,37 @@ export const JiraContextSchema = z.object({
 
 export type JiraContext = z.infer<typeof JiraContextSchema>;
 
-// Request validation schema for agent clients (Slack, API, Linear, Jira)
+export const AgentChannelSourceSchema = z.enum([
+  'agent',
+  'slack',
+  'teams',
+  'imessage',
+  'linear-agent',
+  'jira-agent',
+]);
+
+export type AgentChannelSource = z.infer<typeof AgentChannelSourceSchema>;
+
+export const AgentChannelContextSchema = z
+  .object({
+    channelId: z.string().max(256).optional(),
+    channelName: z.string().max(256).optional(),
+    threadId: z.string().max(256).optional(),
+    messageId: z.string().max(256).optional(),
+    platformUserId: z.string().max(256).optional(),
+    platformUserName: z.string().max(256).optional(),
+    workspaceId: z.string().max(256).optional(),
+    workspaceName: z.string().max(256).optional(),
+    teamId: z.string().max(256).optional(),
+    teamName: z.string().max(256).optional(),
+    locale: z.string().max(64).optional(),
+    timezone: z.string().max(128).optional(),
+  })
+  .catchall(z.unknown());
+
+export type AgentChannelContext = z.infer<typeof AgentChannelContextSchema>;
+
+// Request validation schema for agent clients (Slack, Teams, iMessage, API, Linear, Jira)
 export const AgentStreamRequestSchema = z.object({
   message: z
     .string()
@@ -114,6 +145,8 @@ export const AgentStreamRequestSchema = z.object({
   conversationId: z.string().optional(), // UUID for conversation tracking
   history: z.array(ConversationHistoryMessageSchema).default([]),
   selection: DisambiguationSelectionSchema.optional(),
+  source: AgentChannelSourceSchema.optional(),
+  channelContext: AgentChannelContextSchema.optional(),
   // Linear-specific context (when request comes from Linear Agent)
   linearContext: LinearContextSchema.optional(),
   // Jira-specific context (when request comes from Jira Agent)
@@ -183,6 +216,8 @@ export type ChatIntent =
   | 'teams' // Microsoft Teams messages, channels
   | 'vercel' // Vercel deployments and runtime logs
   | 'posthog' // PostHog analytics, dashboards, errors, and LLM costs
+  | 'notion' // Notion pages, databases, and workspace docs
+  | 'web' // Public web search and page reading
   | 'insights' // Product feedback, insights
   | 'linearAgent' // Linear Agent context (issue management + meeting context)
   | 'jiraAgent' // Jira Agent context (issue management + meeting context)
@@ -263,6 +298,16 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'posthogLlmCostSummary',
     'posthogSearchDocs',
   ],
+  notion: [
+    'searchNotion',
+    'getNotionPage',
+    'getNotionDataSource',
+    'queryNotionDataSource',
+    'prepareCreateNotionPage',
+    'prepareUpdateNotionPage',
+    'confirmAction',
+  ],
+  web: ['webSearch', 'fetchWebPage'],
   insights: [
     'getProductInsights',
     'getBuildRecommendations',

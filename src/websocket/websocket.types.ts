@@ -70,6 +70,14 @@ export const AudioChunkSchema = z.object({
   samples: z.number().int().positive().max(96000),
   data: z.string(), // base64 encoded Float32Array
   mimeType: z.string().default('audio/wav'),
+  durable: z.boolean().default(false),
+  ownership: z
+    .object({
+      ownershipId: z.string().min(1).max(200),
+      generation: z.number().int().positive(),
+      leaseToken: z.string().trim().min(32).max(512),
+    })
+    .optional(),
 });
 
 export type AudioChunkPayload = z.infer<typeof AudioChunkSchema>;
@@ -77,6 +85,13 @@ export type AudioChunkPayload = z.infer<typeof AudioChunkSchema>;
 // Audio end payload
 export const AudioEndSchema = z.object({
   meetingId: z.string(),
+  ownership: z
+    .object({
+      ownershipId: z.string().min(1).max(200),
+      generation: z.number().int().positive(),
+      leaseToken: z.string().trim().min(32).max(512),
+    })
+    .optional(),
 });
 
 export type AudioEndPayload = z.infer<typeof AudioEndSchema>;

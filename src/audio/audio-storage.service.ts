@@ -1,7 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { createHash } from 'node:crypto';
 
 @Injectable()
 export class AudioStorageService {
@@ -46,7 +52,9 @@ export class AudioStorageService {
       throw new Error('S3 storage not configured');
     }
 
-    const key = `meetings/${meetingId}/chunks/${sequenceNumber}.webm`;
+    const extension = this.extensionForMimeType(mimeType);
+    const digest = createHash('sha256').update(data).digest('hex').slice(0, 24);
+    const key = `meetings/${meetingId}/chunks/${sequenceNumber}-${digest}.${extension}`;
 
     await this.s3Client.send(
       new PutObjectCommand({
@@ -58,6 +66,33 @@ export class AudioStorageService {
     );
 
     return `s3://${this.bucket}/${key}`;
+  }
+
+  async deleteChunk(storageUrl: string): Promise<void> {
+    if (!this.s3Client) {
+      throw new Error('S3 storage not configured');
+    }
+
+    const prefix = `s3://${this.bucket}/`;
+    if (!storageUrl.startsWith(prefix)) {
+      throw new Error('Audio chunk storage URL does not belong to the configured bucket');
+    }
+
+    await this.s3Client.send(
+      new DeleteObjectCommand({
+        Bucket: this.bucket,
+        Key: storageUrl.slice(prefix.length),
+      }),
+    );
+  }
+
+  private extensionForMimeType(mimeType: string): string {
+    const normalized = mimeType.toLowerCase();
+    if (normalized.includes('wav')) return 'wav';
+    if (normalized.includes('mp4') || normalized.includes('m4a')) return 'm4a';
+    if (normalized.includes('ogg')) return 'ogg';
+    if (normalized.includes('mpeg') || normalized.includes('mp3')) return 'mp3';
+    return 'webm';
   }
 
   async downloadChunk(storageUrl: string): Promise<Buffer> {

@@ -1,4 +1,4 @@
-import { ChatMessageSchema } from './chat.types';
+import { AgentStreamRequestSchema, ChatMessageSchema } from './chat.types';
 
 describe('ChatMessageSchema', () => {
   it('preserves mentioned integrations in provider context', () => {
@@ -21,5 +21,37 @@ describe('ChatMessageSchema', () => {
       'outlook_calendar',
     ]);
     expect(result.data.providerContext?.posthog?.projectId).toBe('305636');
+  });
+});
+
+describe('AgentStreamRequestSchema', () => {
+  it('accepts iMessage source and channel metadata for agent streams', () => {
+    const result = AgentStreamRequestSchema.safeParse({
+      message: 'Can you prep me for my next meeting?',
+      source: 'imessage',
+      channelContext: {
+        platformUserId: 'imessage-user-1',
+        messageId: 'msg-1',
+        timezone: 'America/New_York',
+      },
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) {
+      throw result.error;
+    }
+
+    expect(result.data.source).toBe('imessage');
+    expect(result.data.history).toEqual([]);
+    expect(result.data.channelContext?.platformUserId).toBe('imessage-user-1');
+  });
+
+  it('rejects unknown agent stream sources', () => {
+    const result = AgentStreamRequestSchema.safeParse({
+      message: 'hello',
+      source: 'sms',
+    });
+
+    expect(result.success).toBe(false);
   });
 });

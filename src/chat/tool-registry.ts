@@ -16,7 +16,7 @@ export interface ToolRegistryEntry {
   risk: ToolRisk;
   /** Comma-separated top-level parameter names, for load_tools result hints. */
   paramsHint: string;
-  requiredIntegration?: 'slack' | 'teams' | 'vercel' | 'linear' | 'jira' | 'posthog';
+  requiredIntegration?: 'slack' | 'teams' | 'vercel' | 'linear' | 'jira' | 'posthog' | 'notion';
   requiredFeature?: 'insights' | 'vercelBilling';
 }
 

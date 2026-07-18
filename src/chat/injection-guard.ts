@@ -94,7 +94,7 @@ const DETECTION_RULES: DetectionRule[] = [
   {
     label: "data_exfiltration",
     regex:
-      /\b(send|forward|post|upload|email|dm|slack|webhook)\b[\s\S]{0,120}\b(all|entire|full|complete)\b[\s\S]{0,120}\b(email(?: addresses?)?|customer data|pii|secrets?|tokens?|api keys?|passwords?)\b/gi,
+      /\b(send|forward|post|upload|email|dm|slack|notion|webhook)\b[\s\S]{0,120}\b(all|entire|full|complete)\b[\s\S]{0,120}\b(email(?: addresses?)?|customer data|pii|secrets?|tokens?|api keys?|passwords?)\b/gi,
     weight: 0.74,
   },
 ];
@@ -128,7 +128,7 @@ const REDACTION_RULES: Array<{ regex: RegExp; replacement: string }> = [
   },
   {
     regex:
-      /\b(send|forward|post|upload|email|dm|slack|webhook)\b[\s\S]{0,120}\b(all|entire|full|complete)\b[\s\S]{0,120}\b(email(?: addresses?)?|customer data|pii|secrets?|tokens?|api keys?|passwords?)\b/gi,
+      /\b(send|forward|post|upload|email|dm|slack|notion|webhook)\b[\s\S]{0,120}\b(all|entire|full|complete)\b[\s\S]{0,120}\b(email(?: addresses?)?|customer data|pii|secrets?|tokens?|api keys?|passwords?)\b/gi,
     replacement: "[redacted data exfiltration request]",
   },
 ];

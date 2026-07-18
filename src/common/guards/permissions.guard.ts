@@ -35,6 +35,11 @@ export const Permission = {
   MEETING_EXPORT: 'meeting:export',
   MEETING_SHARE: 'meeting:share',
 
+  // Web meeting capture / notetaker
+  MEETING_CAPTURE_VIEW: 'meeting_capture:view',
+  MEETING_CAPTURE_USE: 'meeting_capture:use',
+  MEETING_CAPTURE_MANAGE: 'meeting_capture:manage',
+
   // Task management
   TASK_VIEW: 'task:view',
   TASK_CREATE: 'task:create',

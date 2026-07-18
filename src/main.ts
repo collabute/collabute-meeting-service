@@ -1,9 +1,15 @@
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { serve } from 'inngest/express';
+import type { Request, Response, NextFunction } from 'express';
 import { pino } from 'pino';
 import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
+import {
+  CAPTURE_WEBHOOK_CONFIG,
+  type CaptureWebhookRuntimeConfig,
+} from './capture/webhooks/recall-webhook.service';
+import { registerRecallWebhookRawBody } from './capture/webhooks/recall-webhook.raw-body';
 import { inngest } from './inngest/inngest.client';
 import { createInngestFunctions } from './inngest/inngest.functions';
 import { TranscriptionService } from './transcription';
@@ -42,6 +48,7 @@ async function bootstrap() {
 
   app.useLogger(new PinoLoggerService(logger));
   app.use(cookieParser());
+  registerRecallWebhookRawBody(app, app.get<CaptureWebhookRuntimeConfig>(CAPTURE_WEBHOOK_CONFIG));
   app.useBodyParser('json', { limit: '50mb' }); // Larger limit for audio chunks
 
   // Enable CORS for API Gateway
@@ -69,13 +76,20 @@ async function bootstrap() {
     actionDetector: app.get(ActionDetectorService),
   });
 
-  app.use(
-    '/api/inngest',
-    serve({
-      client: inngest,
-      functions: inngestFunctions,
-    }),
-  );
+  // Only the methods Inngest's serve API actually handles (GET/POST/PUT) may
+  // reach the handler; other verbs get a 405 (CVE-2026-42047 defense-in-depth
+  // — see https://www.inngest.com/blog/cve-2026-42047).
+  const inngestHandler = serve({
+    client: inngest,
+    functions: inngestFunctions,
+  });
+  app.use('/api/inngest', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'PUT') {
+      res.status(405).set('Allow', 'GET, POST, PUT').send('Method Not Allowed');
+      return;
+    }
+    inngestHandler(req, res, next);
+  });
 
   const port = process.env.PORT ?? 3001;
   await app.listen(port);

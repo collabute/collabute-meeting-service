@@ -9,6 +9,7 @@ import { resolveDominantSpeaker } from './realtime-transcription.util';
 import type {
   AudioChunkPayload,
   LiveTranscriptChunk,
+  RealtimeTranscriptPersistenceFence,
   RealtimeTranscriptPayload,
   SpeakerLabel,
 } from './transcription.types';
@@ -25,6 +26,7 @@ const GRACEFUL_CLOSE_TIMEOUT_MS = 2000;
 
 interface LiveSession {
   meetingId: string;
+  generation: number;
   connection: DeepgramListenSocket;
   source: 'system' | 'microphone';
   startTime: number;
@@ -46,6 +48,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   /** Resolvers fired when a socket's 'close' event arrives, keyed by session. */
   private readonly closeWaiters = new Map<string, () => void>();
   private readonly callbacks = new Map<string, TranscriptCallback>();
+  /** Positive generations fail closed unless the gateway supplied an ownership fence. */
+  private readonly persistenceFences = new Map<string, RealtimeTranscriptPersistenceFence>();
+  private readonly pendingTranscriptStores = new Map<string, Set<Promise<void>>>();
   /** Per-meeting capture mode. Absent => STANDARD. */
   private readonly meetingModes = new Map<string, MeetingMode>();
   private cleanupInterval: NodeJS.Timeout | null = null;
@@ -72,7 +77,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     this.stopCleanupInterval();
     await Promise.all(
       [...this.sessions.values()].map((session) =>
-        this.gracefullyCloseSession(session.meetingId, session.source),
+        this.gracefullyCloseSession(session.meetingId, session.source, session.generation),
       ),
     );
   }
@@ -81,52 +86,61 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     return this.client !== null;
   }
 
-  registerCallback(meetingId: string, callback: TranscriptCallback): void {
-    this.callbacks.set(meetingId, callback);
+  registerCallback(
+    meetingId: string,
+    callback: TranscriptCallback,
+    generation = 0,
+    persistenceFence?: RealtimeTranscriptPersistenceFence,
+  ): void {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    this.callbacks.set(captureKey, callback);
+    if (generation > 0) {
+      this.persistenceFences.set(captureKey, persistenceFence ?? (async () => false));
+    }
   }
 
-  unregisterCallback(meetingId: string): void {
-    this.callbacks.delete(meetingId);
+  unregisterCallback(meetingId: string, generation = 0): void {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    this.callbacks.delete(captureKey);
+    this.persistenceFences.delete(captureKey);
   }
 
-  hasCallback(meetingId: string): boolean {
-    return this.callbacks.has(meetingId);
+  hasCallback(meetingId: string, generation = 0): boolean {
+    return this.callbacks.has(this.getCaptureKey(meetingId, generation));
   }
 
   /** Called by the WS handler after it persists the mode to the DB. */
-  setMeetingMode(meetingId: string, mode: MeetingMode): void {
-    this.meetingModes.set(meetingId, mode);
+  setMeetingMode(meetingId: string, mode: MeetingMode, generation = 0): void {
+    this.meetingModes.set(this.getCaptureKey(meetingId, generation), mode);
   }
 
-  getMeetingMode(meetingId: string): MeetingMode {
-    return this.meetingModes.get(meetingId) ?? 'STANDARD';
+  getMeetingMode(meetingId: string, generation = 0): MeetingMode {
+    return this.meetingModes.get(this.getCaptureKey(meetingId, generation)) ?? 'STANDARD';
   }
 
-  processAudioChunk(chunk: AudioChunkPayload): void {
-    void this.processAudioChunkAsync(chunk);
-  }
-
-  private async processAudioChunkAsync(chunk: AudioChunkPayload): Promise<void> {
+  async processAudioChunk(chunk: AudioChunkPayload): Promise<void> {
     if (!this.client) {
-      this.logger.warn('Deepgram not available, skipping audio chunk');
+      throw new Error('Deepgram not available');
+    }
+
+    const generation = chunk.captureGeneration ?? 0;
+    if (
+      this.getMeetingMode(chunk.meetingId, generation) === 'MEETING_ROOM' &&
+      chunk.source === 'system'
+    ) {
       return;
     }
 
-    if (this.getMeetingMode(chunk.meetingId) === 'MEETING_ROOM' && chunk.source === 'system') {
-      return;
-    }
-
-    const session = await this.getOrCreateSession(chunk.meetingId, chunk.source);
+    const session = await this.getOrCreateSession(chunk.meetingId, chunk.source, generation);
     if (!session) {
-      this.logger.error('Failed to create Deepgram session');
-      return;
+      throw new Error('Failed to create Deepgram session');
     }
 
     session.lastActivityAt = Date.now();
 
     const audioBuffer = this.decodeAudioChunk(chunk);
     if (!audioBuffer) {
-      return;
+      throw new Error('Failed to decode audio chunk');
     }
 
     try {
@@ -139,16 +153,17 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Failed to send audio to Deepgram: ${message}`);
-      this.closeSession(chunk.meetingId, chunk.source);
+      this.closeSession(chunk.meetingId, chunk.source, generation);
+      throw error;
     }
   }
 
-  closeSession(meetingId: string, source: 'system' | 'microphone'): void {
-    void this.gracefullyCloseSession(meetingId, source);
+  closeSession(meetingId: string, source: 'system' | 'microphone', generation = 0): void {
+    void this.gracefullyCloseSession(meetingId, source, generation);
   }
 
-  closeAllSessions(meetingId: string): void {
-    void this.gracefullyCloseAllSessions(meetingId);
+  closeAllSessions(meetingId: string, generation = 0): Promise<void> {
+    return this.gracefullyCloseAllSessions(meetingId, generation);
   }
 
   /**
@@ -161,8 +176,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   private async gracefullyCloseSession(
     meetingId: string,
     source: 'system' | 'microphone',
+    generation = 0,
   ): Promise<void> {
-    const sessionKey = this.getSessionKey(meetingId, source);
+    const sessionKey = this.getSessionKey(meetingId, source, generation);
     const session = this.sessions.get(sessionKey);
 
     if (!session || this.closingSessions.has(sessionKey)) {
@@ -193,22 +209,22 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     }
   }
 
-  private async gracefullyCloseAllSessions(meetingId: string): Promise<void> {
+  private async gracefullyCloseAllSessions(meetingId: string, generation = 0): Promise<void> {
     // Keep the callback and meeting mode alive while flushing so the trailing
     // final chunk is emitted live and stored with the correct speaker label.
     await Promise.all([
-      this.gracefullyCloseSession(meetingId, 'system'),
-      this.gracefullyCloseSession(meetingId, 'microphone'),
+      this.gracefullyCloseSession(meetingId, 'system', generation),
+      this.gracefullyCloseSession(meetingId, 'microphone', generation),
     ]);
-    this.unregisterCallback(meetingId);
-    this.meetingModes.delete(meetingId);
+    await this.waitForTranscriptStores(meetingId);
+    this.unregisterCallback(meetingId, generation);
+    this.meetingModes.delete(this.getCaptureKey(meetingId, generation));
   }
 
   /** Resolves when the socket's 'close' event fires, or after a timeout. */
   private waitForSocketClose(sessionKey: string): Promise<void> {
     return new Promise((resolve) => {
       let settled = false;
-      let timer: NodeJS.Timeout;
       const done = (): void => {
         if (settled) {
           return;
@@ -218,7 +234,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         clearTimeout(timer);
         resolve();
       };
-      timer = setTimeout(done, GRACEFUL_CLOSE_TIMEOUT_MS);
+      const timer = setTimeout(done, GRACEFUL_CLOSE_TIMEOUT_MS);
       this.closeWaiters.set(sessionKey, done);
     });
   }
@@ -226,8 +242,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   private async getOrCreateSession(
     meetingId: string,
     source: 'system' | 'microphone',
+    generation = 0,
   ): Promise<LiveSession | null> {
-    const sessionKey = this.getSessionKey(meetingId, source);
+    const sessionKey = this.getSessionKey(meetingId, source, generation);
     const existing = this.sessions.get(sessionKey);
     if (existing) {
       return existing;
@@ -235,7 +252,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
     let pending = this.sessionStarts.get(sessionKey);
     if (!pending) {
-      pending = this.createSession(meetingId, source);
+      pending = this.createSession(meetingId, source, generation);
       this.sessionStarts.set(sessionKey, pending);
     }
 
@@ -249,12 +266,13 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   private async createSession(
     meetingId: string,
     source: 'system' | 'microphone',
+    generation = 0,
   ): Promise<LiveSession | null> {
     if (!this.client || !this.apiKey) {
       return null;
     }
 
-    const sessionKey = this.getSessionKey(meetingId, source);
+    const sessionKey = this.getSessionKey(meetingId, source, generation);
 
     try {
       const connection = await this.client.listen.v1.connect({
@@ -274,6 +292,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
       const session: LiveSession = {
         meetingId,
+        generation,
         connection,
         source,
         startTime: Date.now(),
@@ -332,7 +351,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       const endTime = words[words.length - 1]?.end ?? startTime;
 
       const speakerNum = resolveDominantSpeaker(words);
-      const mode = this.getMeetingMode(meetingId);
+      const mode = this.getMeetingMode(meetingId, session.generation);
       let speaker: SpeakerLabel = 'unknown';
       if (mode === 'MEETING_ROOM' && source === 'microphone') {
         speaker = speakerNum !== undefined ? `them-${speakerNum}` : 'room';
@@ -372,15 +391,18 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       }
 
       if (isFinal && alternative.transcript.trim()) {
-        const callback = this.callbacks.get(meetingId);
+        const callback = this.callbacks.get(this.getCaptureKey(meetingId, session.generation));
         if (callback) {
           callback(payload);
         }
 
-        void this.storeTranscriptChunk({
-          ...payload,
-          timestamp: Date.now(),
-        });
+        this.trackTranscriptStore(
+          meetingId,
+          this.storeTranscriptChunkIfCurrent(
+            { ...payload, timestamp: Date.now() },
+            session.generation,
+          ),
+        );
       }
     });
 
@@ -393,7 +415,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     });
 
     connection.on('close', () => {
-      const sessionKey = this.getSessionKey(meetingId, source);
+      const sessionKey = this.getSessionKey(meetingId, source, session.generation);
       this.sessions.delete(sessionKey);
       this.closeWaiters.get(sessionKey)?.();
       this.captureDeepgramEvent(meetingId, 'deepgram_session_closed', {
@@ -422,6 +444,32 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         error: error instanceof Error ? error.message : 'Unknown error',
       });
     }
+  }
+
+  private async storeTranscriptChunkIfCurrent(
+    chunk: LiveTranscriptChunk,
+    generation: number,
+  ): Promise<void> {
+    if (generation > 0) {
+      const fence = this.persistenceFences.get(this.getCaptureKey(chunk.meetingId, generation));
+      if (!fence || !(await fence())) return;
+    }
+    await this.storeTranscriptChunk(chunk);
+  }
+
+  private trackTranscriptStore(meetingId: string, operation: Promise<void>): void {
+    const pending = this.pendingTranscriptStores.get(meetingId) ?? new Set<Promise<void>>();
+    pending.add(operation);
+    this.pendingTranscriptStores.set(meetingId, pending);
+    void operation.finally(() => {
+      pending.delete(operation);
+      if (pending.size === 0) this.pendingTranscriptStores.delete(meetingId);
+    });
+  }
+
+  private async waitForTranscriptStores(meetingId: string): Promise<void> {
+    const pending = this.pendingTranscriptStores.get(meetingId);
+    if (pending?.size) await Promise.all([...pending]);
   }
 
   private decodeAudioChunk(chunk: AudioChunkPayload): Buffer | null {
@@ -453,8 +501,16 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     }
   }
 
-  private getSessionKey(meetingId: string, source: 'system' | 'microphone'): string {
-    return `${meetingId}:${source}`;
+  private getCaptureKey(meetingId: string, generation: number): string {
+    return `${meetingId}:g${generation}`;
+  }
+
+  private getSessionKey(
+    meetingId: string,
+    source: 'system' | 'microphone',
+    generation = 0,
+  ): string {
+    return `${this.getCaptureKey(meetingId, generation)}:${source}`;
   }
 
   private startCleanupInterval(): void {

@@ -9,9 +9,15 @@ import {
   Query,
   NotFoundException,
   ForbiddenException,
+  Inject,
+  Headers,
 } from '@nestjs/common';
 import { MeetingsService } from './meetings.service';
 import { TranscriptionService } from '../transcription';
+import {
+  REALTIME_TRANSCRIPTION_ACTIVE,
+  type LiveTranscriptionProvider,
+} from '../transcription/transcription.types';
 import {
   CreateMeetingSchema,
   QuickStartMeetingSchema,
@@ -56,25 +62,29 @@ export class MeetingsController {
     private readonly actionsService: MeetingActionsService,
     private readonly dispatcher: ActionDispatcherService,
     private readonly actionDetector: ActionDetectorService,
+    @Inject(REALTIME_TRANSCRIPTION_ACTIVE)
+    private readonly realtimeTranscription: LiveTranscriptionProvider,
   ) {}
 
   @Post()
   @RequirePermissions(Permission.MEETING_CREATE)
   async create(
     @CurrentUser() user: RequestUser,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Body(new ZodValidationPipe(CreateMeetingSchema)) input: CreateMeetingInput,
   ) {
-    return this.meetingsService.create(user.organizationId, user.id, input);
+    return this.meetingsService.create(user, input, idempotencyKey);
   }
 
   @Post('quick-start')
   @RequirePermissions(Permission.MEETING_CREATE)
   async quickStart(
     @CurrentUser() user: RequestUser,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Body(new ZodValidationPipe(QuickStartMeetingSchema))
     input: QuickStartMeetingInput,
   ) {
-    return this.meetingsService.quickStart(user, input);
+    return this.meetingsService.quickStart(user, input, idempotencyKey);
   }
 
   @Get()
@@ -176,12 +186,7 @@ export class MeetingsController {
       email: user.email,
       role: user.role,
     });
-    return this.actionsService.setStatus(
-      meetingId,
-      actionId,
-      user.organizationId,
-      input.status,
-    );
+    return this.actionsService.setStatus(meetingId, actionId, user.organizationId, input.status);
   }
 
   @Post(':id/actions/detect')
@@ -268,20 +273,26 @@ export class MeetingsController {
   @Delete(':id')
   @RequirePermissions(Permission.MEETING_DELETE)
   async delete(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    await this.assertMeetingWriteAccess(user, meetingId, 'delete');
     return this.meetingsService.delete(meetingId, user.organizationId);
   }
 
   @Post(':id/start')
   @RequirePermissions(Permission.MEETING_SHARE)
-  async startMeeting(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+  async startMeeting(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+  ) {
     await this.assertMeetingWriteAccess(user, meetingId, 'start');
-    return this.meetingsService.startMeeting(meetingId, user.organizationId);
+    return this.meetingsService.startMeeting(user, meetingId, idempotencyKey);
   }
 
   @Post(':id/end')
   @RequirePermissions(Permission.MEETING_CREATE)
   async endMeeting(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     await this.assertMeetingWriteAccess(user, meetingId, 'end');
+    await this.realtimeTranscription.closeAllSessions(meetingId);
     return this.meetingsService.endMeeting(meetingId, user.organizationId);
   }
 

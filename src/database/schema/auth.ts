@@ -1,5 +1,5 @@
 import { type InferSelectModel } from 'drizzle-orm';
-import { pgTable, text, timestamp, boolean, index, uniqueIndex } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, boolean, index, unique, uniqueIndex } from 'drizzle-orm/pg-core';
 
 // User table - owned by API Gateway, read-only for Meeting Service
 export const user = pgTable('user', {
@@ -39,10 +39,15 @@ export const member = pgTable(
     role: text('role').default('member').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [
-    index('member_organizationId_idx').on(table.organizationId),
-    index('member_userId_idx').on(table.userId),
-  ],
+  (table) => ({
+    tenantIdentityUnique: unique('member_id_org_user_unique').on(
+      table.id,
+      table.organizationId,
+      table.userId,
+    ),
+    organizationIdIdx: index('member_organizationId_idx').on(table.organizationId),
+    userIdIdx: index('member_userId_idx').on(table.userId),
+  }),
 );
 
 // Aliases for consistency

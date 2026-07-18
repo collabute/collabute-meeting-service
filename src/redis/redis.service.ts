@@ -96,6 +96,15 @@ export class RedisService implements OnModuleDestroy {
     return this.withTimeout(`GET ${key}`, this.ensureClient().get(key));
   }
 
+  /** Atomic SET NX EX — returns true if the key was set (i.e. it did not exist). */
+  async setIfNotExists(key: string, value: string, ttlSeconds: number): Promise<boolean> {
+    const result = await this.withTimeout(
+      `SET ${key} NX`,
+      this.ensureClient().set(key, value, 'EX', ttlSeconds, 'NX'),
+    );
+    return result === 'OK';
+  }
+
   async del(key: string): Promise<void> {
     await this.withTimeout(`DEL ${key}`, this.ensureClient().del(key));
   }

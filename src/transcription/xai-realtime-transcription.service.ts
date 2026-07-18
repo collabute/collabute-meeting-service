@@ -10,6 +10,7 @@ import type {
   LiveTranscriptionProvider,
   MeetingMode,
   RealtimeTranscriptCallback,
+  RealtimeTranscriptPersistenceFence,
   RealtimeTranscriptPayload,
   SpeakerLabel,
 } from './transcription.types';
@@ -22,14 +23,15 @@ import type {
  */
 interface XaiSession {
   meetingId: string;
+  generation: number;
   ws: WebSocket;
   source: 'system' | 'microphone';
   startTime: number;
   lastActivityAt: number;
   /** True once the server has emitted transcript.created. */
   ready: boolean;
-  /** Audio frames that arrived before `ready` became true. */
-  pendingFrames: Buffer[];
+  /** Audio frames waiting for the provider's `transcript.created` acknowledgement. */
+  pendingFrames: PendingFrame[];
   /**
    * Normalized text of the most recently stored utterance — used as a safety
    * guard so we don't store the same utterance twice if xAI ever retransmits
@@ -38,6 +40,12 @@ interface XaiSession {
   lastStoredTextNormalized: string;
   /** If set, don't recreate this session before this timestamp (ms). */
   reconnectAfter?: number;
+}
+
+interface PendingFrame {
+  buffer: Buffer;
+  resolve: () => void;
+  reject: (error: Error) => void;
 }
 
 interface XaiWord {
@@ -65,6 +73,8 @@ interface XaiTranscriptEvent {
 // biasing the decoder.
 const XAI_WS_URL =
   'wss://api.x.ai/v1/stt?sample_rate=16000&encoding=pcm&interim_results=true&diarize=true';
+const GRACEFUL_CLOSE_TIMEOUT_MS = 2000;
+const FRAME_ACCEPT_TIMEOUT_MS = 10_000;
 
 @Injectable()
 export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvider, OnModuleDestroy {
@@ -73,6 +83,10 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
   private readonly apiKey: string | null;
   private readonly sessions = new Map<string, XaiSession>();
   private readonly callbacks = new Map<string, RealtimeTranscriptCallback>();
+  /** Positive generations fail closed unless the gateway supplied an ownership fence. */
+  private readonly persistenceFences = new Map<string, RealtimeTranscriptPersistenceFence>();
+  private readonly closeWaiters = new Map<string, () => void>();
+  private readonly pendingTranscriptStores = new Map<string, Set<Promise<void>>>();
   /** Per-meeting capture mode. Absent => STANDARD. */
   private readonly meetingModes = new Map<string, MeetingMode>();
   private cleanupInterval: NodeJS.Timeout | null = null;
@@ -96,7 +110,7 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
   onModuleDestroy(): void {
     this.stopCleanupInterval();
     for (const session of this.sessions.values()) {
-      this.closeSession(session.meetingId, session.source);
+      this.closeSession(session.meetingId, session.source, session.generation);
     }
   }
 
@@ -104,47 +118,60 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     return this.apiKey !== null;
   }
 
-  registerCallback(meetingId: string, callback: RealtimeTranscriptCallback): void {
-    this.callbacks.set(meetingId, callback);
+  registerCallback(
+    meetingId: string,
+    callback: RealtimeTranscriptCallback,
+    generation = 0,
+    persistenceFence?: RealtimeTranscriptPersistenceFence,
+  ): void {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    this.callbacks.set(captureKey, callback);
+    if (generation > 0) {
+      this.persistenceFences.set(captureKey, persistenceFence ?? (async () => false));
+    }
   }
 
-  unregisterCallback(meetingId: string): void {
-    this.callbacks.delete(meetingId);
+  unregisterCallback(meetingId: string, generation = 0): void {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    this.callbacks.delete(captureKey);
+    this.persistenceFences.delete(captureKey);
   }
 
-  hasCallback(meetingId: string): boolean {
-    return this.callbacks.has(meetingId);
+  hasCallback(meetingId: string, generation = 0): boolean {
+    return this.callbacks.has(this.getCaptureKey(meetingId, generation));
   }
 
-  setMeetingMode(meetingId: string, mode: MeetingMode): void {
-    this.meetingModes.set(meetingId, mode);
+  setMeetingMode(meetingId: string, mode: MeetingMode, generation = 0): void {
+    this.meetingModes.set(this.getCaptureKey(meetingId, generation), mode);
   }
 
-  getMeetingMode(meetingId: string): MeetingMode {
-    return this.meetingModes.get(meetingId) ?? 'STANDARD';
+  getMeetingMode(meetingId: string, generation = 0): MeetingMode {
+    return this.meetingModes.get(this.getCaptureKey(meetingId, generation)) ?? 'STANDARD';
   }
 
-  processAudioChunk(chunk: AudioChunkPayload): void {
+  async processAudioChunk(chunk: AudioChunkPayload): Promise<void> {
     if (!this.apiKey) {
-      this.logger.warn('xAI not available, skipping audio chunk');
-      return;
+      throw new Error('xAI not available');
     }
 
     // Defense in depth: desktop should stop sending system chunks once the
     // meeting locks into MEETING_ROOM, but drop them here too in case of
     // stale buffers or races.
-    if (this.getMeetingMode(chunk.meetingId) === 'MEETING_ROOM' && chunk.source === 'system') {
+    const generation = chunk.captureGeneration ?? 0;
+    if (
+      this.getMeetingMode(chunk.meetingId, generation) === 'MEETING_ROOM' &&
+      chunk.source === 'system'
+    ) {
       return;
     }
 
-    const sessionKey = this.getSessionKey(chunk.meetingId, chunk.source);
+    const sessionKey = this.getSessionKey(chunk.meetingId, chunk.source, generation);
     let session = this.sessions.get(sessionKey);
 
     if (!session) {
-      const created = this.createSession(chunk.meetingId, chunk.source);
+      const created = this.createSession(chunk.meetingId, chunk.source, generation);
       if (!created) {
-        this.logger.error('Failed to create xAI session');
-        return;
+        throw new Error('Failed to create xAI session');
       }
       session = created;
     }
@@ -153,16 +180,16 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     // drop chunks until the backoff expires. This prevents a tight reconnect
     // loop that would hammer xAI and burn API quota.
     if (session.reconnectAfter && Date.now() < session.reconnectAfter) {
-      return;
+      throw new Error('xAI session is reconnecting');
     }
 
     session.lastActivityAt = Date.now();
 
     const audioBuffer = this.decodeAudioChunk(chunk);
-    if (!audioBuffer) return;
+    if (!audioBuffer) throw new Error('Failed to decode audio chunk');
 
     if (!session.ready || session.ws.readyState !== WebSocket.OPEN) {
-      session.pendingFrames.push(audioBuffer);
+      await this.enqueuePendingFrame(session, audioBuffer);
       return;
     }
 
@@ -171,25 +198,18 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Failed to send audio to xAI: ${message}`);
-      this.closeSession(chunk.meetingId, chunk.source);
+      this.closeSession(chunk.meetingId, chunk.source, generation);
+      throw error;
     }
   }
 
-  closeSession(meetingId: string, source: 'system' | 'microphone'): void {
-    const sessionKey = this.getSessionKey(meetingId, source);
+  closeSession(meetingId: string, source: 'system' | 'microphone', generation = 0): void {
+    const sessionKey = this.getSessionKey(meetingId, source, generation);
     const session = this.sessions.get(sessionKey);
     if (!session) return;
 
-    // Sending audio.done triggers xAI to emit `transcript.done` with any tail
-    // utterance that wasn't covered by a prior speech_final=true — we handle
-    // that event in handleEvent() and store it.
-    try {
-      if (session.ws.readyState === WebSocket.OPEN) {
-        session.ws.send(JSON.stringify({ type: 'audio.done' }));
-      }
-    } catch {
-      // Ignore — we're tearing down regardless.
-    }
+    this.closeWaiters.get(sessionKey)?.();
+    this.rejectPendingFrames(session, new Error('xAI session closed before accepting audio'));
     try {
       session.ws.close();
     } catch {
@@ -199,19 +219,26 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     this.logger.log(`Closed xAI session for meeting ${meetingId} (${source})`);
   }
 
-  closeAllSessions(meetingId: string): void {
-    this.closeSession(meetingId, 'system');
-    this.closeSession(meetingId, 'microphone');
-    this.unregisterCallback(meetingId);
-    this.meetingModes.delete(meetingId);
+  async closeAllSessions(meetingId: string, generation = 0): Promise<void> {
+    await Promise.all([
+      this.gracefullyCloseSession(meetingId, 'system', generation),
+      this.gracefullyCloseSession(meetingId, 'microphone', generation),
+    ]);
+    await this.waitForTranscriptStores(meetingId);
+    this.unregisterCallback(meetingId, generation);
+    this.meetingModes.delete(this.getCaptureKey(meetingId, generation));
   }
 
   // --- Internals ---
 
-  private createSession(meetingId: string, source: 'system' | 'microphone'): XaiSession | null {
+  private createSession(
+    meetingId: string,
+    source: 'system' | 'microphone',
+    generation = 0,
+  ): XaiSession | null {
     if (!this.apiKey) return null;
 
-    const sessionKey = this.getSessionKey(meetingId, source);
+    const sessionKey = this.getSessionKey(meetingId, source, generation);
     try {
       const ws = new WebSocket(XAI_WS_URL, {
         headers: { Authorization: `Bearer ${this.apiKey}` },
@@ -219,6 +246,7 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
 
       const session: XaiSession = {
         meetingId,
+        generation,
         ws,
         source,
         startTime: Date.now(),
@@ -272,11 +300,13 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     ws.on('error', (error: Error) => {
       this.logger.error(`xAI socket error for meeting ${meetingId} (${source}): ${error.message}`);
       this.capture(meetingId, 'xai_session_error', { source, error: error.message });
-      this.closeSession(meetingId, source);
+      this.closeSession(meetingId, source, session.generation);
     });
 
     ws.on('close', (code: number, reason: Buffer) => {
-      const sessionKey = this.getSessionKey(meetingId, source);
+      const sessionKey = this.getSessionKey(meetingId, source, session.generation);
+      this.closeWaiters.get(sessionKey)?.();
+      this.rejectPendingFrames(session, new Error('xAI session closed before accepting audio'));
       this.sessions.delete(sessionKey);
       this.logger.log(
         `xAI socket closed for meeting ${meetingId} (${source}) code=${code} reason=${reason.toString()}`,
@@ -305,6 +335,9 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
         this.logger.log(
           `[xAI] transcript.done (${session.source}) text="${(event.text ?? '').slice(0, 200)}" (not stored)`,
         );
+        this.closeWaiters.get(
+          this.getSessionKey(session.meetingId, session.source, session.generation),
+        )?.();
         return;
 
       case 'error':
@@ -322,7 +355,7 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
         if (event.message?.toLowerCase().includes('too many pings')) {
           session.reconnectAfter = Date.now() + 5000;
         }
-        this.closeSession(session.meetingId, session.source);
+        this.closeSession(session.meetingId, session.source, session.generation);
         return;
 
       default:
@@ -346,7 +379,7 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     // text concatenated.
     const isUtteranceFinal = isFinal && event.speech_final === true;
 
-    const mode = this.getMeetingMode(session.meetingId);
+    const mode = this.getMeetingMode(session.meetingId, session.generation);
     const speakerNum = words[0]?.speaker;
     let speaker: SpeakerLabel = 'unknown';
     if (mode === 'MEETING_ROOM' && session.source === 'microphone') {
@@ -386,7 +419,7 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
       this.logger.debug(`[xAI] interim (${session.source}): "${text}"`);
     }
 
-    const callback = this.callbacks.get(session.meetingId);
+    const callback = this.callbacks.get(this.getCaptureKey(session.meetingId, session.generation));
     if (callback) callback(payload);
 
     if (isUtteranceFinal) {
@@ -402,10 +435,13 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
         return;
       }
       session.lastStoredTextNormalized = normalized;
-      void this.storeTranscriptChunk({
-        ...payload,
-        timestamp: Date.now(),
-      });
+      this.trackTranscriptStore(
+        session.meetingId,
+        this.storeTranscriptChunkIfCurrent(
+          { ...payload, timestamp: Date.now() },
+          session.generation,
+        ),
+      );
     }
   }
 
@@ -425,14 +461,99 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     );
     for (const frame of frames) {
       try {
-        session.ws.send(frame);
+        session.ws.send(frame.buffer);
+        frame.resolve();
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         this.logger.error(`Failed to flush buffered frame: ${message}`);
-        this.closeSession(session.meetingId, session.source);
+        frame.reject(error instanceof Error ? error : new Error(message));
+        for (const remaining of frames.slice(frames.indexOf(frame) + 1)) {
+          remaining.reject(new Error('xAI session closed before accepting audio'));
+        }
+        this.closeSession(session.meetingId, session.source, session.generation);
         return;
       }
     }
+  }
+
+  private async gracefullyCloseSession(
+    meetingId: string,
+    source: 'system' | 'microphone',
+    generation = 0,
+  ): Promise<void> {
+    const sessionKey = this.getSessionKey(meetingId, source, generation);
+    const session = this.sessions.get(sessionKey);
+    if (!session) return;
+
+    if (session.ws.readyState === WebSocket.OPEN && session.ready) {
+      const done = new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          this.closeWaiters.delete(sessionKey);
+          resolve();
+        };
+        const timer = setTimeout(finish, GRACEFUL_CLOSE_TIMEOUT_MS);
+        this.closeWaiters.set(sessionKey, finish);
+      });
+      try {
+        session.ws.send(JSON.stringify({ type: 'audio.done' }));
+        await done;
+      } catch {
+        // The durable caller will still retain/retry unacknowledged chunks.
+      }
+    }
+
+    this.closeSession(meetingId, source, generation);
+  }
+
+  private rejectPendingFrames(session: XaiSession, error: Error): void {
+    const frames = session.pendingFrames.splice(0);
+    for (const frame of frames) frame.reject(error);
+  }
+
+  private enqueuePendingFrame(session: XaiSession, buffer: Buffer): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const pending: PendingFrame = {
+        buffer,
+        resolve: () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        },
+        reject: (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(error);
+        },
+      };
+      const timer = setTimeout(() => {
+        const index = session.pendingFrames.indexOf(pending);
+        if (index >= 0) session.pendingFrames.splice(index, 1);
+        pending.reject(new Error('xAI did not accept audio before the timeout'));
+      }, FRAME_ACCEPT_TIMEOUT_MS);
+      session.pendingFrames.push(pending);
+    });
+  }
+
+  private trackTranscriptStore(meetingId: string, operation: Promise<void>): void {
+    const pending = this.pendingTranscriptStores.get(meetingId) ?? new Set<Promise<void>>();
+    pending.add(operation);
+    this.pendingTranscriptStores.set(meetingId, pending);
+    void operation.finally(() => {
+      pending.delete(operation);
+      if (pending.size === 0) this.pendingTranscriptStores.delete(meetingId);
+    });
+  }
+
+  private async waitForTranscriptStores(meetingId: string): Promise<void> {
+    const pending = this.pendingTranscriptStores.get(meetingId);
+    if (pending?.size) await Promise.all([...pending]);
   }
 
   private async storeTranscriptChunk(chunk: LiveTranscriptChunk): Promise<void> {
@@ -452,6 +573,17 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
         error: message,
       });
     }
+  }
+
+  private async storeTranscriptChunkIfCurrent(
+    chunk: LiveTranscriptChunk,
+    generation: number,
+  ): Promise<void> {
+    if (generation > 0) {
+      const fence = this.persistenceFences.get(this.getCaptureKey(chunk.meetingId, generation));
+      if (!fence || !(await fence())) return;
+    }
+    await this.storeTranscriptChunk(chunk);
   }
 
   private decodeAudioChunk(chunk: AudioChunkPayload): Buffer | null {
@@ -482,8 +614,16 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     }
   }
 
-  private getSessionKey(meetingId: string, source: 'system' | 'microphone'): string {
-    return `${meetingId}:${source}`;
+  private getCaptureKey(meetingId: string, generation: number): string {
+    return `${meetingId}:g${generation}`;
+  }
+
+  private getSessionKey(
+    meetingId: string,
+    source: 'system' | 'microphone',
+    generation = 0,
+  ): string {
+    return `${this.getCaptureKey(meetingId, generation)}:${source}`;
   }
 
   private startCleanupInterval(): void {

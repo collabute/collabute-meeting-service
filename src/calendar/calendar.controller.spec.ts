@@ -160,7 +160,11 @@ describe('CalendarController', () => {
       organizationId: 'org-1',
     });
 
-    expect(calendarSyncService.activateCalendarConnection).toHaveBeenCalledWith('user-1', 'org-1');
+    expect(calendarSyncService.activateCalendarConnection).toHaveBeenCalledWith(
+      'user-1',
+      'org-1',
+      'google',
+    );
   });
 
   it('rejects register-watch requests with the wrong internal key', async () => {

@@ -3,7 +3,9 @@ export * from './gateway-memory.client';
 export * from './participant-context.client';
 export * from './inbox.client';
 export * from './mcp-tool-bridge.client';
+export * from './tool-error-envelope';
 export * from './vercel-mcp.client';
+export * from './web-search.client';
 export {
   TaskServiceClient,
   type LinearIssue,

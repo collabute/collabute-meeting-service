@@ -169,6 +169,13 @@ export interface TeamsStatusResponse {
   error?: string;
 }
 
+export interface ImessageStatusResponse {
+  isConnected: boolean;
+  isEnabled: boolean;
+  phoneNumberLast4?: string | null;
+  error?: string;
+}
+
 export interface TeamsConversationsResponse {
   messages: TeamsMessage[];
   error?: string;
@@ -215,25 +222,27 @@ export interface TeamsSendMessageResponse {
  */
 export interface ServiceCallContext {
   organizationId: string;
+  userId?: string;
 }
 
 /** Platforms that can receive a direct-message briefing. */
-export type DmPlatform = 'slack' | 'teams';
+export type DmPlatform = 'imessage' | 'slack' | 'teams';
 
 /**
  * Payload for a direct message to a Collabute user. The comms-service resolves
  * userId -> platform identity. `blocks` is Slack Block Kit; `card` is a Teams
- * adaptive card. `text` is always sent as the plain-text fallback.
+ * adaptive card. iMessage uses `text` only.
  */
 export interface DirectMessagePayload {
   userId: string;
   text: string;
   blocks?: unknown[];
   card?: unknown;
+  reason?: 'after_meeting_announcement' | 'follow_up' | 'manual' | 'meeting_prep';
 }
 
 /**
- * Response from POST /internal/{slack,teams}/dm. `delivered:false` (e.g.
+ * Response from POST /internal/{imessage,slack,teams}/dm. `delivered:false` (e.g.
  * reason:"no_identity") is a normal "platform unavailable" outcome, not an error.
  */
 export interface DirectMessageResponse {
@@ -271,6 +280,76 @@ export class CommunicationServiceClient {
     this.baseUrl =
       this.configService.get<string>('COMMUNICATION_SERVICE_URL') ?? 'http://localhost:3003';
     this.serviceKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
+  }
+
+  /**
+   * Check whether the current user has iMessage enabled and connected.
+   * iMessage is user-scoped, so a missing user id means the platform is not
+   * selectable even if the organization has other communication integrations.
+   */
+  async getImessageConnectionStatus(ctx: ServiceCallContext): Promise<ImessageStatusResponse> {
+    if (!ctx.userId) {
+      return { isConnected: false, isEnabled: false };
+    }
+
+    try {
+      const params = new URLSearchParams({ userId: ctx.userId });
+      const response = await fetch(`${this.baseUrl}/internal/imessage/status?${params}`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-organization-id': ctx.organizationId,
+          'x-user-id': ctx.userId,
+          ...(this.serviceKey && { 'x-internal-service-key': this.serviceKey }),
+        },
+      });
+
+      if (!response.ok) {
+        this.logger.warn('iMessage internal status check returned non-OK response', {
+          organizationId: ctx.organizationId,
+          status: response.status,
+          statusText: response.statusText,
+          hasInternalServiceKey: Boolean(this.serviceKey),
+        });
+
+        if (response.status === 404) {
+          return { isConnected: false, isEnabled: false };
+        }
+        return {
+          isConnected: false,
+          isEnabled: false,
+          error: `Service error: ${response.status}`,
+        };
+      }
+
+      const data = (await response.json()) as {
+        isConnected?: boolean;
+        connected?: boolean;
+        status?: string;
+        isEnabled?: boolean;
+        enabled?: boolean;
+        userEnabled?: boolean;
+        phoneNumberLast4?: string | null;
+        error?: string;
+      };
+      const connected =
+        data.isConnected === true || data.connected === true || data.status === 'connected';
+      const enabled = data.isEnabled ?? data.userEnabled ?? data.enabled ?? true;
+
+      return {
+        isConnected: connected,
+        isEnabled: enabled === true,
+        phoneNumberLast4: data.phoneNumberLast4 ?? null,
+        error: data.error,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error('Failed to check iMessage connection status', {
+        organizationId: ctx.organizationId,
+        message,
+      });
+      return { isConnected: false, isEnabled: false, error: message };
+    }
   }
 
   /**
@@ -503,10 +582,7 @@ export class CommunicationServiceClient {
       limit: String(limit),
     });
 
-    return this.call<TeamsConversationsResponse>(
-      ctx,
-      `/internal/teams/conversations?${params}`,
-    );
+    return this.call<TeamsConversationsResponse>(ctx, `/internal/teams/conversations?${params}`);
   }
 
   /**
@@ -621,7 +697,9 @@ export class CommunicationServiceClient {
         },
       );
       if (result.success && result.messageTs) {
-        return { messageUrl: `https://slack.com/archives/${result.channelId}/p${result.messageTs.replace('.', '')}` };
+        return {
+          messageUrl: `https://slack.com/archives/${result.channelId}/p${result.messageTs.replace('.', '')}`,
+        };
       }
       return {};
     } catch {
@@ -640,11 +718,18 @@ export class CommunicationServiceClient {
     payload: DirectMessagePayload,
     platform: DmPlatform,
   ): Promise<DirectMessageResponse> {
-    const path = platform === 'slack' ? '/internal/slack/dm' : '/internal/teams/dm';
+    const pathByPlatform: Record<DmPlatform, string> = {
+      imessage: '/internal/imessage/dm',
+      slack: '/internal/slack/dm',
+      teams: '/internal/teams/dm',
+    };
+    const path = pathByPlatform[platform];
     const body =
       platform === 'slack'
         ? { userId: payload.userId, text: payload.text, blocks: payload.blocks }
-        : { userId: payload.userId, text: payload.text, card: payload.card };
+        : platform === 'teams'
+          ? { userId: payload.userId, text: payload.text, card: payload.card }
+          : { userId: payload.userId, text: payload.text, reason: payload.reason ?? 'manual' };
 
     try {
       const url = `${this.baseUrl}${path}`;
@@ -653,6 +738,7 @@ export class CommunicationServiceClient {
         headers: {
           'Content-Type': 'application/json',
           'x-organization-id': ctx.organizationId,
+          ...(ctx.userId && { 'x-user-id': ctx.userId }),
           ...(this.serviceKey && { 'x-internal-service-key': this.serviceKey }),
         },
         body: JSON.stringify(body),
@@ -684,10 +770,21 @@ export class CommunicationServiceClient {
   }
 
   /**
-   * Decide which platform to DM the user on: prefer Slack when the org has it
-   * connected, else Teams when connected, else null (skip silently). Never throws.
+   * Decide which platform to DM the user on. Prefer user-enabled iMessage first
+   * because it is the user's direct channel, then org-scoped Slack, then Teams.
+   * If iMessage is missing or temporarily unavailable, keep falling back so
+   * meeting briefings are not skipped unnecessarily. Never throws.
    */
   async pickDeliveryPlatform(ctx: ServiceCallContext): Promise<DmPlatform | null> {
+    try {
+      const imessage = await this.getImessageConnectionStatus(ctx);
+      if (imessage.isConnected && imessage.isEnabled) {
+        return 'imessage';
+      }
+    } catch {
+      // fall through to organization-level transports
+    }
+
     try {
       const slack = await this.getConnectionStatus(ctx);
       if (slack.isConnected) {
@@ -728,6 +825,7 @@ export class CommunicationServiceClient {
         headers: {
           'Content-Type': 'application/json',
           'x-organization-id': ctx.organizationId,
+          ...(ctx.userId && { 'x-user-id': ctx.userId }),
           ...(this.serviceKey && { 'x-internal-service-key': this.serviceKey }),
         },
         ...(options?.body && { body: options.body }),

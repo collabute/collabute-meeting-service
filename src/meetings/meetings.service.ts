@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -8,8 +9,9 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import { DrizzleService } from '../database/drizzle.service';
 import {
-  DrizzleService,
   meetingParticipants,
   meetings,
   meetingSummaries,
@@ -18,8 +20,8 @@ import {
   users,
   type MeetingSource,
   type MeetingStatus,
-} from '../database';
-import { InngestService } from '../inngest';
+} from '../database/schema';
+import { InngestService } from '../inngest/inngest.service';
 import { MeetingAiService } from '../ai';
 import { WebSocketService } from '../websocket/websocket.service';
 import type {
@@ -41,19 +43,21 @@ import { MeetingSearchService } from './services/meeting-search.service';
 import { ParticipantPreviewService } from './services/participant-preview.service';
 import { findProfileByEmail } from './utils/participant-preview.util';
 import type { RequestUser } from '../common';
+import { AudioService } from '../audio/audio.service';
+import { CaptureOwnershipService } from '../capture/ownership/ownership.service';
+import { CAPTURE_HEARTBEAT_INTERVAL_MS } from '../database/schema/meeting-capture.contracts';
 
-const ENDED_MEETING_STATUSES = new Set<MeetingStatus>([
-  'PROCESSING',
-  'TRANSCRIPT_READY',
-  'COMPLETED',
-  'FAILED',
-]);
+const ENDED_MEETING_STATUSES = new Set<MeetingStatus>(['TRANSCRIPT_READY', 'COMPLETED', 'FAILED']);
 
 @Injectable()
 export class MeetingsService {
   private readonly logger = new Logger(MeetingsService.name);
 
   constructor(
+    // Capture now returns to Meetings through Calendar/WebSocket while this
+    // service is being evaluated. Keep the global database token lazy too so
+    // emitted constructor metadata cannot freeze it as undefined at bootstrap.
+    @Inject(forwardRef(() => DrizzleService))
     private readonly drizzle: DrizzleService,
     @Inject(forwardRef(() => InngestService))
     private readonly inngest: InngestService,
@@ -62,13 +66,17 @@ export class MeetingsService {
     private readonly accessService: MeetingAccessService,
     private readonly searchService: MeetingSearchService,
     private readonly participantPreviewService: ParticipantPreviewService,
+    private readonly audioService: AudioService,
+    private readonly captureOwnership: CaptureOwnershipService,
   ) {}
 
   async create(
-    organizationId: string,
-    userId: string,
+    user: RequestUser,
     input: CreateMeetingInput,
+    idempotencyKey?: string,
   ): Promise<MeetingResponse> {
+    await this.assertNoUnmappedEnforcedDesktopStart(user, idempotencyKey);
+    const { organizationId, id: userId } = user;
     try {
       const [meeting] = await this.drizzle.db
         .insert(meetings)
@@ -217,8 +225,200 @@ export class MeetingsService {
   }
 
   /** Create + start a meeting in a single DB operation (for manual recordings) */
-  async quickStart(user: RequestUser, input: QuickStartMeetingInput): Promise<MeetingResponse> {
+  async quickStart(
+    user: RequestUser,
+    input: QuickStartMeetingInput,
+    idempotencyKey?: string,
+  ): Promise<MeetingResponse> {
     const now = new Date();
+
+    if (!input.ownership && user.captureProvenance?.surface === 'DESKTOP') {
+      if (input.meetingUrl) {
+        const requiresOwnership = await this.captureOwnership.requiresLocalOwnership({
+          provenance: user.captureProvenance,
+          occurrence: {
+            organizationId: user.organizationId,
+            meetingUrl: input.meetingUrl,
+            scheduledAnchor: now,
+            desiredMode: 'LOCAL_SYSTEM_AUDIO',
+            decisionSource: 'SURFACE_DEFAULT',
+            createdByUserId: user.id,
+          },
+          cohortKey: idempotencyKey?.trim() || user.captureProvenance.clientSessionId,
+        });
+        if (requiresOwnership) {
+          throw new ForbiddenException('A current desktop capture ownership lease is required');
+        }
+      } else {
+        await this.assertNoUnmappedEnforcedDesktopStart(user, idempotencyKey);
+      }
+    }
+
+    if (input.ownership) {
+      if (!user.captureProvenance || user.captureProvenance.surface !== 'DESKTOP') {
+        throw new ForbiddenException(
+          'Ownership-enforced local capture requires trusted DESKTOP provenance',
+        );
+      }
+      if (!input.meetingUrl) {
+        // The request schema rejects this; keep the service boundary fail-closed
+        // for callers that bypass HTTP validation.
+        throw new BadRequestException(
+          'A direct meeting URL is required for ownership-enforced capture',
+        );
+      }
+      const normalizedIdempotencyKey = idempotencyKey?.trim();
+      if (!normalizedIdempotencyKey || normalizedIdempotencyKey.length > 200) {
+        throw new BadRequestException(
+          'Ownership-enforced local capture requires an Idempotency-Key up to 200 characters',
+        );
+      }
+      const participants = this.prepareQuickStartParticipants(user, input);
+      const matchedUsersByEmail = await this.findOrganizationUsersByEmail(
+        user.organizationId,
+        participants
+          .map((participant) => participant.email)
+          .filter((email): email is string => Boolean(email)),
+      );
+      const claimed = await this.captureOwnership.claimAndActivateLocal({
+        provenance: user.captureProvenance,
+        occurrence: {
+          organizationId: user.organizationId,
+          meetingUrl: input.meetingUrl,
+          scheduledAnchor: input.ownership.scheduledAnchor,
+          desiredMode: 'LOCAL_SYSTEM_AUDIO',
+          decisionSource: 'SURFACE_DEFAULT',
+          createdByUserId: user.id,
+        },
+        cohortKey: normalizedIdempotencyKey,
+        expectedGeneration: input.ownership.expectedGeneration,
+        leaseToken: input.ownership.leaseToken,
+        localMeetingId: this.localQuickStartId({
+          organizationId: user.organizationId,
+          clientSessionId: user.captureProvenance.clientSessionId,
+          meetingUrl: input.meetingUrl,
+          scheduledAnchor: input.ownership.scheduledAnchor,
+          idempotencyKey: normalizedIdempotencyKey,
+        }),
+        now,
+        readReplay: async (tx) => {
+          const localMeetingId = this.localQuickStartId({
+            organizationId: user.organizationId,
+            clientSessionId: user.captureProvenance!.clientSessionId,
+            meetingUrl: input.meetingUrl!,
+            scheduledAnchor: input.ownership!.scheduledAnchor,
+            idempotencyKey: normalizedIdempotencyKey,
+          });
+          const [meeting] = await tx
+            .select()
+            .from(meetings)
+            .where(
+              and(
+                eq(meetings.id, localMeetingId),
+                eq(meetings.organizationId, user.organizationId),
+              ),
+            )
+            .limit(1);
+          if (!meeting) return null;
+          if (
+            meeting.title !== input.title ||
+            meeting.source !== input.source ||
+            meeting.externalId !== (input.externalId ?? input.calendarEventId) ||
+            meeting.meetingUrl !== input.meetingUrl ||
+            meeting.createdBy !== user.id
+          ) {
+            throw new Error('Local quick-start idempotency payload conflict');
+          }
+          const [{ participantCount }] = await tx
+            .select({ participantCount: count() })
+            .from(meetingParticipants)
+            .where(eq(meetingParticipants.meetingId, meeting.id));
+          if (participantCount !== participants.length) {
+            throw new Error('Local quick-start idempotency payload conflict');
+          }
+          return { meeting, participantCount };
+        },
+        createLocalMeeting: async (tx, occurrenceId) => {
+          const [meeting] = await tx
+            .insert(meetings)
+            .values({
+              id: this.localQuickStartId({
+                organizationId: user.organizationId,
+                clientSessionId: user.captureProvenance!.clientSessionId,
+                meetingUrl: input.meetingUrl!,
+                scheduledAnchor: input.ownership!.scheduledAnchor,
+                idempotencyKey: normalizedIdempotencyKey,
+              }),
+              title: input.title,
+              source: input.source,
+              externalId: input.externalId ?? input.calendarEventId,
+              meetingUrl: input.meetingUrl,
+              organizationId: user.organizationId,
+              createdBy: user.id,
+              status: 'IN_PROGRESS',
+              actualStart: now,
+              captureOccurrenceId: occurrenceId,
+            })
+            .returning();
+          if (participants.length > 0) {
+            await tx.insert(meetingParticipants).values(
+              participants.map((participant) => {
+                const normalizedEmail = participant.email?.trim().toLowerCase() ?? null;
+                const matchedUserId = participant.isSelf
+                  ? user.id
+                  : normalizedEmail
+                    ? (matchedUsersByEmail.get(normalizedEmail) ?? null)
+                    : null;
+                return {
+                  meetingId: meeting.id,
+                  displayName:
+                    participant.displayName ??
+                    (participant.isSelf
+                      ? user.name?.trim() || user.email?.trim() || 'You'
+                      : normalizedEmail || 'Participant'),
+                  email: normalizedEmail,
+                  matchedUserId,
+                  matchConfidence: matchedUserId ? 1 : null,
+                  joinedAt: now,
+                };
+              }),
+            );
+          }
+          return {
+            meetingId: meeting.id,
+            value: { meeting, participantCount: participants.length },
+          };
+        },
+      });
+      if (claimed) {
+        const meeting = claimed.value.meeting;
+        this.wsService.emitMeetingStarted(meeting.id, {
+          meetingId: meeting.id,
+          title: meeting.title,
+          startedAt: (meeting.actualStart ?? now).toISOString(),
+        });
+        return {
+          ...this.mapToMeetingResponse({
+            ...meeting,
+            participantCount: claimed.value.participantCount,
+            taskCount: 0,
+            hasTranscription: false,
+            viewerAccess: {
+              kind: 'participant',
+              sharedBy: null,
+              canShare: true,
+              canRegenerateSummary: true,
+            },
+          }),
+          ownership: {
+            ownershipId: claimed.ownershipId,
+            generation: claimed.generation,
+            leaseExpiresAt: claimed.leaseExpiresAt,
+            heartbeatIntervalMs: CAPTURE_HEARTBEAT_INTERVAL_MS,
+          },
+        };
+      }
+    }
 
     try {
       const [meeting] = await this.drizzle.db
@@ -308,6 +508,27 @@ export class MeetingsService {
 
       throw error;
     }
+  }
+
+  private localQuickStartId(input: {
+    organizationId: string;
+    clientSessionId: string;
+    meetingUrl: string;
+    scheduledAnchor: Date;
+    idempotencyKey: string;
+  }): string {
+    return createHash('sha256')
+      .update(
+        [
+          'local-quick-start-v1',
+          input.organizationId,
+          input.clientSessionId,
+          input.meetingUrl.trim(),
+          input.scheduledAnchor.toISOString(),
+          input.idempotencyKey,
+        ].join('\u0000'),
+      )
+      .digest('hex');
   }
 
   async findAll(
@@ -610,6 +831,11 @@ export class MeetingsService {
     if (meeting.organizationId !== organizationId) {
       throw new ForbiddenException('Cannot update this meeting');
     }
+    if (meeting.captureOccurrenceId && input.status !== undefined) {
+      throw new ConflictException(
+        'Ownership-backed meeting status is controlled by the capture lifecycle',
+      );
+    }
 
     const [updated] = await this.drizzle.db
       .update(meetings)
@@ -655,11 +881,22 @@ export class MeetingsService {
     if (meeting.organizationId !== organizationId) {
       throw new ForbiddenException('Cannot delete this meeting');
     }
+    if (meeting.captureOccurrenceId) {
+      throw new ConflictException(
+        'Ownership-backed meetings cannot be deleted through the generic lifecycle',
+      );
+    }
 
+    await this.audioService.deleteChunks(meetingId, organizationId);
     await this.drizzle.db.delete(meetings).where(eq(meetings.id, meetingId));
   }
 
-  async startMeeting(meetingId: string, organizationId: string): Promise<MeetingResponse> {
+  async startMeeting(
+    user: RequestUser,
+    meetingId: string,
+    idempotencyKey?: string,
+  ): Promise<MeetingResponse> {
+    const organizationId = user.organizationId;
     const [meeting] = await this.drizzle.db
       .select()
       .from(meetings)
@@ -673,6 +910,12 @@ export class MeetingsService {
     if (meeting.organizationId !== organizationId) {
       throw new ForbiddenException('Cannot start this meeting');
     }
+    if (meeting.captureOccurrenceId) {
+      throw new ConflictException(
+        'Ownership-backed meetings must be started by the capture lifecycle',
+      );
+    }
+    await this.assertNoUnmappedEnforcedDesktopStart(user, idempotencyKey);
 
     if (meeting.status !== 'SCHEDULED') {
       throw new BadRequestException('Meeting cannot be started');
@@ -733,8 +976,20 @@ export class MeetingsService {
     if (meeting.organizationId !== organizationId) {
       throw new ForbiddenException('Cannot end this meeting');
     }
+    if (meeting.captureOccurrenceId && options.source !== 'audio_end') {
+      throw new ConflictException(
+        'Ownership-backed meetings must end through the fenced audio-end lifecycle',
+      );
+    }
 
     if (meeting.status !== 'IN_PROGRESS') {
+      if (meeting.status === 'PROCESSING') {
+        // The previous request may have committed PROCESSING and then lost the
+        // Inngest send/response. Re-send with the stable event id so the retry
+        // heals that gap without starting a duplicate workflow.
+        await this.inngest.triggerMeetingProcessing({ meetingId, organizationId });
+        return this.buildMeetingResponse(meeting);
+      }
       if (ENDED_MEETING_STATUSES.has(meeting.status)) {
         this.logger.log(
           `Meeting ${meetingId} is already ended with status ${meeting.status}; returning current state`,
@@ -770,6 +1025,11 @@ export class MeetingsService {
         return this.buildMeetingResponse(current);
       }
 
+      if (current?.status === 'PROCESSING') {
+        await this.inngest.triggerMeetingProcessing({ meetingId, organizationId });
+        return this.buildMeetingResponse(current);
+      }
+
       throw new BadRequestException('Meeting is not in progress');
     }
 
@@ -779,6 +1039,23 @@ export class MeetingsService {
     });
 
     return this.buildMeetingResponse(updated);
+  }
+
+  private async assertNoUnmappedEnforcedDesktopStart(
+    user: RequestUser,
+    idempotencyKey?: string,
+  ): Promise<void> {
+    if (user.captureProvenance?.surface !== 'DESKTOP') return;
+    const requiresOwnership =
+      await this.captureOwnership.requiresLocalOwnershipForUnmappedDesktopStart({
+        provenance: user.captureProvenance,
+        cohortKey: idempotencyKey?.trim() || user.captureProvenance.clientSessionId,
+      });
+    if (requiresOwnership) {
+      throw new ForbiddenException(
+        'A normalized capture occurrence and current desktop ownership lease are required',
+      );
+    }
   }
 
   private async buildMeetingResponse(

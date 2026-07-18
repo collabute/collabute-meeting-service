@@ -62,7 +62,9 @@ export type PendingAction =
   | PendingCreateLinearSubIssue
   | PendingUpdateLinearIssue
   | PendingCreateJiraSubTask
-  | PendingUpdateJiraIssue;
+  | PendingUpdateJiraIssue
+  | PendingCreateNotionPage
+  | PendingUpdateNotionPage;
 
 // --- Slack message pending action ---
 
@@ -89,6 +91,41 @@ export interface PendingSendTeamsMessage {
     channelId: string;
     text: string;
     replyToId?: string;
+  };
+}
+
+// --- Notion pending actions ---
+
+export interface PendingCreateNotionPage {
+  action: 'create_notion_page';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    parent: {
+      kind: 'page' | 'data_source';
+      id: string;
+      name?: string;
+    };
+    title: string;
+    markdown?: string;
+    properties?: Record<string, unknown>;
+  };
+}
+
+export interface PendingUpdateNotionPage {
+  action: 'update_notion_page';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    pageId: string;
+    pageTitle?: string;
+    pageUrl?: string;
+    mode: 'append' | 'properties';
+    markdown?: string;
+    properties?: Record<string, unknown>;
+    archived?: boolean;
   };
 }
 
