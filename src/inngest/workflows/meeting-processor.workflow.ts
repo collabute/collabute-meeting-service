@@ -258,8 +258,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               console.log(`Overview streamed and saved for meeting ${meetingId}`);
               return result;
             } catch (error) {
-              const message = error instanceof Error ? error.message : 'Overview generation failed';
-              console.error('Overview stream failed:', error);
+              const message = 'Overview generation failed';
+              const errorName = error instanceof Error ? error.name : 'UnknownError';
+              console.error(`Overview stream failed for meeting ${meetingId}: ${errorName}`);
               if (deps.websocket && userId) {
                 deps.websocket.emitMeetingOverviewFailed(userId, {
                   meetingId,
