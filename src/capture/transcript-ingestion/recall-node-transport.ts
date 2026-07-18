@@ -105,8 +105,17 @@ export class NodePinnedRecallArtifactTransport implements RecallArtifactTranspor
           signal: input.signal,
           // Never delegate this callback to system DNS. Returning the vetted
           // address preserves pinning even if the hostname changes in DNS.
-          lookup: (_hostname, _options, callback) =>
-            callback(null, resolved.address, resolved.family),
+          lookup: (_hostname, options, callback) => {
+            // Node's HTTPS client may request `all: true` while establishing
+            // TLS. Return the corresponding callback shape instead of a
+            // scalar address; otherwise Node reads `address` as undefined and
+            // aborts the pinned connection before it reaches Recall.
+            if (typeof options === 'object' && options?.all) {
+              callback(null, [{ address: resolved.address, family: resolved.family }]);
+              return;
+            }
+            callback(null, resolved.address, resolved.family);
+          },
         },
         (response) => {
           const result: RecallArtifactTransportResponse = {
