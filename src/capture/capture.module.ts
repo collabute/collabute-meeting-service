@@ -197,7 +197,10 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
             allowedDownloadHosts: runtime.downloadHosts,
             requestTimeoutMs: runtime.requestTimeoutMs,
             maxDownloadBytes: runtime.maxArtifactBytes,
-            allowedContentTypes: ['application/json'],
+            // Recall's signed S3 transcript artifacts are JSON bytes but are
+            // served as application/octet-stream. The payload is still
+            // bounded and immediately JSON-parsed by the strict executor.
+            allowedContentTypes: ['application/json', 'application/octet-stream'],
           },
           new NodePinnedRecallArtifactTransport(),
           new NodeRecallArtifactDnsResolver(),

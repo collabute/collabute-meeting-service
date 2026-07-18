@@ -86,7 +86,7 @@ function client(
       allowedDownloadHosts: ['downloads.recall-cdn.example'],
       requestTimeoutMs: 50,
       maxDownloadBytes: 1024,
-      allowedContentTypes: ['application/json'],
+      allowedContentTypes: ['application/json', 'application/octet-stream'],
       ...overrides,
     },
     transport,
