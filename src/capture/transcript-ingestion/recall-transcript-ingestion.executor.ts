@@ -66,12 +66,19 @@ export class RecallTranscriptIngestionExecutor implements TranscriptIngestionExe
         organizationId: claim.organizationId,
         sessionId: claim.sessionId,
       });
-      const transcript = parseRecallV111FinalTranscript(raw, {
-        organizationId: claim.organizationId,
-        platform: claim.platform,
-        emailHmacSecret: this.emailHmacSecret,
-        calendarCandidates: candidates,
-      });
+      const transcript = parseRecallV111FinalTranscript(
+        raw,
+        {
+          organizationId: claim.organizationId,
+          platform: claim.platform,
+          emailHmacSecret: this.emailHmacSecret,
+          calendarCandidates: candidates,
+        },
+        {
+          providerTranscriptId: claim.providerArtifactId,
+          providerRecordingId: claim.providerRecordingId,
+        },
+      );
       // Recording lineage must be exact. A provider payload for another recording
       // is never allowed to be promoted even if its transcript parses correctly.
       if (transcript.providerRecordingId !== claim.providerRecordingId) {

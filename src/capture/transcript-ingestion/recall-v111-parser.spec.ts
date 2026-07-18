@@ -84,6 +84,50 @@ describe('Recall v1.11 final transcript parser', () => {
     expect(nameOnly.participants[0]).toMatchObject({ displayName: null, normalizedEmail: null });
   });
 
+  it('normalizes Recall completed-artifact word tracks with server-owned lineage', () => {
+    const parsed = parseRecallV111FinalTranscript(
+      [
+        {
+          participant: {
+            id: 42,
+            name: 'Ada',
+            is_host: true,
+            extra_data: {},
+            platform: 'google_meet',
+            email: 'ada@example.com',
+          },
+          language_code: 'en',
+          words: [
+            {
+              text: 'Hello',
+              start_timestamp: { relative: 1, absolute: '2026-07-18T07:00:01.000Z' },
+              end_timestamp: { relative: 1.4, absolute: '2026-07-18T07:00:01.400Z' },
+            },
+            {
+              text: 'there',
+              start_timestamp: { relative: 1.5, absolute: '2026-07-18T07:00:01.500Z' },
+              end_timestamp: { relative: 2, absolute: '2026-07-18T07:00:02.000Z' },
+            },
+          ],
+        },
+      ],
+      context,
+      { providerTranscriptId: 'artifact_1', providerRecordingId: 'recording_1' },
+    );
+    expect(parsed).toMatchObject({
+      providerTranscriptId: 'artifact_1',
+      providerRecordingId: 'recording_1',
+      providerRevision: 1,
+      language: 'en',
+      fullText: 'Hello\nthere',
+    });
+    expect(parsed.participants[0]?.providerParticipantId).toBe('42');
+    expect(parsed.segments).toMatchObject([
+      { providerParticipantId: '42', startSeconds: 1, endSeconds: 1.4, sourceOrdinal: 0 },
+      { providerParticipantId: '42', startSeconds: 1.5, endSeconds: 2, sourceOrdinal: 1 },
+    ]);
+  });
+
   it('uses an exact unique calendar match with evidence, but leaves ambiguous matches provider-only', () => {
     // Parser uses an HMAC, so obtain its exact value from a first parse.
     const baseline = parseRecallV111FinalTranscript(fixture(), context);

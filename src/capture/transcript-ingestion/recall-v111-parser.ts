@@ -21,6 +21,12 @@ const DEFAULT_MAX_UTTERANCES = 50_000;
 const DEFAULT_MAX_TRANSCRIPT_BYTES = 100_000_000;
 const PROVIDER_ID_MAX = 512;
 
+export interface RecallArtifactIdentity {
+  providerTranscriptId: string;
+  providerRecordingId: string;
+  providerRevision?: number;
+}
+
 function object(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${label} must be an object`);
@@ -77,6 +83,119 @@ function normalizedProviderEmail(value: unknown): string | null {
     // A provider's malformed optional email must never become inferred identity.
     return null;
   }
+}
+
+function artifactParticipantId(value: unknown): string {
+  if (typeof value === 'string') return boundedId(value, 'Recall artifact participant id');
+  if (!Number.isSafeInteger(value) || Number(value) < 0) {
+    throw new Error('Recall artifact participant id is invalid');
+  }
+  return String(value);
+}
+
+function artifactRelativeSeconds(value: unknown, label: string): number {
+  const timestamp = object(value, label);
+  strictKeys(timestamp, ['relative', 'absolute'], label);
+  if (
+    typeof timestamp.relative !== 'number' ||
+    !Number.isFinite(timestamp.relative) ||
+    timestamp.relative < 0 ||
+    typeof timestamp.absolute !== 'string' ||
+    !Number.isFinite(Date.parse(timestamp.absolute))
+  ) {
+    throw new Error(`${label} is invalid`);
+  }
+  return timestamp.relative;
+}
+
+/**
+ * Recall's completed transcript download is an array of participant-word
+ * tracks, whereas the webhook/API contract uses the v1.11 object surface.
+ * Convert only that documented final-artifact envelope to the parser's
+ * strict canonical input; every nested field is still allowlisted and
+ * validated before identity, text, or timing reaches persistence.
+ */
+function normalizeCompletedArtifact(
+  value: unknown,
+  identity: RecallArtifactIdentity | undefined,
+): RecallV111FinalTranscript | unknown {
+  if (!Array.isArray(value)) return value;
+  if (!identity) throw new Error('Recall completed transcript identity is required');
+  const providerTranscriptId = boundedId(identity.providerTranscriptId, 'Recall transcript id');
+  const providerRecordingId = boundedId(identity.providerRecordingId, 'Recall recording id');
+  const participants = new Map<string, Record<string, unknown>>();
+  const utterances: Record<string, unknown>[] = [];
+  let language: string | undefined;
+  for (const track of value) {
+    const entry = object(track, 'Recall completed transcript track');
+    strictKeys(entry, ['participant', 'words', 'language_code'], 'Recall completed transcript track');
+    const participant = object(entry.participant, 'Recall completed transcript participant');
+    strictKeys(
+      participant,
+      ['id', 'name', 'is_host', 'extra_data', 'platform', 'email'],
+      'Recall completed transcript participant',
+    );
+    if (typeof participant.platform !== 'string' || !participant.platform.trim()) {
+      throw new Error('Recall completed transcript participant platform is invalid');
+    }
+    const participantId = artifactParticipantId(participant.id);
+    const canonicalParticipant = {
+      id: participantId,
+      name: participant.name,
+      is_host: participant.is_host,
+      extra_data: participant.extra_data,
+      email: participant.email,
+    };
+    const existing = participants.get(participantId);
+    if (existing && JSON.stringify(existing) !== JSON.stringify(canonicalParticipant)) {
+      throw new Error('Recall completed transcript participant identity conflicts');
+    }
+    participants.set(participantId, canonicalParticipant);
+    if (!Array.isArray(entry.words)) {
+      throw new Error('Recall completed transcript words are invalid');
+    }
+    if (typeof entry.language_code !== 'string' || !entry.language_code.trim()) {
+      throw new Error('Recall completed transcript language is invalid');
+    }
+    if (language && language !== entry.language_code) {
+      throw new Error('Recall completed transcript languages conflict');
+    }
+    language = entry.language_code;
+    for (const word of entry.words) {
+      const rawWord = object(word, 'Recall completed transcript word');
+      strictKeys(rawWord, ['text', 'start_timestamp', 'end_timestamp'], 'Recall completed transcript word');
+      const startSeconds = artifactRelativeSeconds(
+        rawWord.start_timestamp,
+        'Recall completed transcript word start timestamp',
+      );
+      const endSeconds = artifactRelativeSeconds(
+        rawWord.end_timestamp,
+        'Recall completed transcript word end timestamp',
+      );
+      if (endSeconds < startSeconds) {
+        throw new Error('Recall completed transcript word timing is invalid');
+      }
+      const ordinal = utterances.length;
+      utterances.push({
+        id: `${providerTranscriptId}:word:${ordinal}`,
+        participant_id: participantId,
+        speaker_cluster: null,
+        text: rawWord.text,
+        start_timestamp: startSeconds,
+        end_timestamp: endSeconds,
+        source_ordinal: ordinal,
+        is_final: true,
+      });
+    }
+  }
+  return {
+    id: providerTranscriptId,
+    recording_id: providerRecordingId,
+    revision: identity.providerRevision ?? 1,
+    participants: [...participants.values()],
+    utterances,
+    language,
+  };
 }
 
 function mapParticipant(
@@ -148,6 +267,7 @@ function unknownParticipant(
 export function parseRecallV111FinalTranscript(
   value: RecallV111FinalTranscript | unknown,
   context: RecallTranscriptParseContext,
+  artifactIdentity?: RecallArtifactIdentity,
 ): ParsedRecallFinalTranscript {
   if (
     !context.organizationId ||
@@ -163,7 +283,7 @@ export function parseRecallV111FinalTranscript(
   ) {
     throw new Error('Recall calendar candidates must belong to the capture organization');
   }
-  const root = object(value, 'Recall final transcript');
+  const root = object(normalizeCompletedArtifact(value, artifactIdentity), 'Recall final transcript');
   strictKeys(
     root,
     ['id', 'recording_id', 'revision', 'participants', 'utterances', 'language'],
