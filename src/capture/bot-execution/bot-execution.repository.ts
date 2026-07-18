@@ -11,6 +11,8 @@ import {
   meetingCaptureOwnerships,
   meetingCapturePolicies,
   meetingCaptureSessions,
+  calendarEvents,
+  meetings,
 } from '../../database';
 import {
   assertCaptureBotExecutionCommandFence,
@@ -116,6 +118,12 @@ export class BotExecutionRepository {
         .select({
           id: meetingCaptureSessions.id,
           occurrenceId: meetingCaptureSessions.occurrenceId,
+          meetingId: meetingCaptureSessions.meetingId,
+          calendarEventId: meetingCaptureSessions.calendarEventId,
+          meetingUrl: meetingCaptureSessions.meetingUrl,
+          platform: meetingCaptureSessions.platform,
+          scheduledJoinAt: meetingCaptureSessions.scheduledJoinAt,
+          createdBy: meetingCaptureSessions.createdBy,
         })
         .from(meetingCaptureSessions)
         .where(
@@ -170,20 +178,12 @@ export class BotExecutionRepository {
         )
         .limit(1)
         .for('update');
-      if (!session.occurrenceId) {
-        const [linked] = await tx
-          .update(meetingCaptureSessions)
-          .set({ occurrenceId: input.occurrenceId, updatedAt: input.now })
-          .where(
-            and(
-              eq(meetingCaptureSessions.id, input.sessionId),
-              eq(meetingCaptureSessions.organizationId, input.provenance.organizationId),
-              sql`${meetingCaptureSessions.occurrenceId} is null`,
-            ),
-          )
-          .returning({ id: meetingCaptureSessions.id });
-        if (!linked) throw new Error('BOT execution session occurrence CAS lost');
-      }
+      await this.ensureCanonicalMeetingInTransaction(tx, {
+        session,
+        organizationId: input.provenance.organizationId,
+        occurrenceId: input.occurrenceId,
+        now: input.now,
+      });
       // A durable command is the exact replay target for one server-derived
       // action intent. A later RETRY/REJOIN with a distinct HTTP key may mint a
       // new generation only after the prior ownership reached a claimable
@@ -357,6 +357,116 @@ export class BotExecutionRepository {
         replayed: false,
       };
     });
+  }
+
+  /**
+   * A BOT capture has no desktop-created meeting to attach to.  Create that
+   * canonical meeting under the same occurrence transaction that mints the
+   * BOT authority, then link the capture session to it before any provider
+   * work can begin.  Transcript promotion is deliberately fenced on this
+   * link, so leaving it null makes a successful provider capture invisible.
+   */
+  private async ensureCanonicalMeetingInTransaction(
+    tx: Parameters<Parameters<DrizzleService['db']['transaction']>[0]>[0],
+    input: {
+      session: {
+        id: string;
+        occurrenceId: string | null;
+        meetingId: string | null;
+        calendarEventId: string | null;
+        meetingUrl: string;
+        platform: 'GOOGLE_MEET' | 'ZOOM';
+        scheduledJoinAt: Date | null;
+        createdBy: string | null;
+      };
+      organizationId: string;
+      occurrenceId: string;
+      now: Date;
+    },
+  ): Promise<void> {
+    if (input.session.occurrenceId && input.session.occurrenceId !== input.occurrenceId) {
+      throw new Error('BOT execution session occurrence is stale');
+    }
+    if (input.session.meetingId) {
+      const [meeting] = await tx
+        .select({ id: meetings.id })
+        .from(meetings)
+        .where(
+          and(
+            eq(meetings.id, input.session.meetingId),
+            eq(meetings.organizationId, input.organizationId),
+            eq(meetings.captureOccurrenceId, input.occurrenceId),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (!meeting) throw new Error('BOT execution session meeting is stale');
+      return;
+    }
+
+    const [calendarEvent] = input.session.calendarEventId
+      ? await tx
+          .select({
+            title: calendarEvents.title,
+            startTime: calendarEvents.startTime,
+            endTime: calendarEvents.endTime,
+          })
+          .from(calendarEvents)
+          .where(
+            and(
+              eq(calendarEvents.id, input.session.calendarEventId),
+              eq(calendarEvents.organizationId, input.organizationId),
+            ),
+          )
+          .limit(1)
+          .for('update')
+      : [];
+    await tx
+      .insert(meetings)
+      .values({
+        id: createId(),
+        organizationId: input.organizationId,
+        createdBy: input.session.createdBy,
+        title:
+          calendarEvent?.title.trim() ||
+          (input.session.platform === 'GOOGLE_MEET' ? 'Google Meet' : 'Zoom Meeting'),
+        source: input.session.platform,
+        meetingUrl: input.session.meetingUrl,
+        scheduledStart: calendarEvent?.startTime ?? input.session.scheduledJoinAt,
+        scheduledEnd: calendarEvent?.endTime ?? null,
+        captureOccurrenceId: input.occurrenceId,
+        createdAt: input.now,
+        updatedAt: input.now,
+      })
+      .onConflictDoNothing();
+    const [meeting] = await tx
+      .select({ id: meetings.id })
+      .from(meetings)
+      .where(
+        and(
+          eq(meetings.organizationId, input.organizationId),
+          eq(meetings.captureOccurrenceId, input.occurrenceId),
+        ),
+      )
+      .limit(1)
+      .for('update');
+    if (!meeting) throw new Error('BOT execution meeting link was not created');
+    const [linked] = await tx
+      .update(meetingCaptureSessions)
+      .set({
+        occurrenceId: input.occurrenceId,
+        meetingId: meeting.id,
+        updatedAt: input.now,
+      })
+      .where(
+        and(
+          eq(meetingCaptureSessions.id, input.session.id),
+          eq(meetingCaptureSessions.organizationId, input.organizationId),
+          sql`${meetingCaptureSessions.meetingId} is null`,
+        ),
+      )
+      .returning({ id: meetingCaptureSessions.id });
+    if (!linked) throw new Error('BOT execution session meeting CAS lost');
   }
 
   /**

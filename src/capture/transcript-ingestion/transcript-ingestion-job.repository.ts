@@ -3,6 +3,8 @@ import { Injectable } from '@nestjs/common';
 import { and, asc, eq, gt, lt, lte, or, sql } from 'drizzle-orm';
 import {
   DrizzleService,
+  calendarEvents,
+  meetings,
   type Database,
   meetingCaptureArtifacts,
   meetingCaptureAttempts,
@@ -142,6 +144,20 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
                 // lease. The lease itself is fenced against Postgres time.
                 lte(meetingCaptureTranscriptIngestionJobs.leaseExpiresAt, sql`clock_timestamp()`),
               ),
+              and(
+                // Older BOT sessions created before the canonical meeting
+                // link existed were terminalised as PAYLOAD_INVALID with no
+                // execution attempt. Reclaim only that narrowly-identifiable
+                // state; malformed provider payloads remain dead-lettered.
+                eq(meetingCaptureTranscriptIngestionJobs.status, 'DEAD_LETTER'),
+                eq(meetingCaptureTranscriptIngestionJobs.lastErrorCode, 'PAYLOAD_INVALID'),
+                sql`exists (
+                  select 1 from ${meetingCaptureSessions} recovery_session
+                  where recovery_session.id = ${meetingCaptureTranscriptIngestionJobs.sessionId}
+                    and recovery_session.organization_id = ${meetingCaptureTranscriptIngestionJobs.organizationId}
+                    and recovery_session.meeting_id is null
+                )`,
+              ),
             ),
           ),
         )
@@ -201,8 +217,17 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
             .limit(1)
             .for('update')
         : [];
+      const meetingId =
+        session && !session.meetingId && session.occurrenceId
+          ? await this.ensureCanonicalMeetingInTransaction(tx, {
+              session,
+              organizationId: job.organizationId,
+              occurrenceId: session.occurrenceId,
+              now,
+            })
+          : session?.meetingId ?? null;
       if (
-        !session?.meetingId ||
+        !meetingId ||
         !attempt?.providerAttemptId ||
         !artifact ||
         artifact.type !== 'TRANSCRIPT' ||
@@ -254,12 +279,90 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
         providerRecordingId: job.providerRecordingId,
         providerAttemptId: attempt.providerAttemptId,
         platform: session.platform,
-        meetingId: session.meetingId,
+        meetingId,
         ownershipGeneration: ownership.generation,
         jobLeaseGeneration: leaseGeneration,
         leaseToken,
       };
     });
+  }
+
+  /**
+   * Defense in depth for captures persisted before BOT reservation created a
+   * canonical meeting. This is also the bounded recovery mechanism for their
+   * transcript jobs: only a session with an occurrence but no meeting enters
+   * this branch.
+   */
+  private async ensureCanonicalMeetingInTransaction(
+    tx: DatabaseTransaction,
+    input: {
+      session: typeof meetingCaptureSessions.$inferSelect;
+      organizationId: string;
+      occurrenceId: string;
+      now: Date;
+    },
+  ): Promise<string> {
+    const [calendarEvent] = input.session.calendarEventId
+      ? await tx
+          .select({
+            title: calendarEvents.title,
+            startTime: calendarEvents.startTime,
+            endTime: calendarEvents.endTime,
+          })
+          .from(calendarEvents)
+          .where(
+            and(
+              eq(calendarEvents.id, input.session.calendarEventId),
+              eq(calendarEvents.organizationId, input.organizationId),
+            ),
+          )
+          .limit(1)
+          .for('update')
+      : [];
+    await tx
+      .insert(meetings)
+      .values({
+        id: createId(),
+        organizationId: input.organizationId,
+        createdBy: input.session.createdBy,
+        title:
+          calendarEvent?.title.trim() ||
+          (input.session.platform === 'GOOGLE_MEET' ? 'Google Meet' : 'Zoom Meeting'),
+        source: input.session.platform,
+        meetingUrl: input.session.meetingUrl,
+        scheduledStart: calendarEvent?.startTime ?? input.session.scheduledJoinAt,
+        scheduledEnd: calendarEvent?.endTime ?? null,
+        captureOccurrenceId: input.occurrenceId,
+        createdAt: input.now,
+        updatedAt: input.now,
+      })
+      .onConflictDoNothing();
+    const [meeting] = await tx
+      .select({ id: meetings.id })
+      .from(meetings)
+      .where(
+        and(
+          eq(meetings.organizationId, input.organizationId),
+          eq(meetings.captureOccurrenceId, input.occurrenceId),
+        ),
+      )
+      .limit(1)
+      .for('update');
+    if (!meeting) throw new Error('Transcript ingestion meeting link was not created');
+    const [linked] = await tx
+      .update(meetingCaptureSessions)
+      .set({ meetingId: meeting.id, updatedAt: input.now })
+      .where(
+        and(
+          eq(meetingCaptureSessions.id, input.session.id),
+          eq(meetingCaptureSessions.organizationId, input.organizationId),
+          sql`${meetingCaptureSessions.meetingId} is null`,
+          eq(meetingCaptureSessions.occurrenceId, input.occurrenceId),
+        ),
+      )
+      .returning({ meetingId: meetingCaptureSessions.meetingId });
+    if (!linked?.meetingId) throw new Error('Transcript ingestion meeting link CAS lost');
+    return linked.meetingId;
   }
 
   async complete(claim: ClaimedTranscriptIngestionJob, now: Date): Promise<boolean> {

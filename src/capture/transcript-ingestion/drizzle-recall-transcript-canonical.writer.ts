@@ -9,6 +9,7 @@ import {
   meetingCaptureSessions,
   meetingCaptureTranscriptRevisions,
   meetingSearchChunks,
+  meetings,
   members,
   transcriptionSegments,
   transcriptions,
@@ -159,6 +160,22 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
       ) {
         throw new Error('Recall transcript BOT authority generation is stale');
       }
+      const [meeting] = await tx
+        .select({
+          id: meetings.id,
+          actualStart: meetings.actualStart,
+        })
+        .from(meetings)
+        .where(
+          and(
+            eq(meetings.id, input.claim.meetingId),
+            eq(meetings.organizationId, input.claim.organizationId),
+            eq(meetings.captureOccurrenceId, session.occurrenceId),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (!meeting) throw new Error('Recall transcript canonical meeting is stale');
 
       const now = input.downloadedAt;
       const [existingRevision] = await tx
@@ -437,6 +454,21 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
         revisionId,
         now,
       });
+      await tx
+        .update(meetings)
+        .set({
+          status: 'TRANSCRIPT_READY',
+          actualStart: meeting.actualStart ?? session.startedAt ?? now,
+          actualEnd: session.endedAt ?? now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(meetings.id, input.claim.meetingId),
+            eq(meetings.organizationId, input.claim.organizationId),
+            eq(meetings.captureOccurrenceId, session.occurrenceId),
+          ),
+        );
     });
   }
 
