@@ -143,7 +143,10 @@ function normalizeCompletedArtifact(
       id: participantId,
       name: participant.name,
       is_host: participant.is_host,
-      extra_data: participant.extra_data,
+      // Completed-artifact tracks carry provider-specific nested blobs (for
+      // example `google_meet`) here. They are neither required for speaker
+      // attribution nor safe to persist under the narrow transcript contract.
+      extra_data: null,
       email: participant.email,
     };
     const existing = participants.get(participantId);
