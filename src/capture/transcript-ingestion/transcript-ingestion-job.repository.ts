@@ -251,6 +251,11 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
           leaseTokenSha256: tokenHash(leaseToken),
           leaseExpiresAt: new Date(now.getTime() + leaseMs),
           nextRunAt: null,
+          // A narrowly-scoped legacy recovery may transition a terminal
+          // PAYLOAD_INVALID row back to LEASED after its missing meeting link
+          // has been repaired. Clear the terminal marker as required by the
+          // durable queue state machine.
+          deadLetteredAt: null,
           lastErrorCode: null,
           updatedAt: now,
         })
