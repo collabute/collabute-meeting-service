@@ -61,6 +61,12 @@ describe('BOT execution persistence contract', () => {
     expect(source).toContain('replayed: false');
   });
 
+  it('converges a calendar bot onto the meeting opened by desktop', () => {
+    expect(source).toContain('externalId: calendarEvent?.id');
+    expect(source).toContain('eq(meetings.externalId, calendarEvent.id)');
+    expect(source).toContain('captureOccurrenceId: input.occurrenceId');
+  });
+
   it('does not accept a client-selected mode or an unbounded intent key', () => {
     expect(source).not.toContain('input.intent.mode');
   });

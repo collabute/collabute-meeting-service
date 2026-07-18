@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, gt, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import {
   DrizzleService,
   calendarEvents,
@@ -225,7 +225,7 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
               occurrenceId: session.occurrenceId,
               now,
             })
-          : session?.meetingId ?? null;
+          : (session?.meetingId ?? null);
       if (
         !meetingId ||
         !attempt?.providerAttemptId ||
@@ -310,6 +310,7 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
     const [calendarEvent] = input.session.calendarEventId
       ? await tx
           .select({
+            id: calendarEvents.id,
             title: calendarEvents.title,
             startTime: calendarEvents.startTime,
             endTime: calendarEvents.endTime,
@@ -334,6 +335,7 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
           calendarEvent?.title.trim() ||
           (input.session.platform === 'GOOGLE_MEET' ? 'Google Meet' : 'Zoom Meeting'),
         source: input.session.platform,
+        externalId: calendarEvent?.id,
         meetingUrl: input.session.meetingUrl,
         scheduledStart: calendarEvent?.startTime ?? input.session.scheduledJoinAt,
         scheduledEnd: calendarEvent?.endTime ?? null,
@@ -343,17 +345,46 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
       })
       .onConflictDoNothing();
     const [meeting] = await tx
-      .select({ id: meetings.id })
+      .select({ id: meetings.id, captureOccurrenceId: meetings.captureOccurrenceId })
       .from(meetings)
       .where(
         and(
           eq(meetings.organizationId, input.organizationId),
-          eq(meetings.captureOccurrenceId, input.occurrenceId),
+          calendarEvent
+            ? or(
+                eq(meetings.captureOccurrenceId, input.occurrenceId),
+                eq(meetings.externalId, calendarEvent.id),
+              )
+            : eq(meetings.captureOccurrenceId, input.occurrenceId),
         ),
       )
       .limit(1)
       .for('update');
-    if (!meeting) throw new Error('Transcript ingestion meeting link was not created');
+    if (
+      !meeting ||
+      (meeting.captureOccurrenceId && meeting.captureOccurrenceId !== input.occurrenceId)
+    ) {
+      throw new Error('Transcript ingestion meeting link was not created');
+    }
+    await tx
+      .update(meetings)
+      .set({
+        captureOccurrenceId: input.occurrenceId,
+        meetingUrl: input.session.meetingUrl,
+        scheduledStart: calendarEvent?.startTime ?? input.session.scheduledJoinAt,
+        scheduledEnd: calendarEvent?.endTime ?? null,
+        updatedAt: input.now,
+      })
+      .where(
+        and(
+          eq(meetings.id, meeting.id),
+          eq(meetings.organizationId, input.organizationId),
+          or(
+            isNull(meetings.captureOccurrenceId),
+            eq(meetings.captureOccurrenceId, input.occurrenceId),
+          ),
+        ),
+      );
     const [linked] = await tx
       .update(meetingCaptureSessions)
       .set({ meetingId: meeting.id, updatedAt: input.now })

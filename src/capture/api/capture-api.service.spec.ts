@@ -179,6 +179,7 @@ describe('CaptureApiService', () => {
     await expect(
       service.createManual(actor, 'manual-request-123', {
         meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        calendarEventId: 'calendar-event-1',
       }),
     ).resolves.toEqual({
       commandId: 'bot-command-1',
@@ -193,6 +194,7 @@ describe('CaptureApiService', () => {
         surface: 'WEB',
         clientSessionId: 'client-session-1',
         platform: 'GOOGLE_MEET',
+        calendarEventId: 'calendar-event-1',
       }),
     );
     expect(botReservations.reserve).toHaveBeenCalledWith(

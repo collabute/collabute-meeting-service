@@ -28,6 +28,7 @@ import {
   type EffectiveCapturePolicy,
   type PublicCaptureDisclosure,
 } from './capture-api.types';
+import { canonicalizeMeetingUrl } from '../scheduler/capture-eligibility';
 
 type Transaction = Parameters<Parameters<DrizzleService['db']['transaction']>[0]>[0];
 
@@ -255,6 +256,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
       meetingUrl: input.meetingUrl,
       platform: input.platform,
       ...(input.scheduledJoinAt ? { scheduledJoinAt: input.scheduledJoinAt } : {}),
+      ...(input.calendarEventId ? { calendarEventId: input.calendarEventId } : {}),
     };
     const fingerprint = captureCommandFingerprint({
       type: 'PLAN',
@@ -315,8 +317,14 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
                 eq(meetingCaptureSessions.organizationId, input.organizationId),
                 eq(meetingCaptureSessions.meetingUrlSha256, sha256(input.meetingUrl)),
                 notInArray(meetingCaptureSessions.status, ['COMPLETED', 'CANCELLED', 'FAILED']),
-                gte(meetingCaptureSessions.scheduledJoinAt, new Date(now.getTime() - 4 * 60 * 60 * 1000)),
-                lte(meetingCaptureSessions.scheduledJoinAt, new Date(now.getTime() + 4 * 60 * 60 * 1000)),
+                gte(
+                  meetingCaptureSessions.scheduledJoinAt,
+                  new Date(now.getTime() - 4 * 60 * 60 * 1000),
+                ),
+                lte(
+                  meetingCaptureSessions.scheduledJoinAt,
+                  new Date(now.getTime() + 4 * 60 * 60 * 1000),
+                ),
               ),
             )
             .limit(1)
@@ -328,6 +336,69 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
               replayed: true,
               captureId: alreadyReserved.id,
             };
+          }
+        }
+
+        let calendarSessionId: string | null = null;
+        if (input.calendarEventId) {
+          const [calendarEvent] = await tx
+            .select({
+              id: calendarEvents.id,
+              meetingUrl: calendarEvents.meetingUrl,
+              meetingPlatform: calendarEvents.meetingPlatform,
+            })
+            .from(calendarEvents)
+            .where(
+              and(
+                eq(calendarEvents.id, input.calendarEventId),
+                eq(calendarEvents.organizationId, input.organizationId),
+                eq(calendarEvents.userId, input.userId),
+              ),
+            )
+            .limit(1)
+            .for('update');
+          if (!calendarEvent?.meetingUrl || !calendarEvent.meetingPlatform) {
+            throw new CaptureRepositoryNotFoundError();
+          }
+          let canonicalCalendarUrl: string;
+          try {
+            canonicalCalendarUrl = canonicalizeMeetingUrl(
+              calendarEvent.meetingUrl,
+              calendarEvent.meetingPlatform,
+            );
+          } catch {
+            throw new CaptureRepositoryConflictError();
+          }
+          if (
+            calendarEvent.meetingPlatform !== input.platform ||
+            canonicalCalendarUrl !== input.meetingUrl
+          ) {
+            throw new CaptureRepositoryConflictError();
+          }
+
+          const [calendarSession] = await tx
+            .select({
+              id: meetingCaptureSessions.id,
+              createdBy: meetingCaptureSessions.createdBy,
+              meetingUrlSha256: meetingCaptureSessions.meetingUrlSha256,
+            })
+            .from(meetingCaptureSessions)
+            .where(
+              and(
+                eq(meetingCaptureSessions.organizationId, input.organizationId),
+                eq(meetingCaptureSessions.calendarEventId, input.calendarEventId),
+              ),
+            )
+            .limit(1)
+            .for('update');
+          if (calendarSession) {
+            if (
+              calendarSession.createdBy !== input.userId ||
+              calendarSession.meetingUrlSha256 !== sha256(input.meetingUrl)
+            ) {
+              throw new CaptureRepositoryConflictError();
+            }
+            calendarSessionId = calendarSession.id;
           }
         }
 
@@ -359,43 +430,46 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
           input.organizationId,
         );
         const commandId = createId();
-        const sessionId = createId();
-        await tx.insert(meetingCaptureSessions).values({
-          id: sessionId,
-          organizationId: input.organizationId,
-          createdBy: input.userId,
-          policyId: policy.id,
-          consentReceiptId: receipt.id,
-          policyModeSnapshot: policy.mode,
-          policySnapshot: {
-            scope: policy.scope,
-            version: policy.version,
-            mode: policy.mode,
+        const sessionId = calendarSessionId ?? createId();
+        if (!calendarSessionId) {
+          await tx.insert(meetingCaptureSessions).values({
+            id: sessionId,
+            organizationId: input.organizationId,
+            createdBy: input.userId,
+            policyId: policy.id,
+            consentReceiptId: receipt.id,
+            calendarEventId: input.calendarEventId,
+            policyModeSnapshot: policy.mode,
+            policySnapshot: {
+              scope: policy.scope,
+              version: policy.version,
+              mode: policy.mode,
+              provider: policy.provider,
+              botDisplayName: policy.botDisplayName,
+              captureVideo: policy.captureVideo,
+              retentionHours: policy.retentionHours,
+              joinLeadSeconds: policy.joinLeadSeconds,
+              ...(policy.consentVersion ? { consentVersion: policy.consentVersion } : {}),
+            },
+            consentSnapshot: {
+              action: 'GRANTED' as const,
+              disclosureVersion: receipt.disclosureVersion,
+              disclosureSha256: receipt.disclosureSha256,
+              occurredAt: receipt.acceptedAt!.toISOString(),
+            },
+            consentActionSnapshot: 'GRANTED' as const,
+            consentDisclosureVersion: receipt.disclosureVersion,
+            consentDisclosureSha256: receipt.disclosureSha256,
+            platform: input.platform,
             provider: policy.provider,
-            botDisplayName: policy.botDisplayName,
-            captureVideo: policy.captureVideo,
-            retentionHours: policy.retentionHours,
-            joinLeadSeconds: policy.joinLeadSeconds,
-            ...(policy.consentVersion ? { consentVersion: policy.consentVersion } : {}),
-          },
-          consentSnapshot: {
-            action: 'GRANTED' as const,
-            disclosureVersion: receipt.disclosureVersion,
-            disclosureSha256: receipt.disclosureSha256,
-            occurredAt: receipt.acceptedAt!.toISOString(),
-          },
-          consentActionSnapshot: 'GRANTED' as const,
-          consentDisclosureVersion: receipt.disclosureVersion,
-          consentDisclosureSha256: receipt.disclosureSha256,
-          platform: input.platform,
-          provider: policy.provider,
-          source: input.source ?? 'MANUAL',
-          status: 'REQUESTED',
-          meetingUrl: input.meetingUrl,
-          meetingUrlSha256: sha256(input.meetingUrl),
-          idempotencyKey: input.idempotencyKey,
-          scheduledJoinAt: input.scheduledJoinAt ? new Date(input.scheduledJoinAt) : now,
-        });
+            source: input.source ?? 'MANUAL',
+            status: 'REQUESTED',
+            meetingUrl: input.meetingUrl,
+            meetingUrlSha256: sha256(input.meetingUrl),
+            idempotencyKey: input.idempotencyKey,
+            scheduledJoinAt: input.scheduledJoinAt ? new Date(input.scheduledJoinAt) : now,
+          });
+        }
         await tx.insert(meetingCaptureCommands).values({
           id: commandId,
           organizationId: input.organizationId,

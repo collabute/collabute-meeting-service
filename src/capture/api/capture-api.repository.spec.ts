@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 jest.mock('../../database', () => ({ DrizzleService: class DrizzleService {} }));
 
 jest.mock('../../database/schema', () => {
@@ -10,6 +12,8 @@ jest.mock('../../database/schema', () => {
       'organizationId',
       'userId',
       'endTime',
+      'meetingUrl',
+      'meetingPlatform',
       'materialChangeVersion',
     ]),
     createId: jest.fn(() => `generated-${++id}`),
@@ -36,7 +40,14 @@ jest.mock('../../database/schema', () => {
       'expiresAt',
       'revokedAt',
     ]),
-    meetingCaptureSessions: table('sessions', ['id', 'organizationId', 'idempotencyKey']),
+    meetingCaptureSessions: table('sessions', [
+      'id',
+      'organizationId',
+      'idempotencyKey',
+      'calendarEventId',
+      'meetingUrlSha256',
+      'createdBy',
+    ]),
     meetingCaptureCommands: table('commands', ['id', 'organizationId', 'idempotencyKey']),
     meetingNotes: table('notes', ['organizationId', 'captureSessionId', 'version']),
   };
@@ -120,6 +131,10 @@ class FakeQuery<T extends Record<string, unknown>> implements PromiseLike<T[]> {
     if (this.tableName === 'sessions') {
       const idempotencyKey = equalsValueFor(this.condition, 'sessions.idempotencyKey');
       if (idempotencyKey) rows = rows.filter((row) => row.idempotencyKey === idempotencyKey);
+      const calendarEventId = equalsValueFor(this.condition, 'sessions.calendarEventId');
+      if (calendarEventId) {
+        rows = rows.filter((row) => row.calendarEventId === calendarEventId);
+      }
     }
     return rows.slice(this.skip, this.take === undefined ? undefined : this.skip + this.take);
   }
@@ -230,7 +245,7 @@ function fakeDatabase(options: {
                   ? 'commands'
                   : table === meetingCaptureSessions
                     ? 'sessions'
-                  : undefined,
+                    : undefined,
             ),
         }),
         insert: (table: unknown) => ({
@@ -372,6 +387,42 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
       source: 'BROWSER',
     });
     expect(fake.operations).toEqual(['advisory-lock', 'session', 'command']);
+  });
+
+  it('reuses the synced calendar capture session instead of creating a parallel meeting path', async () => {
+    const meetingUrl = 'https://meet.google.com/abc-defg-hij';
+    const fake = fakeDatabase({
+      policies: [organizationPolicy],
+      calendarEvents: [
+        {
+          id: 'calendar-event-1',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          meetingUrl,
+          meetingPlatform: 'GOOGLE_MEET',
+        },
+      ],
+      sessions: [
+        {
+          id: 'calendar-session-1',
+          organizationId: 'org-1',
+          createdBy: 'user-1',
+          calendarEventId: 'calendar-event-1',
+          meetingUrlSha256: createHash('sha256').update(meetingUrl).digest('hex'),
+          idempotencyKey: 'calendar-plan-1',
+        },
+      ],
+    });
+    const repository = new DrizzleCaptureApiRepository({ db: fake.db } as never);
+
+    await expect(
+      repository.reserveManual({
+        ...manualInput(policyView()),
+        calendarEventId: 'calendar-event-1',
+      }),
+    ).resolves.toMatchObject({ captureId: 'calendar-session-1' });
+    expect(fake.operations).toEqual(['command']);
+    expect(fake.committed.sessions).toHaveLength(1);
   });
 
   it('rolls back ASK_EACH receipt when session reservation fails', async () => {

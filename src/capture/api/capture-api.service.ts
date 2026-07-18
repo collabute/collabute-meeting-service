@@ -147,6 +147,7 @@ export class CaptureApiService {
         meetingUrl: input.meetingUrl,
         platform,
         ...(input.scheduledJoinAt ? { scheduledJoinAt: input.scheduledJoinAt } : {}),
+        ...(input.calendarEventId ? { calendarEventId: input.calendarEventId } : {}),
         policy,
       }),
     );
@@ -358,6 +359,7 @@ export class CaptureApiService {
           meetingUrl: input.meetingUrl,
           platform,
           ...(input.scheduledJoinAt ? { scheduledJoinAt: input.scheduledJoinAt } : {}),
+          ...(input.calendarEventId ? { calendarEventId: input.calendarEventId } : {}),
         },
       });
     } catch {

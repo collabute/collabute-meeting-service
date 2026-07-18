@@ -172,7 +172,7 @@ export function assertCaptureCommandOwnershipFence(input: CaptureCommandOwnershi
 }
 
 const PAYLOAD_KEYS: Record<string, readonly string[]> = {
-  'PLAN:MANUAL': ['meetingUrl', 'platform', 'scheduledJoinAt'],
+  'PLAN:MANUAL': ['meetingUrl', 'platform', 'scheduledJoinAt', 'calendarEventId'],
   'PLAN:CALENDAR': ['materialChangeVersion'],
   'CANCEL:CALENDAR': ['materialChangeVersion', 'reasonCode'],
   'CANCEL:SESSION': ['reasonCode'],
@@ -295,6 +295,15 @@ export function assertCaptureCommandTarget(input: CaptureCommandFingerprintInput
         new Date(payload.scheduledJoinAt).toISOString() !== payload.scheduledJoinAt)
     ) {
       throw new Error('Manual PLAN scheduledJoinAt is invalid');
+    }
+    if (
+      payload.calendarEventId !== undefined &&
+      (typeof payload.calendarEventId !== 'string' ||
+        payload.calendarEventId !== payload.calendarEventId.trim() ||
+        payload.calendarEventId.length < 1 ||
+        payload.calendarEventId.length > 200)
+    ) {
+      throw new Error('Manual PLAN calendarEventId is invalid');
     }
   }
   if (

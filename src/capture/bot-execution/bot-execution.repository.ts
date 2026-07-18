@@ -389,24 +389,60 @@ export class BotExecutionRepository {
     }
     if (input.session.meetingId) {
       const [meeting] = await tx
-        .select({ id: meetings.id })
+        .select({ id: meetings.id, captureOccurrenceId: meetings.captureOccurrenceId })
         .from(meetings)
         .where(
           and(
             eq(meetings.id, input.session.meetingId),
             eq(meetings.organizationId, input.organizationId),
-            eq(meetings.captureOccurrenceId, input.occurrenceId),
           ),
         )
         .limit(1)
         .for('update');
-      if (!meeting) throw new Error('BOT execution session meeting is stale');
+      if (
+        !meeting ||
+        (meeting.captureOccurrenceId && meeting.captureOccurrenceId !== input.occurrenceId)
+      ) {
+        throw new Error('BOT execution session meeting is stale');
+      }
+      await tx
+        .update(meetings)
+        .set({
+          captureOccurrenceId: input.occurrenceId,
+          meetingUrl: input.session.meetingUrl,
+          updatedAt: input.now,
+        })
+        .where(
+          and(
+            eq(meetings.id, meeting.id),
+            eq(meetings.organizationId, input.organizationId),
+            or(
+              isNull(meetings.captureOccurrenceId),
+              eq(meetings.captureOccurrenceId, input.occurrenceId),
+            ),
+          ),
+        );
+      await tx
+        .update(meetingCaptureSessions)
+        .set({ occurrenceId: input.occurrenceId, updatedAt: input.now })
+        .where(
+          and(
+            eq(meetingCaptureSessions.id, input.session.id),
+            eq(meetingCaptureSessions.organizationId, input.organizationId),
+            eq(meetingCaptureSessions.meetingId, meeting.id),
+            or(
+              isNull(meetingCaptureSessions.occurrenceId),
+              eq(meetingCaptureSessions.occurrenceId, input.occurrenceId),
+            ),
+          ),
+        );
       return;
     }
 
     const [calendarEvent] = input.session.calendarEventId
       ? await tx
           .select({
+            id: calendarEvents.id,
             title: calendarEvents.title,
             startTime: calendarEvents.startTime,
             endTime: calendarEvents.endTime,
@@ -431,6 +467,7 @@ export class BotExecutionRepository {
           calendarEvent?.title.trim() ||
           (input.session.platform === 'GOOGLE_MEET' ? 'Google Meet' : 'Zoom Meeting'),
         source: input.session.platform,
+        externalId: calendarEvent?.id,
         meetingUrl: input.session.meetingUrl,
         scheduledStart: calendarEvent?.startTime ?? input.session.scheduledJoinAt,
         scheduledEnd: calendarEvent?.endTime ?? null,
@@ -440,17 +477,46 @@ export class BotExecutionRepository {
       })
       .onConflictDoNothing();
     const [meeting] = await tx
-      .select({ id: meetings.id })
+      .select({ id: meetings.id, captureOccurrenceId: meetings.captureOccurrenceId })
       .from(meetings)
       .where(
         and(
           eq(meetings.organizationId, input.organizationId),
-          eq(meetings.captureOccurrenceId, input.occurrenceId),
+          calendarEvent
+            ? or(
+                eq(meetings.captureOccurrenceId, input.occurrenceId),
+                eq(meetings.externalId, calendarEvent.id),
+              )
+            : eq(meetings.captureOccurrenceId, input.occurrenceId),
         ),
       )
       .limit(1)
       .for('update');
-    if (!meeting) throw new Error('BOT execution meeting link was not created');
+    if (
+      !meeting ||
+      (meeting.captureOccurrenceId && meeting.captureOccurrenceId !== input.occurrenceId)
+    ) {
+      throw new Error('BOT execution meeting link was not created');
+    }
+    await tx
+      .update(meetings)
+      .set({
+        captureOccurrenceId: input.occurrenceId,
+        meetingUrl: input.session.meetingUrl,
+        scheduledStart: calendarEvent?.startTime ?? input.session.scheduledJoinAt,
+        scheduledEnd: calendarEvent?.endTime ?? null,
+        updatedAt: input.now,
+      })
+      .where(
+        and(
+          eq(meetings.id, meeting.id),
+          eq(meetings.organizationId, input.organizationId),
+          or(
+            isNull(meetings.captureOccurrenceId),
+            eq(meetings.captureOccurrenceId, input.occurrenceId),
+          ),
+        ),
+      );
     const [linked] = await tx
       .update(meetingCaptureSessions)
       .set({

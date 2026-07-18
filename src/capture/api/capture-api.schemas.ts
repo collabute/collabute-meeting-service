@@ -27,6 +27,7 @@ export const ManualCaptureSchema = z
   .object({
     meetingUrl: z.string().min(1).max(2048),
     scheduledJoinAt: z.string().datetime({ offset: false }).optional(),
+    calendarEventId: boundedId.optional(),
   })
   .strict();
 

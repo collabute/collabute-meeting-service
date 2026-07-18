@@ -76,6 +76,7 @@ export interface CaptureApiRepository {
     meetingUrl: string;
     platform: 'GOOGLE_MEET' | 'ZOOM';
     scheduledJoinAt?: string;
+    calendarEventId?: string;
     source?: 'MANUAL' | 'BROWSER';
     policy: CapturePolicyView;
   }): Promise<CaptureCommandAck>;
