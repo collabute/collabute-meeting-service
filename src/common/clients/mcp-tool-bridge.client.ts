@@ -82,6 +82,7 @@ const NOTION_WRITE_MCP_TOOLS = new Set<McpToolName>([
 // resolveOrganizationToolSettings), so a hung gateway socket must never be
 // allowed to stall the whole request — bound it like the other clients do.
 const STATUS_CHECK_TIMEOUT_MS = 8000;
+const MCP_ACCEPT_HEADER = 'application/json, text/event-stream';
 
 function providerForTool(toolName: McpToolName): McpProviderConfig {
   return toolName.startsWith('notion.') ? PROVIDER_CONFIGS.notion : PROVIDER_CONFIGS.posthog;
@@ -445,6 +446,7 @@ export class McpToolBridgeClient {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Accept: MCP_ACCEPT_HEADER,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -489,6 +491,7 @@ export class McpToolBridgeClient {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
+        Accept: MCP_ACCEPT_HEADER,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -501,6 +504,12 @@ export class McpToolBridgeClient {
     const payload = (await response.json().catch(() => ({}))) as {
       result?: { tools?: Array<{ name?: string }> };
     };
+    if (!response.ok) {
+      this.logger.warn(
+        `${provider.integrationName} MCP tool discovery failed with HTTP ${response.status}`,
+      );
+      throw new Error(`${provider.integrationName} MCP tool discovery failed (${response.status})`);
+    }
     const tools = new Set(
       (payload.result?.tools ?? [])
         .map((tool) => tool.name)
