@@ -383,7 +383,7 @@ describe('CaptureReconciliationService', () => {
 
       await expect(service.reconcileActive()).resolves.toBe(1);
       await expect(service.reconcileActive()).resolves.toBe(0);
-      expect(provider.cancelScheduled).toHaveBeenCalledTimes(1);
+      expect(provider.cancelScheduled).not.toHaveBeenCalled();
       expect(store.confirmProviderCancellation).toHaveBeenCalledWith('session', false, now, {
         attemptId: 'local-attempt',
         providerAttemptId: 'provider-attempt',
