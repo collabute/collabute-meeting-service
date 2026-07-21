@@ -29,7 +29,6 @@ interface LiveSession {
   generation: number;
   connection: DeepgramListenSocket;
   source: 'system' | 'microphone';
-  language: 'fa' | 'multi';
   startTime: number;
   lastActivityAt: number;
 }
@@ -132,20 +131,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       return;
     }
 
-    // xAI's STT `language` option only formats output; Deepgram's monolingual
-    // Nova-3 Persian model actually constrains recognition to Farsi.
-    const language = chunk.transcriptionLanguage === 'fa' ? 'fa' : 'multi';
-    const session = await this.getOrCreateSession(
-      chunk.meetingId,
-      chunk.source,
-      generation,
-      language,
-    );
+    const session = await this.getOrCreateSession(chunk.meetingId, chunk.source, generation);
     if (!session) {
       throw new Error('Failed to create Deepgram session');
-    }
-    if (session.language !== language) {
-      throw new Error('Deepgram transcription language changed mid-session');
     }
 
     session.lastActivityAt = Date.now();
@@ -255,7 +243,6 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     meetingId: string,
     source: 'system' | 'microphone',
     generation = 0,
-    language: 'fa' | 'multi' = 'multi',
   ): Promise<LiveSession | null> {
     const sessionKey = this.getSessionKey(meetingId, source, generation);
     const existing = this.sessions.get(sessionKey);
@@ -265,7 +252,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
 
     let pending = this.sessionStarts.get(sessionKey);
     if (!pending) {
-      pending = this.createSession(meetingId, source, generation, language);
+      pending = this.createSession(meetingId, source, generation);
       this.sessionStarts.set(sessionKey, pending);
     }
 
@@ -280,7 +267,6 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     meetingId: string,
     source: 'system' | 'microphone',
     generation = 0,
-    language: 'fa' | 'multi' = 'multi',
   ): Promise<LiveSession | null> {
     if (!this.client || !this.apiKey) {
       return null;
@@ -292,7 +278,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       const connection = await this.client.listen.v1.connect({
         Authorization: `Token ${this.apiKey}`,
         model: 'nova-3',
-        language,
+        language: 'multi',
         smart_format: 'true',
         punctuate: 'true',
         interim_results: 'true',
@@ -309,7 +295,6 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         generation,
         connection,
         source,
-        language,
         startTime: Date.now(),
         lastActivityAt: Date.now(),
       };
@@ -321,12 +306,11 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.sessions.set(sessionKey, session);
 
       this.logger.log(
-        `Created Deepgram live session for meeting ${meetingId} (${source}) with language=${language} diarize=${DEEPGRAM_STREAMING_DIARIZATION_QUERY.diarize}`,
+        `Created Deepgram live session for meeting ${meetingId} (${source}) with diarize=${DEEPGRAM_STREAMING_DIARIZATION_QUERY.diarize}`,
       );
       this.captureDeepgramEvent(meetingId, 'deepgram_session_created', {
         source,
         sessionKey,
-        language,
         diarize: DEEPGRAM_STREAMING_DIARIZATION_QUERY.diarize,
       });
 
