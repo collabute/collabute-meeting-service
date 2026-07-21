@@ -323,6 +323,17 @@ function manualInput(policy: CapturePolicyView) {
 }
 
 describe('DrizzleCaptureApiRepository transaction boundaries', () => {
+  it('offers retry, not cancel, for partially completed captures', () => {
+    const repository = new DrizzleCaptureApiRepository({ db: {} } as never);
+    const publicActions = (
+      repository as unknown as {
+        publicActions(status: string): readonly ('CANCEL' | 'RETRY' | 'REJOIN')[];
+      }
+    ).publicActions('PARTIAL');
+
+    expect(publicActions).toEqual(['RETRY']);
+  });
+
   it('denies an organization snapshot when a user override is effective in the reservation tx', async () => {
     const userOverride = {
       ...organizationPolicy,
@@ -609,6 +620,55 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
       status: 'CANCELLED',
       replayed: true,
       captureId: 'session-existing',
+    });
+  });
+
+  it('replays a manual request that converged onto a calendar-owned session', async () => {
+    const meetingUrl = 'https://meet.google.com/abc-defg-hij';
+    const fingerprint = captureCommandFingerprint({
+      type: 'PLAN',
+      target: { kind: 'MANUAL' },
+      payloadVersion: 1,
+      payload: {
+        meetingUrl,
+        platform: 'GOOGLE_MEET',
+        calendarEventId: 'calendar-event-1',
+      },
+    });
+    const fake = fakeDatabase({
+      policies: [organizationPolicy],
+      commands: [
+        {
+          id: 'command-existing',
+          organizationId: 'org-1',
+          idempotencyKey: 'manual-request-123',
+          requestFingerprint: fingerprint,
+          status: 'CANCELLED',
+          sessionId: null,
+        },
+      ],
+      sessions: [
+        {
+          id: 'calendar-session-1',
+          organizationId: 'org-1',
+          createdBy: 'user-1',
+          calendarEventId: 'calendar-event-1',
+          meetingUrlSha256: createHash('sha256').update(meetingUrl).digest('hex'),
+          idempotencyKey: 'calendar-plan-1',
+        },
+      ],
+    });
+
+    await expect(
+      new DrizzleCaptureApiRepository({ db: fake.db } as never).reserveManual({
+        ...manualInput(policyView()),
+        calendarEventId: 'calendar-event-1',
+      }),
+    ).resolves.toEqual({
+      commandId: 'command-existing',
+      status: 'CANCELLED',
+      replayed: true,
+      captureId: 'calendar-session-1',
     });
   });
 });

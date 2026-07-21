@@ -26,6 +26,8 @@ import type {
 import type { CaptureAttemptLookupOutcome } from '../provider/meeting-capture-provider';
 import { reduceCaptureProviderEvent } from '../state/capture-state.reducer';
 import { BOT_TERMINALIZER, type BotTerminalizer } from '../bot-execution/bot-terminalizer.types';
+import { requiresProviderCancellation } from './capture-cancellation';
+import { resolveRetryScheduledJoinAt } from './capture-retry';
 
 const ACTIVE_ATTEMPTS: CaptureAttemptStatus[] = [
   'CREATED',
@@ -308,10 +310,14 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
           'RECORDING',
         ].includes(attempt.status),
       );
+      const providerCancellationNeeded = requiresProviderCancellation(
+        attempt?.providerAttemptId,
+        attempt?.status as CaptureAttemptStatus | undefined,
+      );
       await tx
         .update(meetingCaptureSessions)
         .set({
-          status: attempt?.providerAttemptId ? 'CANCEL_REQUESTED' : 'CANCELLED',
+          status: providerCancellationNeeded ? 'CANCEL_REQUESTED' : 'CANCELLED',
           cancelledAt: now,
           version: sql`${meetingCaptureSessions.version} + 1`,
           updatedAt: now,
@@ -319,7 +325,9 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
         .where(eq(meetingCaptureSessions.id, session.id));
       return {
         sessionId: session.id,
-        ...(attempt?.providerAttemptId ? { providerAttemptId: attempt.providerAttemptId } : {}),
+        ...(providerCancellationNeeded && attempt?.providerAttemptId
+          ? { providerAttemptId: attempt.providerAttemptId }
+          : {}),
         active: isActive,
       };
     });
@@ -354,10 +362,14 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
         .limit(1)
         .for('update');
       const active = Boolean(attempt && activeAttempt(attempt.status as CaptureAttemptStatus));
+      const providerCancellationNeeded = requiresProviderCancellation(
+        attempt?.providerAttemptId,
+        attempt?.status as CaptureAttemptStatus | undefined,
+      );
       await tx
         .update(meetingCaptureSessions)
         .set({
-          status: attempt?.providerAttemptId ? 'CANCEL_REQUESTED' : 'CANCELLED',
+          status: providerCancellationNeeded ? 'CANCEL_REQUESTED' : 'CANCELLED',
           cancelledAt: now,
           version: sql`${meetingCaptureSessions.version} + 1`,
           updatedAt: now,
@@ -369,7 +381,9 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
           ),
         );
       return {
-        ...(attempt?.providerAttemptId ? { providerAttemptId: attempt.providerAttemptId } : {}),
+        ...(providerCancellationNeeded && attempt?.providerAttemptId
+          ? { providerAttemptId: attempt.providerAttemptId }
+          : {}),
         active,
       };
     });
@@ -704,7 +718,11 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
         .set({
           status: 'REQUESTED',
           source: 'RETRY',
-          scheduledJoinAt: now,
+          scheduledJoinAt: resolveRetryScheduledJoinAt(
+            session.calendarEventId,
+            session.scheduledJoinAt,
+            now,
+          ),
           lastError: null,
           version: sql`${meetingCaptureSessions.version} + 1`,
           updatedAt: now,
@@ -876,6 +894,11 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
             inArray(meetingCaptureAttempts.status, ['CREATED', 'UNKNOWN']),
             sql`${meetingCaptureAttempts.providerAttemptId} is null`,
           ),
+          and(
+            eq(meetingCaptureSessions.status, 'CANCEL_REQUESTED'),
+            inArray(meetingCaptureAttempts.status, ['FAILED', 'DONE']),
+            sql`${meetingCaptureAttempts.providerAttemptId} is not null`,
+          ),
           sql`${meetingCaptureAttempts.providerMetadata}->>'_compensation_pending' in ('cancel', 'replacement')`,
         ),
         lt(meetingCaptureSessions.updatedAt, updatedBefore),
@@ -967,7 +990,11 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
         (!unresolved &&
           (currentAttempt.providerAttemptId !== snapshot.providerAttemptId ||
             session.version !== attempt.sessionVersion ||
-            !['SCHEDULED', 'DISPATCHING', 'ACTIVE', 'PROCESSING'].includes(session.status)))
+            !['SCHEDULED', 'DISPATCHING', 'ACTIVE', 'PROCESSING', 'CANCEL_REQUESTED'].includes(
+              session.status,
+            ) ||
+            (session.status === 'CANCEL_REQUESTED' &&
+              !['FAILED', 'DONE'].includes(currentAttempt.status))))
       ) {
         return { accepted: false, compensation: null };
       }

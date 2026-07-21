@@ -3,7 +3,7 @@ import {
   RecallCreateOutcomeUnknownError,
   RecallHttpAdapter,
   RecallProviderError,
-  recallBotLanguageCode,
+  recallBotDeepgramLanguage,
 } from './recall-http-adapter';
 import {
   recallBotFixture,
@@ -59,9 +59,9 @@ const createInput = {
 };
 
 describe('RecallHttpAdapter', () => {
-  it('uses the organization xAI language for bot transcripts when Recall supports it', async () => {
+  it('uses static Deepgram Farsi for a WorkOS-enabled organization bot', async () => {
     const transport = new RecordingTransport();
-    const resolveLanguage = jest.fn(async () => 'fr' as const);
+    const resolveLanguage = jest.fn(async () => 'fa' as const);
     const provider = new RecallHttpAdapter(
       {
         origin: 'https://us-east-1.recall.ai',
@@ -82,9 +82,9 @@ describe('RecallHttpAdapter', () => {
       recording_config: {
         transcript: {
           provider: {
-            recallai_streaming: {
-              mode: 'prioritize_accuracy',
-              language_code: 'fr',
+            deepgram_streaming: {
+              model: 'nova-3',
+              language: 'fa',
             },
           },
         },
@@ -92,10 +92,10 @@ describe('RecallHttpAdapter', () => {
     });
   });
 
-  it('falls back to bot language auto-detection for xAI-only language codes', () => {
-    expect(recallBotLanguageCode('ar')).toBe('auto');
-    expect(recallBotLanguageCode('en')).toBe('en');
-    expect(recallBotLanguageCode()).toBe('auto');
+  it('uses Deepgram multilingual mode for organizations without the Farsi flag', () => {
+    expect(recallBotDeepgramLanguage('ar')).toBe('multi');
+    expect(recallBotDeepgramLanguage('en')).toBe('multi');
+    expect(recallBotDeepgramLanguage()).toBe('multi');
   });
 
   it('creates scheduled and ad-hoc bots with explicit timed retention', async () => {

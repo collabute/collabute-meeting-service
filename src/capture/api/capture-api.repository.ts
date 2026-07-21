@@ -288,7 +288,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
           // cannot be dispatched by the worker. Their session uses the same
           // tenant-scoped idempotency key. Resolve it on replay so a previous
           // reservation can continue into the server-owned BOT command.
-          const [session] = await tx
+          let [session] = await tx
             .select({ id: meetingCaptureSessions.id })
             .from(meetingCaptureSessions)
             .where(
@@ -299,6 +299,21 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
             )
             .limit(1)
             .for('update');
+          if (!session && input.calendarEventId) {
+            [session] = await tx
+              .select({ id: meetingCaptureSessions.id })
+              .from(meetingCaptureSessions)
+              .where(
+                and(
+                  eq(meetingCaptureSessions.organizationId, input.organizationId),
+                  eq(meetingCaptureSessions.calendarEventId, input.calendarEventId),
+                  eq(meetingCaptureSessions.createdBy, input.userId),
+                  eq(meetingCaptureSessions.meetingUrlSha256, sha256(input.meetingUrl)),
+                ),
+              )
+              .limit(1)
+              .for('update');
+          }
           return { ...replay, captureId: session?.id ?? null };
         }
 
@@ -1037,6 +1052,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
     return {
       id: row.id,
       meetingId: row.meetingId,
+      calendarEventId: row.calendarEventId,
       platform: row.platform,
       source: row.source,
       status: row.status,
@@ -1052,7 +1068,7 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
   }
 
   private publicActions(status: string): readonly ('CANCEL' | 'RETRY' | 'REJOIN')[] {
-    if (['CANCELLED', 'COMPLETED', 'FAILED'].includes(status)) {
+    if (['CANCELLED', 'COMPLETED', 'FAILED', 'PARTIAL'].includes(status)) {
       return ['FAILED', 'PARTIAL'].includes(status) ? ['RETRY'] : [];
     }
     if (status === 'ACTIVE') return ['CANCEL', 'REJOIN'];

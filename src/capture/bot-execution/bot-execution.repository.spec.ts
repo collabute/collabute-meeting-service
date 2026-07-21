@@ -61,6 +61,13 @@ describe('BOT execution persistence contract', () => {
     expect(source).toContain('replayed: false');
   });
 
+  it('converges a manual send onto an existing calendar bot execution for the occurrence', () => {
+    expect(source).toContain("intent.action === 'MANUAL_CREATE'");
+    expect(source).toContain('eq(meetingCaptureCommands.sessionId, input.sessionId)');
+    expect(source).toContain("eq(meetingCaptureCommands.botExecutionKind, 'BOT_EXECUTION')");
+    expect(source).toContain('existingExecution');
+  });
+
   it('converges a calendar bot onto the meeting opened by desktop', () => {
     expect(source).toContain('externalId: calendarEvent?.id');
     expect(source).toContain('eq(meetings.externalId, calendarEvent.id)');

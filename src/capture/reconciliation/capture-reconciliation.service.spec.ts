@@ -308,6 +308,54 @@ describe('CaptureReconciliationService', () => {
     expect(store.applyProviderSnapshot).toHaveBeenCalledWith(cancelling, snapshot(), [], now);
   });
 
+  it('recovers completed artifacts after a calendar cancellation race marked the attempt failed', async () => {
+    const cancelling = {
+      ...attempt,
+      status: 'CANCEL_REQUESTED' as const,
+      attemptStatus: 'FAILED' as const,
+    };
+    const recoveredSnapshot = { ...snapshot(), status: 'DONE' as const };
+    const recoveredArtifacts = [
+      {
+        providerArtifactId: 'transcript-1',
+        providerRecordingId: 'recording-1',
+        type: 'TRANSCRIPT' as const,
+        status: 'AVAILABLE' as const,
+        rawCode: 'done',
+        occurredAt: now.toISOString(),
+      },
+    ];
+    const store = storeMock();
+    store.listActiveAttempts.mockResolvedValue([cancelling]);
+    store.applyProviderSnapshot.mockResolvedValue({ accepted: true, compensation: 'cancel' });
+    const provider = new FakeMeetingCaptureProvider();
+    provider.getAttempt = jest.fn().mockResolvedValue(recoveredSnapshot);
+    provider.getArtifacts = jest.fn().mockResolvedValue(recoveredArtifacts);
+    provider.cancelScheduled = jest.fn().mockResolvedValue(undefined);
+    const service = new CaptureReconciliationService(
+      store,
+      new Map([
+        ['recall', provider],
+        ['fake', provider],
+      ]),
+      config,
+      undefined,
+      () => now,
+    );
+
+    await expect(service.reconcileActive()).resolves.toBe(1);
+    expect(store.applyProviderSnapshot).toHaveBeenCalledWith(
+      cancelling,
+      recoveredSnapshot,
+      recoveredArtifacts,
+      now,
+    );
+    expect(store.confirmProviderCancellation).toHaveBeenCalledWith('session', false, now, {
+      attemptId: 'local-attempt',
+      providerAttemptId: 'provider-attempt',
+    });
+  });
+
   it.each(['DONE', 'FAILED'] as const)(
     'finishes %s compensation once so a cleared marker is not reselected',
     async (status) => {
@@ -335,7 +383,7 @@ describe('CaptureReconciliationService', () => {
 
       await expect(service.reconcileActive()).resolves.toBe(1);
       await expect(service.reconcileActive()).resolves.toBe(0);
-      expect(provider.cancelScheduled).toHaveBeenCalledTimes(1);
+      expect(provider.cancelScheduled).not.toHaveBeenCalled();
       expect(store.confirmProviderCancellation).toHaveBeenCalledWith('session', false, now, {
         attemptId: 'local-attempt',
         providerAttemptId: 'provider-attempt',

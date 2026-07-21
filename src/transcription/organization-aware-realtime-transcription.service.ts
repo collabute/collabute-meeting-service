@@ -9,10 +9,9 @@ import type {
   RealtimeTranscriptCallback,
   RealtimeTranscriptPersistenceFence,
 } from './transcription.types';
-import { XaiRealtimeTranscriptionService } from './xai-realtime-transcription.service';
 
 interface ProviderRoute {
-  provider: RealtimeTranscriptionService | XaiRealtimeTranscriptionService;
+  provider: RealtimeTranscriptionService;
   organizationId: string;
   language?: XaiTranscriptionLanguage;
 }
@@ -39,11 +38,10 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
   constructor(
     private readonly policy: OrganizationTranscriptionPolicyService,
     private readonly deepgram: RealtimeTranscriptionService,
-    private readonly xai: XaiRealtimeTranscriptionService,
   ) {}
 
   isAvailable(): boolean {
-    return this.deepgram.isAvailable() || this.xai.isAvailable();
+    return this.deepgram.isAvailable();
   }
 
   registerCallback(
@@ -161,29 +159,11 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
     const captureKey = this.getCaptureKey(meetingId, generation);
     const resolved = await this.policy.resolve(organizationId);
 
-    let provider: RealtimeTranscriptionService | XaiRealtimeTranscriptionService;
-    let language = resolved.language;
-    if (resolved.provider === 'xai') {
-      if (this.xai.isAvailable()) {
-        provider = this.xai;
-      } else if (this.deepgram.isAvailable()) {
-        this.logger.error(
-          `xAI is enabled for organization ${organizationId} but unavailable; falling back to Deepgram`,
-        );
-        provider = this.deepgram;
-        language = undefined;
-      } else {
-        throw new Error('No real-time transcription provider is available');
-      }
-    } else {
-      if (!this.deepgram.isAvailable()) {
-        // Do not bypass the WorkOS rollout by silently sending an unflagged
-        // organization's audio to xAI.
-        throw new Error('Deepgram is unavailable for an organization not enabled for xAI');
-      }
-      provider = this.deepgram;
-      language = undefined;
+    if (!this.deepgram.isAvailable()) {
+      throw new Error('Deepgram is unavailable for real-time transcription');
     }
+    const provider = this.deepgram;
+    const language = resolved.language;
 
     const route: ProviderRoute = { provider, organizationId, language };
     this.routes.set(captureKey, route);

@@ -59,6 +59,7 @@ describe('TranscriptionService', () => {
     expect(transcriptStore.getTranscript).toHaveBeenCalledTimes(2);
     expect(drizzle.insertValues).toHaveBeenCalledWith(
       expect.objectContaining({
+        organizationId: 'org-1',
         fullText: '[00:00:01] Me: hello',
         wordCount: 1,
       }),
@@ -86,6 +87,7 @@ describe('TranscriptionService', () => {
     expect(transcriptStore.getTranscript).toHaveBeenCalledTimes(2);
     expect(drizzle.insertValues).toHaveBeenCalledWith(
       expect.objectContaining({
+        organizationId: 'org-1',
         fullText: '',
         wordCount: 0,
         modelUsed: 'none',

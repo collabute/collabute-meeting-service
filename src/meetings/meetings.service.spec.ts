@@ -12,11 +12,43 @@ jest.mock('drizzle-orm', () => ({
 jest.mock('../database', () => ({
   DrizzleService: class {},
   calendarEvents: {},
+  meetingConversations: { meetingId: 'conversation-meeting-id' },
+  meetingDetectedActions: { meetingId: 'detected-action-meeting-id' },
+  meetingNotes: { meetingId: 'note-meeting-id' },
   meetingParticipants: { meetingId: 'meeting-participant-meeting-id' },
-  meetings: { id: 'meeting-id', status: 'meeting-status' },
-  meetingSummaries: {},
+  meetingSearchChunks: { meetingId: 'search-chunk-meeting-id' },
+  meetings: {
+    id: 'meeting-id',
+    status: 'meeting-status',
+    organizationId: 'meeting-organization-id',
+    externalId: 'meeting-external-id',
+  },
+  meetingSummaries: { transcriptionId: 'summary-transcription-id' },
   members: {},
   transcriptions: { id: 'transcription-id', meetingId: 'transcription-meeting-id' },
+  transcriptionSegments: { transcriptionId: 'segment-transcription-id' },
+  users: {},
+}));
+
+jest.mock('../database/drizzle.service', () => ({ DrizzleService: class {} }));
+
+jest.mock('../database/schema', () => ({
+  calendarEvents: {},
+  meetingConversations: { meetingId: 'conversation-meeting-id' },
+  meetingDetectedActions: { meetingId: 'detected-action-meeting-id' },
+  meetingNotes: { meetingId: 'note-meeting-id' },
+  meetingParticipants: { meetingId: 'meeting-participant-meeting-id' },
+  meetingSearchChunks: { meetingId: 'search-chunk-meeting-id' },
+  meetings: {
+    id: 'meeting-id',
+    status: 'meeting-status',
+    organizationId: 'meeting-organization-id',
+    externalId: 'meeting-external-id',
+  },
+  meetingSummaries: { transcriptionId: 'summary-transcription-id' },
+  members: {},
+  transcriptions: { id: 'transcription-id', meetingId: 'transcription-meeting-id' },
+  transcriptionSegments: { transcriptionId: 'segment-transcription-id' },
   users: {},
 }));
 
@@ -94,19 +126,31 @@ function updateReturning(result: unknown[]) {
   };
 }
 
-function createService(selectResults: unknown[], updateResult: unknown[] = []) {
+function createService(
+  selectResults: unknown[],
+  updateResult: unknown[] = [],
+  insertResult: unknown[] = [],
+) {
   const select = jest.fn();
   for (const result of selectResults) {
     select.mockReturnValueOnce(result);
   }
 
-  const drizzle = {
-    db: {
-      select,
-      update: jest.fn().mockReturnValue(updateReturning(updateResult)),
-      delete: jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue(undefined) }),
-    },
+  const db = {
+    select,
+    insert: jest.fn().mockReturnValue({
+      values: jest.fn().mockReturnValue({
+        returning: jest.fn().mockResolvedValue(insertResult),
+      }),
+    }),
+    update: jest.fn().mockReturnValue(updateReturning(updateResult)),
+    delete: jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue(undefined) }),
+    transaction: jest.fn(),
   };
+  db.transaction.mockImplementation(async (callback: (tx: typeof db) => Promise<void>) =>
+    callback(db),
+  );
+  const drizzle = { db };
   const inngest = {
     triggerMeetingProcessing: jest.fn().mockResolvedValue(undefined),
   };
@@ -122,7 +166,7 @@ function createService(selectResults: unknown[], updateResult: unknown[] = []) {
     inngest as never,
     {} as never,
     {} as never,
-    {} as never,
+    { isAdminOrOwner: jest.fn().mockReturnValue(false) } as never,
     {} as never,
     {} as never,
     audioService as never,
@@ -131,6 +175,70 @@ function createService(selectResults: unknown[], updateResult: unknown[] = []) {
 
   return { service, drizzle, inngest, audioService, ownership };
 }
+
+describe('MeetingsService.create calendar idempotency', () => {
+  const user = {
+    id: 'user-1',
+    organizationId: 'org-1',
+    role: 'member',
+    permissions: [],
+  };
+  const input = {
+    title: 'Calendar meeting',
+    source: 'GOOGLE_MEET' as const,
+    externalId: 'calendar-event-1',
+  };
+
+  it('returns the canonical meeting when the calendar event already has one', async () => {
+    const existing = createMeeting('SCHEDULED', { externalId: input.externalId });
+    const { service, drizzle } = createService([selectLimit([existing])]);
+
+    await expect(service.create(user, input)).resolves.toMatchObject({
+      id: 'meeting-1',
+      externalId: input.externalId,
+    });
+    expect(drizzle.db.insert).not.toHaveBeenCalled();
+  });
+
+  it('recovers the canonical meeting when another request wins the insert race', async () => {
+    const existing = createMeeting('SCHEDULED', { externalId: input.externalId });
+    const select = jest
+      .fn()
+      .mockReturnValueOnce(selectLimit([]))
+      .mockReturnValueOnce(selectLimit([existing]));
+    const insert = jest.fn().mockReturnValue({
+      values: jest.fn().mockReturnValue({
+        returning: jest.fn().mockRejectedValue(
+          Object.assign(new Error('duplicate key'), {
+            cause: {
+              code: '23505',
+              constraint: 'meetings_organization_external_id_unique',
+            },
+          }),
+        ),
+      }),
+    });
+    const service = new MeetingsService(
+      { db: { select, insert } } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { isAdminOrOwner: jest.fn().mockReturnValue(false) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {
+        requiresLocalOwnershipForUnmappedDesktopStart: jest.fn().mockResolvedValue(false),
+      } as never,
+    );
+
+    await expect(service.create(user, input)).resolves.toMatchObject({
+      id: 'meeting-1',
+      externalId: input.externalId,
+    });
+    expect(insert).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('MeetingsService.endMeeting', () => {
   it('starts processing when an in-progress meeting ends from audio end', async () => {
@@ -216,7 +324,10 @@ describe('MeetingsService.endMeeting', () => {
 describe('MeetingsService.delete', () => {
   it('purges durable raw audio before deleting the meeting row', async () => {
     const meeting = createMeeting('COMPLETED');
-    const { service, drizzle, audioService } = createService([selectLimit([meeting])]);
+    const { service, drizzle, audioService } = createService([
+      selectLimit([meeting]),
+      selectWhere([]),
+    ]);
 
     await service.delete('meeting-1', 'org-1');
 
@@ -233,6 +344,22 @@ describe('MeetingsService.delete', () => {
     await expect(service.delete('meeting-1', 'org-1')).rejects.toThrow(ConflictException);
     expect(audioService.deleteChunks).not.toHaveBeenCalled();
     expect(drizzle.db.delete).not.toHaveBeenCalled();
+  });
+
+  it('removes transcript and note dependencies atomically before the meeting row', async () => {
+    const meeting = createMeeting('COMPLETED');
+    const { service, audioService, drizzle } = createService([
+      selectLimit([meeting]),
+      selectWhere([{ id: 'transcription-1' }]),
+    ]);
+
+    await service.delete('meeting-1', 'org-1');
+
+    expect(audioService.deleteChunks).toHaveBeenCalledWith('meeting-1', 'org-1');
+    expect(drizzle.db.transaction).toHaveBeenCalledTimes(1);
+    expect(drizzle.db.delete).toHaveBeenCalledTimes(9);
+    const deletedTables = drizzle.db.delete.mock.calls.map(([table]) => table);
+    expect(deletedTables.at(-1)).toBe(require('../database/schema').meetings);
   });
 });
 
@@ -346,7 +473,7 @@ describe('MeetingsService.quickStart ownership', () => {
       { triggerMeetingProcessing: jest.fn() } as never,
       {} as never,
       wsService as never,
-      {} as never,
+      { isAdminOrOwner: jest.fn().mockReturnValue(false) } as never,
       {} as never,
       {} as never,
       { deleteChunks: jest.fn() } as never,
