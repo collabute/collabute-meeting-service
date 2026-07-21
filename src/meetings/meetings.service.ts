@@ -12,11 +12,16 @@ import { and, count, desc, eq, inArray } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { DrizzleService } from '../database/drizzle.service';
 import {
+  meetingConversations,
+  meetingDetectedActions,
+  meetingNotes,
   meetingParticipants,
+  meetingSearchChunks,
   meetings,
   meetingSummaries,
   members,
   transcriptions,
+  transcriptionSegments,
   users,
   type MeetingSource,
   type MeetingStatus,
@@ -941,7 +946,39 @@ export class MeetingsService {
     }
 
     await this.audioService.deleteChunks(meetingId, organizationId);
-    await this.drizzle.db.delete(meetings).where(eq(meetings.id, meetingId));
+    await this.drizzle.db.transaction(async (tx) => {
+      const transcriptionRows = await tx
+        .select({ id: transcriptions.id })
+        .from(transcriptions)
+        .where(eq(transcriptions.meetingId, meetingId));
+      const transcriptionIds = transcriptionRows.map(({ id }) => id);
+
+      await tx.delete(meetingNotes).where(eq(meetingNotes.meetingId, meetingId));
+      await tx
+        .delete(meetingDetectedActions)
+        .where(eq(meetingDetectedActions.meetingId, meetingId));
+      await tx
+        .delete(meetingSearchChunks)
+        .where(eq(meetingSearchChunks.meetingId, meetingId));
+      await tx
+        .delete(meetingConversations)
+        .where(eq(meetingConversations.meetingId, meetingId));
+      await tx
+        .delete(meetingParticipants)
+        .where(eq(meetingParticipants.meetingId, meetingId));
+
+      if (transcriptionIds.length > 0) {
+        await tx
+          .delete(meetingSummaries)
+          .where(inArray(meetingSummaries.transcriptionId, transcriptionIds));
+        await tx
+          .delete(transcriptionSegments)
+          .where(inArray(transcriptionSegments.transcriptionId, transcriptionIds));
+      }
+
+      await tx.delete(transcriptions).where(eq(transcriptions.meetingId, meetingId));
+      await tx.delete(meetings).where(eq(meetings.id, meetingId));
+    });
   }
 
   async startMeeting(
