@@ -3,6 +3,7 @@ import {
   RecallCreateOutcomeUnknownError,
   RecallHttpAdapter,
   RecallProviderError,
+  recallBotLanguageCode,
 } from './recall-http-adapter';
 import {
   recallBotFixture,
@@ -48,12 +49,55 @@ const createInput = {
   meetingUrl: 'https://meet.google.com/abc-defg-hij',
   platform: 'GOOGLE_MEET' as const,
   botName: 'Collabute Notetaker',
-  metadata: { local_capture_id: 'attempt-local-1', captureSessionId: 'session-1' },
+  metadata: {
+    local_capture_id: 'attempt-local-1',
+    captureSessionId: 'session-1',
+    organization_id: 'org-1',
+  },
   retentionHours: 24,
   idempotencyKey: 'local-dedupe-1',
 };
 
 describe('RecallHttpAdapter', () => {
+  it('uses the organization xAI language for bot transcripts when Recall supports it', async () => {
+    const transport = new RecordingTransport();
+    const resolveLanguage = jest.fn(async () => 'fr' as const);
+    const provider = new RecallHttpAdapter(
+      {
+        origin: 'https://us-east-1.recall.ai',
+        apiKey: 'fixture-api-key',
+        webhookSecret: RECALL_FIXTURE_WEBHOOK_SECRET,
+        requestTimeoutMs: 1000,
+        webhookToleranceSeconds: 300,
+      },
+      transport,
+      undefined,
+      resolveLanguage,
+    );
+
+    await provider.createAdHoc(createInput);
+
+    expect(resolveLanguage).toHaveBeenCalledWith('org-1');
+    expect(transport.requests[0].body).toMatchObject({
+      recording_config: {
+        transcript: {
+          provider: {
+            recallai_streaming: {
+              mode: 'prioritize_accuracy',
+              language_code: 'fr',
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it('falls back to bot language auto-detection for xAI-only language codes', () => {
+    expect(recallBotLanguageCode('ar')).toBe('auto');
+    expect(recallBotLanguageCode('en')).toBe('en');
+    expect(recallBotLanguageCode()).toBe('auto');
+  });
+
   it('creates scheduled and ad-hoc bots with explicit timed retention', async () => {
     const transport = new RecordingTransport();
     const provider = adapter(transport);

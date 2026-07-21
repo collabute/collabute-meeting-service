@@ -92,6 +92,9 @@ describe('AudioController durable ingest and access', () => {
     });
 
     expect(provider.processAudioChunk).toHaveBeenCalledTimes(1);
+    expect(provider.processAudioChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'org-1' }),
+    );
     expect(audioService.markRealtimeTranscribed).toHaveBeenCalledWith('meeting-1', 1);
     expect(provider.processAudioChunk.mock.invocationCallOrder[0]).toBeLessThan(
       audioService.markRealtimeTranscribed.mock.invocationCallOrder[0],

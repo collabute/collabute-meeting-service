@@ -148,7 +148,6 @@ function getAllowedOrigins(): string[] {
 export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(AppWebSocketGateway.name);
   private readonly clientSpeechSessions = new Map<string, Set<string>>();
-  private readonly audioChunkProviderLoggedMeetings = new Set<string>();
   private readonly firstAcceptedAudioChunkLoggedMeetings = new Set<string>();
 
   @WebSocketServer()
@@ -283,13 +282,6 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     try {
       const chunk = AudioChunkSchema.parse(data);
 
-      if (!this.audioChunkProviderLoggedMeetings.has(chunk.meetingId)) {
-        this.audioChunkProviderLoggedMeetings.add(chunk.meetingId);
-        this.logger.log(
-          `Audio chunks for meeting ${chunk.meetingId} will use realtime provider ${this.realtimeTranscription.providerName}`,
-        );
-      }
-
       const [meeting] = await this.drizzle.db
         .select()
         .from(meetings)
@@ -366,6 +358,7 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
         await this.realtimeTranscription.processAudioChunk({
           ...chunk,
           captureGeneration: chunk.ownership?.generation ?? 0,
+          organizationId: meeting.organizationId,
         });
         if (durableClaimed) {
           await this.audioService.markRealtimeTranscribed(chunk.meetingId, chunk.sequenceNumber);
@@ -379,8 +372,12 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
 
       if (!this.firstAcceptedAudioChunkLoggedMeetings.has(chunk.meetingId)) {
         this.firstAcceptedAudioChunkLoggedMeetings.add(chunk.meetingId);
+        const generation = chunk.ownership?.generation ?? 0;
+        const providerName =
+          this.realtimeTranscription.getProviderName?.(chunk.meetingId, generation) ??
+          this.realtimeTranscription.providerName;
         this.logger.log(
-          `Accepted first audio chunk for meeting ${chunk.meetingId} via ${this.realtimeTranscription.providerName} (source=${chunk.source}, sequence=${chunk.sequenceNumber})`,
+          `Accepted first audio chunk for meeting ${chunk.meetingId} via ${providerName} (source=${chunk.source}, sequence=${chunk.sequenceNumber})`,
         );
       }
 

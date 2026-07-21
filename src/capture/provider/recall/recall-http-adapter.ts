@@ -25,9 +25,37 @@ import type {
   RecallBotResponse,
 } from './recall.types';
 import { normalizeRecallWebhook, verifyRecallWebhook } from './recall-webhook';
+import type { XaiTranscriptionLanguage } from '../../../config/xai-transcription.config';
 
 const MAX_RETRY_ATTEMPTS = 10;
 const MAX_RETRY_AFTER_MS = 5 * 60 * 1000;
+const RECALL_ACCURACY_LANGUAGE_CODES = new Set<XaiTranscriptionLanguage>([
+  'cs',
+  'da',
+  'de',
+  'en',
+  'es',
+  'fr',
+  'hi',
+  'id',
+  'it',
+  'ja',
+  'ko',
+  'ms',
+  'nl',
+  'pl',
+  'pt',
+  'ro',
+  'ru',
+  'sv',
+  'th',
+  'tr',
+  'vi',
+]);
+
+export function recallBotLanguageCode(language?: XaiTranscriptionLanguage): string {
+  return language && RECALL_ACCURACY_LANGUAGE_CODES.has(language) ? language : 'auto';
+}
 
 export class RecallProviderError extends Error {
   constructor(
@@ -148,6 +176,9 @@ export class RecallHttpAdapter implements MeetingCaptureProvider, MeetingCapture
     private readonly transport: CaptureHttpTransport,
     private readonly sleep: (milliseconds: number) => Promise<void> = (milliseconds) =>
       new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    private readonly resolveTranscriptionLanguage: (
+      organizationId: string,
+    ) => Promise<XaiTranscriptionLanguage | undefined> = async () => undefined,
   ) {
     assertConfig(config);
   }
@@ -330,6 +361,10 @@ export class RecallHttpAdapter implements MeetingCaptureProvider, MeetingCapture
   ): Promise<CaptureAttemptSnapshot> {
     assertSupportedMeetingUrl(input.meetingUrl, input.platform);
     requireLocalCaptureId(input.metadata.local_capture_id ?? '');
+    const organizationId = input.metadata.organization_id?.trim();
+    const language = organizationId
+      ? await this.resolveTranscriptionLanguage(organizationId)
+      : undefined;
     const response = await this.request<RecallBotResponse>(
       joinAt ? 'create-scheduled' : 'create-ad-hoc',
       'POST',
@@ -339,7 +374,11 @@ export class RecallHttpAdapter implements MeetingCaptureProvider, MeetingCapture
         bot_name: input.botName,
         ...(joinAt ? { join_at: joinAt } : {}),
         metadata: input.metadata,
-        recording_config: this.recordingConfig(input.retentionHours, input.captureVideo ?? false),
+        recording_config: this.recordingConfig(
+          input.retentionHours,
+          input.captureVideo ?? false,
+          language,
+        ),
       },
       // Recall's Create Bot contract does not provide durable deduplication.
       // The caller must use input.idempotencyKey in Collabute's session store.
@@ -349,7 +388,11 @@ export class RecallHttpAdapter implements MeetingCaptureProvider, MeetingCapture
     return mapRecallAttempt(response.body ?? {});
   }
 
-  private recordingConfig(retentionHours: number, captureVideo: boolean): Record<string, unknown> {
+  private recordingConfig(
+    retentionHours: number,
+    captureVideo: boolean,
+    language?: XaiTranscriptionLanguage,
+  ): Record<string, unknown> {
     if (!Number.isSafeInteger(retentionHours) || retentionHours <= 0) {
       throw new Error('Recall retention hours must be a positive integer');
     }
@@ -359,7 +402,7 @@ export class RecallHttpAdapter implements MeetingCaptureProvider, MeetingCapture
         provider: {
           recallai_streaming: {
             mode: 'prioritize_accuracy',
-            language_code: 'auto',
+            language_code: recallBotLanguageCode(language),
           },
         },
         diarization: { use_separate_streams_when_available: true },

@@ -84,6 +84,7 @@ export class AudioController {
           samples: data.samples!,
           data: data.data,
           captureGeneration: data.ownership?.generation ?? 0,
+          organizationId: user.organizationId,
         });
         await this.audioService.markRealtimeTranscribed(meetingId, data.sequenceNumber);
         return { ...result, status: 'TRANSCRIBED' as const };

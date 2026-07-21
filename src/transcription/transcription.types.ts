@@ -1,3 +1,5 @@
+import type { XaiTranscriptionLanguage } from '../config/xai-transcription.config';
+
 export interface TranscriptionResult {
   id: string;
   meetingId: string;
@@ -82,6 +84,10 @@ export interface AudioChunkPayload {
   data: string; // Base64 encoded Float32Array
   /** Ownership generation; 0 is the legacy/non-owned capture namespace. */
   captureGeneration?: number;
+  /** Trusted server-side organization context. Never accepted from the client payload. */
+  organizationId?: string;
+  /** Trusted xAI streaming language formatting selected by the organization router. */
+  transcriptionLanguage?: XaiTranscriptionLanguage;
 }
 
 // Real-time transcript payload (WebSocket event)
@@ -110,7 +116,7 @@ export type RealtimeTranscriptPersistenceFence = () => Promise<boolean>;
  * active provider through the `REALTIME_TRANSCRIPTION_ACTIVE` token.
  */
 export interface LiveTranscriptionProvider {
-  readonly providerName: 'deepgram' | 'xai';
+  readonly providerName: 'deepgram' | 'xai' | 'organization-router';
   isAvailable(): boolean;
   registerCallback(
     meetingId: string,
@@ -125,6 +131,7 @@ export interface LiveTranscriptionProvider {
   processAudioChunk(chunk: AudioChunkPayload): Promise<void>;
   closeSession(meetingId: string, source: 'system' | 'microphone', generation?: number): void;
   closeAllSessions(meetingId: string, generation?: number): Promise<void>;
+  getProviderName?(meetingId: string, generation?: number): 'deepgram' | 'xai' | 'pending';
 }
 
 export const REALTIME_TRANSCRIPTION_ACTIVE = 'REALTIME_TRANSCRIPTION_ACTIVE';
