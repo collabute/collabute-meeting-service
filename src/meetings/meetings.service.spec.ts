@@ -12,16 +12,21 @@ jest.mock('drizzle-orm', () => ({
 jest.mock('../database', () => ({
   DrizzleService: class {},
   calendarEvents: {},
+  meetingConversations: { meetingId: 'conversation-meeting-id' },
+  meetingDetectedActions: { meetingId: 'detected-action-meeting-id' },
+  meetingNotes: { meetingId: 'note-meeting-id' },
   meetingParticipants: { meetingId: 'meeting-participant-meeting-id' },
+  meetingSearchChunks: { meetingId: 'search-chunk-meeting-id' },
   meetings: {
     id: 'meeting-id',
     status: 'meeting-status',
     organizationId: 'meeting-organization-id',
     externalId: 'meeting-external-id',
   },
-  meetingSummaries: {},
+  meetingSummaries: { transcriptionId: 'summary-transcription-id' },
   members: {},
   transcriptions: { id: 'transcription-id', meetingId: 'transcription-meeting-id' },
+  transcriptionSegments: { transcriptionId: 'segment-transcription-id' },
   users: {},
 }));
 
@@ -29,16 +34,21 @@ jest.mock('../database/drizzle.service', () => ({ DrizzleService: class {} }));
 
 jest.mock('../database/schema', () => ({
   calendarEvents: {},
+  meetingConversations: { meetingId: 'conversation-meeting-id' },
+  meetingDetectedActions: { meetingId: 'detected-action-meeting-id' },
+  meetingNotes: { meetingId: 'note-meeting-id' },
   meetingParticipants: { meetingId: 'meeting-participant-meeting-id' },
+  meetingSearchChunks: { meetingId: 'search-chunk-meeting-id' },
   meetings: {
     id: 'meeting-id',
     status: 'meeting-status',
     organizationId: 'meeting-organization-id',
     externalId: 'meeting-external-id',
   },
-  meetingSummaries: {},
+  meetingSummaries: { transcriptionId: 'summary-transcription-id' },
   members: {},
   transcriptions: { id: 'transcription-id', meetingId: 'transcription-meeting-id' },
+  transcriptionSegments: { transcriptionId: 'segment-transcription-id' },
   users: {},
 }));
 
@@ -126,18 +136,21 @@ function createService(
     select.mockReturnValueOnce(result);
   }
 
-  const drizzle = {
-    db: {
-      select,
-      insert: jest.fn().mockReturnValue({
-        values: jest.fn().mockReturnValue({
-          returning: jest.fn().mockResolvedValue(insertResult),
-        }),
+  const db = {
+    select,
+    insert: jest.fn().mockReturnValue({
+      values: jest.fn().mockReturnValue({
+        returning: jest.fn().mockResolvedValue(insertResult),
       }),
-      update: jest.fn().mockReturnValue(updateReturning(updateResult)),
-      delete: jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue(undefined) }),
-    },
+    }),
+    update: jest.fn().mockReturnValue(updateReturning(updateResult)),
+    delete: jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue(undefined) }),
+    transaction: jest.fn(),
   };
+  db.transaction.mockImplementation(async (callback: (tx: typeof db) => Promise<void>) =>
+    callback(db),
+  );
+  const drizzle = { db };
   const inngest = {
     triggerMeetingProcessing: jest.fn().mockResolvedValue(undefined),
   };
@@ -311,7 +324,10 @@ describe('MeetingsService.endMeeting', () => {
 describe('MeetingsService.delete', () => {
   it('purges durable raw audio before deleting the meeting row', async () => {
     const meeting = createMeeting('COMPLETED');
-    const { service, drizzle, audioService } = createService([selectLimit([meeting])]);
+    const { service, drizzle, audioService } = createService([
+      selectLimit([meeting]),
+      selectWhere([]),
+    ]);
 
     await service.delete('meeting-1', 'org-1');
 
@@ -328,6 +344,22 @@ describe('MeetingsService.delete', () => {
     await expect(service.delete('meeting-1', 'org-1')).rejects.toThrow(ConflictException);
     expect(audioService.deleteChunks).not.toHaveBeenCalled();
     expect(drizzle.db.delete).not.toHaveBeenCalled();
+  });
+
+  it('removes transcript and note dependencies atomically before the meeting row', async () => {
+    const meeting = createMeeting('COMPLETED');
+    const { service, audioService, drizzle } = createService([
+      selectLimit([meeting]),
+      selectWhere([{ id: 'transcription-1' }]),
+    ]);
+
+    await service.delete('meeting-1', 'org-1');
+
+    expect(audioService.deleteChunks).toHaveBeenCalledWith('meeting-1', 'org-1');
+    expect(drizzle.db.transaction).toHaveBeenCalledTimes(1);
+    expect(drizzle.db.delete).toHaveBeenCalledTimes(9);
+    const deletedTables = drizzle.db.delete.mock.calls.map(([table]) => table);
+    expect(deletedTables.at(-1)).toBe(require('../database/schema').meetings);
   });
 });
 
