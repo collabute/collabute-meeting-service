@@ -210,6 +210,7 @@ export class CaptureReconciliationService {
     snapshot: import('../contracts/capture.types').CaptureAttemptSnapshot,
     localAttemptId: string,
   ): Promise<void> {
+    if (['DONE', 'FAILED'].includes(snapshot.status)) return;
     const active = [
       'JOINING',
       'WAITING_ROOM',
