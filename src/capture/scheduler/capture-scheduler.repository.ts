@@ -881,6 +881,11 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
             inArray(meetingCaptureAttempts.status, ['CREATED', 'UNKNOWN']),
             sql`${meetingCaptureAttempts.providerAttemptId} is null`,
           ),
+          and(
+            eq(meetingCaptureSessions.status, 'CANCEL_REQUESTED'),
+            eq(meetingCaptureAttempts.status, 'FAILED'),
+            sql`${meetingCaptureAttempts.providerAttemptId} is not null`,
+          ),
           sql`${meetingCaptureAttempts.providerMetadata}->>'_compensation_pending' in ('cancel', 'replacement')`,
         ),
         lt(meetingCaptureSessions.updatedAt, updatedBefore),
@@ -972,7 +977,10 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
         (!unresolved &&
           (currentAttempt.providerAttemptId !== snapshot.providerAttemptId ||
             session.version !== attempt.sessionVersion ||
-            !['SCHEDULED', 'DISPATCHING', 'ACTIVE', 'PROCESSING'].includes(session.status)))
+            !['SCHEDULED', 'DISPATCHING', 'ACTIVE', 'PROCESSING', 'CANCEL_REQUESTED'].includes(
+              session.status,
+            ) ||
+            (session.status === 'CANCEL_REQUESTED' && currentAttempt.status !== 'FAILED')))
       ) {
         return { accepted: false, compensation: null };
       }

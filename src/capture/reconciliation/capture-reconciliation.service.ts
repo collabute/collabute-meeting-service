@@ -155,7 +155,20 @@ export class CaptureReconciliationService {
           continue;
         }
         const artifacts = await provider.getArtifacts(snapshot.providerAttemptId);
-        if ((await this.store.applyProviderSnapshot(attempt, snapshot, artifacts, now)).accepted) {
+        const applied = await this.store.applyProviderSnapshot(attempt, snapshot, artifacts, now);
+        if (applied.accepted) {
+          if (applied.compensation) {
+            await this.cancelResolvedStaleAttempt(provider, snapshot, attempt.attemptId);
+            await this.store.confirmProviderCancellation(
+              attempt.sessionId,
+              applied.compensation === 'replacement',
+              now,
+              {
+                attemptId: attempt.attemptId,
+                providerAttemptId: snapshot.providerAttemptId,
+              },
+            );
+          }
           healed += 1;
         }
 
