@@ -29,32 +29,8 @@ import type { XaiTranscriptionLanguage } from '../../../config/xai-transcription
 
 const MAX_RETRY_ATTEMPTS = 10;
 const MAX_RETRY_AFTER_MS = 5 * 60 * 1000;
-const RECALL_ACCURACY_LANGUAGE_CODES = new Set<XaiTranscriptionLanguage>([
-  'cs',
-  'da',
-  'de',
-  'en',
-  'es',
-  'fr',
-  'hi',
-  'id',
-  'it',
-  'ja',
-  'ko',
-  'ms',
-  'nl',
-  'pl',
-  'pt',
-  'ro',
-  'ru',
-  'sv',
-  'th',
-  'tr',
-  'vi',
-]);
-
-export function recallBotLanguageCode(language?: XaiTranscriptionLanguage): string {
-  return language && RECALL_ACCURACY_LANGUAGE_CODES.has(language) ? language : 'auto';
+export function recallBotDeepgramLanguage(language?: XaiTranscriptionLanguage): 'fa' | 'multi' {
+  return language === 'fa' ? 'fa' : 'multi';
 }
 
 export class RecallProviderError extends Error {
@@ -400,9 +376,9 @@ export class RecallHttpAdapter implements MeetingCaptureProvider, MeetingCapture
     return {
       transcript: {
         provider: {
-          recallai_streaming: {
-            mode: 'prioritize_accuracy',
-            language_code: recallBotLanguageCode(language),
+          deepgram_streaming: {
+            model: 'nova-3',
+            language: recallBotDeepgramLanguage(language),
           },
         },
         diarization: { use_separate_streams_when_available: true },

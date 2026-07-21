@@ -8,9 +8,9 @@ const organizationAwareModule =
 /* oxlint-enable typescript/no-require-imports */
 const { OrganizationAwareRealtimeTranscriptionService } = organizationAwareModule;
 
-function provider(name: 'deepgram' | 'xai', available = true) {
+function provider(available = true) {
   return {
-    providerName: name,
+    providerName: 'deepgram' as const,
     isAvailable: jest.fn().mockReturnValue(available),
     registerCallback: jest.fn(),
     unregisterCallback: jest.fn(),
@@ -44,12 +44,10 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     const policy = {
       resolve: jest.fn().mockResolvedValue({ provider: 'deepgram', source: 'default' }),
     };
-    const deepgram = provider('deepgram');
-    const xai = provider('xai');
+    const deepgram = provider();
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
-      xai as never,
     );
 
     await service.processAudioChunk(chunk());
@@ -58,7 +56,6 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     expect(deepgram.processAudioChunk).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org-1', transcriptionLanguage: undefined }),
     );
-    expect(xai.processAudioChunk).not.toHaveBeenCalled();
     expect(service.getProviderName('meeting-1')).toBe('deepgram');
   });
 
@@ -70,12 +67,10 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
         source: 'workos-feature-flag',
       }),
     };
-    const deepgram = provider('deepgram');
-    const xai = provider('xai');
+    const deepgram = provider();
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
-      xai as never,
     );
 
     await service.processAudioChunk(chunk());
@@ -83,24 +78,21 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     expect(deepgram.processAudioChunk).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org-1', transcriptionLanguage: 'fa' }),
     );
-    expect(xai.processAudioChunk).not.toHaveBeenCalled();
     expect(service.getLanguage('meeting-1')).toBe('fa');
   });
 
-  it('routes a WorkOS-enabled organization to xAI with its configured language', async () => {
+  it('forwards callbacks and meeting mode to Deepgram for a capture generation', async () => {
     const policy = {
       resolve: jest.fn().mockResolvedValue({
-        provider: 'xai',
-        language: 'ar',
+        provider: 'deepgram',
+        language: 'fa',
         source: 'workos-feature-flag',
       }),
     };
-    const deepgram = provider('deepgram');
-    const xai = provider('xai');
+    const deepgram = provider();
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
-      xai as never,
     );
     const callback = jest.fn();
     const fence = jest.fn().mockResolvedValue(true);
@@ -109,29 +101,27 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
 
     await service.processAudioChunk(chunk({ captureGeneration: 2 }));
 
-    expect(xai.registerCallback).toHaveBeenCalledWith('meeting-1', callback, 2, fence);
-    expect(xai.setMeetingMode).toHaveBeenCalledWith('meeting-1', 'MEETING_ROOM', 2);
-    expect(xai.processAudioChunk).toHaveBeenCalledWith(
-      expect.objectContaining({ transcriptionLanguage: 'ar', captureGeneration: 2 }),
+    expect(deepgram.registerCallback).toHaveBeenCalledWith('meeting-1', callback, 2, fence);
+    expect(deepgram.setMeetingMode).toHaveBeenCalledWith('meeting-1', 'MEETING_ROOM', 2);
+    expect(deepgram.processAudioChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ transcriptionLanguage: 'fa', captureGeneration: 2 }),
     );
-    expect(service.getProviderName('meeting-1', 2)).toBe('xai');
-    expect(service.getLanguage('meeting-1', 2)).toBe('ar');
+    expect(service.getProviderName('meeting-1', 2)).toBe('deepgram');
+    expect(service.getLanguage('meeting-1', 2)).toBe('fa');
   });
 
-  it('pins the first provider decision for the full meeting capture generation', async () => {
+  it('pins the first language decision for the full meeting capture generation', async () => {
     const policy = {
       resolve: jest.fn().mockResolvedValue({
-        provider: 'xai',
-        language: 'fr',
+        provider: 'deepgram',
+        language: 'fa',
         source: 'workos-feature-flag',
       }),
     };
-    const deepgram = provider('deepgram');
-    const xai = provider('xai');
+    const deepgram = provider();
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
-      xai as never,
     );
 
     await service.processAudioChunk(chunk({ sequenceNumber: 1 }));
@@ -139,39 +129,36 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     await service.processAudioChunk(chunk({ sequenceNumber: 2 }));
 
     expect(policy.resolve).toHaveBeenCalledTimes(1);
-    expect(xai.processAudioChunk).toHaveBeenCalledTimes(2);
-    expect(deepgram.processAudioChunk).not.toHaveBeenCalled();
+    expect(deepgram.processAudioChunk).toHaveBeenCalledTimes(2);
+    expect(deepgram.processAudioChunk).toHaveBeenLastCalledWith(
+      expect.objectContaining({ transcriptionLanguage: 'fa', sequenceNumber: 2 }),
+    );
   });
 
-  it('falls back to Deepgram when a flagged organization cannot reach xAI', async () => {
+  it('fails when Deepgram is unavailable without falling back to xAI', async () => {
     const policy = {
       resolve: jest.fn().mockResolvedValue({
-        provider: 'xai',
-        language: 'en',
+        provider: 'deepgram',
+        language: 'fa',
         source: 'workos-feature-flag',
       }),
     };
-    const deepgram = provider('deepgram');
-    const xai = provider('xai', false);
+    const deepgram = provider(false);
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
-      xai as never,
     );
 
-    await service.processAudioChunk(chunk());
-
-    expect(deepgram.processAudioChunk).toHaveBeenCalledWith(
-      expect.objectContaining({ transcriptionLanguage: undefined }),
+    await expect(service.processAudioChunk(chunk())).rejects.toThrow(
+      'Deepgram is unavailable for real-time transcription',
     );
-    expect(service.getProviderName('meeting-1')).toBe('deepgram');
+    expect(deepgram.processAudioChunk).not.toHaveBeenCalled();
   });
 
   it('rejects audio without trusted organization context', async () => {
     const service = new OrganizationAwareRealtimeTranscriptionService(
       { resolve: jest.fn() } as never,
-      provider('deepgram') as never,
-      provider('xai') as never,
+      provider() as never,
     );
 
     await expect(service.processAudioChunk(chunk({ organizationId: undefined }))).rejects.toThrow(
