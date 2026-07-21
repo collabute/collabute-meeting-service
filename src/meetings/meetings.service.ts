@@ -77,6 +77,10 @@ export class MeetingsService {
   ): Promise<MeetingResponse> {
     await this.assertNoUnmappedEnforcedDesktopStart(user, idempotencyKey);
     const { organizationId, id: userId } = user;
+    if (input.externalId) {
+      const existing = await this.findMeetingByExternalId(organizationId, input.externalId);
+      if (existing) return this.mapCanonicalCreateResponse(user, existing);
+    }
     try {
       const [meeting] = await this.drizzle.db
         .insert(meetings)
@@ -106,6 +110,10 @@ export class MeetingsService {
         },
       });
     } catch (error) {
+      if (input.externalId && this.isExternalMeetingIdConflict(error)) {
+        const existing = await this.findMeetingByExternalId(organizationId, input.externalId);
+        if (existing) return this.mapCanonicalCreateResponse(user, existing);
+      }
       // Extract full error details - Drizzle wraps PostgreSQL errors
       const errorDetails: Record<string, unknown> = {
         message: error instanceof Error ? error.message : String(error),
@@ -223,6 +231,48 @@ export class MeetingsService {
 
       throw error;
     }
+  }
+
+  private async findMeetingByExternalId(organizationId: string, externalId: string) {
+    const [meeting] = await this.drizzle.db
+      .select()
+      .from(meetings)
+      .where(and(eq(meetings.organizationId, organizationId), eq(meetings.externalId, externalId)))
+      .limit(1);
+    return meeting ?? null;
+  }
+
+  private isExternalMeetingIdConflict(error: unknown): boolean {
+    const candidates = [
+      error,
+      error && typeof error === 'object' && 'cause' in error ? error.cause : null,
+      error && typeof error === 'object' && 'error' in error ? error.error : null,
+    ];
+    return candidates.some((candidate) => {
+      if (!candidate || typeof candidate !== 'object') return false;
+      const code = 'code' in candidate ? String(candidate.code) : '';
+      const constraint = 'constraint' in candidate ? String(candidate.constraint) : '';
+      return code === '23505' && constraint === 'meetings_organization_external_id_unique';
+    });
+  }
+
+  private mapCanonicalCreateResponse(
+    user: RequestUser,
+    meeting: typeof meetings.$inferSelect,
+  ): MeetingResponse {
+    return this.mapToMeetingResponse({
+      ...meeting,
+      participantCount: 0,
+      taskCount: 0,
+      hasTranscription: false,
+      viewerAccess: {
+        kind: 'participant',
+        sharedBy: null,
+        canShare: true,
+        canRegenerateSummary: true,
+        canDelete: this.accessService.isAdminOrOwner(user.role),
+      },
+    });
   }
 
   /** Create + start a meeting in a single DB operation (for manual recordings) */

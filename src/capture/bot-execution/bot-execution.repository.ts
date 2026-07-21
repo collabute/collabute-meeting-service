@@ -264,6 +264,62 @@ export class BotExecutionRepository {
         };
       }
 
+      // A calendar reservation and an explicit desktop send are two user
+      // surfaces for the same occurrence, not two attempts. Once any fenced
+      // BOT execution exists, MANUAL_CREATE must converge onto it. Recovery is
+      // deliberately available only through the explicit RETRY/REJOIN APIs.
+      const [existingExecution] =
+        intent.action === 'MANUAL_CREATE'
+          ? await tx
+              .select({
+                id: meetingCaptureCommands.id,
+                botAuthorityId: meetingCaptureCommands.botAuthorityId,
+                generation: meetingCaptureCommands.expectedOwnershipGeneration,
+                status: meetingCaptureCommands.status,
+              })
+              .from(meetingCaptureCommands)
+              .where(
+                and(
+                  eq(meetingCaptureCommands.organizationId, input.provenance.organizationId),
+                  eq(meetingCaptureCommands.sessionId, input.sessionId),
+                  eq(meetingCaptureCommands.occurrenceId, input.occurrenceId),
+                  eq(meetingCaptureCommands.botExecutionKind, 'BOT_EXECUTION'),
+                ),
+              )
+              .orderBy(desc(meetingCaptureCommands.createdAt))
+              .limit(1)
+              .for('update')
+          : [];
+      if (
+        existingExecution?.botAuthorityId &&
+        existingExecution.generation &&
+        existingExecution.generation > 0
+      ) {
+        const [authority] = await tx
+          .select({ ownershipId: meetingCaptureBotAuthorities.ownershipId })
+          .from(meetingCaptureBotAuthorities)
+          .where(
+            and(
+              eq(meetingCaptureBotAuthorities.id, existingExecution.botAuthorityId),
+              eq(meetingCaptureBotAuthorities.organizationId, input.provenance.organizationId),
+              eq(meetingCaptureBotAuthorities.occurrenceId, input.occurrenceId),
+              eq(meetingCaptureBotAuthorities.generation, existingExecution.generation),
+            ),
+          )
+          .limit(1)
+          .for('update');
+        if (!authority) throw new Error('BOT execution replay authority is stale');
+        return {
+          commandId: existingExecution.id,
+          authorityId: existingExecution.botAuthorityId,
+          ownershipId: authority.ownershipId,
+          occurrenceId: input.occurrenceId,
+          generation: existingExecution.generation,
+          status: existingExecution.status,
+          replayed: true,
+        };
+      }
+
       const ownership = await this.ownership.claimInTransaction(tx, {
         organizationId: input.provenance.organizationId,
         occurrenceId: input.occurrenceId,

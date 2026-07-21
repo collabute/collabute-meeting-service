@@ -160,9 +160,18 @@ export class CalendarSyncService {
   }
 
   private resolveWebhookAddress(provider: CalendarProvider): string | null {
+    const explicitBaseUrl = this.configService.get('CALENDAR_WEBHOOK_BASE_URL');
     const gatewayUrl = this.configService.get('API_GATEWAY_URL');
     const appUrl = this.configService.get('APP_URL');
-    const baseUrl = gatewayUrl || appUrl;
+    const baseUrl = [explicitBaseUrl, gatewayUrl, appUrl].find((candidate) => {
+      if (!candidate) return false;
+      try {
+        const url = new URL(candidate);
+        return url.protocol === 'https:' && !url.hostname.endsWith('.railway.internal');
+      } catch {
+        return false;
+      }
+    });
 
     if (!baseUrl) return null;
     return `${baseUrl.replace(/\/$/, '')}/api/calendar/webhooks/${provider === 'outlook' ? 'microsoft' : 'google'}`;
