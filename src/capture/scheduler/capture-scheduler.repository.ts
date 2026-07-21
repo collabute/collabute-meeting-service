@@ -26,6 +26,7 @@ import type {
 import type { CaptureAttemptLookupOutcome } from '../provider/meeting-capture-provider';
 import { reduceCaptureProviderEvent } from '../state/capture-state.reducer';
 import { BOT_TERMINALIZER, type BotTerminalizer } from '../bot-execution/bot-terminalizer.types';
+import { requiresProviderCancellation } from './capture-cancellation';
 import { resolveRetryScheduledJoinAt } from './capture-retry';
 
 const ACTIVE_ATTEMPTS: CaptureAttemptStatus[] = [
@@ -309,10 +310,14 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
           'RECORDING',
         ].includes(attempt.status),
       );
+      const providerCancellationNeeded = requiresProviderCancellation(
+        attempt?.providerAttemptId,
+        attempt?.status as CaptureAttemptStatus | undefined,
+      );
       await tx
         .update(meetingCaptureSessions)
         .set({
-          status: attempt?.providerAttemptId ? 'CANCEL_REQUESTED' : 'CANCELLED',
+          status: providerCancellationNeeded ? 'CANCEL_REQUESTED' : 'CANCELLED',
           cancelledAt: now,
           version: sql`${meetingCaptureSessions.version} + 1`,
           updatedAt: now,
@@ -320,7 +325,9 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
         .where(eq(meetingCaptureSessions.id, session.id));
       return {
         sessionId: session.id,
-        ...(attempt?.providerAttemptId ? { providerAttemptId: attempt.providerAttemptId } : {}),
+        ...(providerCancellationNeeded && attempt?.providerAttemptId
+          ? { providerAttemptId: attempt.providerAttemptId }
+          : {}),
         active: isActive,
       };
     });
@@ -355,10 +362,14 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
         .limit(1)
         .for('update');
       const active = Boolean(attempt && activeAttempt(attempt.status as CaptureAttemptStatus));
+      const providerCancellationNeeded = requiresProviderCancellation(
+        attempt?.providerAttemptId,
+        attempt?.status as CaptureAttemptStatus | undefined,
+      );
       await tx
         .update(meetingCaptureSessions)
         .set({
-          status: attempt?.providerAttemptId ? 'CANCEL_REQUESTED' : 'CANCELLED',
+          status: providerCancellationNeeded ? 'CANCEL_REQUESTED' : 'CANCELLED',
           cancelledAt: now,
           version: sql`${meetingCaptureSessions.version} + 1`,
           updatedAt: now,
@@ -370,7 +381,9 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
           ),
         );
       return {
-        ...(attempt?.providerAttemptId ? { providerAttemptId: attempt.providerAttemptId } : {}),
+        ...(providerCancellationNeeded && attempt?.providerAttemptId
+          ? { providerAttemptId: attempt.providerAttemptId }
+          : {}),
         active,
       };
     });
