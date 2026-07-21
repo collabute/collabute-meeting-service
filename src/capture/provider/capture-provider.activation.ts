@@ -6,6 +6,7 @@ import type {
 import { RecallFetchTransport } from './recall/recall-fetch-transport';
 import { RecallHttpAdapter } from './recall/recall-http-adapter';
 import type { CaptureHttpTransport } from './recall/recall.types';
+import type { XaiTranscriptionLanguage } from '../../config/xai-transcription.config';
 
 export const CAPTURE_PROVIDER_ACTIVATION = Symbol('CAPTURE_PROVIDER_ACTIVATION');
 
@@ -18,6 +19,9 @@ export interface CaptureProviderActivation {
 export function activateCaptureProviders(
   env: Readonly<Record<string, string | undefined>> = process.env,
   createTransport: () => CaptureHttpTransport = () => new RecallFetchTransport(),
+  resolveTranscriptionLanguage: (
+    organizationId: string,
+  ) => Promise<XaiTranscriptionLanguage | undefined> = async () => undefined,
 ): CaptureProviderActivation {
   const foundation = createMeetingCaptureFoundationConfig(env);
   if (!foundation.enabled) return { enabled: false, providers: new Map(), lookup: null };
@@ -46,6 +50,8 @@ export function activateCaptureProviders(
       adHocCapacityRetryDelayMs: foundation.adHocCapacityRetryDelayMs,
     },
     createTransport(),
+    undefined,
+    resolveTranscriptionLanguage,
   );
   return {
     enabled: true,

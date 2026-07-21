@@ -1,5 +1,9 @@
 import { loadEnv } from './env';
 import { z } from 'zod';
+import {
+  parseXaiOrganizationLanguages,
+  XAI_TRANSCRIPTION_LANGUAGES,
+} from './xai-transcription.config';
 loadEnv();
 
 // Zod v4: Use z.url() for URL validation (returns ZodURL, coerce to string)
@@ -38,6 +42,29 @@ export const EnvSchema = z.object({
 
   // Live-transcription provider selector: 'deepgram' (default) or 'xai'
   TRANSCRIPTION_PROVIDER: z.enum(['xai', 'deepgram']).default('deepgram'),
+
+  // WorkOS organization-targeted xAI rollout. When absent, only the legacy
+  // service-wide TRANSCRIPTION_PROVIDER selector applies.
+  WORKOS_API_KEY: z.string().optional(),
+  XAI_TRANSCRIPTION_FEATURE_FLAG_SLUG: z.string().min(1).optional(),
+  WORKOS_FEATURE_FLAGS_READY_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(5000),
+
+  // xAI's streaming `language` parameter enables language-specific text
+  // formatting. Per-organization values override the optional default.
+  XAI_TRANSCRIPTION_DEFAULT_LANGUAGE: z.enum(XAI_TRANSCRIPTION_LANGUAGES).optional(),
+  XAI_TRANSCRIPTION_ORGANIZATION_LANGUAGES: z
+    .string()
+    .default('{}')
+    .superRefine((value, ctx) => {
+      try {
+        parseXaiOrganizationLanguages(value);
+      } catch (error) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: error instanceof Error ? error.message : 'Invalid organization language map',
+        });
+      }
+    }),
 
   // AI Gateway (for Q&A streaming) - auto-detected by AI SDK
   AI_GATEWAY_API_KEY: z.string().optional(),

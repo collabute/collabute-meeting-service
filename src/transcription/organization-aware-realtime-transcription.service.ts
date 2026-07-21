@@ -1,0 +1,214 @@
+import { Injectable, Logger } from '@nestjs/common';
+import type { XaiTranscriptionLanguage } from '../config/xai-transcription.config';
+import { OrganizationTranscriptionPolicyService } from './organization-transcription-policy.service';
+import { RealtimeTranscriptionService } from './realtime-transcription.service';
+import type {
+  AudioChunkPayload,
+  LiveTranscriptionProvider,
+  MeetingMode,
+  RealtimeTranscriptCallback,
+  RealtimeTranscriptPersistenceFence,
+} from './transcription.types';
+import { XaiRealtimeTranscriptionService } from './xai-realtime-transcription.service';
+
+interface ProviderRoute {
+  provider: RealtimeTranscriptionService | XaiRealtimeTranscriptionService;
+  organizationId: string;
+  language?: XaiTranscriptionLanguage;
+}
+
+interface CallbackRegistration {
+  callback: RealtimeTranscriptCallback;
+  persistenceFence?: RealtimeTranscriptPersistenceFence;
+}
+
+/**
+ * Keeps one stable provider route for each meeting capture generation.
+ * Organization targeting is evaluated once, before the first audio frame, so
+ * a WorkOS flag change cannot split one meeting across two providers.
+ */
+@Injectable()
+export class OrganizationAwareRealtimeTranscriptionService implements LiveTranscriptionProvider {
+  readonly providerName = 'organization-router' as const;
+  private readonly logger = new Logger(OrganizationAwareRealtimeTranscriptionService.name);
+  private readonly routes = new Map<string, ProviderRoute>();
+  private readonly routeStarts = new Map<string, Promise<ProviderRoute>>();
+  private readonly callbacks = new Map<string, CallbackRegistration>();
+  private readonly meetingModes = new Map<string, MeetingMode>();
+
+  constructor(
+    private readonly policy: OrganizationTranscriptionPolicyService,
+    private readonly deepgram: RealtimeTranscriptionService,
+    private readonly xai: XaiRealtimeTranscriptionService,
+  ) {}
+
+  isAvailable(): boolean {
+    return this.deepgram.isAvailable() || this.xai.isAvailable();
+  }
+
+  registerCallback(
+    meetingId: string,
+    callback: RealtimeTranscriptCallback,
+    generation = 0,
+    persistenceFence?: RealtimeTranscriptPersistenceFence,
+  ): void {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    this.callbacks.set(captureKey, { callback, persistenceFence });
+    this.routes
+      .get(captureKey)
+      ?.provider.registerCallback(meetingId, callback, generation, persistenceFence);
+  }
+
+  unregisterCallback(meetingId: string, generation = 0): void {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    this.routes.get(captureKey)?.provider.unregisterCallback(meetingId, generation);
+    this.callbacks.delete(captureKey);
+  }
+
+  hasCallback(meetingId: string, generation = 0): boolean {
+    return this.callbacks.has(this.getCaptureKey(meetingId, generation));
+  }
+
+  setMeetingMode(meetingId: string, mode: MeetingMode, generation = 0): void {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    this.meetingModes.set(captureKey, mode);
+    this.routes.get(captureKey)?.provider.setMeetingMode(meetingId, mode, generation);
+  }
+
+  getMeetingMode(meetingId: string, generation = 0): MeetingMode {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    return (
+      this.routes.get(captureKey)?.provider.getMeetingMode(meetingId, generation) ??
+      this.meetingModes.get(captureKey) ??
+      'STANDARD'
+    );
+  }
+
+  async processAudioChunk(chunk: AudioChunkPayload): Promise<void> {
+    const organizationId = chunk.organizationId?.trim();
+    if (!organizationId) {
+      throw new Error('Trusted organization ID is required for real-time transcription routing');
+    }
+
+    const generation = chunk.captureGeneration ?? 0;
+    const route = await this.getOrCreateRoute(chunk.meetingId, organizationId, generation);
+    await route.provider.processAudioChunk({
+      ...chunk,
+      transcriptionLanguage: route.language,
+    });
+  }
+
+  closeSession(meetingId: string, source: 'system' | 'microphone', generation = 0): void {
+    this.routes
+      .get(this.getCaptureKey(meetingId, generation))
+      ?.provider.closeSession(meetingId, source, generation);
+  }
+
+  async closeAllSessions(meetingId: string, generation = 0): Promise<void> {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    const route =
+      this.routes.get(captureKey) ??
+      (await this.routeStarts.get(captureKey)?.catch(() => undefined));
+    try {
+      await route?.provider.closeAllSessions(meetingId, generation);
+    } finally {
+      this.routes.delete(captureKey);
+      this.routeStarts.delete(captureKey);
+      this.callbacks.delete(captureKey);
+      this.meetingModes.delete(captureKey);
+    }
+  }
+
+  getProviderName(meetingId: string, generation = 0): 'deepgram' | 'xai' | 'pending' {
+    return (
+      this.routes.get(this.getCaptureKey(meetingId, generation))?.provider.providerName ?? 'pending'
+    );
+  }
+
+  getLanguage(meetingId: string, generation = 0): XaiTranscriptionLanguage | undefined {
+    return this.routes.get(this.getCaptureKey(meetingId, generation))?.language;
+  }
+
+  private getOrCreateRoute(
+    meetingId: string,
+    organizationId: string,
+    generation: number,
+  ): Promise<ProviderRoute> {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    const existing = this.routes.get(captureKey);
+    if (existing) {
+      if (existing.organizationId !== organizationId) {
+        return Promise.reject(new Error('Meeting transcription organization changed mid-capture'));
+      }
+      return Promise.resolve(existing);
+    }
+
+    const pending = this.routeStarts.get(captureKey);
+    if (pending) return pending;
+
+    const started = this.createRoute(meetingId, organizationId, generation).finally(() => {
+      this.routeStarts.delete(captureKey);
+    });
+    this.routeStarts.set(captureKey, started);
+    return started;
+  }
+
+  private async createRoute(
+    meetingId: string,
+    organizationId: string,
+    generation: number,
+  ): Promise<ProviderRoute> {
+    const captureKey = this.getCaptureKey(meetingId, generation);
+    const resolved = await this.policy.resolve(organizationId);
+
+    let provider: RealtimeTranscriptionService | XaiRealtimeTranscriptionService;
+    let language = resolved.language;
+    if (resolved.provider === 'xai') {
+      if (this.xai.isAvailable()) {
+        provider = this.xai;
+      } else if (this.deepgram.isAvailable()) {
+        this.logger.error(
+          `xAI is enabled for organization ${organizationId} but unavailable; falling back to Deepgram`,
+        );
+        provider = this.deepgram;
+        language = undefined;
+      } else {
+        throw new Error('No real-time transcription provider is available');
+      }
+    } else {
+      if (!this.deepgram.isAvailable()) {
+        // Do not bypass the WorkOS rollout by silently sending an unflagged
+        // organization's audio to xAI.
+        throw new Error('Deepgram is unavailable for an organization not enabled for xAI');
+      }
+      provider = this.deepgram;
+      language = undefined;
+    }
+
+    const route: ProviderRoute = { provider, organizationId, language };
+    this.routes.set(captureKey, route);
+
+    const registration = this.callbacks.get(captureKey);
+    if (registration) {
+      provider.registerCallback(
+        meetingId,
+        registration.callback,
+        generation,
+        registration.persistenceFence,
+      );
+    }
+    const mode = this.meetingModes.get(captureKey);
+    if (mode) provider.setMeetingMode(meetingId, mode, generation);
+
+    this.logger.log(
+      `Meeting ${meetingId} routed to ${provider.providerName} for organization ${organizationId}` +
+        (language ? ` with language=${language}` : '') +
+        ` (${resolved.source})`,
+    );
+    return route;
+  }
+
+  private getCaptureKey(meetingId: string, generation: number): string {
+    return `${meetingId}:g${generation}`;
+  }
+}

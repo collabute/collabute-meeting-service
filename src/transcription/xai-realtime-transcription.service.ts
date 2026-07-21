@@ -14,6 +14,7 @@ import type {
   RealtimeTranscriptPayload,
   SpeakerLabel,
 } from './transcription.types';
+import type { XaiTranscriptionLanguage } from '../config/xai-transcription.config';
 
 /**
  * One live session per (meetingId, source) pair — mirrors the Deepgram service.
@@ -26,6 +27,7 @@ interface XaiSession {
   generation: number;
   ws: WebSocket;
   source: 'system' | 'microphone';
+  language?: XaiTranscriptionLanguage;
   startTime: number;
   lastActivityAt: number;
   /** True once the server has emitted transcript.created. */
@@ -67,14 +69,19 @@ interface XaiTranscriptEvent {
   message?: string;
 }
 
-// No `language` param — xAI auto-detects language per utterance. Setting a
-// language only enables inverse text normalization (numbers/currencies/units)
-// for that language; leaving it off keeps multilingual speech working without
-// biasing the decoder.
-const XAI_WS_URL =
-  'wss://api.x.ai/v1/stt?sample_rate=16000&encoding=pcm&interim_results=true&diarize=true';
+const XAI_WS_URL = 'wss://api.x.ai/v1/stt';
 const GRACEFUL_CLOSE_TIMEOUT_MS = 2000;
 const FRAME_ACCEPT_TIMEOUT_MS = 10_000;
+
+export function buildXaiStreamingUrl(language?: XaiTranscriptionLanguage): string {
+  const url = new URL(XAI_WS_URL);
+  url.searchParams.set('sample_rate', '16000');
+  url.searchParams.set('encoding', 'pcm');
+  url.searchParams.set('interim_results', 'true');
+  url.searchParams.set('diarize', 'true');
+  if (language) url.searchParams.set('language', language);
+  return url.toString();
+}
 
 @Injectable()
 export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvider, OnModuleDestroy {
@@ -169,11 +176,18 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     let session = this.sessions.get(sessionKey);
 
     if (!session) {
-      const created = this.createSession(chunk.meetingId, chunk.source, generation);
+      const created = this.createSession(
+        chunk.meetingId,
+        chunk.source,
+        generation,
+        chunk.transcriptionLanguage,
+      );
       if (!created) {
         throw new Error('Failed to create xAI session');
       }
       session = created;
+    } else if (session.language !== chunk.transcriptionLanguage) {
+      throw new Error('xAI transcription language changed mid-session');
     }
 
     // If the session hit an error (e.g. "Too many pings") and is in backoff,
@@ -235,12 +249,13 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     meetingId: string,
     source: 'system' | 'microphone',
     generation = 0,
+    language?: XaiTranscriptionLanguage,
   ): XaiSession | null {
     if (!this.apiKey) return null;
 
     const sessionKey = this.getSessionKey(meetingId, source, generation);
     try {
-      const ws = new WebSocket(XAI_WS_URL, {
+      const ws = new WebSocket(buildXaiStreamingUrl(language), {
         headers: { Authorization: `Bearer ${this.apiKey}` },
       });
 
@@ -249,6 +264,7 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
         generation,
         ws,
         source,
+        language,
         startTime: Date.now(),
         lastActivityAt: Date.now(),
         ready: false,
@@ -259,8 +275,11 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
       this.setupConnectionHandlers(session);
       this.sessions.set(sessionKey, session);
 
-      this.logger.log(`Opening xAI live session for meeting ${meetingId} (${source})`);
-      this.capture(meetingId, 'xai_session_opening', { source, sessionKey });
+      this.logger.log(
+        `Opening xAI live session for meeting ${meetingId} (${source})` +
+          (language ? ` with language=${language}` : ''),
+      );
+      this.capture(meetingId, 'xai_session_opening', { source, sessionKey, language });
 
       return session;
     } catch (error) {

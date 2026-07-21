@@ -84,6 +84,8 @@ import {
   transcriptReindexWorkerConfigFromEnv,
 } from './transcript-ingestion/transcript-reindex-outbox';
 import { DrizzleService } from '../database';
+import { OrganizationTranscriptionPolicyModule } from '../transcription/organization-transcription-policy.module';
+import { OrganizationTranscriptionPolicyService } from '../transcription/organization-transcription-policy.service';
 
 const RECALL_TRANSCRIPT_INGESTION_RUNTIME_CONFIG = Symbol(
   'RECALL_TRANSCRIPT_INGESTION_RUNTIME_CONFIG',
@@ -107,6 +109,7 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
     forwardRef(() => ScheduledJobsModule),
     forwardRef(() => CaptureApiModule),
     forwardRef(() => InngestModule),
+    OrganizationTranscriptionPolicyModule,
   ],
   controllers: [RecallWebhookController],
   providers: [
@@ -237,7 +240,15 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
       provide: CAPTURE_AUTHORIZATION_RESOLVER,
       useExisting: CalendarCaptureAuthorizationResolver,
     },
-    { provide: CAPTURE_PROVIDER_ACTIVATION, useFactory: () => activateCaptureProviders() },
+    {
+      provide: CAPTURE_PROVIDER_ACTIVATION,
+      inject: [OrganizationTranscriptionPolicyService],
+      useFactory: (transcriptionPolicy: OrganizationTranscriptionPolicyService) =>
+        activateCaptureProviders(process.env, undefined, async (organizationId) => {
+          const policy = await transcriptionPolicy.resolve(organizationId);
+          return policy.provider === 'xai' ? policy.language : undefined;
+        }),
+    },
     {
       provide: CAPTURE_PROVIDER,
       inject: [CAPTURE_PROVIDER_ACTIVATION],
