@@ -61,7 +61,7 @@ describe('CalendarSyncService watch flow', () => {
     };
 
     const configService = {
-      get: jest.fn((key: string) => {
+      get: jest.fn((key: string): string | undefined => {
         if (key === 'API_GATEWAY_URL') return 'https://gateway.example';
         if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
         if (key === 'APP_URL') return 'https://app.example';
@@ -108,6 +108,46 @@ describe('CalendarSyncService watch flow', () => {
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  it('uses the explicit public HTTPS base for Google watch callbacks', async () => {
+    const { service, configService } = buildService();
+    configService.get.mockImplementation((key: string) => {
+      if (key === 'CALENDAR_WEBHOOK_BASE_URL') return 'https://api.collabute.ai';
+      if (key === 'API_GATEWAY_URL') {
+        return 'http://collabute-gateway.railway.internal:8080';
+      }
+      if (key === 'APP_URL') {
+        return 'http://collabute-meeting-service.railway.internal:3001';
+      }
+      if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
+      return undefined;
+    });
+    const internals = service as unknown as {
+      getAccessToken: (userId: string) => Promise<string | null>;
+      getSyncState: (userId: string) => Promise<unknown>;
+      finalizeActiveSyncState: (...args: unknown[]) => Promise<unknown>;
+    };
+    jest.spyOn(internals, 'getAccessToken').mockResolvedValue('access-token');
+    jest.spyOn(internals, 'getSyncState').mockResolvedValue(null);
+    jest.spyOn(internals, 'finalizeActiveSyncState').mockResolvedValue({
+      watchChannelId: 'channel-1',
+      watchResourceId: 'resource-1',
+      watchStatus: 'active',
+    });
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'channel-1', resourceId: 'resource-1' }),
+    } as Response);
+
+    await service.registerGoogleWatch('user-1', 'org-1');
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://www.googleapis.com/calendar/v3/calendars/primary/events/watch',
+      expect.objectContaining({
+        body: expect.stringContaining('https://api.collabute.ai/api/calendar/webhooks/google'),
+      }),
+    );
   });
 
   it('accepts a matching webhook and queues one sync', async () => {

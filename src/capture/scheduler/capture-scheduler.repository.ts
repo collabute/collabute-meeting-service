@@ -26,6 +26,7 @@ import type {
 import type { CaptureAttemptLookupOutcome } from '../provider/meeting-capture-provider';
 import { reduceCaptureProviderEvent } from '../state/capture-state.reducer';
 import { BOT_TERMINALIZER, type BotTerminalizer } from '../bot-execution/bot-terminalizer.types';
+import { resolveRetryScheduledJoinAt } from './capture-retry';
 
 const ACTIVE_ATTEMPTS: CaptureAttemptStatus[] = [
   'CREATED',
@@ -704,7 +705,11 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
         .set({
           status: 'REQUESTED',
           source: 'RETRY',
-          scheduledJoinAt: now,
+          scheduledJoinAt: resolveRetryScheduledJoinAt(
+            session.calendarEventId,
+            session.scheduledJoinAt,
+            now,
+          ),
           lastError: null,
           version: sql`${meetingCaptureSessions.version} + 1`,
           updatedAt: now,

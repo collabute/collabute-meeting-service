@@ -13,7 +13,29 @@ jest.mock('../database', () => ({
   DrizzleService: class {},
   calendarEvents: {},
   meetingParticipants: { meetingId: 'meeting-participant-meeting-id' },
-  meetings: { id: 'meeting-id', status: 'meeting-status' },
+  meetings: {
+    id: 'meeting-id',
+    status: 'meeting-status',
+    organizationId: 'meeting-organization-id',
+    externalId: 'meeting-external-id',
+  },
+  meetingSummaries: {},
+  members: {},
+  transcriptions: { id: 'transcription-id', meetingId: 'transcription-meeting-id' },
+  users: {},
+}));
+
+jest.mock('../database/drizzle.service', () => ({ DrizzleService: class {} }));
+
+jest.mock('../database/schema', () => ({
+  calendarEvents: {},
+  meetingParticipants: { meetingId: 'meeting-participant-meeting-id' },
+  meetings: {
+    id: 'meeting-id',
+    status: 'meeting-status',
+    organizationId: 'meeting-organization-id',
+    externalId: 'meeting-external-id',
+  },
   meetingSummaries: {},
   members: {},
   transcriptions: { id: 'transcription-id', meetingId: 'transcription-meeting-id' },
@@ -94,7 +116,11 @@ function updateReturning(result: unknown[]) {
   };
 }
 
-function createService(selectResults: unknown[], updateResult: unknown[] = []) {
+function createService(
+  selectResults: unknown[],
+  updateResult: unknown[] = [],
+  insertResult: unknown[] = [],
+) {
   const select = jest.fn();
   for (const result of selectResults) {
     select.mockReturnValueOnce(result);
@@ -103,6 +129,11 @@ function createService(selectResults: unknown[], updateResult: unknown[] = []) {
   const drizzle = {
     db: {
       select,
+      insert: jest.fn().mockReturnValue({
+        values: jest.fn().mockReturnValue({
+          returning: jest.fn().mockResolvedValue(insertResult),
+        }),
+      }),
       update: jest.fn().mockReturnValue(updateReturning(updateResult)),
       delete: jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue(undefined) }),
     },
@@ -122,7 +153,7 @@ function createService(selectResults: unknown[], updateResult: unknown[] = []) {
     inngest as never,
     {} as never,
     {} as never,
-    {} as never,
+    { isAdminOrOwner: jest.fn().mockReturnValue(false) } as never,
     {} as never,
     {} as never,
     audioService as never,
@@ -131,6 +162,70 @@ function createService(selectResults: unknown[], updateResult: unknown[] = []) {
 
   return { service, drizzle, inngest, audioService, ownership };
 }
+
+describe('MeetingsService.create calendar idempotency', () => {
+  const user = {
+    id: 'user-1',
+    organizationId: 'org-1',
+    role: 'member',
+    permissions: [],
+  };
+  const input = {
+    title: 'Calendar meeting',
+    source: 'GOOGLE_MEET' as const,
+    externalId: 'calendar-event-1',
+  };
+
+  it('returns the canonical meeting when the calendar event already has one', async () => {
+    const existing = createMeeting('SCHEDULED', { externalId: input.externalId });
+    const { service, drizzle } = createService([selectLimit([existing])]);
+
+    await expect(service.create(user, input)).resolves.toMatchObject({
+      id: 'meeting-1',
+      externalId: input.externalId,
+    });
+    expect(drizzle.db.insert).not.toHaveBeenCalled();
+  });
+
+  it('recovers the canonical meeting when another request wins the insert race', async () => {
+    const existing = createMeeting('SCHEDULED', { externalId: input.externalId });
+    const select = jest
+      .fn()
+      .mockReturnValueOnce(selectLimit([]))
+      .mockReturnValueOnce(selectLimit([existing]));
+    const insert = jest.fn().mockReturnValue({
+      values: jest.fn().mockReturnValue({
+        returning: jest.fn().mockRejectedValue(
+          Object.assign(new Error('duplicate key'), {
+            cause: {
+              code: '23505',
+              constraint: 'meetings_organization_external_id_unique',
+            },
+          }),
+        ),
+      }),
+    });
+    const service = new MeetingsService(
+      { db: { select, insert } } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { isAdminOrOwner: jest.fn().mockReturnValue(false) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {
+        requiresLocalOwnershipForUnmappedDesktopStart: jest.fn().mockResolvedValue(false),
+      } as never,
+    );
+
+    await expect(service.create(user, input)).resolves.toMatchObject({
+      id: 'meeting-1',
+      externalId: input.externalId,
+    });
+    expect(insert).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('MeetingsService.endMeeting', () => {
   it('starts processing when an in-progress meeting ends from audio end', async () => {
@@ -346,7 +441,7 @@ describe('MeetingsService.quickStart ownership', () => {
       { triggerMeetingProcessing: jest.fn() } as never,
       {} as never,
       wsService as never,
-      {} as never,
+      { isAdminOrOwner: jest.fn().mockReturnValue(false) } as never,
       {} as never,
       {} as never,
       { deleteChunks: jest.fn() } as never,
