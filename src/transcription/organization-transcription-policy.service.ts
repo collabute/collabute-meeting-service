@@ -97,6 +97,12 @@ export class OrganizationTranscriptionPolicyService implements OnModuleInit, OnM
     }
 
     const enabled = this.featureFlags.isEnabled(this.featureFlagSlug, { organizationId }, false);
+    // xAI STT accepts `language=fa`, but documents it as formatting-only. For
+    // WorkOS-targeted Persian organizations, use Deepgram's monolingual
+    // Nova-3 Farsi model so the recognition language is actually constrained.
+    if (enabled && language === 'fa') {
+      return { provider: 'deepgram', language, source: 'workos-feature-flag' };
+    }
     return enabled
       ? { provider: 'xai', language, source: 'workos-feature-flag' }
       : { provider: 'deepgram', source: 'default' };

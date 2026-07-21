@@ -182,7 +182,6 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
         throw new Error('Deepgram is unavailable for an organization not enabled for xAI');
       }
       provider = this.deepgram;
-      language = undefined;
     }
 
     const route: ProviderRoute = { provider, organizationId, language };

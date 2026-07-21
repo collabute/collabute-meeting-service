@@ -62,6 +62,31 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     expect(service.getProviderName('meeting-1')).toBe('deepgram');
   });
 
+  it('passes static Persian to Deepgram for a WorkOS-enabled organization', async () => {
+    const policy = {
+      resolve: jest.fn().mockResolvedValue({
+        provider: 'deepgram',
+        language: 'fa',
+        source: 'workos-feature-flag',
+      }),
+    };
+    const deepgram = provider('deepgram');
+    const xai = provider('xai');
+    const service = new OrganizationAwareRealtimeTranscriptionService(
+      policy as never,
+      deepgram as never,
+      xai as never,
+    );
+
+    await service.processAudioChunk(chunk());
+
+    expect(deepgram.processAudioChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'org-1', transcriptionLanguage: 'fa' }),
+    );
+    expect(xai.processAudioChunk).not.toHaveBeenCalled();
+    expect(service.getLanguage('meeting-1')).toBe('fa');
+  });
+
   it('routes a WorkOS-enabled organization to xAI with its configured language', async () => {
     const policy = {
       resolve: jest.fn().mockResolvedValue({

@@ -46,6 +46,26 @@ describe('OrganizationTranscriptionPolicyService', () => {
     );
   });
 
+  it('routes a WorkOS-enabled Persian organization to static Deepgram Farsi', async () => {
+    runtime.isEnabled.mockReturnValue(true);
+    const values: Record<string, unknown> = {
+      TRANSCRIPTION_PROVIDER: 'deepgram',
+      WORKOS_API_KEY: 'sk_test',
+      XAI_TRANSCRIPTION_FEATURE_FLAG_SLUG: 'xai-meeting-transcription',
+      WORKOS_FEATURE_FLAGS_READY_TIMEOUT_MS: 5000,
+      XAI_TRANSCRIPTION_ORGANIZATION_LANGUAGES: '{"org-fa":"fa"}',
+    };
+    const service = new OrganizationTranscriptionPolicyService({
+      get: jest.fn((key: string) => values[key]),
+    } as never);
+
+    await expect(service.resolve('org-fa')).resolves.toEqual({
+      provider: 'deepgram',
+      language: 'fa',
+      source: 'workos-feature-flag',
+    });
+  });
+
   it('fails closed to Deepgram when WorkOS is unavailable', async () => {
     runtime.waitUntilReady.mockRejectedValue(new Error('timeout'));
     const values: Record<string, unknown> = {

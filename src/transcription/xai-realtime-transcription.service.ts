@@ -35,11 +35,17 @@ interface XaiSession {
   /** Audio frames waiting for the provider's `transcript.created` acknowledgement. */
   pendingFrames: PendingFrame[];
   /**
-   * Normalized text of the most recently stored utterance — used as a safety
-   * guard so we don't store the same utterance twice if xAI ever retransmits
-   * the same speech_final=true event (observed in practice despite docs).
+   * One stable renderer ID for every xAI utterance. xAI emits partial,
+   * chunk-final, and speech-final events for the same spoken phrase; using a
+   * fresh ID for each event makes clients append the hypotheses as duplicates.
    */
-  lastStoredTextNormalized: string;
+  currentUtteranceId: string | null;
+  /**
+   * Fingerprint of the most recently stored utterance — used as a safety guard
+   * if xAI retransmits the same speech_final=true event. Timestamps are part of
+   * the fingerprint so intentionally repeated phrases are still preserved.
+   */
+  lastStoredUtteranceFingerprint: string;
   /** If set, don't recreate this session before this timestamp (ms). */
   reconnectAfter?: number;
 }
@@ -269,7 +275,8 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
         lastActivityAt: Date.now(),
         ready: false,
         pendingFrames: [],
-        lastStoredTextNormalized: '',
+        currentUtteranceId: null,
+        lastStoredUtteranceFingerprint: '',
       };
 
       this.setupConnectionHandlers(session);
@@ -398,6 +405,15 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     // text concatenated.
     const isUtteranceFinal = isFinal && event.speech_final === true;
 
+    const normalized = this.normalize(text);
+    const utteranceFingerprint = `${normalized}|${firstStart}|${lastEnd}`;
+    if (isUtteranceFinal && session.lastStoredUtteranceFingerprint === utteranceFingerprint) {
+      this.logger.warn(
+        `[xAI] Suppressed retransmitted utterance-final (${session.source}): "${text.slice(0, 80)}..."`,
+      );
+      return;
+    }
+
     const mode = this.getMeetingMode(session.meetingId, session.generation);
     const speakerNum = words[0]?.speaker;
     let speaker: SpeakerLabel = 'unknown';
@@ -410,16 +426,20 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     }
 
     const payload: RealtimeTranscriptPayload = {
-      id: createId(),
+      id: session.currentUtteranceId ?? createId(),
       meetingId: session.meetingId,
       text,
       speaker,
       startTime: session.startTime / 1000 + firstStart,
       endTime: session.startTime / 1000 + lastEnd,
       confidence: 1,
-      isFinal,
+      // A chunk-final is still an intermediate UI hypothesis. Only
+      // speech_final completes the stable live segment.
+      isFinal: isUtteranceFinal,
       source: session.source,
     };
+
+    session.currentUtteranceId = isUtteranceFinal ? null : payload.id;
 
     // Verbose logging so we can see exactly what xAI is emitting when
     // duplicates reappear. Includes both flags explicitly so we can tell
@@ -442,18 +462,7 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
     if (callback) callback(payload);
 
     if (isUtteranceFinal) {
-      // Safety net: if xAI retransmits the same utterance-final (seen in
-      // practice), or emits a superset of a previously stored utterance,
-      // skip the redundant store. Compared on normalized text.
-      const normalized = this.normalize(text);
-      const prev = session.lastStoredTextNormalized;
-      if (prev && (prev === normalized || normalized.startsWith(prev))) {
-        this.logger.warn(
-          `[xAI] Suppressed duplicate utterance-final (${session.source}): "${text.slice(0, 80)}..."`,
-        );
-        return;
-      }
-      session.lastStoredTextNormalized = normalized;
+      session.lastStoredUtteranceFingerprint = utteranceFingerprint;
       this.trackTranscriptStore(
         session.meetingId,
         this.storeTranscriptChunkIfCurrent(
@@ -467,7 +476,7 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
   private normalize(text: string): string {
     return text
       .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
   }
