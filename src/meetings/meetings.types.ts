@@ -158,6 +158,7 @@ export interface MeetingViewerAccess {
   sharedBy: MeetingUserSummary | null;
   canShare: boolean;
   canRegenerateSummary: boolean;
+  canDelete: boolean;
 }
 
 export interface MeetingResponse {

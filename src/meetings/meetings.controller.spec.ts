@@ -67,6 +67,7 @@ describe('MeetingsController', () => {
         sharedBy: null,
         canShare: true,
         canRegenerateSummary: true,
+        canDelete: false,
       }),
     };
     realtimeTranscription = { closeAllSessions: jest.fn().mockResolvedValue(undefined) };
@@ -113,6 +114,7 @@ describe('MeetingsController', () => {
       sharedBy: null,
       canShare: false,
       canRegenerateSummary: false,
+      canDelete: false,
     });
 
     await expect(controller.endMeeting(memberUser, 'meeting-1')).rejects.toThrow(
@@ -122,6 +124,18 @@ describe('MeetingsController', () => {
     expect(realtimeTranscription.closeAllSessions).not.toHaveBeenCalled();
     await expect(controller.delete(memberUser, 'meeting-1')).rejects.toThrow(ForbiddenException);
     expect(meetingsService.delete).not.toHaveBeenCalled();
+  });
+
+  it('allows an admin with meeting:delete permission to delete a meeting', async () => {
+    const adminUser: RequestUser = {
+      ...memberUser,
+      role: 'admin',
+      permissions: [Permission.MEETING_DELETE],
+    };
+    accessService.isAdminOrOwner.mockReturnValue(true);
+
+    await expect(controller.delete(adminUser, 'meeting-1')).resolves.toBeUndefined();
+    expect(meetingsService.delete).toHaveBeenCalledWith('meeting-1', 'org-1');
   });
 
   it('waits for the provider tail flush before starting final processing', async () => {

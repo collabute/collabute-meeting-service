@@ -98,9 +98,7 @@ export class MeetingSearchService {
       }
 
       const meetings = await this.mapRowsToSearchResults(rows, viewer);
-      const enrichedMeetings = await this.enrichSearchResultsWithExtractedItems(
-        meetings,
-      );
+      const enrichedMeetings = await this.enrichSearchResultsWithExtractedItems(meetings);
       return { query: normalizedQuery, meetings: enrichedMeetings, total: enrichedMeetings.length };
     } catch (error) {
       this.logger.warn(`Hybrid meeting search failed, falling back to title search: ${error}`);
@@ -296,7 +294,12 @@ export class MeetingSearchService {
         mode: meetings.mode,
       })
       .from(meetings)
-      .where(and(this.accessService.buildAccessibleMeetingWhere(viewer), sql`${meetings.title} ilike ${queryPattern}`))
+      .where(
+        and(
+          this.accessService.buildAccessibleMeetingWhere(viewer),
+          sql`${meetings.title} ilike ${queryPattern}`,
+        ),
+      )
       .orderBy(desc(meetings.createdAt))
       .limit(limit);
 
@@ -393,16 +396,12 @@ export class MeetingSearchService {
 
     const externalIds = Array.from(
       new Set(
-        meetingMetadataRows
-          .map((row) => row.externalId)
-          .filter((id): id is string => Boolean(id)),
+        meetingMetadataRows.map((row) => row.externalId).filter((id): id is string => Boolean(id)),
       ),
     );
     const createdByUserIds = Array.from(
       new Set(
-        meetingMetadataRows
-          .map((row) => row.createdBy)
-          .filter((id): id is string => Boolean(id)),
+        meetingMetadataRows.map((row) => row.createdBy).filter((id): id is string => Boolean(id)),
       ),
     );
     const attendeeProfilesByEventId =
@@ -411,9 +410,7 @@ export class MeetingSearchService {
         createdByUserIds,
       );
 
-    const meetingMetadataById = new Map(
-      meetingMetadataRows.map((row) => [row.id, row]),
-    );
+    const meetingMetadataById = new Map(meetingMetadataRows.map((row) => [row.id, row]));
 
     const allSearchParticipants = participantRows.map((participant) => ({
       displayName: participant.displayName,
@@ -436,39 +433,39 @@ export class MeetingSearchService {
         : [];
 
       return {
-      id: row.id,
-      title: row.title,
-      source: row.source,
-      status: row.status,
-      externalId: row.external_id,
-      meetingUrl: row.meeting_url,
-      scheduledStart: this.asDate(row.scheduled_start),
-      scheduledEnd: this.asDate(row.scheduled_end),
-      actualStart: this.asDate(row.actual_start),
-      actualEnd: this.asDate(row.actual_end),
-      createdAt: this.asDate(row.created_at) ?? new Date(),
-      participantCount: participantCountMap.get(row.id) ?? Number(row.participant_count ?? 0),
-      taskCount: 0,
-      hasTranscription: transcriptionSet.has(row.id) || Boolean(row.has_transcription),
-      mode: row.mode ?? 'STANDARD',
-      participantsPreview: this.participantPreviewService.buildParticipantsPreview({
-        participants,
-        attendeeProfiles,
-        orgUserAvatars,
-        max: 5,
-      }),
-      viewerAccess: viewerAccessByMeeting.get(row.id) ?? this.defaultViewerAccess(),
-      search: {
-        snippet: this.buildSnippet(row.chunk_text),
-        matchType: row.chunk_source,
-        score: Number(row.final_score ?? 0),
-        startTime: row.start_time,
-        endTime: row.end_time,
-        speakerLabel: row.speaker_label,
-        primarySegmentId: row.primary_segment_id,
-        segmentIds: row.segment_ids,
-      },
-    };
+        id: row.id,
+        title: row.title,
+        source: row.source,
+        status: row.status,
+        externalId: row.external_id,
+        meetingUrl: row.meeting_url,
+        scheduledStart: this.asDate(row.scheduled_start),
+        scheduledEnd: this.asDate(row.scheduled_end),
+        actualStart: this.asDate(row.actual_start),
+        actualEnd: this.asDate(row.actual_end),
+        createdAt: this.asDate(row.created_at) ?? new Date(),
+        participantCount: participantCountMap.get(row.id) ?? Number(row.participant_count ?? 0),
+        taskCount: 0,
+        hasTranscription: transcriptionSet.has(row.id) || Boolean(row.has_transcription),
+        mode: row.mode ?? 'STANDARD',
+        participantsPreview: this.participantPreviewService.buildParticipantsPreview({
+          participants,
+          attendeeProfiles,
+          orgUserAvatars,
+          max: 5,
+        }),
+        viewerAccess: viewerAccessByMeeting.get(row.id) ?? this.defaultViewerAccess(),
+        search: {
+          snippet: this.buildSnippet(row.chunk_text),
+          matchType: row.chunk_source,
+          score: Number(row.final_score ?? 0),
+          startTime: row.start_time,
+          endTime: row.end_time,
+          speakerLabel: row.speaker_label,
+          primarySegmentId: row.primary_segment_id,
+          segmentIds: row.segment_ids,
+        },
+      };
     });
   }
 
@@ -606,11 +603,7 @@ export class MeetingSearchService {
 
         const matchStart = search.startTime;
         const matchEnd = search.endTime ?? search.startTime;
-        const actionMatch = await this.findNearestActionCitation(
-          meeting.id,
-          matchStart,
-          matchEnd,
-        );
+        const actionMatch = await this.findNearestActionCitation(meeting.id, matchStart, matchEnd);
 
         if (!actionMatch) {
           return meeting;
@@ -666,6 +659,7 @@ export class MeetingSearchService {
       sharedBy: null,
       canShare: true,
       canRegenerateSummary: true,
+      canDelete: false,
     };
   }
 

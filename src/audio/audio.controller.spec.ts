@@ -73,6 +73,7 @@ describe('AudioController durable ingest and access', () => {
         kind: 'participant',
         canShare: true,
         canRegenerateSummary: true,
+        canDelete: false,
       }),
     };
     controller = new AudioController(
@@ -144,6 +145,7 @@ describe('AudioController durable ingest and access', () => {
       kind: 'shared_direct',
       canShare: false,
       canRegenerateSummary: false,
+      canDelete: false,
     });
 
     await expect(controller.getChunks(user, 'meeting-1')).resolves.toEqual([]);

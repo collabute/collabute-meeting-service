@@ -78,6 +78,7 @@ export class MeetingAccessService {
   ): Promise<Map<string, MeetingViewerAccess>> {
     const accessMap = new Map<string, MeetingViewerAccess>();
     if (meetingIds.length === 0) return accessMap;
+    const canDelete = this.isAdminOrOwner(viewer.role);
 
     const participantMeetingIds = await this.getParticipantMeetingIds(meetingIds, viewer);
     for (const meetingId of participantMeetingIds) {
@@ -86,6 +87,7 @@ export class MeetingAccessService {
         sharedBy: null,
         canShare: true,
         canRegenerateSummary: true,
+        canDelete,
       });
     }
 
@@ -102,6 +104,7 @@ export class MeetingAccessService {
         }),
         canShare: false,
         canRegenerateSummary: false,
+        canDelete: false,
       });
     }
 

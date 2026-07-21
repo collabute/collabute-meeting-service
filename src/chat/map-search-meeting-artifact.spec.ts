@@ -23,6 +23,7 @@ const baseMeeting = {
     sharedBy: null,
     canShare: true,
     canRegenerateSummary: true,
+    canDelete: false,
   },
 } satisfies Omit<MeetingSearchResult, 'search'>;
 

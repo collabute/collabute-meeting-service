@@ -102,6 +102,7 @@ export class MeetingsService {
           sharedBy: null,
           canShare: true,
           canRegenerateSummary: true,
+          canDelete: this.accessService.isAdminOrOwner(user.role),
         },
       });
     } catch (error) {
@@ -408,6 +409,7 @@ export class MeetingsService {
               sharedBy: null,
               canShare: true,
               canRegenerateSummary: true,
+              canDelete: this.accessService.isAdminOrOwner(user.role),
             },
           }),
           ownership: {
@@ -485,6 +487,7 @@ export class MeetingsService {
           sharedBy: null,
           canShare: true,
           canRegenerateSummary: true,
+          canDelete: this.accessService.isAdminOrOwner(user.role),
         },
       });
     } catch (error) {
@@ -1255,6 +1258,7 @@ export class MeetingsService {
       sharedBy: null,
       canShare: true,
       canRegenerateSummary: true,
+      canDelete: false,
     };
   }
 
