@@ -66,6 +66,26 @@ describe('OrganizationTranscriptionPolicyService', () => {
     expect(runtime.isEnabled).not.toHaveBeenCalled();
   });
 
+  it('keeps an organization language hint when its xAI flag is disabled', async () => {
+    runtime.isEnabled.mockReturnValue(false);
+    const values: Record<string, unknown> = {
+      TRANSCRIPTION_PROVIDER: 'deepgram',
+      WORKOS_API_KEY: 'sk_test',
+      XAI_TRANSCRIPTION_FEATURE_FLAG_SLUG: 'xai-meeting-transcription',
+      WORKOS_FEATURE_FLAGS_READY_TIMEOUT_MS: 5000,
+      XAI_TRANSCRIPTION_ORGANIZATION_LANGUAGES: '{"org-fa":"fa"}',
+    };
+    const service = new OrganizationTranscriptionPolicyService({
+      get: jest.fn((key: string) => values[key]),
+    } as never);
+
+    await expect(service.resolve('org-fa')).resolves.toEqual({
+      provider: 'deepgram',
+      language: 'fa',
+      source: 'default',
+    });
+  });
+
   it('preserves the legacy service-wide xAI switch', async () => {
     const values: Record<string, unknown> = {
       TRANSCRIPTION_PROVIDER: 'xai',

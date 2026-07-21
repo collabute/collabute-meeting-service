@@ -88,18 +88,18 @@ export class OrganizationTranscriptionPolicyService implements OnModuleInit, OnM
     }
 
     if (!this.featureFlags || !this.featureFlagSlug) {
-      return { provider: 'deepgram', source: 'default' };
+      return { provider: 'deepgram', language, source: 'default' };
     }
 
     const ready = await this.ensureFeatureFlagsReady();
     if (!ready) {
-      return { provider: 'deepgram', source: 'default' };
+      return { provider: 'deepgram', language, source: 'default' };
     }
 
     const enabled = this.featureFlags.isEnabled(this.featureFlagSlug, { organizationId }, false);
     return enabled
       ? { provider: 'xai', language, source: 'workos-feature-flag' }
-      : { provider: 'deepgram', source: 'default' };
+      : { provider: 'deepgram', language, source: 'default' };
   }
 
   private ensureFeatureFlagsReady(): Promise<boolean> {
