@@ -12,6 +12,10 @@ export interface OrganizationToolSettings {
   hasTeamsConnected: boolean;
   hasVercelConnected: boolean;
   hasPosthogConnected: boolean;
+  posthogOrganizationId?: string | null;
+  posthogOrganizationName?: string | null;
+  posthogProjectId?: string | null;
+  posthogProjectName?: string | null;
   hasNotionConnected: boolean;
   hasInsightsFeature: boolean;
   hasVercelBillingAccess: boolean;

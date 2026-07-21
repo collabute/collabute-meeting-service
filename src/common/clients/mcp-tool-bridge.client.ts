@@ -17,6 +17,16 @@ export interface PosthogBridgeProject {
   organizationName?: string | null;
 }
 
+export interface PosthogBridgeStatus {
+  isConnected: boolean;
+  status?: string;
+  organizationId?: string | null;
+  organizationName?: string | null;
+  projectId?: string | null;
+  projectName?: string | null;
+  error?: string;
+}
+
 type McpToolName =
   | 'posthog.list_projects'
   | 'posthog.project_status'
@@ -337,13 +347,11 @@ export class McpToolBridgeClient {
   }
 
   private projectIdSchema(ctx: McpBridgeContext): z.ZodType<string | undefined> {
-    const schema = z.string().min(1);
-    return ctx.posthogProjectId ? schema.optional() : schema;
+    void ctx;
+    return z.string().min(1).optional();
   }
 
-  async getPosthogStatus(
-    organizationId: string,
-  ): Promise<{ isConnected: boolean; status?: string; error?: string }> {
+  async getPosthogStatus(organizationId: string): Promise<PosthogBridgeStatus> {
     if (!this.gatewayUrl || !this.internalKey) {
       return { isConnected: false, error: 'PostHog bridge is not configured' };
     }
@@ -358,7 +366,12 @@ export class McpToolBridgeClient {
         signal: AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS),
       });
       const payload = (await response.json().catch(() => ({}))) as {
+        connected?: boolean;
         status?: string;
+        organizationId?: string | null;
+        organizationName?: string | null;
+        projectId?: string | null;
+        projectName?: string | null;
         error?: string;
       };
       if (!response.ok) {
@@ -368,7 +381,14 @@ export class McpToolBridgeClient {
           error: payload.error ?? `PostHog status failed with ${response.status}`,
         };
       }
-      return { isConnected: payload.status === 'connected', status: payload.status };
+      return {
+        isConnected: payload.connected === true || payload.status === 'connected',
+        status: payload.status,
+        organizationId: payload.organizationId,
+        organizationName: payload.organizationName,
+        projectId: payload.projectId,
+        projectName: payload.projectName,
+      };
     } catch (error) {
       this.logger.warn(`Failed to check PostHog status: ${String(error)}`);
       return { isConnected: false, error: 'Failed to check PostHog status' };
@@ -439,6 +459,16 @@ export class McpToolBridgeClient {
     const token = await this.mintToken(ctx, scopes);
     const availableTools = await this.discoverTools(ctx, token, provider, scopes);
     if (!availableTools.has(toolName)) {
+      if (provider.integrationType === 'posthog') {
+        const status = await this.getPosthogStatus(ctx.organizationId);
+        if (status.isConnected) {
+          return this.accessPrompt(
+            provider,
+            'PostHog is connected, but your role does not have access. Ask an admin to enable it for your role.',
+            toolName,
+          );
+        }
+      }
       return this.connectPrompt(provider, `Connect ${provider.integrationName} to continue.`);
     }
 
@@ -515,7 +545,14 @@ export class McpToolBridgeClient {
         .map((tool) => tool.name)
         .filter((name): name is string => Boolean(name?.startsWith(provider.prefix))),
     );
-    this.discoveryCache.set(cacheKey, { expiresAt: Date.now() + 60_000, tools });
+    // An empty provider result can mean access was denied at discovery time.
+    // Do not cache that negative answer: an admin may enable the member's role
+    // immediately afterward, and the next query must observe the new policy.
+    // Successful discoveries remain cached; calls are still authorized again
+    // by the gateway if access is later revoked.
+    if (tools.size > 0) {
+      this.discoveryCache.set(cacheKey, { expiresAt: Date.now() + 60_000, tools });
+    }
     return tools;
   }
 
@@ -617,6 +654,24 @@ export class McpToolBridgeClient {
     };
   }
 
+  private accessPrompt(
+    provider: McpProviderConfig,
+    message: string,
+    toolName?: McpToolName,
+  ): Record<string, unknown> {
+    return {
+      type: 'access_prompt',
+      notConnected: false,
+      integrationType: provider.integrationType,
+      integrationName: provider.integrationName,
+      reason: 'permission_denied',
+      requiredAction: 'ask_admin',
+      scope: provider.scope,
+      toolName,
+      message,
+    };
+  }
+
   private connectPromptFromMcpPayload(
     payload: unknown,
     toolName: McpToolName,
@@ -632,18 +687,26 @@ export class McpToolBridgeClient {
         : record;
     const code = this.safeString(data.code ?? record.code);
     const type = this.safeString(data.type ?? record.type);
+    const reason = this.safeString(data.reason ?? record.reason);
     const notConnected = data.notConnected === true || record.notConnected === true;
-    if (code !== 'MCP_NOT_CONNECTED' && type !== 'connect_prompt' && !notConnected) {
+    const accessDenied = type === 'access_prompt' || reason === 'permission_denied';
+    if (
+      code !== 'MCP_NOT_CONNECTED' &&
+      type !== 'connect_prompt' &&
+      !notConnected &&
+      !accessDenied
+    ) {
       return null;
     }
 
     return {
-      type: 'connect_prompt',
-      notConnected: true,
+      type: accessDenied ? 'access_prompt' : 'connect_prompt',
+      notConnected: accessDenied ? false : true,
       integrationType: this.safeString(data.integrationType) ?? provider.integrationType,
       integrationName: this.safeString(data.integrationName) ?? provider.integrationName,
-      reason: this.safeString(data.reason) ?? 'not_connected',
-      requiredAction: this.safeString(data.requiredAction) ?? 'connect',
+      reason: reason ?? (accessDenied ? 'permission_denied' : 'not_connected'),
+      requiredAction:
+        this.safeString(data.requiredAction) ?? (accessDenied ? 'ask_admin' : 'connect'),
       scope: this.safeString(data.scope) ?? provider.scope,
       toolName,
       message:

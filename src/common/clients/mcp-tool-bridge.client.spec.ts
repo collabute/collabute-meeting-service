@@ -81,4 +81,156 @@ describe('McpToolBridgeClient transport', () => {
 
     await expect(tool.execute?.({})).rejects.toThrow('PostHog MCP tool discovery failed (406)');
   });
+
+  it('reports denied PostHog access without claiming the integration is disconnected', async () => {
+    const config = {
+      get: jest.fn((key: string) => {
+        if (key === 'API_GATEWAY_URL') return 'https://gateway.example';
+        if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: 'mcp-token' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ result: { tools: [] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            connected: true,
+            status: 'connected',
+            projectId: 'project-1',
+            projectName: 'Collabute',
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        ),
+      );
+
+    const client = new McpToolBridgeClient(config);
+    const tool = client.buildPosthogTools({
+      userId: 'member-1',
+      organizationId: 'org-1',
+    }).posthogListProjects;
+
+    await expect(tool.execute?.({})).resolves.toMatchObject({
+      type: 'access_prompt',
+      notConnected: false,
+      reason: 'permission_denied',
+      requiredAction: 'ask_admin',
+    });
+  });
+
+  it('rechecks PostHog discovery immediately after member access is enabled', async () => {
+    const config = {
+      get: jest.fn((key: string) => {
+        if (key === 'API_GATEWAY_URL') return 'https://gateway.example';
+        if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+    jest
+      .spyOn(global, 'fetch')
+      // First member attempt: token, denied discovery, org-level connected status.
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: 'mcp-token-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ result: { tools: [] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ connected: true, status: 'connected' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      // Second attempt after the admin enables Member access.
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: 'mcp-token-2' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ result: { tools: [{ name: 'posthog.list_projects' }] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ result: { structuredContent: { projects: [{ id: 'project-1' }] } } }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        ),
+      );
+
+    const client = new McpToolBridgeClient(config);
+    const tool = client.buildPosthogTools({
+      userId: 'member-1',
+      organizationId: 'org-1',
+    }).posthogListProjects;
+
+    await expect(tool.execute?.({})).resolves.toMatchObject({
+      type: 'access_prompt',
+      reason: 'permission_denied',
+    });
+    await expect(tool.execute?.({})).resolves.toMatchObject({
+      structuredContent: { projects: [{ id: 'project-1' }] },
+    });
+  });
+
+  it('preserves the configured PostHog project in status responses', async () => {
+    const config = {
+      get: jest.fn((key: string) => {
+        if (key === 'API_GATEWAY_URL') return 'https://gateway.example';
+        if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          connected: true,
+          status: 'connected',
+          organizationId: 'posthog-org-1',
+          organizationName: 'Collabute',
+          projectId: 'project-1',
+          projectName: 'Landing Page',
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+    );
+
+    const client = new McpToolBridgeClient(config);
+
+    await expect(client.getPosthogStatus('org-1')).resolves.toMatchObject({
+      isConnected: true,
+      projectId: 'project-1',
+      projectName: 'Landing Page',
+    });
+  });
 });

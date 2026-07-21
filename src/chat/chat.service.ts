@@ -401,6 +401,10 @@ export class ChatService {
       hasTeamsConnected: teams.isConnected,
       hasVercelConnected: vercel.isConnected,
       hasPosthogConnected: posthog.isConnected,
+      posthogOrganizationId: posthog.organizationId,
+      posthogOrganizationName: posthog.organizationName,
+      posthogProjectId: posthog.projectId,
+      posthogProjectName: posthog.projectName,
       hasNotionConnected: notion.isConnected,
       hasInsightsFeature: this.isProductInsightsChatEnabled(),
       hasVercelBillingAccess: this.isVercelBillingChatEnabled(),
@@ -1572,6 +1576,7 @@ export class ChatService {
       conversationId,
       effectiveRoutedPlan,
       conversationScope,
+      authorizationSettings,
     );
     conversationScope = await this.getConversationScopeMemory(conversationId);
     if (posthogProjectPrompt) {
@@ -7779,6 +7784,7 @@ PostHog tools are read-only and require a PostHog projectId for project data.
 - For HogQL, validate with 'posthogValidateQuery' before 'posthogRunQuery' when the query is model-generated.
 - For errors, use 'posthogListErrors' before 'posthogGetError' unless the user provides a specific issue id.
 - If PostHog is not connected, surface the connect prompt returned by the tool. Do not ask the user for API keys.
+- If a PostHog tool returns an access_prompt or permission_denied, explain that PostHog is connected but restricted for the user's role and ask them to contact an admin. Do not tell them to reconnect.
 - If a PostHog tool returns a tool_error, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.
 - Do not claim PostHog mutations were made; this integration is read-only.`);
     }
@@ -9118,6 +9124,7 @@ You can:
     conversationId: string,
     routedPlan: RoutedMessagePlan,
     scopeMemory: ConversationScopeMemory,
+    orgSettings: OrganizationToolSettings,
   ): Promise<DisambiguationPromptResult | null> {
     if (routedPlan.primaryIntent !== 'posthog') {
       return null;
@@ -9128,6 +9135,18 @@ You can:
       return null;
     }
     if (scopeMemory.posthog?.projectId) {
+      return null;
+    }
+    if (orgSettings.posthogProjectId) {
+      const currentScope = await this.getConversationScopeMemory(conversationId);
+      await this.mergeAndSaveConversationScope(conversationId, currentScope, {
+        posthog: {
+          organizationId: orgSettings.posthogOrganizationId ?? undefined,
+          organizationName: orgSettings.posthogOrganizationName ?? undefined,
+          projectId: orgSettings.posthogProjectId,
+          projectName: orgSettings.posthogProjectName ?? undefined,
+        },
+      });
       return null;
     }
 
