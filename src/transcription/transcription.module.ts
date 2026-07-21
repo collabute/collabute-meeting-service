@@ -3,7 +3,6 @@ import { TranscriptionService } from './transcription.service';
 import { WhisperService } from './whisper.service';
 import { DeepgramService } from './deepgram.service';
 import { RealtimeTranscriptionService } from './realtime-transcription.service';
-import { XaiRealtimeTranscriptionService } from './xai-realtime-transcription.service';
 import { SpeechInputTranscriptionService } from './speech-input-transcription.service';
 import { REALTIME_TRANSCRIPTION_ACTIVE } from './transcription.types';
 import { OrganizationAwareRealtimeTranscriptionService } from './organization-aware-realtime-transcription.service';
@@ -24,7 +23,6 @@ import { AiModule } from '../ai';
     WhisperService,
     DeepgramService,
     RealtimeTranscriptionService,
-    XaiRealtimeTranscriptionService,
     OrganizationAwareRealtimeTranscriptionService,
     SpeechInputTranscriptionService,
     {
@@ -37,7 +35,6 @@ import { AiModule } from '../ai';
     WhisperService,
     DeepgramService,
     RealtimeTranscriptionService,
-    XaiRealtimeTranscriptionService,
     SpeechInputTranscriptionService,
     REALTIME_TRANSCRIPTION_ACTIVE,
   ],

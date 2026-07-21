@@ -246,7 +246,7 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
       useFactory: (transcriptionPolicy: OrganizationTranscriptionPolicyService) =>
         activateCaptureProviders(process.env, undefined, async (organizationId) => {
           const policy = await transcriptionPolicy.resolve(organizationId);
-          return policy.provider === 'xai' ? policy.language : undefined;
+          return policy.language;
         }),
     },
     {

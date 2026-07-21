@@ -1,50 +1,34 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { WorkOS, type FeatureFlagsRuntimeClient } from '@workos-inc/node';
-import {
-  parseXaiOrganizationLanguages,
-  type XaiTranscriptionLanguage,
-} from '../config/xai-transcription.config';
+import type { XaiTranscriptionLanguage } from '../config/xai-transcription.config';
 
 export interface OrganizationTranscriptionPolicy {
-  provider: 'deepgram' | 'xai';
+  provider: 'deepgram';
   language?: XaiTranscriptionLanguage;
-  source: 'service-wide' | 'workos-feature-flag' | 'default';
+  source: 'workos-feature-flag' | 'default';
 }
 
 @Injectable()
 export class OrganizationTranscriptionPolicyService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OrganizationTranscriptionPolicyService.name);
-  private readonly serviceWideProvider: 'deepgram' | 'xai';
   private readonly featureFlagSlug: string | null;
   private readonly readyTimeoutMs: number;
-  private readonly defaultLanguage?: XaiTranscriptionLanguage;
-  private readonly organizationLanguages: Readonly<Record<string, XaiTranscriptionLanguage>>;
   private readonly featureFlags: FeatureFlagsRuntimeClient | null;
   private readyPromise: Promise<boolean> | null = null;
 
   constructor(private readonly configService: ConfigService) {
-    this.serviceWideProvider =
-      this.configService.get<'deepgram' | 'xai'>('TRANSCRIPTION_PROVIDER') ?? 'deepgram';
     this.featureFlagSlug =
       this.configService.get<string>('XAI_TRANSCRIPTION_FEATURE_FLAG_SLUG')?.trim() || null;
     this.readyTimeoutMs =
       this.configService.get<number>('WORKOS_FEATURE_FLAGS_READY_TIMEOUT_MS') ?? 5000;
-    this.defaultLanguage = this.configService.get<XaiTranscriptionLanguage>(
-      'XAI_TRANSCRIPTION_DEFAULT_LANGUAGE',
-    );
-    this.organizationLanguages = parseXaiOrganizationLanguages(
-      this.configService.get<string>('XAI_TRANSCRIPTION_ORGANIZATION_LANGUAGES'),
-    );
 
     const workosApiKey = this.configService.get<string>('WORKOS_API_KEY')?.trim();
     if (!workosApiKey || !this.featureFlagSlug) {
       this.featureFlags = null;
-      if (this.serviceWideProvider !== 'xai') {
-        this.logger.log(
-          'Organization-targeted xAI transcription is disabled because WorkOS feature flag configuration is incomplete',
-        );
-      }
+      this.logger.log(
+        'Static Persian transcription is disabled because WorkOS feature flag configuration is incomplete; using multilingual Deepgram',
+      );
       return;
     }
 
@@ -52,7 +36,7 @@ export class OrganizationTranscriptionPolicyService implements OnModuleInit, OnM
     this.featureFlags = workos.featureFlags.createRuntimeClient();
     this.featureFlags.on('error', (error) => {
       this.logger.warn(
-        `WorkOS feature flag sync failed; xAI rollout remains fail-closed: ${error.message}`,
+        `WorkOS feature flag sync failed; Persian routing remains fail-closed to multilingual Deepgram: ${error.message}`,
       );
     });
     this.featureFlags.on('failed', (error) => {
@@ -78,15 +62,6 @@ export class OrganizationTranscriptionPolicyService implements OnModuleInit, OnM
   }
 
   async resolve(organizationId: string): Promise<OrganizationTranscriptionPolicy> {
-    const language = this.organizationLanguages[organizationId] ?? this.defaultLanguage;
-
-    // Preserve the existing explicit whole-service switch for emergency or
-    // test environments. Production normally stays on deepgram and uses the
-    // WorkOS organization flag below.
-    if (this.serviceWideProvider === 'xai') {
-      return { provider: 'xai', language, source: 'service-wide' };
-    }
-
     if (!this.featureFlags || !this.featureFlagSlug) {
       return { provider: 'deepgram', source: 'default' };
     }
@@ -97,14 +72,8 @@ export class OrganizationTranscriptionPolicyService implements OnModuleInit, OnM
     }
 
     const enabled = this.featureFlags.isEnabled(this.featureFlagSlug, { organizationId }, false);
-    // xAI STT accepts `language=fa`, but documents it as formatting-only. For
-    // WorkOS-targeted Persian organizations, use Deepgram's monolingual
-    // Nova-3 Farsi model so the recognition language is actually constrained.
-    if (enabled && language === 'fa') {
-      return { provider: 'deepgram', language, source: 'workos-feature-flag' };
-    }
     return enabled
-      ? { provider: 'xai', language, source: 'workos-feature-flag' }
+      ? { provider: 'deepgram', language: 'fa', source: 'workos-feature-flag' }
       : { provider: 'deepgram', source: 'default' };
   }
 
