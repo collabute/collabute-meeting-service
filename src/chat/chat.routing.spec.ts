@@ -157,6 +157,7 @@ describe('ChatService smart routing', () => {
     };
     service.mcpToolBridge = {
       getPosthogStatus: jest.fn().mockResolvedValue({ isConnected: true, status: 'connected' }),
+      listPosthogProjects: jest.fn().mockResolvedValue([]),
       buildPosthogTools: jest.fn().mockReturnValue({}),
     };
     service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
@@ -171,6 +172,62 @@ describe('ChatService smart routing', () => {
     });
     service.buildTools = jest.fn().mockReturnValue(allTools);
     service.saveConversationHistory = jest.fn().mockResolvedValue(undefined);
+  });
+
+  it('uses the organization default PostHog project without prompting', async () => {
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: true,
+      status: 'connected',
+      organizationId: 'posthog-org-1',
+      organizationName: 'Collabute',
+      projectId: 'project-1',
+      projectName: 'Landing Page',
+    });
+    service.getConversationScopeMemory = jest.fn().mockResolvedValue({});
+    service.mergeAndSaveConversationScope = jest.fn().mockResolvedValue({
+      lastIntent: 'posthog',
+      posthog: { projectId: 'project-1', projectName: 'Landing Page' },
+    });
+
+    const result = await service.maybeBuildPosthogProjectDisambiguationPrompt(
+      'show me views on Collabute landing page',
+      userContext,
+      'conversation-1',
+      {
+        primaryIntent: 'posthog',
+        selectedTools: ['posthogListProjects', 'posthogAskAnalytics'],
+      },
+      { lastIntent: 'posthog' },
+      {
+        activeTaskProvider: 'LINEAR',
+        hasSlackConnected: true,
+        hasTeamsConnected: true,
+        hasVercelConnected: true,
+        hasPosthogConnected: true,
+        posthogOrganizationId: 'posthog-org-1',
+        posthogOrganizationName: 'Collabute',
+        posthogProjectId: 'project-1',
+        posthogProjectName: 'Landing Page',
+        hasNotionConnected: true,
+        hasInsightsFeature: true,
+        hasVercelBillingAccess: true,
+      },
+    );
+
+    expect(result).toBeNull();
+    expect(service.mcpToolBridge.listPosthogProjects).not.toHaveBeenCalled();
+    expect(service.mergeAndSaveConversationScope).toHaveBeenCalledWith(
+      'conversation-1',
+      {},
+      {
+        posthog: {
+          organizationId: 'posthog-org-1',
+          organizationName: 'Collabute',
+          projectId: 'project-1',
+          projectName: 'Landing Page',
+        },
+      },
+    );
   });
 
   it('routes Linear task creation with "message" in task content to task tools', async () => {
