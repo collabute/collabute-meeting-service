@@ -327,7 +327,9 @@ export class MeetingsController {
       email: user.email,
       role: user.role,
     });
-    if (!access.canShare && !access.canRegenerateSummary) {
+    if (
+      action === 'delete' ? !access.canDelete : !access.canShare && !access.canRegenerateSummary
+    ) {
       throw new ForbiddenException(`Cannot ${action} this meeting`);
     }
   }
