@@ -17,109 +17,116 @@ const optionalUrlString = z
   .optional()
   .transform((url) => url?.toString());
 
-export const EnvSchema = z.object({
-  // Server
-  PORT: z.coerce.number().default(3001),
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+export const EnvSchema = z
+  .object({
+    // Server
+    PORT: z.coerce.number().default(3001),
+    NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
 
-  // Database (shared with other services)
-  DATABASE_URL: urlString,
+    // Database (shared with other services)
+    DATABASE_URL: urlString,
 
-  // Redis (for live session state)
-  REDIS_URL: z.string().optional(),
+    // Redis (for live session state)
+    REDIS_URL: z.string().optional(),
 
-  // OpenAI (used elsewhere in the service)
-  OPENAI_API_KEY: z.string().startsWith('sk-').optional(),
+    // OpenAI (used elsewhere in the service)
+    OPENAI_API_KEY: z.string().startsWith('sk-').optional(),
 
-  // Fireworks (for speech input transcription)
-  FIREWORKS_API_KEY: z.string().min(1).optional(),
+    // Fireworks (for speech input transcription)
+    FIREWORKS_API_KEY: z.string().min(1).optional(),
 
-  // Deepgram (legacy real-time transcription provider)
-  DEEPGRAM_API_KEY: z.string().optional(),
+    // Deepgram (legacy real-time transcription provider)
+    DEEPGRAM_API_KEY: z.string().optional(),
 
-  // xAI (Speech-to-Text; optional real-time transcription provider)
-  XAI_API_KEY: z.string().optional(),
+    // xAI (Speech-to-Text; optional real-time transcription provider)
+    XAI_API_KEY: z.string().optional(),
 
-  // Live-transcription provider selector: 'deepgram' (default) or 'xai'
-  TRANSCRIPTION_PROVIDER: z.enum(['xai', 'deepgram']).default('deepgram'),
+    // Live-transcription provider selector: 'deepgram' (default) or 'xai'
+    TRANSCRIPTION_PROVIDER: z.enum(['xai', 'deepgram']).default('deepgram'),
 
-  // WorkOS organization-targeted xAI rollout. When absent, only the legacy
-  // service-wide TRANSCRIPTION_PROVIDER selector applies.
-  WORKOS_API_KEY: z.string().optional(),
-  XAI_TRANSCRIPTION_FEATURE_FLAG_SLUG: z.string().min(1).optional(),
-  WORKOS_FEATURE_FLAGS_READY_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(5000),
+    // WorkOS organization-targeted xAI rollout. When absent, only the legacy
+    // service-wide TRANSCRIPTION_PROVIDER selector applies.
+    WORKOS_API_KEY: z.string().optional(),
+    XAI_TRANSCRIPTION_FEATURE_FLAG_SLUG: z.string().min(1).optional(),
+    WORKOS_FEATURE_FLAGS_READY_TIMEOUT_MS: z.coerce
+      .number()
+      .int()
+      .min(100)
+      .max(30_000)
+      .default(5000),
 
-  // xAI's streaming `language` parameter enables language-specific text
-  // formatting. Per-organization values override the optional default.
-  XAI_TRANSCRIPTION_DEFAULT_LANGUAGE: z.enum(XAI_TRANSCRIPTION_LANGUAGES).optional(),
-  XAI_TRANSCRIPTION_ORGANIZATION_LANGUAGES: z
-    .string()
-    .default('{}')
-    .superRefine((value, ctx) => {
-      try {
-        parseXaiOrganizationLanguages(value);
-      } catch (error) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: error instanceof Error ? error.message : 'Invalid organization language map',
-        });
-      }
-    }),
+    // xAI's streaming `language` parameter enables language-specific text
+    // formatting. Per-organization values override the optional default.
+    XAI_TRANSCRIPTION_DEFAULT_LANGUAGE: z.enum(XAI_TRANSCRIPTION_LANGUAGES).optional(),
+    XAI_TRANSCRIPTION_ORGANIZATION_LANGUAGES: z
+      .string()
+      .default('{}')
+      .superRefine((value, ctx) => {
+        try {
+          parseXaiOrganizationLanguages(value);
+        } catch (error) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: error instanceof Error ? error.message : 'Invalid organization language map',
+          });
+        }
+      }),
 
-  // AI Gateway (for Q&A streaming) - auto-detected by AI SDK
-  AI_GATEWAY_API_KEY: z.string().optional(),
+    // AI Gateway (for Q&A streaming) - auto-detected by AI SDK
+    AI_GATEWAY_API_KEY: z.string().optional(),
 
-  // AI model override — set DEFAULT_MODEL to switch all LLM calls at once
-  DEFAULT_MODEL: z.string().optional(),
-  AI_EMBEDDING_MODEL: z.string().optional(),
-  POSTHOG_PROJECT_API_KEY: z.string().optional(),
-  POSTHOG_HOST: optionalUrlString,
+    // AI model override — set DEFAULT_MODEL to switch all LLM calls at once
+    DEFAULT_MODEL: z.string().optional(),
+    AI_EMBEDDING_MODEL: z.string().optional(),
+    POSTHOG_PROJECT_API_KEY: z.string().optional(),
+    POSTHOG_HOST: optionalUrlString,
 
-  // Inngest
-  INNGEST_EVENT_KEY: z.string().optional(),
-  INNGEST_SIGNING_KEY: z.string().optional(),
+    // Inngest
+    INNGEST_EVENT_KEY: z.string().optional(),
+    INNGEST_SIGNING_KEY: z.string().optional(),
 
-  // S3 Storage (for audio chunks)
-  S3_ENDPOINT: optionalUrlString,
-  S3_BUCKET: z.string().optional(),
-  S3_ACCESS_KEY: z.string().optional(),
-  S3_SECRET_KEY: z.string().optional(),
-  S3_REGION: z.string().default('auto'),
+    // S3 Storage (for audio chunks)
+    S3_ENDPOINT: optionalUrlString,
+    S3_BUCKET: z.string().optional(),
+    S3_ACCESS_KEY: z.string().optional(),
+    S3_SECRET_KEY: z.string().optional(),
+    S3_REGION: z.string().default('auto'),
 
-  // Service URLs (for cross-service communication)
-  TASK_SERVICE_URL: optionalUrlString,
-  COMMUNICATION_SERVICE_URL: optionalUrlString,
-  API_GATEWAY_URL: optionalUrlString,
-  CALENDAR_WEBHOOK_BASE_URL: optionalUrlString,
-  VERCEL_REST_BASE_URL: optionalUrlString,
-  VERCEL_MCP_BASE_URL: optionalUrlString,
-  VERCEL_BILLING_CHAT_ENABLED: z.string().optional(),
+    // Service URLs (for cross-service communication)
+    TASK_SERVICE_URL: optionalUrlString,
+    COMMUNICATION_SERVICE_URL: optionalUrlString,
+    API_GATEWAY_URL: optionalUrlString,
+    CALENDAR_WEBHOOK_BASE_URL: optionalUrlString,
+    VERCEL_REST_BASE_URL: optionalUrlString,
+    VERCEL_MCP_BASE_URL: optionalUrlString,
+    VERCEL_BILLING_CHAT_ENABLED: z.string().optional(),
 
-  // Internal service authentication
-  INTERNAL_SERVICE_KEY: z.string().min(32).optional(),
+    // Internal service authentication
+    INTERNAL_SERVICE_KEY: z.string().min(32).optional(),
 
-  // Tavily web search for the chat agent (optional — web search tools are
-  // disabled when absent)
-  TAVILY_API_KEY: z.string().optional(),
+    // Tavily web search for the chat agent (optional — web search tools are
+    // disabled when absent)
+    TAVILY_API_KEY: z.string().optional(),
 
-  // App URLs
-  APP_URL: z
-    .url()
-    .default('http://localhost:3001')
-    .transform((url) => url.toString()),
-  FRONTEND_URL: z
-    .url()
-    .default('http://localhost:3000')
-    .transform((url) => url.toString()),
-}).superRefine((env, ctx) => {
-  if (env.NODE_ENV === 'production' && !env.INTERNAL_SERVICE_KEY) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['INTERNAL_SERVICE_KEY'],
-      message: 'INTERNAL_SERVICE_KEY is required in production',
-    });
-  }
-});
+    // App URLs
+    APP_URL: z
+      .url()
+      .default('http://localhost:3001')
+      .transform((url) => url.toString()),
+    FRONTEND_URL: z
+      .url()
+      .default('http://localhost:3000')
+      .transform((url) => url.toString()),
+  })
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV === 'production' && !env.INTERNAL_SERVICE_KEY) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['INTERNAL_SERVICE_KEY'],
+        message: 'INTERNAL_SERVICE_KEY is required in production',
+      });
+    }
+  });
 
 export type Env = z.infer<typeof EnvSchema>;
 
