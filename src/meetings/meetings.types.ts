@@ -56,6 +56,7 @@ export const MeetingQuerySchema = z.object({
   page: z.coerce.number().min(1).default(1),
   limit: z.coerce.number().min(1).max(100).default(20),
   status: z.enum(meetingStatusEnum.enumValues).optional(),
+  view: z.enum(['full', 'dashboard']).optional(),
 });
 
 export const MeetingSearchQuerySchema = z.object({
@@ -255,6 +256,32 @@ export interface CreateMeetingInternalShareResult {
 
 export interface PaginatedMeetingsResponse {
   meetings: MeetingResponse[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+export interface DashboardMeetingResponse {
+  id: string;
+  title: string | null;
+  status: MeetingStatus;
+  mode: 'STANDARD' | 'MEETING_ROOM';
+  scheduledStart: Date | null;
+  actualStart: Date | null;
+  participantCount: number;
+  taskCount: number;
+  hasTranscription: boolean;
+}
+
+export interface DashboardMeetingDetailResponse extends DashboardMeetingResponse {
+  participants: string[];
+  brief: string | null;
+  topics: MeetingTopic[];
+}
+
+export interface PaginatedDashboardMeetingsResponse {
+  meetings: DashboardMeetingResponse[];
   total: number;
   page: number;
   limit: number;

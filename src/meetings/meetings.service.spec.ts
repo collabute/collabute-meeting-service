@@ -7,6 +7,9 @@ jest.mock('drizzle-orm', () => ({
   eq: jest.fn(() => 'eq-condition'),
   ilike: jest.fn(() => 'ilike-condition'),
   inArray: jest.fn(() => 'in-array-condition'),
+  sql: jest.fn(() => ({
+    mapWith: jest.fn().mockReturnValue('mapped-sql-expression'),
+  })),
 }));
 
 jest.mock('../database', () => ({
@@ -166,7 +169,10 @@ function createService(
     inngest as never,
     {} as never,
     {} as never,
-    { isAdminOrOwner: jest.fn().mockReturnValue(false) } as never,
+    {
+      isAdminOrOwner: jest.fn().mockReturnValue(false),
+      buildAccessibleMeetingWhere: jest.fn().mockReturnValue('accessible-meetings'),
+    } as never,
     {} as never,
     {} as never,
     audioService as never,
@@ -175,6 +181,101 @@ function createService(
 
   return { service, drizzle, inngest, audioService, ownership };
 }
+
+describe('MeetingsService dashboard reads', () => {
+  it('loads a dashboard meeting page with one database query', async () => {
+    const dashboardRows = [
+      {
+        id: 'meeting-1',
+        title: 'Fast meeting',
+        status: 'COMPLETED',
+        mode: 'STANDARD',
+        scheduledStart: null,
+        actualStart: new Date('2026-07-23T10:00:00.000Z'),
+        participantCount: 3,
+        taskCount: 0,
+        hasTranscription: true,
+        total: 1,
+      },
+    ];
+    const orderBy = jest.fn().mockResolvedValue(dashboardRows);
+    const dashboardSelect = {
+      from: jest.fn().mockReturnValue({
+        where: jest.fn().mockReturnValue({
+          offset: jest.fn().mockReturnValue({
+            limit: jest.fn().mockReturnValue({ orderBy }),
+          }),
+        }),
+      }),
+    };
+    const { service, drizzle } = createService([dashboardSelect]);
+
+    await expect(
+      service.findAllForDashboard(
+        {
+          userId: 'user-1',
+          organizationId: 'org-1',
+          email: 'member@example.com',
+          role: 'member',
+        },
+        { page: 1, limit: 50 },
+      ),
+    ).resolves.toEqual({
+      meetings: [expect.objectContaining({ id: 'meeting-1', participantCount: 3 })],
+      total: 1,
+      page: 1,
+      limit: 50,
+      totalPages: 1,
+    });
+
+    expect(drizzle.db.select).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads dashboard meeting details with one database query', async () => {
+    const dashboardDetail = {
+      id: 'meeting-1',
+      title: 'Fast meeting',
+      status: 'COMPLETED',
+      mode: 'STANDARD',
+      scheduledStart: null,
+      actualStart: new Date('2026-07-23T10:00:00.000Z'),
+      participantCount: 2,
+      taskCount: 0,
+      hasTranscription: true,
+      participants: ['Morgan', 'Alex'],
+      summaryRecord: {
+        brief: 'Decisions and next steps.',
+        topics: [{ id: 'topic-1', name: 'Performance', description: 'Page speed' }],
+      },
+    };
+    const dashboardSelect = selectLimit([dashboardDetail]);
+    const { service, drizzle } = createService([dashboardSelect]);
+
+    await expect(
+      service.findDashboardById('meeting-1', {
+        userId: 'user-1',
+        organizationId: 'org-1',
+        email: 'member@example.com',
+        role: 'member',
+      }),
+    ).resolves.toEqual({
+      id: 'meeting-1',
+      title: 'Fast meeting',
+      status: 'COMPLETED',
+      mode: 'STANDARD',
+      scheduledStart: null,
+      actualStart: new Date('2026-07-23T10:00:00.000Z'),
+      participantCount: 2,
+      taskCount: 0,
+      hasTranscription: true,
+      participants: ['Morgan', 'Alex'],
+      brief: 'Decisions and next steps.',
+      topics: [{ id: 'topic-1', name: 'Performance', description: 'Page speed' }],
+    });
+
+    expect(drizzle.db.select).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('MeetingsService.create calendar idempotency', () => {
   const user = {
