@@ -155,10 +155,15 @@ describe('ChatService smart routing', () => {
     service.contextGraph = {
       publishChatCompleted: jest.fn().mockResolvedValue(undefined),
     };
+    service.webSearchClient = {
+      buildWebSearchTools: jest.fn().mockReturnValue({}),
+    };
     service.mcpToolBridge = {
       getPosthogStatus: jest.fn().mockResolvedValue({ isConnected: true, status: 'connected' }),
       listPosthogProjects: jest.fn().mockResolvedValue([]),
       buildPosthogTools: jest.fn().mockReturnValue({}),
+      buildNotionTools: jest.fn().mockReturnValue({}),
+      buildGmailTools: jest.fn().mockReturnValue({}),
     };
     service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
       activeTaskProvider: 'LINEAR',

@@ -16,7 +16,15 @@ export interface ToolRegistryEntry {
   risk: ToolRisk;
   /** Comma-separated top-level parameter names, for load_tools result hints. */
   paramsHint: string;
-  requiredIntegration?: 'slack' | 'teams' | 'vercel' | 'linear' | 'jira' | 'posthog' | 'notion';
+  requiredIntegration?:
+    | 'slack'
+    | 'teams'
+    | 'vercel'
+    | 'linear'
+    | 'jira'
+    | 'posthog'
+    | 'notion'
+    | 'gmail';
   requiredFeature?: 'insights' | 'vercelBilling';
 }
 
@@ -94,7 +102,12 @@ export function findRegistryEntry(
 }
 
 function tokenize(value: string): string[] {
-  return value.toLowerCase().match(/[a-z0-9]+/g)?.filter((token) => token.length >= 2) ?? [];
+  return (
+    value
+      .toLowerCase()
+      .match(/[a-z0-9]+/g)
+      ?.filter((token) => token.length >= 2) ?? []
+  );
 }
 
 function truncate(value: string, max = 160): string {

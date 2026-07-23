@@ -2173,6 +2173,12 @@ export class ChatService {
       'posthogWebAnalyticsDigest',
       'posthogLlmCostSummary',
       'posthogSearchDocs',
+      'gmailGetProfile',
+      'gmailListLabels',
+      'gmailSearchMessages',
+      'gmailGetMessage',
+      'gmailGetThread',
+      'gmailGetAttachment',
     ] as const;
     const out: Record<string, ToolDefinition> = {};
     for (const k of keys) {
@@ -2250,6 +2256,15 @@ export class ChatService {
     const notionTools: Record<string, ToolDefinition> = {};
     for (const [toolName, tool] of Object.entries(rawNotionTools)) {
       notionTools[toolName] = {
+        ...tool,
+        execute: wrapWithSpan(toolName, tool.execute),
+      };
+    }
+
+    const rawGmailTools = this.mcpToolBridge.buildGmailTools(userContext);
+    const gmailTools: Record<string, ToolDefinition> = {};
+    for (const [toolName, tool] of Object.entries(rawGmailTools)) {
+      gmailTools[toolName] = {
         ...tool,
         execute: wrapWithSpan(toolName, tool.execute),
       };
@@ -3358,6 +3373,8 @@ export class ChatService {
       },
 
       ...notionTools,
+
+      ...gmailTools,
 
       prepareCreateNotionPage: {
         description:

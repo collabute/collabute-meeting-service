@@ -6,6 +6,51 @@ describe('McpToolBridgeClient transport', () => {
     jest.restoreAllMocks();
   });
 
+  it('mints a user-scoped gmail:read token and calls only the Gmail MCP tool', async () => {
+    const config = {
+      get: jest.fn((key: string) => {
+        if (key === 'API_GATEWAY_URL') return 'https://gateway.example';
+        if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+    const fetchMock = jest.spyOn(global, 'fetch');
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: 'gmail-token' }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ result: { tools: [{ name: 'gmail.search_messages' }] } }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ result: { structuredContent: { messages: [] } } }), {
+          status: 200,
+        }),
+      );
+
+    const client = new McpToolBridgeClient(config);
+    const tool = client.buildGmailTools({
+      userId: 'user-1',
+      organizationId: 'org-1',
+    }).gmailSearchMessages;
+
+    await expect(tool.execute?.({ query: 'from:alice@example.com' })).resolves.toEqual({
+      structuredContent: { messages: [] },
+    });
+
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+      userId: 'user-1',
+      organizationId: 'org-1',
+      scopes: ['gmail:read'],
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({
+      method: 'tools/call',
+      params: { name: 'gmail.search_messages' },
+    });
+  });
+
   it('advertises both MCP response media types for discovery and tool calls', async () => {
     const config = {
       get: jest.fn((key: string) => {
