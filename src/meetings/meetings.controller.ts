@@ -93,15 +93,16 @@ export class MeetingsController {
     @CurrentUser() user: RequestUser,
     @Query(new ZodValidationPipe(MeetingQuerySchema)) query: MeetingQueryInput,
   ) {
-    return this.meetingsService.findAll(
-      {
-        userId: user.id,
-        organizationId: user.organizationId,
-        email: user.email,
-        role: user.role,
-      },
-      query,
-    );
+    const viewer = {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    };
+
+    return query.view === 'dashboard'
+      ? this.meetingsService.findAllForDashboard(viewer, query)
+      : this.meetingsService.findAll(viewer, query);
   }
 
   @Get('search')
@@ -120,6 +121,17 @@ export class MeetingsController {
       query.q,
       query.limit,
     );
+  }
+
+  @Get(':id/dashboard')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async findDashboardById(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    return this.meetingsService.findDashboardById(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
   }
 
   @Get(':id/transcript')

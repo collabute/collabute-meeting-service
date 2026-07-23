@@ -47,7 +47,13 @@ describe('MeetingsController', () => {
     permissions: [Permission.MEETING_CREATE],
   };
 
-  let meetingsService: { endMeeting: jest.Mock; delete: jest.Mock };
+  let meetingsService: {
+    findAll: jest.Mock;
+    findAllForDashboard: jest.Mock;
+    findDashboardById: jest.Mock;
+    endMeeting: jest.Mock;
+    delete: jest.Mock;
+  };
   let accessService: {
     isAdminOrOwner: jest.Mock;
     assertViewerCanAccessMeeting: jest.Mock;
@@ -57,6 +63,9 @@ describe('MeetingsController', () => {
 
   beforeEach(() => {
     meetingsService = {
+      findAll: jest.fn().mockResolvedValue({ meetings: [] }),
+      findAllForDashboard: jest.fn().mockResolvedValue({ meetings: [] }),
+      findDashboardById: jest.fn().mockResolvedValue({ id: 'meeting-1' }),
       endMeeting: jest.fn().mockResolvedValue({ id: 'meeting-1' }),
       delete: jest.fn().mockResolvedValue(undefined),
     };
@@ -83,6 +92,40 @@ describe('MeetingsController', () => {
       {} as never,
       realtimeTranscription as never,
     );
+  });
+
+  it('uses compact dashboard queries only when the dashboard view is requested', async () => {
+    await controller.findAll(memberUser, {
+      page: 1,
+      limit: 50,
+      view: 'dashboard',
+    });
+
+    expect(meetingsService.findAllForDashboard).toHaveBeenCalledWith(
+      {
+        userId: 'user-1',
+        organizationId: 'org-1',
+        email: 'member@example.com',
+        role: 'member',
+      },
+      { page: 1, limit: 50, view: 'dashboard' },
+    );
+    expect(meetingsService.findAll).not.toHaveBeenCalled();
+
+    await controller.findAll(memberUser, { page: 1, limit: 20 });
+    expect(meetingsService.findAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the compact detail query for the dashboard detail endpoint', async () => {
+    await expect(controller.findDashboardById(memberUser, 'meeting-1')).resolves.toEqual({
+      id: 'meeting-1',
+    });
+    expect(meetingsService.findDashboardById).toHaveBeenCalledWith('meeting-1', {
+      userId: 'user-1',
+      organizationId: 'org-1',
+      email: 'member@example.com',
+      role: 'member',
+    });
   });
 
   it('guards meeting finalization with meeting:create for member-created meetings', () => {

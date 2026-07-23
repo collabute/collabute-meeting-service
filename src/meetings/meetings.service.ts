@@ -8,7 +8,7 @@ import {
   NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import { and, count, desc, eq, inArray } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { DrizzleService } from '../database/drizzle.service';
 import {
@@ -32,6 +32,7 @@ import { WebSocketService } from '../websocket/websocket.service';
 import type {
   AddParticipantInput,
   CreateMeetingInput,
+  DashboardMeetingDetailResponse,
   MeetingDetailResponse,
   MeetingParticipantPreview,
   MeetingQueryInput,
@@ -40,6 +41,7 @@ import type {
   PaginatedMeetingsResponse,
   ParticipantResponse,
   MeetingViewerAccess,
+  PaginatedDashboardMeetingsResponse,
   QuickStartMeetingInput,
   UpdateMeetingInput,
 } from './meetings.types';
@@ -740,6 +742,118 @@ export class MeetingsService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+    };
+  }
+
+  async findAllForDashboard(
+    viewer: MeetingViewerContext,
+    query: Pick<MeetingQueryInput, 'page' | 'limit' | 'status'>,
+  ): Promise<PaginatedDashboardMeetingsResponse> {
+    const { page, limit, status } = query;
+    const offset = (page - 1) * limit;
+    const baseCondition = this.accessService.buildAccessibleMeetingWhere(viewer);
+    const whereCondition = status ? and(baseCondition, eq(meetings.status, status)) : baseCondition;
+
+    const rows = await this.drizzle.db
+      .select({
+        id: meetings.id,
+        title: meetings.title,
+        status: meetings.status,
+        mode: meetings.mode,
+        scheduledStart: meetings.scheduledStart,
+        actualStart: meetings.actualStart,
+        participantCount: sql<number>`(
+          select count(*)::integer
+          from meeting_participants dashboard_participant
+          where dashboard_participant.meeting_id = ${meetings.id}
+        )`.mapWith(Number),
+        taskCount: sql<number>`0::integer`.mapWith(Number),
+        hasTranscription: sql<boolean>`exists (
+          select 1
+          from transcriptions dashboard_transcription
+          where dashboard_transcription.meeting_id = ${meetings.id}
+        )`,
+        total: sql<number>`count(*) over ()`.mapWith(Number),
+      })
+      .from(meetings)
+      .where(whereCondition)
+      .offset(offset)
+      .limit(limit)
+      .orderBy(desc(meetings.createdAt));
+
+    const total = rows[0]?.total ?? 0;
+
+    return {
+      meetings: rows.map(({ total: _total, ...meeting }) => meeting),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  }
+
+  async findDashboardById(
+    meetingId: string,
+    viewer: MeetingViewerContext,
+  ): Promise<DashboardMeetingDetailResponse> {
+    const [meeting] = await this.drizzle.db
+      .select({
+        id: meetings.id,
+        title: meetings.title,
+        status: meetings.status,
+        mode: meetings.mode,
+        scheduledStart: meetings.scheduledStart,
+        actualStart: meetings.actualStart,
+        taskCount: sql<number>`0::integer`.mapWith(Number),
+        hasTranscription: sql<boolean>`exists (
+          select 1
+          from transcriptions dashboard_transcription
+          where dashboard_transcription.meeting_id = ${meetings.id}
+        )`,
+        participants: sql<string[]>`coalesce(
+          array(
+            select dashboard_participant.display_name
+            from meeting_participants dashboard_participant
+            where dashboard_participant.meeting_id = ${meetings.id}
+            order by
+              dashboard_participant.joined_at nulls last,
+              dashboard_participant.id
+          ),
+          array[]::text[]
+        )`,
+        summaryRecord: sql<{
+          brief: string | null;
+          topics: DashboardMeetingDetailResponse['topics'];
+        } | null>`(
+          select jsonb_build_object(
+            'brief', dashboard_summary.summary,
+            'topics', coalesce(dashboard_summary.topics, '[]'::jsonb)
+          )
+          from meeting_summaries dashboard_summary
+          inner join transcriptions dashboard_summary_transcription
+            on dashboard_summary.transcription_id = dashboard_summary_transcription.id
+          where dashboard_summary_transcription.meeting_id = ${meetings.id}
+          order by dashboard_summary.created_at desc
+          limit 1
+        )`,
+      })
+      .from(meetings)
+      .where(
+        and(eq(meetings.id, meetingId), this.accessService.buildAccessibleMeetingWhere(viewer)),
+      )
+      .limit(1);
+
+    if (!meeting) {
+      throw new NotFoundException('Meeting not found');
+    }
+
+    const { summaryRecord, ...meetingData } = meeting;
+
+    return {
+      ...meetingData,
+      participantCount: meeting.participants.length,
+      brief: summaryRecord?.brief ?? null,
+      topics: summaryRecord?.topics ?? [],
     };
   }
 
