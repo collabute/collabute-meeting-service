@@ -765,13 +765,13 @@ export class MeetingsService {
         participantCount: sql<number>`(
           select count(*)::integer
           from meeting_participants dashboard_participant
-          where dashboard_participant.meeting_id = ${meetings.id}
+          where dashboard_participant.meeting_id = "meetings"."id"
         )`.mapWith(Number),
         taskCount: sql<number>`0::integer`.mapWith(Number),
         hasTranscription: sql<boolean>`exists (
           select 1
           from transcriptions dashboard_transcription
-          where dashboard_transcription.meeting_id = ${meetings.id}
+          where dashboard_transcription.meeting_id = "meetings"."id"
         )`,
         total: sql<number>`count(*) over ()`.mapWith(Number),
       })
@@ -808,13 +808,13 @@ export class MeetingsService {
         hasTranscription: sql<boolean>`exists (
           select 1
           from transcriptions dashboard_transcription
-          where dashboard_transcription.meeting_id = ${meetings.id}
+          where dashboard_transcription.meeting_id = "meetings"."id"
         )`,
         participants: sql<string[]>`coalesce(
           array(
             select dashboard_participant.display_name
             from meeting_participants dashboard_participant
-            where dashboard_participant.meeting_id = ${meetings.id}
+            where dashboard_participant.meeting_id = "meetings"."id"
             order by
               dashboard_participant.joined_at nulls last,
               dashboard_participant.id
@@ -832,7 +832,7 @@ export class MeetingsService {
           from meeting_summaries dashboard_summary
           inner join transcriptions dashboard_summary_transcription
             on dashboard_summary.transcription_id = dashboard_summary_transcription.id
-          where dashboard_summary_transcription.meeting_id = ${meetings.id}
+          where dashboard_summary_transcription.meeting_id = "meetings"."id"
           order by dashboard_summary.created_at desc
           limit 1
         )`,
