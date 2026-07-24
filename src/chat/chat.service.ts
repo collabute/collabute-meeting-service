@@ -534,6 +534,7 @@ export class ChatService {
       getProjectStatus: 'Checking project status',
       getMyTasks: 'Fetching your tasks',
       getOverdueTasks: 'Finding overdue tasks',
+      getBacklogRiskTasks: 'Loading ownerless backlog',
       searchTasks: 'Searching tasks',
       getRecentActivity: 'Getting recent activity',
       getSlackConversations: 'Fetching Slack messages',
@@ -2545,6 +2546,48 @@ export class ChatService {
         }),
       },
 
+      getBacklogRiskTasks: {
+        description:
+          'Get the exact ownerless, undated, stale task backlog for one Linear or Jira project. Use this instead of repeated broad task searches when the user asks to triage, prioritize, assign, defer, or close ownerless/stalled backlog items.',
+        inputSchema: z.object({
+          providerType: z
+            .enum(['LINEAR', 'JIRA'])
+            .optional()
+            .describe('Task provider. Omit to use the connected provider.'),
+          projectId: z
+            .string()
+            .optional()
+            .describe('Exact provider project/team ID when supplied by a proactive card.'),
+          projectName: z
+            .string()
+            .optional()
+            .describe('Project name from the user request, such as Collabute.'),
+          staleDays: z
+            .number()
+            .min(1)
+            .max(365)
+            .default(30)
+            .describe('Minimum inactivity age in days.'),
+          limit: z.number().min(1).max(50).default(25).describe('Maximum tasks to return.'),
+          offset: z.number().min(0).default(0).describe('Pagination offset.'),
+        }),
+        execute: wrapWithSpan('getBacklogRiskTasks', async (args: unknown) => {
+          const input = args as {
+            providerType?: TaskProviderPreference;
+            projectId?: string;
+            projectName?: string;
+            staleDays: number;
+            limit: number;
+            offset: number;
+          };
+          return this.executeBacklogRiskTasksTool(
+            userContext,
+            input,
+            sessionContext?.preferredTaskProvider,
+          );
+        }),
+      },
+
       searchTasks: {
         description:
           'Search and filter tasks from Linear by status and/or priority. Use when the user wants specific tasks by criteria.',
@@ -4544,6 +4587,120 @@ export class ChatService {
         tasks: [],
         total: 0,
         error: 'Failed to search tasks',
+      };
+    }
+  }
+
+  private async executeBacklogRiskTasksTool(
+    userContext: UserContext,
+    options: {
+      providerType?: TaskProviderPreference;
+      projectId?: string;
+      projectName?: string;
+      staleDays: number;
+      limit: number;
+      offset: number;
+    },
+    preferredTaskProvider?: TaskProviderPreference,
+  ) {
+    const active = await this.getActiveTaskProvider(userContext.organizationId);
+    const provider = options.providerType ?? preferredTaskProvider ?? active.provider;
+    if (!provider) {
+      return this.createNotConnectedResponse(
+        'backlog_risk_tasks',
+        this.resolveTaskProviderPromptType(preferredTaskProvider),
+      );
+    }
+
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    if (!taskServiceUrl) {
+      return {
+        type: 'backlog_risk_tasks',
+        tasks: [],
+        ownerlessTotal: 0,
+        staleTotal: 0,
+        error: 'Task service not available',
+      };
+    }
+
+    try {
+      const params = new URLSearchParams({
+        providerType: provider,
+        staleDays: String(options.staleDays),
+        limit: String(options.limit),
+        offset: String(options.offset),
+      });
+      if (options.projectId) params.set('projectId', options.projectId);
+      if (options.projectName) params.set('projectName', options.projectName);
+
+      const headers = this.buildTaskServiceHeaders(userContext);
+      const [response, membersResponse] = await Promise.all([
+        fetch(`${taskServiceUrl}/external-tasks/backlog-risk?${params}`, { headers }),
+        fetch(
+          `${taskServiceUrl}/external-tasks/team-members?providerType=${encodeURIComponent(provider)}`,
+          { headers },
+        ).catch(() => null),
+      ]);
+      if (!response.ok) {
+        this.logger.error(`Task service backlog-risk error: ${response.status}`);
+        return {
+          type: 'backlog_risk_tasks',
+          tasks: [],
+          ownerlessTotal: 0,
+          staleTotal: 0,
+          error: 'Failed to fetch ownerless backlog',
+        };
+      }
+
+      const data = (await response.json()) as {
+        tasks?: Array<Record<string, unknown>>;
+        ownerlessTotal?: number;
+        staleTotal?: number;
+        criteria?: Record<string, unknown>;
+      };
+      const memberData = membersResponse?.ok
+        ? ((await membersResponse.json()) as {
+            members?: Array<{
+              externalId?: string;
+              displayName?: string;
+              email?: string | null;
+            }>;
+          })
+        : null;
+      return {
+        type: 'backlog_risk_tasks',
+        ownerlessTotal: data.ownerlessTotal ?? 0,
+        staleTotal: data.staleTotal ?? 0,
+        criteria: data.criteria,
+        returned: data.tasks?.length ?? 0,
+        hasMore: options.offset + (data.tasks?.length ?? 0) < (data.staleTotal ?? 0),
+        teamMembers: (memberData?.members ?? []).slice(0, 30).map((member) => ({
+          externalId: member.externalId,
+          displayName: member.displayName,
+          email: member.email,
+        })),
+        tasks: (data.tasks ?? []).map((task) => ({
+          id: task.id,
+          externalKey: task.externalKey,
+          title: task.title,
+          description: task.description,
+          externalUrl: task.externalUrl,
+          status: task.status,
+          priority: task.priority,
+          projectId: task.projectId,
+          projectName: task.projectName,
+          activityAt: task.activityAt,
+          staleDays: task.staleDays,
+        })),
+      };
+    } catch (error) {
+      this.logger.error(`Backlog-risk tool error: ${error}`);
+      return {
+        type: 'backlog_risk_tasks',
+        tasks: [],
+        ownerlessTotal: 0,
+        staleTotal: 0,
+        error: 'Failed to fetch ownerless backlog',
       };
     }
   }
@@ -7697,6 +7854,12 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     if (this.hasAnyTool(toolNames, TASK_TOOL_NAMES)) {
       capabilities.push('- Task management (Linear)');
       toolGuidance.push('- For task management: Use task tools');
+      if (toolNames.includes('getBacklogRiskTasks')) {
+        toolGuidance.push(
+          '- For ownerless, undated, stalled, or backlog-triage requests, call getBacklogRiskTasks once with the project name or ID and requested inactivity window. Do not approximate this population with repeated searchTasks calls.',
+          '- After getBacklogRiskTasks, group the returned tasks into assign, defer, or close; explain each recommendation briefly, use only returned team members for named owner suggestions, and clearly state that no task was changed.',
+        );
+      }
     }
     if (this.hasAnyTool(toolNames, SLACK_TOOL_NAMES)) {
       capabilities.push('- Slack conversations');

@@ -16,7 +16,7 @@ const SERVICE_ERROR_RESPONSE =
   "I'm having trouble connecting to some services right now. Please try again in a moment.";
 
 const DEFAULT_GENERIC_RESPONSE =
-  "I found some information but need more context. Could you be more specific about what you'd like to know?";
+  "I retrieved data for this request but couldn't turn it into a reliable answer. Please retry; you don't need to rephrase the request.";
 
 const extractFirstMeaningfulLine = (text: string): string => {
   const lines = text
@@ -122,7 +122,9 @@ const extractLatestWebPageSummary = (toolCalls: ToolCallData[]): string | null =
     if ((result as Record<string, unknown>).type !== 'web_page') continue;
 
     const url = (result as Record<string, unknown>).url;
-    return typeof url === 'string' && url ? `I read the page at ${url}.` : 'I read the requested web page.';
+    return typeof url === 'string' && url
+      ? `I read the page at ${url}.`
+      : 'I read the requested web page.';
   }
   return null;
 };
@@ -148,6 +150,43 @@ const extractLatestNotConnectedMessage = (toolCalls: ToolCallData[]): string | n
   }
 
   return null;
+};
+
+const extractTaskSummary = (toolCalls: ToolCallData[]): string | null => {
+  const tasks = new Map<string, Record<string, unknown>>();
+  let ownerlessTotal: number | null = null;
+  let staleTotal: number | null = null;
+
+  for (const toolCall of toolCalls) {
+    const result = toolCall.result;
+    if (!result || typeof result !== 'object') continue;
+    const record = result as Record<string, unknown>;
+    if (typeof record.ownerlessTotal === 'number') ownerlessTotal = record.ownerlessTotal;
+    if (typeof record.staleTotal === 'number') staleTotal = record.staleTotal;
+    if (!Array.isArray(record.tasks)) continue;
+
+    for (const task of record.tasks) {
+      if (!task || typeof task !== 'object') continue;
+      const taskRecord = task as Record<string, unknown>;
+      const identity = [taskRecord.externalKey, taskRecord.id, taskRecord.title].find(
+        (value) => typeof value === 'string' && value.trim(),
+      );
+      if (typeof identity === 'string') tasks.set(identity.toLowerCase(), taskRecord);
+    }
+  }
+
+  if (tasks.size === 0) return null;
+  const lines = [...tasks.values()].slice(0, 8).map((task) => {
+    const key = typeof task.externalKey === 'string' ? `${task.externalKey}: ` : '';
+    const title = typeof task.title === 'string' ? task.title : 'Untitled task';
+    const stale = typeof task.staleDays === 'number' ? `, stalled ${task.staleDays} days` : '';
+    return `- ${key}${title}${stale}`;
+  });
+  const headline =
+    ownerlessTotal !== null || staleTotal !== null
+      ? `I found ${ownerlessTotal ?? tasks.size} ownerless task${(ownerlessTotal ?? tasks.size) === 1 ? '' : 's'}${staleTotal !== null ? `; ${staleTotal} are stalled` : ''}.`
+      : `I found ${tasks.size} relevant task${tasks.size === 1 ? '' : 's'}.`;
+  return `${headline}\n${lines.join('\n')}`;
 };
 
 const formatCurrency = (amount: number, currency: string): string => {
@@ -244,6 +283,11 @@ export const buildToolSummary = (toolCalls: ToolCallData[]): string | null => {
   const notConnectedMessage = extractLatestNotConnectedMessage(toolCalls);
   if (notConnectedMessage) {
     return notConnectedMessage;
+  }
+
+  const taskSummary = extractTaskSummary(toolCalls);
+  if (taskSummary) {
+    return taskSummary;
   }
 
   const summaries = extractMeetingSummaries(toolCalls);
