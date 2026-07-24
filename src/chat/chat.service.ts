@@ -999,8 +999,11 @@ export class ChatService {
     for (const name of warmStart) warmStartTools[name] = allTools[name];
 
     const activeTools = [...new Set([...warmStart, ...META])];
-    const prepareStep: PrepareStepFunction = () => ({
+    const prepareStep: PrepareStepFunction = ({ stepNumber }) => ({
       activeTools: [...new Set([...warmStart, ...activatedSet, ...META])],
+      ...(restrictToWarmStart
+        ? { toolChoice: stepNumber === 0 ? ('required' as const) : ('auto' as const) }
+        : {}),
     });
 
     return {
@@ -2583,6 +2586,7 @@ export class ChatService {
           providerType: z
             .enum(['LINEAR', 'JIRA'])
             .optional()
+            .catch(undefined)
             .describe('Task provider. Omit to use the connected provider.'),
           projectId: z
             .string()
@@ -2592,14 +2596,23 @@ export class ChatService {
             .string()
             .optional()
             .describe('Project name from the user request, such as Collabute.'),
-          staleDays: z
+          staleDays: z.coerce
             .number()
+            .int()
             .min(1)
             .max(365)
+            .catch(30)
             .default(30)
             .describe('Minimum inactivity age in days.'),
-          limit: z.number().min(1).max(50).default(25).describe('Maximum tasks to return.'),
-          offset: z.number().min(0).default(0).describe('Pagination offset.'),
+          limit: z.coerce
+            .number()
+            .int()
+            .min(1)
+            .max(50)
+            .catch(25)
+            .default(25)
+            .describe('Maximum tasks to return.'),
+          offset: z.coerce.number().int().min(0).catch(0).default(0).describe('Pagination offset.'),
         }),
         execute: wrapWithSpan('getBacklogRiskTasks', async (args: unknown) => {
           const input = args as {

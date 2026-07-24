@@ -300,6 +300,12 @@ describe('ChatService smart routing', () => {
     expect(Object.keys(dynamicTooling.tools)).toEqual(['getBacklogRiskTasks']);
     expect(dynamicTooling.activeTools).toEqual(['getBacklogRiskTasks']);
     expect(dynamicTooling.capabilityIndex).toBe('');
+    expect(dynamicTooling.prepareStep({ stepNumber: 0 })).toEqual(
+      expect.objectContaining({ toolChoice: 'required' }),
+    );
+    expect(dynamicTooling.prepareStep({ stepNumber: 1 })).toEqual(
+      expect.objectContaining({ toolChoice: 'auto' }),
+    );
   });
 
   it('builds a prompt that only mentions the currently available tool families', () => {
