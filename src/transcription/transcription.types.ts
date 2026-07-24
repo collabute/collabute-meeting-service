@@ -17,6 +17,7 @@ export interface TranscriptionSegment {
   endTime: number;
   speakerLabel?: string;
   speakerId?: string;
+  speakerDisplayName?: string;
   confidence?: number;
 }
 
@@ -55,6 +56,7 @@ export interface LiveTranscriptChunk {
   meetingId: string;
   text: string;
   speaker: SpeakerLabel;
+  speakerDisplayName?: string;
   startTime: number;
   endTime: number;
   confidence: number;
@@ -96,6 +98,7 @@ export interface RealtimeTranscriptPayload {
   meetingId: string;
   text: string;
   speaker: SpeakerLabel;
+  speakerDisplayName?: string;
   startTime: number;
   endTime: number;
   confidence: number;

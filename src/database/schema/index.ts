@@ -13,6 +13,7 @@ export * from './meeting-internal-shares';
 export * from './meeting-search-chunks';
 export * from './meeting-detected-actions';
 export * from './capture-mode';
+export * from './browser-speaker-observations';
 export * from './meeting-capture';
 export * from './meeting-capture.contracts';
 export * from './meeting-capture-bot-authority.contracts';

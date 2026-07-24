@@ -671,4 +671,59 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
       captureId: 'calendar-session-1',
     });
   });
+
+  it('projects the meeting target and actionable provider failure without exposing raw errors', () => {
+    const repository = new DrizzleCaptureApiRepository({ db: {} } as never);
+    const project = (
+      repository as unknown as {
+        mapSession: (row: Record<string, unknown>) => Record<string, unknown>;
+      }
+    ).mapSession.bind(repository);
+    const base = {
+      id: 'capture-1',
+      meetingId: null,
+      meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      calendarEventId: null,
+      platform: 'GOOGLE_MEET',
+      source: 'MANUAL',
+      scheduledJoinAt: null,
+      requestedAt: new Date('2026-07-24T08:00:00.000Z'),
+      startedAt: null,
+      endedAt: null,
+      version: 1,
+      lastProviderCode: 'fatal',
+      lastError: 'provider returned an unsafe internal diagnostic',
+    };
+
+    expect(
+      project({
+        ...base,
+        status: 'FAILED',
+        lastProviderSubCode: 'recording_permission_denied',
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        meetingUrl: base.meetingUrl,
+        meetingHost: 'meet.google.com',
+        failureCode: 'recording_permission_denied',
+        failureMessage: 'Allow Collabute Notetaker to record in the meeting, then retry.',
+      }),
+    );
+
+    expect(
+      project({
+        ...base,
+        status: 'FAILED',
+        lastProviderCode: null,
+        lastProviderSubCode: null,
+        lastError: 'unsafe internal diagnostic with spaces',
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        failureCode: 'CAPTURE_FAILED',
+        failureMessage:
+          'The notetaker could not complete this meeting. Retry while the meeting link is active.',
+      }),
+    );
+  });
 });

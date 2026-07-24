@@ -18,3 +18,38 @@ export function resolveDominantSpeaker(words: Array<{ speaker?: number }>): numb
 
   return dominant;
 }
+
+export interface ConsecutiveDiarizedWord {
+  word?: string;
+  punctuated_word?: string;
+  start?: number;
+  end?: number;
+  speaker?: number;
+}
+
+export interface ConsecutiveDiarizedGroup {
+  text: string;
+  start: number;
+  end: number;
+  speaker?: number;
+}
+
+export function splitConsecutiveDiarizedWords(
+  words: ConsecutiveDiarizedWord[],
+): ConsecutiveDiarizedGroup[] {
+  const groups: ConsecutiveDiarizedGroup[] = [];
+  for (const word of words) {
+    const text = (word.punctuated_word || word.word || '').trim();
+    if (!text) continue;
+    const start = word.start ?? groups.at(-1)?.end ?? 0;
+    const end = word.end ?? start;
+    const last = groups.at(-1);
+    if (last && last.speaker === word.speaker) {
+      last.text = `${last.text} ${text}`;
+      last.end = end;
+    } else {
+      groups.push({ text, start, end, speaker: word.speaker });
+    }
+  }
+  return groups;
+}

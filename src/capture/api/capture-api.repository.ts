@@ -771,7 +771,10 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
           eq(meetingCaptureSessions.createdBy, userId),
         ),
       )
-      .orderBy(desc(meetingCaptureSessions.scheduledJoinAt))
+      .orderBy(
+        desc(meetingCaptureSessions.scheduledJoinAt),
+        desc(meetingCaptureSessions.requestedAt),
+      )
       .limit(limit);
     return rows.map((row) => this.mapSession(row));
   }
@@ -1049,14 +1052,39 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
         return '';
       }
     })();
+    const failureCodeCandidate = row.lastProviderSubCode ?? row.lastProviderCode ?? row.lastError;
+    const failureCode =
+      ['FAILED', 'PARTIAL'].includes(row.status) &&
+      failureCodeCandidate &&
+      /^[A-Za-z0-9_.:-]{1,128}$/.test(failureCodeCandidate)
+        ? failureCodeCandidate
+        : ['FAILED', 'PARTIAL'].includes(row.status)
+          ? 'CAPTURE_FAILED'
+          : null;
+    const failureMessage = (() => {
+      if (!failureCode) return null;
+      if (failureCode === 'recording_permission_denied') {
+        return 'Allow Collabute Notetaker to record in the meeting, then retry.';
+      }
+      if (failureCode.startsWith('provider_lookup_')) {
+        return 'Collabute could not confirm the meeting bot state. Retry while the meeting is still open.';
+      }
+      if (row.status === 'PARTIAL') {
+        return 'Some meeting content is available. Retry while the meeting is still open to capture the rest.';
+      }
+      return 'The notetaker could not complete this meeting. Retry while the meeting link is active.';
+    })();
     return {
       id: row.id,
       meetingId: row.meetingId,
+      meetingUrl: row.meetingUrl,
       calendarEventId: row.calendarEventId,
       platform: row.platform,
       source: row.source,
       status: row.status,
       meetingHost: host,
+      failureCode,
+      failureMessage,
       scheduledJoinAt: row.scheduledJoinAt?.toISOString() ?? null,
       requestedAt: row.requestedAt.toISOString(),
       startedAt: row.startedAt?.toISOString() ?? null,

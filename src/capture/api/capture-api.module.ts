@@ -10,6 +10,7 @@ import {
   captureApiConfigFromEnv,
 } from './capture-api.types';
 import { GatewayCaptureEntitlementResolver } from './gateway-capture-entitlement.resolver';
+import { BrowserSpeakerAttributionModule } from '../../speaker-attribution/browser-speaker-attribution.module';
 
 function validatedCaptureApiConfig() {
   const config = captureApiConfigFromEnv();
@@ -22,7 +23,7 @@ function validatedCaptureApiConfig() {
 }
 
 @Module({
-  imports: [forwardRef(() => CaptureModule)],
+  imports: [forwardRef(() => CaptureModule), BrowserSpeakerAttributionModule],
   controllers: [CaptureApiController],
   providers: [
     CaptureApiService,

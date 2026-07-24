@@ -4,7 +4,7 @@ import { PERMISSIONS_KEY } from '../../common/guards/permissions.guard';
 import type { RequestUser } from '../../common';
 import { CaptureApiController } from './capture-api.controller';
 import type { CaptureApiService } from './capture-api.service';
-import { CapturePolicyUpdateSchema } from './capture-api.schemas';
+import { BrowserSpeakerObservationsSchema, CapturePolicyUpdateSchema } from './capture-api.schemas';
 
 const user: RequestUser = {
   id: 'user-1',
@@ -20,7 +20,11 @@ describe('CaptureApiController', () => {
     retry: jest.fn(),
     rejoin: jest.fn(),
   };
-  const controller = new CaptureApiController(api as unknown as CaptureApiService);
+  const speakerAttribution = { ingest: jest.fn() };
+  const controller = new CaptureApiController(
+    api as unknown as CaptureApiService,
+    speakerAttribution as never,
+  );
 
   beforeEach(() => jest.clearAllMocks());
 
@@ -68,6 +72,24 @@ describe('CaptureApiController', () => {
         captureVideo: false,
         retentionHours: 168,
         joinLeadSeconds: 0,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects email-shaped participant labels at the internal service boundary', () => {
+    expect(
+      BrowserSpeakerObservationsSchema.safeParse({
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        batchId: '5533f4a5-1a8f-4f4a-a4f1-b643ec701269',
+        events: [
+          {
+            eventId: '58f381b4-f0f3-4e14-aa1b-d00a7e2bba89',
+            sequence: 1,
+            type: 'ACTIVE_SPEAKER_CHANGED',
+            observedAt: 1_750_000_000_000,
+            displayName: 'Alice @ Example',
+          },
+        ],
       }).success,
     ).toBe(false);
   });

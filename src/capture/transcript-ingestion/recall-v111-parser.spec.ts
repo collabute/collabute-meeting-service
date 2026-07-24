@@ -123,8 +123,22 @@ describe('Recall v1.11 final transcript parser', () => {
     });
     expect(parsed.participants[0]?.providerParticipantId).toBe('42');
     expect(parsed.segments).toMatchObject([
-      { providerParticipantId: '42', startSeconds: 1, endSeconds: 1.4, sourceOrdinal: 0 },
-      { providerParticipantId: '42', startSeconds: 1.5, endSeconds: 2, sourceOrdinal: 1 },
+      {
+        providerParticipantId: '42',
+        startSeconds: 1,
+        endSeconds: 1.4,
+        startEpochMs: Date.parse('2026-07-18T07:00:01.000Z'),
+        endEpochMs: Date.parse('2026-07-18T07:00:01.400Z'),
+        sourceOrdinal: 0,
+      },
+      {
+        providerParticipantId: '42',
+        startSeconds: 1.5,
+        endSeconds: 2,
+        startEpochMs: Date.parse('2026-07-18T07:00:01.500Z'),
+        endEpochMs: Date.parse('2026-07-18T07:00:02.000Z'),
+        sourceOrdinal: 1,
+      },
     ]);
   });
 

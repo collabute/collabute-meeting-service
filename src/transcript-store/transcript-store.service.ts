@@ -37,7 +37,7 @@ export class TranscriptStoreService {
     const metaKey = TRANSCRIPT_KEYS.meta(chunk.meetingId);
     const chunksKey = TRANSCRIPT_KEYS.chunks(chunk.meetingId);
 
-    const speaker = this.formatSpeaker(chunk.speaker);
+    const speaker = chunk.speakerDisplayName?.trim() || this.formatSpeaker(chunk.speaker);
     const time = this.formatTimestamp(chunk.timestamp);
     const line = `[${time}] ${speaker}: ${chunk.text}\n`;
 
@@ -46,6 +46,7 @@ export class TranscriptStoreService {
     await this.redis.lpushJSON<StoredTranscriptChunk>(chunksKey, {
       text: chunk.text,
       speaker: chunk.speaker,
+      speakerDisplayName: chunk.speakerDisplayName,
       startTime: chunk.startTime ?? 0,
       endTime: chunk.endTime ?? chunk.startTime ?? 0,
       confidence: chunk.confidence,

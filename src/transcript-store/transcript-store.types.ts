@@ -4,6 +4,7 @@ export interface TranscriptChunk {
   meetingId: string;
   text: string;
   speaker: SpeakerLabel;
+  speakerDisplayName?: string;
   startTime?: number;
   endTime?: number;
   confidence?: number;
@@ -15,6 +16,7 @@ export interface TranscriptChunk {
 export interface StoredTranscriptChunk {
   text: string;
   speaker: SpeakerLabel;
+  speakerDisplayName?: string;
   startTime: number;
   endTime: number;
   confidence?: number;

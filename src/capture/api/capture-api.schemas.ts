@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+const browserEmailMarker = /@/u;
 const boundedId = z.string().trim().min(1).max(200);
 export const IdempotencyKeySchema = z
   .string()
@@ -34,6 +35,63 @@ export const ManualCaptureSchema = z
 /** Browser companions may report only the Meet URL observed after joining. */
 export const BrowserCaptureSchema = z.object({ meetingUrl: z.string().min(1).max(2048) }).strict();
 
+const browserParticipantNameSchema = z
+  .string()
+  .min(1)
+  .max(80)
+  .refine((value) => value === value.trim() && !/\p{Cc}/u.test(value))
+  .refine((value) => !/(?:https?:\/\/|www\.|meet\.google\.com)/iu.test(value))
+  .refine((value) => !browserEmailMarker.test(value));
+
+const browserObservationBase = {
+  eventId: z.string().uuid(),
+  sequence: z.number().int().positive().max(2_147_483_647),
+  observedAt: z.number().int().nonnegative(),
+};
+
+export const BrowserSpeakerObservationsSchema = z
+  .object({
+    meetingUrl: z
+      .string()
+      .max(2048)
+      .refine((value) => /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/u.test(value)),
+    captureId: boundedId.optional(),
+    batchId: z.string().uuid(),
+    events: z
+      .array(
+        z.union([
+          z
+            .object({
+              ...browserObservationBase,
+              type: z.literal('ACTIVE_SPEAKER_CHANGED'),
+              displayName: browserParticipantNameSchema.nullable(),
+            })
+            .strict(),
+          z
+            .object({
+              ...browserObservationBase,
+              type: z.literal('PARTICIPANTS_SEEN'),
+              participantNames: z.array(browserParticipantNameSchema).max(50),
+              participantCount: z.number().int().nonnegative().max(500),
+            })
+            .strict()
+            .superRefine((value, context) => {
+              if (new Set(value.participantNames).size !== value.participantNames.length) {
+                context.addIssue({
+                  code: 'custom',
+                  path: ['participantNames'],
+                  message: 'Names must be unique.',
+                });
+              }
+            }),
+          z.object({ ...browserObservationBase, type: z.literal('MEETING_ENDED') }).strict(),
+        ]),
+      )
+      .min(1)
+      .max(20),
+  })
+  .strict();
+
 /** Acceptance is intentionally bodyless: the server selects the active disclosure. */
 export const CaptureConsentAcceptSchema = z.object({}).strict();
 
@@ -41,3 +99,4 @@ export type CapturePolicyUpdateInput = z.infer<typeof CapturePolicyUpdateSchema>
 export type UpcomingCaptureQuery = z.infer<typeof UpcomingCaptureQuerySchema>;
 export type ManualCaptureInput = z.infer<typeof ManualCaptureSchema>;
 export type BrowserCaptureInput = z.infer<typeof BrowserCaptureSchema>;
+export type BrowserSpeakerObservationsInput = z.infer<typeof BrowserSpeakerObservationsSchema>;

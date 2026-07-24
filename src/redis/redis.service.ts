@@ -59,9 +59,7 @@ export class RedisService implements OnModuleDestroy {
       }
     } catch (error) {
       this.logger.warn(
-        `Redis shutdown error (ignored): ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `Redis shutdown error (ignored): ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
@@ -133,6 +131,24 @@ export class RedisService implements OnModuleDestroy {
     return this.withTimeout(`LRANGE ${key}`, this.ensureClient().lrange(key, start, stop));
   }
 
+  async zadd(key: string, score: number, member: string): Promise<void> {
+    await this.withTimeout(`ZADD ${key}`, this.ensureClient().zadd(key, score, member));
+  }
+
+  async zrangeByScore(key: string, min: number, max: number): Promise<string[]> {
+    return this.withTimeout(
+      `ZRANGEBYSCORE ${key}`,
+      this.ensureClient().zrangebyscore(key, min, max),
+    );
+  }
+
+  async zremRangeByScore(key: string, min: number | string, max: number | string): Promise<void> {
+    await this.withTimeout(
+      `ZREMRANGEBYSCORE ${key}`,
+      this.ensureClient().zremrangebyscore(key, min, max),
+    );
+  }
+
   async ltrim(key: string, start: number, stop: number): Promise<void> {
     await this.withTimeout(`LTRIM ${key}`, this.ensureClient().ltrim(key, start, stop));
   }
@@ -168,10 +184,7 @@ export class RedisService implements OnModuleDestroy {
   }
 
   async hincrby(key: string, field: string, increment: number): Promise<number> {
-    return this.withTimeout(
-      `HINCRBY ${key}`,
-      this.ensureClient().hincrby(key, field, increment),
-    );
+    return this.withTimeout(`HINCRBY ${key}`, this.ensureClient().hincrby(key, field, increment));
   }
 
   async publish(channel: string, message: string): Promise<number> {

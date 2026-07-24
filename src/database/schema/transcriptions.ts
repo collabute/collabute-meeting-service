@@ -173,6 +173,8 @@ export const transcriptionSegments = pgTable(
     text: text('text').notNull(),
     startTime: real('start_time').notNull(),
     endTime: real('end_time').notNull(),
+    providerStartAt: timestamp('provider_start_at', { withTimezone: true }),
+    providerEndAt: timestamp('provider_end_at', { withTimezone: true }),
 
     speakerLabel: text('speaker_label'),
     speakerId: text('speaker_id'),
