@@ -2581,7 +2581,7 @@ export class ChatService {
 
       getBacklogRiskTasks: {
         description:
-          'Get the exact ownerless, undated, stale task backlog for one Linear or Jira project. Use this instead of repeated broad task searches when the user asks to triage, prioritize, assign, defer, or close ownerless/stalled backlog items.',
+          'Get the exact ownerless, stale task backlog for one Linear or Jira project, including tasks with or without due dates. Use this instead of repeated broad task searches when the user asks to triage, prioritize, assign, defer, or close ownerless/stalled backlog items.',
         inputSchema: z.object({
           providerType: z
             .enum(['LINEAR', 'JIRA'])
@@ -4732,6 +4732,7 @@ export class ChatService {
           priority: task.priority,
           projectId: task.projectId,
           projectName: task.projectName,
+          dueDate: task.dueDate,
           activityAt: task.activityAt,
           staleDays: task.staleDays,
         })),
@@ -7907,7 +7908,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       toolGuidance.push('- For task management: Use task tools');
       if (toolNames.includes('getBacklogRiskTasks')) {
         toolGuidance.push(
-          '- For ownerless, undated, stalled, or backlog-triage requests, call getBacklogRiskTasks once with the project name or ID and requested inactivity window. Do not approximate this population with repeated searchTasks calls.',
+          '- For ownerless, stalled, or backlog-triage requests, call getBacklogRiskTasks once with the project name or ID and requested inactivity window. It includes ownerless tasks with or without due dates. Do not approximate this population with repeated searchTasks calls.',
           '- After getBacklogRiskTasks, group the returned tasks into assign, defer, or close; explain each recommendation briefly, use only returned team members for named owner suggestions, and clearly state that no task was changed.',
         );
       }
