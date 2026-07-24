@@ -236,6 +236,37 @@ describe('CaptureApiService', () => {
     );
   });
 
+  it('accepts a current installation-bound browser disclosure independently of the web policy disclosure version', async () => {
+    const { service, repository } = setup();
+    repository.getActiveDisclosure.mockResolvedValue({
+      version: 'privacy-2026-07-browser-speakers',
+      documentUrl: 'https://collabute.ai/privacy-policy',
+      expiresAt: null,
+    });
+    repository.hasCurrentConsent.mockResolvedValue(true);
+    const browserActor = {
+      ...actor,
+      captureProvenance: {
+        ...actor.captureProvenance,
+        surface: 'BROWSER_EXTENSION' as const,
+        clientSessionId: 'browser-installation-1',
+        installationIdSha256: 'a'.repeat(64),
+      },
+    };
+
+    await expect(
+      service.createBrowser(browserActor, 'browser-request-cross-surface-consent', {
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      }),
+    ).resolves.toMatchObject({ captureId: 'capture-1' });
+    expect(repository.hasCurrentConsent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        surface: 'BROWSER_EXTENSION',
+        clientSessionId: 'browser-installation-1',
+      }),
+    );
+  });
+
   it('does not auto-capture browser meetings when the policy is not automatic', async () => {
     const { service, repository } = setup();
     repository.getEffectivePolicy.mockResolvedValue({

@@ -28,6 +28,7 @@ import {
   type EffectiveCapturePolicy,
   type PublicCaptureDisclosure,
 } from './capture-api.types';
+import { isCaptureConsentPolicyCurrent } from './capture-consent-policy';
 import { canonicalizeMeetingUrl } from '../scheduler/capture-eligibility';
 
 type Transaction = Parameters<Parameters<DrizzleService['db']['transaction']>[0]>[0];
@@ -428,7 +429,13 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
           input.clientSessionId,
           now,
         );
-        if (policy.consentVersion !== receipt.disclosureVersion) {
+        if (
+          !isCaptureConsentPolicyCurrent({
+            surface: input.surface,
+            policyConsentVersion: policy.consentVersion,
+            disclosureVersion: receipt.disclosureVersion,
+          })
+        ) {
           throw new CaptureRepositoryConsentError();
         }
 
