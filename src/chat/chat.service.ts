@@ -774,6 +774,10 @@ export class ChatService {
     plan: Pick<RoutedMessagePlan, 'candidateIntents' | 'selectedTools'>,
     tools: Record<string, ToolDefinition>,
   ): boolean {
+    if (this.isScopedBacklogRiskQuery(message) && tools.getBacklogRiskTasks) {
+      return true;
+    }
+
     if (/search slack,\s*meetings,\s*and tasks for/i.test(message)) {
       return true;
     }
@@ -790,6 +794,18 @@ export class ChatService {
     return plan.selectedTools.some(
       (toolName) => toolName in tools && CONFIRMATION_REQUIRED_TOOLS.has(toolName),
     );
+  }
+
+  private isScopedBacklogRiskQuery(message: string): boolean {
+    const normalized = message.toLowerCase();
+    const targetsBacklogPopulation =
+      /\b(ownerless|unassigned|unowned|no assignee|without an assignee)\b/.test(normalized) ||
+      /\btriage\b.*\bbacklog\b/.test(normalized);
+    const requestsRiskTriage =
+      /\b(stalled|stale|untouched|inactive|30\+?\s*days?)\b/.test(normalized) ||
+      /\b(assign|defer|close|prioriti[sz]e|triage)\b/.test(normalized);
+
+    return targetsBacklogPopulation && requestsRiskTriage;
   }
 
   private async planToolsForMessage(
@@ -835,7 +851,10 @@ export class ChatService {
     // per-domain regex routing to pre-prune within a domain — the model expands
     // beyond the warm-start on demand via the search_tools/load_tools meta-tools,
     // so over-pruning here can no longer make a capability unreachable.
-    const tools = eligibleTools;
+    const tools =
+      this.isScopedBacklogRiskQuery(message) && eligibleTools.getBacklogRiskTasks
+        ? this.pickToolsByNames(['getBacklogRiskTasks'], eligibleTools)
+        : eligibleTools;
     const eligibleToolNames = Object.keys(tools);
     const selectedTools = eligibleToolNames;
 
@@ -875,6 +894,7 @@ export class ChatService {
   private buildDynamicToolingContext(
     allTools: Record<string, ToolDefinition>,
     warmStartNames: string[],
+    options: { restrictToWarmStart?: boolean } = {},
   ): {
     tools: Record<string, ToolDefinition>;
     activeTools: string[];
@@ -882,9 +902,10 @@ export class ChatService {
     warmStartTools: Record<string, ToolDefinition>;
     capabilityIndex: string;
   } {
+    const restrictToWarmStart = options.restrictToWarmStart === true;
     const registry = buildToolRegistry(allTools);
     const activatedSet = new Set<string>();
-    const META = ['search_tools', 'load_tools'];
+    const META = restrictToWarmStart ? [] : ['search_tools', 'load_tools'];
 
     const searchTool: ToolDefinition = {
       description:
@@ -962,11 +983,13 @@ export class ChatService {
       },
     };
 
-    const tools: Record<string, ToolDefinition> = {
-      ...allTools,
-      search_tools: searchTool,
-      load_tools: loadTool,
-    };
+    const tools: Record<string, ToolDefinition> = restrictToWarmStart
+      ? { ...allTools }
+      : {
+          ...allTools,
+          search_tools: searchTool,
+          load_tools: loadTool,
+        };
 
     const warmStart = warmStartNames.filter((name) => allTools[name]);
     if (warmStart.includes('fetchWorkspaceContext') && allTools.getWorkspaceContext) {
@@ -985,7 +1008,9 @@ export class ChatService {
       activeTools,
       prepareStep,
       warmStartTools,
-      capabilityIndex: this.buildCapabilityIndex(registryDomains(registry)),
+      capabilityIndex: restrictToWarmStart
+        ? ''
+        : this.buildCapabilityIndex(registryDomains(registry)),
     };
   }
 
@@ -1740,9 +1765,14 @@ export class ChatService {
     // Progressive disclosure: register the full authorized tool set with the model,
     // expose only the warm-start subset + the search_tools/load_tools meta-tools, and
     // let the model activate anything else on demand. `tools` is the full registered set.
+    const restrictToBacklogRiskTool = this.isScopedBacklogRiskQuery(textContent);
+    const registeredTools = restrictToBacklogRiskTool
+      ? this.pickToolsByNames(effectiveRoutedPlan.selectedTools, allTools)
+      : allTools;
     const dynamicTooling = this.buildDynamicToolingContext(
-      allTools,
+      registeredTools,
       effectiveRoutedPlan.selectedTools,
+      { restrictToWarmStart: restrictToBacklogRiskTool },
     );
     const tools = dynamicTooling.tools;
 
@@ -7464,7 +7494,15 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     // Progressive disclosure: the prompt above describes the warm-start tools; register
     // the full authorized set + the search_tools/load_tools meta-tools so the model can
     // discover and activate anything else on demand.
-    const dynamicTooling = this.buildDynamicToolingContext(allTools, routedPlan.selectedTools);
+    const restrictToBacklogRiskTool = this.isScopedBacklogRiskQuery(safeMessage);
+    const registeredTools = restrictToBacklogRiskTool
+      ? this.pickToolsByNames(routedPlan.selectedTools, allTools)
+      : allTools;
+    const dynamicTooling = this.buildDynamicToolingContext(
+      registeredTools,
+      routedPlan.selectedTools,
+      { restrictToWarmStart: restrictToBacklogRiskTool },
+    );
     tools = dynamicTooling.tools;
     systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
 
