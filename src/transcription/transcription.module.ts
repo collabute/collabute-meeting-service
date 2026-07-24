@@ -10,12 +10,14 @@ import { OrganizationTranscriptionPolicyModule } from './organization-transcript
 import { AudioModule } from '../audio/audio.module';
 import { TranscriptStoreModule } from '../transcript-store';
 import { AiModule } from '../ai';
+import { BrowserSpeakerAttributionModule } from '../speaker-attribution/browser-speaker-attribution.module';
 
 @Module({
   imports: [
     forwardRef(() => AudioModule),
     TranscriptStoreModule,
     AiModule,
+    BrowserSpeakerAttributionModule,
     OrganizationTranscriptionPolicyModule,
   ],
   providers: [

@@ -20,6 +20,9 @@ jest.mock('ioredis', () => {
     hdel: jest.fn(),
     lpush: jest.fn(),
     lrange: jest.fn(),
+    zadd: jest.fn(),
+    zrangebyscore: jest.fn(),
+    zremrangebyscore: jest.fn(),
     ltrim: jest.fn(),
     llen: jest.fn(),
     expire: jest.fn(),
@@ -67,8 +70,6 @@ describe('RedisService', () => {
     const pending = service.get('chat:history:test');
     jest.advanceTimersByTime(2001);
 
-    await expect(pending).rejects.toThrow(
-      'Redis GET chat:history:test timed out after 2000ms',
-    );
+    await expect(pending).rejects.toThrow('Redis GET chat:history:test timed out after 2000ms');
   });
 });

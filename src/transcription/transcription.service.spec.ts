@@ -1,4 +1,11 @@
-import { TranscriptionService } from './transcription.service';
+export {};
+
+jest.mock('@paralleldrive/cuid2', () => ({ createId: () => 'test-id' }));
+
+/* oxlint-disable typescript/no-require-imports -- load after dependency mock */
+const { TranscriptionService } =
+  require('./transcription.service') as typeof import('./transcription.service');
+/* oxlint-enable typescript/no-require-imports */
 
 function createDbMock() {
   const selectLimit = jest.fn().mockResolvedValue([
@@ -43,6 +50,7 @@ describe('TranscriptionService', () => {
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce('[00:00:01] Me: hello'),
       getMetadata: jest.fn().mockResolvedValue({ startedAt: 1000, lastUpdatedAt: 2000 }),
+      getStructuredChunks: jest.fn().mockResolvedValue([]),
       clearTranscript: jest.fn(),
     };
     const service = new TranscriptionService(
@@ -71,6 +79,7 @@ describe('TranscriptionService', () => {
     const transcriptStore = {
       getTranscript: jest.fn().mockResolvedValue(null),
       getMetadata: jest.fn().mockResolvedValue(null),
+      getStructuredChunks: jest.fn().mockResolvedValue([]),
       clearTranscript: jest.fn(),
     };
     const service = new TranscriptionService(
@@ -136,6 +145,11 @@ describe('TranscriptionService', () => {
             }),
           }),
         }),
+      })
+      .mockReturnValueOnce({
+        from: jest.fn().mockReturnValue({
+          where: jest.fn().mockResolvedValue([]),
+        }),
       });
     const insertValues = jest.fn().mockReturnValue({
       returning: jest.fn().mockRejectedValue({ code: '23505' }),
@@ -151,11 +165,16 @@ describe('TranscriptionService', () => {
     const transcriptStore = {
       getTranscript: jest.fn().mockResolvedValue('[00:00:01] Me: already saved'),
       getMetadata: jest.fn().mockResolvedValue({ startedAt: 1000, lastUpdatedAt: 2000 }),
+      getStructuredChunks: jest.fn().mockResolvedValue([]),
       clearTranscript: jest.fn(),
     };
+    const reconcileMeeting = jest.fn().mockResolvedValue(1);
     const service = new TranscriptionService(
       drizzle as unknown as ConstructorParameters<typeof TranscriptionService>[0],
       transcriptStore as unknown as ConstructorParameters<typeof TranscriptionService>[1],
+      {
+        reconcileMeeting,
+      } as unknown as ConstructorParameters<typeof TranscriptionService>[2],
     );
 
     const result = await service.processMeeting('meeting-1', 'org-1');
@@ -164,5 +183,6 @@ describe('TranscriptionService', () => {
     expect(result.fullText).toBe('[00:00:01] Me: already saved');
     expect(result.wordCount).toBe(2);
     expect(transcriptStore.clearTranscript).toHaveBeenCalledWith('meeting-1');
+    expect(reconcileMeeting).toHaveBeenCalledWith('meeting-1');
   });
 });

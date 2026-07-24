@@ -86,6 +86,11 @@ import {
 import { DrizzleService } from '../database';
 import { OrganizationTranscriptionPolicyModule } from '../transcription/organization-transcription-policy.module';
 import { OrganizationTranscriptionPolicyService } from '../transcription/organization-transcription-policy.service';
+import { BrowserSpeakerAttributionModule } from '../speaker-attribution/browser-speaker-attribution.module';
+import {
+  BROWSER_SPEAKER_ATTRIBUTION,
+  type BrowserSpeakerAttribution,
+} from '../speaker-attribution/browser-speaker-attribution.types';
 
 const RECALL_TRANSCRIPT_INGESTION_RUNTIME_CONFIG = Symbol(
   'RECALL_TRANSCRIPT_INGESTION_RUNTIME_CONFIG',
@@ -110,6 +115,7 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
     forwardRef(() => CaptureApiModule),
     forwardRef(() => InngestModule),
     OrganizationTranscriptionPolicyModule,
+    BrowserSpeakerAttributionModule,
   ],
   controllers: [RecallWebhookController],
   providers: [
@@ -178,10 +184,15 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
     { provide: TRANSCRIPT_INGESTION_JOB_STORE, useExisting: TranscriptIngestionJobRepository },
     {
       provide: TRANSCRIPT_INGESTION_EXECUTOR,
-      inject: [RECALL_TRANSCRIPT_INGESTION_RUNTIME_CONFIG, DrizzleService],
+      inject: [
+        RECALL_TRANSCRIPT_INGESTION_RUNTIME_CONFIG,
+        DrizzleService,
+        BROWSER_SPEAKER_ATTRIBUTION,
+      ],
       useFactory: (
         runtime: RecallTranscriptIngestionRuntimeConfig,
         drizzle: DrizzleService,
+        browserSpeakerAttribution: BrowserSpeakerAttribution,
       ): TranscriptIngestionExecutor => {
         if (
           !runtime.enabled ||
@@ -208,12 +219,16 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
           new NodePinnedRecallArtifactTransport(),
           new NodeRecallArtifactDnsResolver(),
         );
-        const writer = new DrizzleRecallTranscriptCanonicalWriter(drizzle, {
-          hmacSecret: runtime.emailHmacSecret,
-          keyVersion: runtime.emailKeyVersion,
-          key: runtime.emailKey,
-          piiRetentionMs: runtime.piiRetentionMs,
-        });
+        const writer = new DrizzleRecallTranscriptCanonicalWriter(
+          drizzle,
+          {
+            hmacSecret: runtime.emailHmacSecret,
+            keyVersion: runtime.emailKeyVersion,
+            key: runtime.emailKey,
+            piiRetentionMs: runtime.piiRetentionMs,
+          },
+          browserSpeakerAttribution,
+        );
         return new RecallTranscriptIngestionExecutor(
           client,
           writer,

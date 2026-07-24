@@ -28,6 +28,11 @@ import type {
 } from './transcript-ingestion.types';
 import type { RecallTranscriptCanonicalWriter } from './recall-transcript-ingestion.executor';
 import { enqueueTranscriptReindexInTransaction } from './transcript-reindex-outbox';
+import type { BrowserSpeakerAttribution } from '../../speaker-attribution/browser-speaker-attribution.types';
+import {
+  recallSegmentEpochSeconds,
+  resolveRecallSpeakerDisplayName,
+} from './recall-browser-speaker-attribution.util';
 
 export interface ParticipantEmailEncryptionConfig {
   hmacSecret: string;
@@ -46,6 +51,7 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly email: ParticipantEmailEncryptionConfig,
+    private readonly browserSpeakerAttribution?: BrowserSpeakerAttribution,
   ) {}
 
   async calendarCandidates(input: {
@@ -103,6 +109,7 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
     transcript: ParsedRecallFinalTranscript;
     downloadedAt: Date;
   }): Promise<void> {
+    const browserFallbackNames = await this.resolveUnknownBrowserSpeakers(input);
     await this.drizzle.db.transaction(async (tx) => {
       // Lock the authority lineage before any mutable projection row. If BOT
       // ownership has moved to LOCAL or another BOT generation, no part of the
@@ -364,8 +371,11 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
         .limit(1)
         .for('update');
       const projectionId = currentProjection?.id ?? createId();
+      const projectedFullText = browserFallbackNames.some(Boolean)
+        ? this.buildProjectedFullText(input.transcript, browserFallbackNames)
+        : input.transcript.fullText;
       const projection = {
-        fullText: input.transcript.fullText,
+        fullText: projectedFullText,
         language: input.transcript.language,
         wordCount: input.transcript.segments.reduce(
           (total, segment) => total + segment.text.split(/\s+/u).filter(Boolean).length,
@@ -378,7 +388,7 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
         captureAttemptId: input.claim.attemptId,
         providerRecordingId: input.transcript.providerRecordingId,
         captureTranscriptRevisionId: revisionId,
-        captureContentSha256: transcriptContentSha256(input.transcript.fullText),
+        captureContentSha256: transcriptContentSha256(projectedFullText),
         captureRevisionLinkState: 'CURRENT_CANONICAL' as const,
         provenance: {
           provider: 'recall',
@@ -411,17 +421,25 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
         await tx.insert(transcriptions).values({ id: projectionId, ...projection, createdAt: now });
       }
       await tx.insert(transcriptionSegments).values(
-        input.transcript.segments.map((segment) => {
+        input.transcript.segments.map((segment, segmentIndex) => {
           const participantId = participantIds.get(segment.providerParticipantId);
           if (!participantId) throw new Error('Recall transcript segment participant is absent');
+          const providerDisplayName = input.transcript.participants.find(
+            (participant) => participant.providerParticipantId === segment.providerParticipantId,
+          );
           return {
             id: createId(),
             text: segment.text,
             startTime: segment.startSeconds,
             endTime: segment.endSeconds,
-            speakerLabel: input.transcript.participants.find(
-              (participant) => participant.providerParticipantId === segment.providerParticipantId,
-            )?.displayName,
+            providerStartAt:
+              segment.startEpochMs === undefined ? null : new Date(segment.startEpochMs),
+            providerEndAt: segment.endEpochMs === undefined ? null : new Date(segment.endEpochMs),
+            speakerLabel: providerDisplayName?.displayName,
+            speakerDisplayName: resolveRecallSpeakerDisplayName(
+              providerDisplayName,
+              browserFallbackNames[segmentIndex],
+            ),
             speakerId: participantId,
             providerParticipantId: segment.providerParticipantId,
             providerSegmentId: segment.providerUtteranceId,
@@ -483,5 +501,91 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
     // canonical transaction. Keep this interface seam inert for compatibility;
     // no inline reindex may race or survive a rolled-back promotion.
     void input;
+  }
+
+  private async resolveUnknownBrowserSpeakers(input: {
+    claim: ClaimedTranscriptIngestionJob;
+    transcript: ParsedRecallFinalTranscript;
+  }): Promise<Array<string | null>> {
+    if (!this.browserSpeakerAttribution) {
+      return input.transcript.segments.map(() => null);
+    }
+    const [[meeting], [session]] = await Promise.all([
+      this.drizzle.db
+        .select({ actualStart: meetings.actualStart })
+        .from(meetings)
+        .where(
+          and(
+            eq(meetings.id, input.claim.meetingId),
+            eq(meetings.organizationId, input.claim.organizationId),
+          ),
+        )
+        .limit(1),
+      this.drizzle.db
+        .select({ startedAt: meetingCaptureSessions.startedAt })
+        .from(meetingCaptureSessions)
+        .where(
+          and(
+            eq(meetingCaptureSessions.id, input.claim.sessionId),
+            eq(meetingCaptureSessions.organizationId, input.claim.organizationId),
+          ),
+        )
+        .limit(1),
+    ]);
+    const captureStartedAt = session?.startedAt ?? meeting?.actualStart;
+    if (!captureStartedAt) {
+      return input.transcript.segments.map(() => null);
+    }
+    const participantById = new Map(
+      input.transcript.participants.map((participant) => [
+        participant.providerParticipantId,
+        participant,
+      ]),
+    );
+    return Promise.all(
+      input.transcript.segments.map(async (segment) => {
+        const participant = participantById.get(segment.providerParticipantId);
+        if (participant?.displayName?.trim() && !participant.isUnknown) return null;
+        const epoch = recallSegmentEpochSeconds(segment, captureStartedAt);
+        return (
+          this.browserSpeakerAttribution?.resolveDisplayName({
+            meetingId: input.claim.meetingId,
+            startTime: epoch.start,
+            endTime: epoch.end,
+            source: 'system',
+          }) ?? null
+        );
+      }),
+    );
+  }
+
+  private buildProjectedFullText(
+    transcript: ParsedRecallFinalTranscript,
+    browserFallbackNames: Array<string | null>,
+  ): string {
+    const participantById = new Map(
+      transcript.participants.map((participant) => [
+        participant.providerParticipantId,
+        participant,
+      ]),
+    );
+    return transcript.segments
+      .map((segment, index) => {
+        const seconds = Math.max(0, Math.floor(segment.startSeconds));
+        const timestamp = [
+          Math.floor(seconds / 3600),
+          Math.floor((seconds % 3600) / 60),
+          seconds % 60,
+        ]
+          .map((part) => part.toString().padStart(2, '0'))
+          .join(':');
+        const speaker =
+          resolveRecallSpeakerDisplayName(
+            participantById.get(segment.providerParticipantId),
+            browserFallbackNames[index],
+          ) ?? 'Unknown';
+        return `[${timestamp}] ${speaker}: ${segment.text}`;
+      })
+      .join('\n');
   }
 }

@@ -93,19 +93,28 @@ function artifactParticipantId(value: unknown): string {
   return String(value);
 }
 
-function artifactRelativeSeconds(value: unknown, label: string): number {
+function artifactTimestamp(
+  value: unknown,
+  label: string,
+): { relativeSeconds: number; epochMs: number } {
   const timestamp = object(value, label);
   strictKeys(timestamp, ['relative', 'absolute'], label);
+  const epochMs =
+    typeof timestamp.absolute === 'string' ? Date.parse(timestamp.absolute) : Number.NaN;
   if (
     typeof timestamp.relative !== 'number' ||
     !Number.isFinite(timestamp.relative) ||
     timestamp.relative < 0 ||
-    typeof timestamp.absolute !== 'string' ||
-    !Number.isFinite(Date.parse(timestamp.absolute))
+    !Number.isFinite(epochMs)
   ) {
     throw new Error(`${label} is invalid`);
   }
-  return timestamp.relative;
+  return { relativeSeconds: timestamp.relative, epochMs };
+}
+
+interface NormalizedCompletedArtifact {
+  value: RecallV111FinalTranscript | unknown;
+  absoluteTimes: Map<string, { startEpochMs: number; endEpochMs: number }>;
 }
 
 /**
@@ -118,8 +127,9 @@ function artifactRelativeSeconds(value: unknown, label: string): number {
 function normalizeCompletedArtifact(
   value: unknown,
   identity: RecallArtifactIdentity | undefined,
-): RecallV111FinalTranscript | unknown {
-  if (!Array.isArray(value)) return value;
+): NormalizedCompletedArtifact {
+  const absoluteTimes = new Map<string, { startEpochMs: number; endEpochMs: number }>();
+  if (!Array.isArray(value)) return { value, absoluteTimes };
   if (!identity) throw new Error('Recall completed transcript identity is required');
   const providerTranscriptId = boundedId(identity.providerTranscriptId, 'Recall transcript id');
   const providerRecordingId = boundedId(identity.providerRecordingId, 'Recall recording id');
@@ -128,7 +138,11 @@ function normalizeCompletedArtifact(
   let language: string | undefined;
   for (const track of value) {
     const entry = object(track, 'Recall completed transcript track');
-    strictKeys(entry, ['participant', 'words', 'language_code'], 'Recall completed transcript track');
+    strictKeys(
+      entry,
+      ['participant', 'words', 'language_code'],
+      'Recall completed transcript track',
+    );
     const participant = object(entry.participant, 'Recall completed transcript participant');
     strictKeys(
       participant,
@@ -166,38 +180,50 @@ function normalizeCompletedArtifact(
     language = entry.language_code;
     for (const word of entry.words) {
       const rawWord = object(word, 'Recall completed transcript word');
-      strictKeys(rawWord, ['text', 'start_timestamp', 'end_timestamp'], 'Recall completed transcript word');
-      const startSeconds = artifactRelativeSeconds(
+      strictKeys(
+        rawWord,
+        ['text', 'start_timestamp', 'end_timestamp'],
+        'Recall completed transcript word',
+      );
+      const start = artifactTimestamp(
         rawWord.start_timestamp,
         'Recall completed transcript word start timestamp',
       );
-      const endSeconds = artifactRelativeSeconds(
+      const end = artifactTimestamp(
         rawWord.end_timestamp,
         'Recall completed transcript word end timestamp',
       );
-      if (endSeconds < startSeconds) {
+      if (end.relativeSeconds < start.relativeSeconds || end.epochMs < start.epochMs) {
         throw new Error('Recall completed transcript word timing is invalid');
       }
       const ordinal = utterances.length;
+      const providerUtteranceId = `${providerTranscriptId}:word:${ordinal}`;
+      absoluteTimes.set(providerUtteranceId, {
+        startEpochMs: start.epochMs,
+        endEpochMs: end.epochMs,
+      });
       utterances.push({
-        id: `${providerTranscriptId}:word:${ordinal}`,
+        id: providerUtteranceId,
         participant_id: participantId,
         speaker_cluster: null,
         text: rawWord.text,
-        start_timestamp: startSeconds,
-        end_timestamp: endSeconds,
+        start_timestamp: start.relativeSeconds,
+        end_timestamp: end.relativeSeconds,
         source_ordinal: ordinal,
         is_final: true,
       });
     }
   }
   return {
-    id: providerTranscriptId,
-    recording_id: providerRecordingId,
-    revision: identity.providerRevision ?? 1,
-    participants: [...participants.values()],
-    utterances,
-    language,
+    value: {
+      id: providerTranscriptId,
+      recording_id: providerRecordingId,
+      revision: identity.providerRevision ?? 1,
+      participants: [...participants.values()],
+      utterances,
+      language,
+    },
+    absoluteTimes,
   };
 }
 
@@ -286,7 +312,8 @@ export function parseRecallV111FinalTranscript(
   ) {
     throw new Error('Recall calendar candidates must belong to the capture organization');
   }
-  const root = object(normalizeCompletedArtifact(value, artifactIdentity), 'Recall final transcript');
+  const normalizedArtifact = normalizeCompletedArtifact(value, artifactIdentity);
+  const root = object(normalizedArtifact.value, 'Recall final transcript');
   strictKeys(
     root,
     ['id', 'recording_id', 'revision', 'participants', 'utterances', 'language'],
@@ -359,6 +386,7 @@ export function parseRecallV111FinalTranscript(
         : 'SPEAKER_CLUSTER';
     const effectiveSource =
       participant.emailSource === 'CALENDAR_EXACT' ? 'CALENDAR_EXACT' : providerSource;
+    const absoluteTime = normalizedArtifact.absoluteTimes.get(utterance.providerUtteranceId);
     segments.push({
       providerUtteranceId: utterance.providerUtteranceId,
       providerParticipantId: participant.providerParticipantId,
@@ -367,6 +395,7 @@ export function parseRecallV111FinalTranscript(
       text: utterance.text,
       startSeconds: utterance.startSeconds,
       endSeconds: utterance.endSeconds,
+      ...(absoluteTime ?? {}),
       sourceOrdinal: utterance.sourceOrdinal,
       isFinal: true,
       providerAttributionSource: providerSource,

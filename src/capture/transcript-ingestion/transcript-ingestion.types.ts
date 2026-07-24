@@ -36,6 +36,9 @@ export interface ParsedCaptureSegment {
   text: string;
   startSeconds: number;
   endSeconds: number;
+  /** Exact provider wall-clock timestamps when the completed artifact supplies them. */
+  startEpochMs?: number;
+  endEpochMs?: number;
   sourceOrdinal: number;
   isFinal: true;
   providerAttributionSource: Exclude<AttributionSource, 'NONE'>;

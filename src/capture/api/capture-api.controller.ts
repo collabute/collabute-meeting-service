@@ -5,6 +5,7 @@ import {
   Headers,
   HttpCode,
   HttpStatus,
+  Inject,
   Param,
   Post,
   Put,
@@ -20,6 +21,7 @@ import {
 import { CaptureApiException } from './capture-api.error';
 import {
   BrowserCaptureSchema,
+  BrowserSpeakerObservationsSchema,
   CaptureIdSchema,
   CaptureConsentAcceptSchema,
   CapturePolicyUpdateSchema,
@@ -28,14 +30,23 @@ import {
   UpcomingCaptureQuerySchema,
   type CapturePolicyUpdateInput,
   type BrowserCaptureInput,
+  type BrowserSpeakerObservationsInput,
   type ManualCaptureInput,
   type UpcomingCaptureQuery,
 } from './capture-api.schemas';
 import { CaptureApiService } from './capture-api.service';
+import {
+  BROWSER_SPEAKER_ATTRIBUTION,
+  type BrowserSpeakerAttribution,
+} from '../../speaker-attribution/browser-speaker-attribution.types';
 
 @Controller('meeting-capture')
 export class CaptureApiController {
-  constructor(private readonly captureApi: CaptureApiService) {}
+  constructor(
+    private readonly captureApi: CaptureApiService,
+    @Inject(BROWSER_SPEAKER_ATTRIBUTION)
+    private readonly browserSpeakerAttribution: BrowserSpeakerAttribution,
+  ) {}
 
   @Get('policy')
   @RequirePermissions(Permission.MEETING_CAPTURE_VIEW)
@@ -116,6 +127,18 @@ export class CaptureApiController {
     @Body(new ZodValidationPipe(BrowserCaptureSchema)) input: BrowserCaptureInput,
   ) {
     return this.captureApi.createBrowser(user, this.requireIdempotencyKey(idempotencyKey), input);
+  }
+
+  @Post('browser/speaker-observations')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle({ short: { limit: 30, ttl: 60_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  ingestBrowserSpeakerObservations(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(BrowserSpeakerObservationsSchema))
+    input: BrowserSpeakerObservationsInput,
+  ) {
+    return this.browserSpeakerAttribution.ingest(user, input);
   }
 
   @Get('commands/:commandId')

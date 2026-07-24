@@ -119,6 +119,9 @@ export const meetingParticipants = pgTable(
     // Timestamps
     joinedAt: timestamp('joined_at', { withTimezone: true }),
     leftAt: timestamp('left_at', { withTimezone: true }),
+    browserObservedAt: timestamp('browser_observed_at', { withTimezone: true }),
+    browserNormalizedNameSha256: text('browser_normalized_name_sha256'),
+    browserObservationId: text('browser_observation_id'),
 
     meetingId: text('meeting_id').notNull(),
   },
@@ -128,6 +131,9 @@ export const meetingParticipants = pgTable(
       table.meetingId,
       table.email,
     ),
+    browserNameUidx: uniqueIndex('meeting_participants_browser_name_uidx')
+      .on(table.meetingId, table.browserNormalizedNameSha256)
+      .where(sql`${table.browserNormalizedNameSha256} is not null`),
   }),
 );
 

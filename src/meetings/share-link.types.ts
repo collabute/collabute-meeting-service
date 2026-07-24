@@ -20,6 +20,7 @@ export interface SharedMeetingTranscriptSegment {
   endTime: number;
   speakerLabel?: string;
   speakerId?: string;
+  speakerDisplayName?: string;
 }
 
 export interface SharedMeetingTranscript {

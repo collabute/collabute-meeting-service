@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import {
   DrizzleService,
@@ -10,6 +10,11 @@ import {
 import { TranscriptStoreService } from '../transcript-store';
 import type { TranscriptionResult } from './transcription.types';
 import { resolveSpeakerUserId } from './speaker-attribution.util';
+import type { StoredTranscriptChunk } from '../transcript-store/transcript-store.types';
+import {
+  BROWSER_SPEAKER_ATTRIBUTION,
+  type BrowserSpeakerAttribution,
+} from '../speaker-attribution/browser-speaker-attribution.types';
 
 @Injectable()
 export class TranscriptionService {
@@ -20,6 +25,9 @@ export class TranscriptionService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly transcriptStore: TranscriptStoreService,
+    @Optional()
+    @Inject(BROWSER_SPEAKER_ATTRIBUTION)
+    private readonly browserSpeakerAttribution?: BrowserSpeakerAttribution,
   ) {}
 
   async processMeeting(meetingId: string, organizationId: string): Promise<TranscriptionResult> {
@@ -76,15 +84,34 @@ export class TranscriptionService {
       };
     }
 
-    // Calculate word count from raw transcript
-    const wordCount = rawTranscript
-      .split('\n')
-      .map((line) => {
-        // Extract text after speaker label: "[HH:MM:SS] Speaker: text"
-        const match = line.match(/^\[[\d:]+\]\s+\w+:\s*(.*)$/);
-        return match ? match[1] : '';
-      })
-      .join(' ')
+    const attributedChunks = await Promise.all(
+      structuredChunks.map(async (chunk) => ({
+        ...chunk,
+        speakerDisplayName:
+          (await this.browserSpeakerAttribution?.resolveDisplayName({
+            meetingId,
+            startTime: chunk.startTime,
+            endTime: chunk.endTime,
+            source: chunk.source ?? 'system',
+            providerDisplayName: chunk.speakerDisplayName,
+          })) ?? chunk.speakerDisplayName,
+      })),
+    );
+    const finalTranscript = attributedChunks.some((chunk) => chunk.speakerDisplayName)
+      ? this.buildAttributedTranscript(attributedChunks)
+      : rawTranscript;
+
+    const wordCount = (
+      attributedChunks.length > 0
+        ? attributedChunks.map((chunk) => chunk.text).join(' ')
+        : rawTranscript
+            .split('\n')
+            .map((line) => {
+              const separator = line.indexOf(': ');
+              return separator >= 0 ? line.slice(separator + 2) : '';
+            })
+            .join(' ')
+    )
       .split(/\s+/)
       .filter((word) => word.length > 0).length;
 
@@ -95,12 +122,13 @@ export class TranscriptionService {
     }
 
     // Save original transcript to database
+    let reusedExistingTranscription = false;
     const [transcription] = await this.drizzle.db
       .insert(transcriptions)
       .values({
         organizationId,
         meetingId,
-        fullText: rawTranscript,
+        fullText: finalTranscript,
         language: 'en',
         wordCount,
         durationSeconds,
@@ -108,23 +136,28 @@ export class TranscriptionService {
         modelUsed: 'deepgram-nova-3',
       })
       .returning()
-      .catch((error: unknown) =>
-        this.getExistingTranscriptionAfterDuplicate(meetingId, organizationId, error),
-      );
+      .catch((error: unknown) => {
+        reusedExistingTranscription = true;
+        return this.getExistingTranscriptionAfterDuplicate(meetingId, organizationId, error);
+      });
 
-    const participants = await this.drizzle.db
-      .select({ matchedUserId: meetingParticipants.matchedUserId })
-      .from(meetingParticipants)
-      .where(eq(meetingParticipants.meetingId, meetingId));
+    if (reusedExistingTranscription) {
+      await this.browserSpeakerAttribution?.reconcileMeeting(meetingId);
+    }
 
-    if (structuredChunks.length > 0) {
+    if (!reusedExistingTranscription && attributedChunks.length > 0) {
+      const participants = await this.drizzle.db
+        .select({ matchedUserId: meetingParticipants.matchedUserId })
+        .from(meetingParticipants)
+        .where(eq(meetingParticipants.meetingId, meetingId));
       await this.drizzle.db.insert(transcriptionSegments).values(
-        structuredChunks.map((chunk) => ({
+        attributedChunks.map((chunk) => ({
           transcriptionId: transcription.id,
           text: chunk.text,
           startTime: chunk.startTime,
           endTime: chunk.endTime,
           speakerLabel: chunk.speaker,
+          speakerDisplayName: chunk.speakerDisplayName ?? null,
           speakerId:
             resolveSpeakerUserId(chunk.speaker, {
               createdBy: meeting.createdBy ?? null,
@@ -273,8 +306,33 @@ export class TranscriptionService {
         endTime: seg.endTime,
         speakerLabel: seg.speakerLabel || undefined,
         speakerId: seg.speakerId || undefined,
+        speakerDisplayName: seg.speakerDisplayName || undefined,
         confidence: seg.confidence || undefined,
       })),
     };
+  }
+
+  private buildAttributedTranscript(chunks: StoredTranscriptChunk[]): string {
+    return chunks
+      .map((chunk) => {
+        const speaker =
+          chunk.speakerDisplayName ??
+          (chunk.speaker === 'me'
+            ? 'You'
+            : chunk.speaker === 'room'
+              ? 'Room'
+              : chunk.speaker === 'unknown'
+                ? 'Unknown'
+                : `Speaker ${Number.parseInt(chunk.speaker.replace('them-', ''), 10) + 1}`);
+        const time = new Date(chunk.timestamp).toLocaleTimeString('en-US', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        });
+        return `[${time}] ${speaker}: ${chunk.text}`;
+      })
+      .join('\n')
+      .concat('\n');
   }
 }

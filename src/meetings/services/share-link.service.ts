@@ -31,10 +31,7 @@ import type {
  * The summary-existence check in createShareLink is the real guard for "there
  * is something to share"; this set only ensures the meeting has actually ended.
  */
-const SHAREABLE_MEETING_STATUSES = new Set<MeetingStatus>([
-  'TRANSCRIPT_READY',
-  'COMPLETED',
-]);
+const SHAREABLE_MEETING_STATUSES = new Set<MeetingStatus>(['TRANSCRIPT_READY', 'COMPLETED']);
 
 @Injectable()
 export class ShareLinkService {
@@ -271,10 +268,7 @@ export class ShareLinkService {
       }
     }
 
-    const transcript = await this.loadSharedTranscript(
-      share.meetingId,
-      share.organizationId,
-    );
+    const transcript = await this.loadSharedTranscript(share.meetingId, share.organizationId);
 
     return {
       title: share.sharedTitle,
@@ -305,10 +299,7 @@ export class ShareLinkService {
     meetingId: string,
     organizationId: string,
   ): Promise<SharedMeetingTranscript | null> {
-    const result = await this.transcriptionService.getTranscription(
-      meetingId,
-      organizationId,
-    );
+    const result = await this.transcriptionService.getTranscription(meetingId, organizationId);
 
     if (!result) {
       return null;
@@ -330,6 +321,7 @@ export class ShareLinkService {
         endTime: segment.endTime,
         speakerLabel: segment.speakerLabel,
         speakerId: segment.speakerId,
+        speakerDisplayName: segment.speakerDisplayName,
       })),
     };
   }

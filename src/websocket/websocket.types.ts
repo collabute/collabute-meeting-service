@@ -165,6 +165,7 @@ export interface RealtimeTranscriptPayload {
   meetingId: string;
   text: string;
   speaker: SpeakerLabel;
+  speakerDisplayName?: string;
   startTime: number;
   endTime: number;
   confidence: number;
