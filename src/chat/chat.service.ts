@@ -2596,6 +2596,13 @@ export class ChatService {
             .string()
             .optional()
             .describe('Project name from the user request, such as Collabute.'),
+          missingDueDate: z
+            .boolean()
+            .catch(false)
+            .default(false)
+            .describe(
+              'Set true only when the user or briefing card explicitly asks for tasks without due dates.',
+            ),
           staleDays: z.coerce
             .number()
             .int()
@@ -2619,6 +2626,7 @@ export class ChatService {
             providerType?: TaskProviderPreference;
             projectId?: string;
             projectName?: string;
+            missingDueDate: boolean;
             staleDays: number;
             limit: number;
             offset: number;
@@ -4640,6 +4648,7 @@ export class ChatService {
       providerType?: TaskProviderPreference;
       projectId?: string;
       projectName?: string;
+      missingDueDate?: boolean;
       staleDays: number;
       limit: number;
       offset: number;
@@ -4673,6 +4682,7 @@ export class ChatService {
         limit: String(options.limit),
         offset: String(options.offset),
       });
+      if (options.missingDueDate) params.set('missingDueDate', 'true');
       if (options.projectId) params.set('projectId', options.projectId);
       if (options.projectName) params.set('projectName', options.projectName);
 
