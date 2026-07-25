@@ -269,6 +269,7 @@ export interface DashboardMeetingResponse {
   mode: 'STANDARD' | 'MEETING_ROOM';
   scheduledStart: Date | null;
   actualStart: Date | null;
+  actualEnd: Date | null;
   participantCount: number;
   taskCount: number;
   hasTranscription: boolean;

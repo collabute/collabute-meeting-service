@@ -762,6 +762,7 @@ export class MeetingsService {
         mode: meetings.mode,
         scheduledStart: meetings.scheduledStart,
         actualStart: meetings.actualStart,
+        actualEnd: meetings.actualEnd,
         participantCount: sql<number>`(
           select count(*)::integer
           from meeting_participants dashboard_participant
@@ -804,6 +805,7 @@ export class MeetingsService {
         mode: meetings.mode,
         scheduledStart: meetings.scheduledStart,
         actualStart: meetings.actualStart,
+        actualEnd: meetings.actualEnd,
         taskCount: sql<number>`0::integer`.mapWith(Number),
         hasTranscription: sql<boolean>`exists (
           select 1
