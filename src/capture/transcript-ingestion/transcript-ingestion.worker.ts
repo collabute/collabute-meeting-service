@@ -89,7 +89,11 @@ function errorCode(error: unknown): TranscriptIngestionJobErrorCode {
   if (/rate|429/i.test(message)) return 'PROVIDER_RATE_LIMIT';
   if (/auth|401|403/i.test(message)) return 'PROVIDER_AUTH';
   if (/not found|not ready|404/i.test(message)) return 'ARTIFACT_NOT_READY';
-  if (/parse|payload|content type|byte limit|lineage|completed transcript/i.test(message)) {
+  if (
+    /parse|payload|content type|transcript content|byte limit|lineage|completed transcript/i.test(
+      message,
+    )
+  ) {
     return 'PAYLOAD_INVALID';
   }
   if (/timeout|network|unavailable|5\d\d/i.test(message)) return 'PROVIDER_UNAVAILABLE';
