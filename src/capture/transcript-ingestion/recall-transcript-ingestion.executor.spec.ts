@@ -101,4 +101,28 @@ describe('RecallTranscriptIngestionExecutor', () => {
     expect(writer.persistCanonical).not.toHaveBeenCalled();
     expect(writer.emitReindex).not.toHaveBeenCalled();
   });
+
+  it('rejects a completed provider transcript with no words before projection or reindex', async () => {
+    const client = {
+      downloadArtifact: jest.fn(
+        async (
+          _selector: unknown,
+          sink: { write(chunk: Uint8Array): Promise<void>; complete(): Promise<void> },
+        ) => {
+          await sink.write(Buffer.from('[]'));
+          await sink.complete();
+        },
+      ),
+    };
+    const writer = {
+      calendarCandidates: jest.fn(async () => []),
+      persistCanonical: jest.fn(),
+      emitReindex: jest.fn(),
+    };
+    const executor = new RecallTranscriptIngestionExecutor(client as never, writer, 's'.repeat(32));
+
+    await expect(executor.execute(claim)).rejects.toThrow('Transcript content is invalid');
+    expect(writer.persistCanonical).not.toHaveBeenCalled();
+    expect(writer.emitReindex).not.toHaveBeenCalled();
+  });
 });
