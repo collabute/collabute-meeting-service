@@ -128,6 +128,7 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
             ),
           ),
         );
+      await this.terminalizeDeadLetteredMeetingsInTransaction(tx, now);
       const [job] = await tx
         .select()
         .from(meetingCaptureTranscriptIngestionJobs)
@@ -290,6 +291,40 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
         leaseToken,
       };
     });
+  }
+
+  /**
+   * Transcript jobs can become terminal while recovering an expired final
+   * lease, before a worker owns a claim. Repair those public meetings on every
+   * queue tick so a missed worker callback or an older deployment can never
+   * strand an already-dead-lettered capture in SCHEDULED/PROCESSING.
+   */
+  private async terminalizeDeadLetteredMeetingsInTransaction(
+    tx: DatabaseTransaction,
+    now: Date,
+  ): Promise<void> {
+    await tx
+      .update(meetings)
+      .set({
+        status: 'FAILED',
+        actualEnd: sql`coalesce(${meetings.actualEnd}, ${now})`,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          inArray(meetings.status, ['SCHEDULED', 'IN_PROGRESS', 'PROCESSING']),
+          sql`exists (
+            select 1
+            from ${meetingCaptureSessions} failed_session
+            join ${meetingCaptureTranscriptIngestionJobs} failed_job
+              on failed_job.session_id = failed_session.id
+             and failed_job.organization_id = failed_session.organization_id
+            where failed_session.meeting_id = ${meetings.id}
+              and failed_session.organization_id = ${meetings.organizationId}
+              and failed_job.status = 'DEAD_LETTER'
+          )`,
+        ),
+      );
   }
 
   /**

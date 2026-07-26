@@ -26,6 +26,45 @@ const claim: ClaimedTranscriptIngestionJob = {
 };
 
 describe('TranscriptIngestionJobRepository lease renewal', () => {
+  it('repairs meetings linked to already dead-lettered transcript jobs before claiming', async () => {
+    const exhaustedWhere = jest.fn().mockResolvedValue({ rowCount: 0 });
+    const meetingWhere = jest.fn().mockResolvedValue({ rowCount: 1 });
+    const exhaustedSet = jest.fn(() => ({ where: exhaustedWhere }));
+    const meetingSet = jest.fn(() => ({ where: meetingWhere }));
+    const tx = {
+      update: jest
+        .fn()
+        .mockReturnValueOnce({ set: exhaustedSet })
+        .mockReturnValueOnce({ set: meetingSet }),
+      select: jest.fn(() => ({
+        from: jest.fn(() => ({
+          where: jest.fn(() => ({
+            orderBy: jest.fn(() => ({
+              limit: jest.fn(() => ({ for: jest.fn().mockResolvedValue([]) })),
+            })),
+          })),
+        })),
+      })),
+    };
+    const repository = new TranscriptIngestionJobRepository({
+      db: {
+        transaction: async (operation: (transaction: typeof tx) => Promise<unknown>) =>
+          operation(tx),
+      },
+    } as unknown as DrizzleService);
+    const now = new Date('2026-07-26T13:22:00.000Z');
+
+    await expect(repository.claimDue('worker-1', now, 90_000)).resolves.toBeNull();
+
+    expect(meetingSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'FAILED',
+        updatedAt: now,
+      }),
+    );
+    expect(meetingWhere).toHaveBeenCalledTimes(1);
+  });
+
   it('extends only the claimed lease and never persists the raw token', async () => {
     const where = jest.fn().mockResolvedValue({ rowCount: 1 });
     const set = jest.fn(() => ({ where }));
@@ -184,6 +223,10 @@ describe('TranscriptIngestionJobRepository lease renewal', () => {
       .mockImplementationOnce(async (predicate: unknown) => {
         recordPredicate(predicate);
         return { rowCount: 0 };
+      })
+      .mockImplementationOnce(async (predicate: unknown) => {
+        recordPredicate(predicate);
+        return { rowCount: 1 };
       })
       .mockImplementationOnce(async (predicate: unknown) => {
         recordPredicate(predicate);
