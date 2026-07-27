@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { zodSchema } from 'ai';
 import type { UserContext } from './chat.types';
 import type { ToolDefinition, StreamEvent } from '../ai';
 
@@ -49,6 +50,7 @@ const makeTool = (): ToolDefinition => ({
   inputSchema: z.object({}),
   execute: jest.fn().mockResolvedValue({ ok: true }),
 });
+type BuildToolsForTest = (userContext: UserContext) => Record<string, ToolDefinition>;
 
 const makeAsyncGenerator = async function* (
   events: StreamEvent[],
@@ -68,6 +70,11 @@ describe('ChatService smart routing', () => {
     organizationId: 'org_1',
     organizationName: 'Org',
   };
+  const buildRealTools = (): Record<string, ToolDefinition> =>
+    (ChatService.prototype as unknown as { buildTools: BuildToolsForTest }).buildTools.call(
+      service,
+      userContext,
+    );
 
   const allTools: Record<string, ToolDefinition> = {
     fetchWorkspaceContext: makeTool(),
@@ -546,6 +553,105 @@ describe('ChatService smart routing', () => {
       integrationName: 'Jira',
       toolName: 'task_preview',
     });
+  });
+
+  it('publishes provider-compatible built-in tool schemas without regex lookaround', () => {
+    const tools = buildRealTools();
+    const incompatibleTools = Object.entries(tools)
+      .filter(([, tool]) => JSON.stringify(zodSchema(tool.inputSchema).jsonSchema).includes('(?'))
+      .map(([toolName]) => toolName);
+
+    expect(incompatibleTools).toEqual([]);
+  });
+
+  it('rejects invalid assignee emails before resolving or preparing a task', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
+    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
+    service.maybeAutoExecutePreparedTaskAction = jest.fn(
+      (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
+        preview,
+    );
+    const tools = buildRealTools();
+
+    const result = await tools.prepareCreateTask.execute({
+      title: 'Prepare launch',
+      assigneeEmail: 'not-an-email',
+    });
+
+    expect(result).toMatchObject({
+      type: 'task_preview',
+      error: 'Assignee email must be valid',
+    });
+    expect(service.resolveAssigneeExternalId).not.toHaveBeenCalled();
+    expect(service.maybeAutoExecutePreparedTaskAction).not.toHaveBeenCalled();
+  });
+
+  it('normalizes a valid assignee email before task resolution', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
+    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
+    service.maybeAutoExecutePreparedTaskAction = jest.fn(
+      (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
+        preview,
+    );
+    const tools = buildRealTools();
+
+    const result = await tools.prepareCreateTask.execute({
+      title: 'Prepare launch',
+      assigneeEmail: '  Owner@Example.COM  ',
+    });
+
+    expect(service.resolveAssigneeExternalId).toHaveBeenCalledWith(
+      userContext.organizationId,
+      userContext.userId,
+      'owner@example.com',
+      'LINEAR',
+    );
+    expect(result).toMatchObject({
+      type: 'task_preview',
+      task: { assigneeEmail: 'owner@example.com' },
+    });
+  });
+
+  it('rejects invalid assignee emails in bulk task preparation', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
+    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
+    service.maybeAutoExecutePreparedTaskAction = jest.fn(
+      (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
+        preview,
+    );
+    const tools = buildRealTools();
+
+    const result = await tools.prepareBulkCreateTasks.execute({
+      tasks: [{ title: 'Prepare launch', assigneeEmail: 'not-an-email' }],
+    });
+
+    expect(result).toMatchObject({
+      type: 'bulk_task_preview',
+      error: 'Task 1 assignee email must be valid',
+    });
+    expect(service.resolveAssigneeExternalId).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid assignment email before fetching task data', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
+    service.resolveTaskId = jest.fn().mockResolvedValue({
+      taskId: 'task-1',
+      taskKey: 'ENG-1',
+    });
+    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
+    const tools = buildRealTools();
+
+    const result = await tools.prepareAssignTask.execute({
+      taskIdentifier: 'ENG-1',
+      assigneeEmail: 'not-an-email',
+    });
+
+    expect(result).toMatchObject({
+      type: 'task_preview',
+      error: 'Assignee email must be valid',
+    });
+    expect(service.resolveTaskId).not.toHaveBeenCalled();
+    expect(service.resolveAssigneeExternalId).not.toHaveBeenCalled();
   });
 
   it('streams deterministic task routes without buffering for retry', async () => {

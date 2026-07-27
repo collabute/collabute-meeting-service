@@ -129,11 +129,20 @@ interface ConversationMessage {
   content: string;
 }
 
+// Keep model-facing schemas within the JSON Schema subset accepted by OpenAI-compatible
+// providers. Strict email validation still happens at the executor boundary.
+const LLM_EMAIL_SCHEMA = z.string().trim().min(3).max(254);
+const RUNTIME_EMAIL_SCHEMA = z.string().trim().toLowerCase().max(254).email();
+const OPTIONAL_RUNTIME_EMAIL_SCHEMA = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  RUNTIME_EMAIL_SCHEMA.optional(),
+);
+
 const BlockerTicketDraftSchema = z.object({
   title: z.string().min(1).max(200),
   description: z.string().optional(),
   priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
-  assigneeEmail: z.string().email().optional(),
+  assigneeEmail: LLM_EMAIL_SCHEMA.optional(),
 });
 const CLIENT_HISTORY_MAX_MESSAGES = 20;
 const CLIENT_HISTORY_MAX_MESSAGE_LENGTH = 4000;
@@ -2606,7 +2615,7 @@ export class ChatService {
             .enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'])
             .optional()
             .describe('Task priority'),
-          assigneeEmail: z.string().email().optional().describe('Email of user to assign'),
+          assigneeEmail: LLM_EMAIL_SCHEMA.optional().describe('Email of user to assign'),
           dueDate: z
             .string()
             .optional()
@@ -2632,7 +2641,7 @@ export class ChatService {
                 title: z.string().min(1).max(200),
                 description: z.string().optional(),
                 priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
-                assigneeEmail: z.string().email().optional(),
+                assigneeEmail: LLM_EMAIL_SCHEMA.optional(),
                 dueDate: z.string().optional(),
                 projectId: z.string().optional(),
               }),
@@ -2677,7 +2686,7 @@ export class ChatService {
           'Prepare to assign a Linear task to a team member. Returns a preview for user confirmation. Use this even if the task title or surrounding request references another product domain.',
         inputSchema: z.object({
           taskIdentifier: z.string().describe('Task ID or key'),
-          assigneeEmail: z.string().email().describe('Email of user to assign'),
+          assigneeEmail: LLM_EMAIL_SCHEMA.describe('Email of user to assign'),
         }),
         execute: wrapWithSpan('prepareAssignTask', (args: unknown) =>
           this.executePrepareAssignTask(
@@ -4691,7 +4700,11 @@ export class ChatService {
       return { type: 'task_preview', error: 'Task title is required' };
     }
 
-    const assigneeEmail = args.assigneeEmail as string | undefined;
+    const assigneeEmailResult = OPTIONAL_RUNTIME_EMAIL_SCHEMA.safeParse(args.assigneeEmail);
+    if (!assigneeEmailResult.success) {
+      return { type: 'task_preview', error: 'Assignee email must be valid' };
+    }
+    const assigneeEmail = assigneeEmailResult.data;
     let assigneeExternalId: string | undefined;
     let assigneeName: string | undefined;
     if (assigneeEmail) {
@@ -5062,11 +5075,18 @@ export class ChatService {
     type TaskPayload = PendingBulkCreateTasks['payload']['tasks'][number];
     const tasks: TaskPayload[] = [];
 
-    for (const t of rawTasks.slice(0, 10)) {
+    for (const [index, t] of rawTasks.slice(0, 10).entries()) {
       const title = String(t.title ?? '').trim();
       if (!title) continue;
 
-      const assigneeEmail = t.assigneeEmail as string | undefined;
+      const assigneeEmailResult = OPTIONAL_RUNTIME_EMAIL_SCHEMA.safeParse(t.assigneeEmail);
+      if (!assigneeEmailResult.success) {
+        return {
+          type: 'bulk_task_preview',
+          error: `Task ${index + 1} assignee email must be valid`,
+        };
+      }
+      const assigneeEmail = assigneeEmailResult.data;
       let assigneeExternalId: string | undefined;
       let assigneeName: string | undefined;
       if (assigneeEmail) {
@@ -5238,13 +5258,18 @@ export class ChatService {
     }
 
     const taskIdentifier = String(args.taskIdentifier ?? '').trim();
-    const assigneeEmail = String(args.assigneeEmail ?? '').trim();
-    if (!taskIdentifier || !assigneeEmail) {
+    const rawAssigneeEmail = String(args.assigneeEmail ?? '').trim();
+    if (!taskIdentifier || !rawAssigneeEmail) {
       return {
         type: 'task_preview',
         error: 'Task identifier and assignee email are required',
       };
     }
+    const assigneeEmailResult = RUNTIME_EMAIL_SCHEMA.safeParse(rawAssigneeEmail);
+    if (!assigneeEmailResult.success) {
+      return { type: 'task_preview', error: 'Assignee email must be valid' };
+    }
+    const assigneeEmail = assigneeEmailResult.data;
 
     const resolved = await this.resolveTaskId(userContext, taskIdentifier);
     if (!resolved) {
