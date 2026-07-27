@@ -1342,6 +1342,22 @@ export class ChatService {
   }
 
   /**
+   * Persist completed chat state without holding the user-facing stream open.
+   *
+   * A model response is complete when the provider emits its terminal event.
+   * Redis, Postgres, trace, and run writes are auxiliary durability work and
+   * must never delay the SSE `done` event that unlocks the client input.
+   */
+  private schedulePostStreamFinalization(label: string, finalize: () => Promise<void>): void {
+    queueMicrotask(() => {
+      void finalize().catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`[Chat] ${label} finalization failed after stream completion: ${message}`);
+      });
+    });
+  }
+
+  /**
    * Stream chat response with AI-driven tool calling
    * Flow matches the diagram:
    * 1. User Message → Extract Text
@@ -1490,14 +1506,6 @@ export class ChatService {
 
       history.push({ role: 'user', content: textContent });
       history.push({ role: 'assistant', content: instantCasualResponse });
-      await this.saveConversationHistory(conversationId, history);
-      await this.persistHomeChatTurnIfNeeded(
-        input,
-        conversationId,
-        userContext,
-        textContent,
-        instantCasualResponse,
-      );
 
       trace?.update({
         output: {
@@ -1511,6 +1519,17 @@ export class ChatService {
       });
       trace?.end();
       this.analytics.flush().catch(() => {});
+
+      this.schedulePostStreamFinalization('instant casual response', async () => {
+        await this.saveConversationHistory(conversationId, history);
+        await this.persistHomeChatTurnIfNeeded(
+          input,
+          conversationId,
+          userContext,
+          textContent,
+          instantCasualResponse,
+        );
+      });
 
       yield { type: 'chunk', content: this.sanitizePublicOutput(instantCasualResponse) };
       yield { type: 'done', content: conversationId };
@@ -2038,7 +2057,10 @@ export class ChatService {
                 'complete',
                 'model',
               );
-              await finalizeSuccessfulResponse();
+              this.schedulePostStreamFinalization(
+                'integration fallback response',
+                finalizeSuccessfulResponse,
+              );
               yield { type: 'done', content: conversationId };
               return;
             }
@@ -2128,7 +2150,7 @@ export class ChatService {
               'complete',
               'model',
             );
-            await finalizeSuccessfulResponse();
+            this.schedulePostStreamFinalization('response', finalizeSuccessfulResponse);
 
             yield { type: 'done', content: conversationId };
             break;
@@ -7550,7 +7572,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
                 fullResponse = fallback;
                 yield { type: 'chunk', content: fallback };
               }
-              await finalizeSuccessfulAgentResponse();
+              this.schedulePostStreamFinalization(
+                'agent integration fallback response',
+                finalizeSuccessfulAgentResponse,
+              );
               yield { type: 'done', content: conversationId };
               return;
             }
@@ -7602,7 +7627,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
               yield { type: 'chunk', content: fallback };
             }
 
-            await finalizeSuccessfulAgentResponse();
+            this.schedulePostStreamFinalization('agent response', finalizeSuccessfulAgentResponse);
 
             // Return conversation ID in done event for client to store
             yield { type: 'done', content: conversationId };
@@ -13010,17 +13035,6 @@ User name: ${userContext.userName || 'User'}`;
 
       // Get existing history and append new messages
       history.push({ role: 'assistant', content: fullResponse });
-      await this.saveConversationHistory(conversationId, history);
-      await this.persistHomeChatTurnIfNeeded(
-        input,
-        conversationId,
-        userContext,
-        textContent,
-        fullResponse,
-      );
-      this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
-
-      // Update trace
       trace?.update({
         output: {
           response: fullResponse,
@@ -13033,6 +13047,18 @@ User name: ${userContext.userName || 'User'}`;
       trace?.end();
       this.analytics.flush().catch(() => {});
       this.aiService.flushLlmAnalytics().catch(() => {});
+
+      this.schedulePostStreamFinalization('casual response', async () => {
+        await this.saveConversationHistory(conversationId, history);
+        await this.persistHomeChatTurnIfNeeded(
+          input,
+          conversationId,
+          userContext,
+          textContent,
+          fullResponse,
+        );
+        this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
+      });
 
       yield { type: 'done', content: conversationId };
     } catch (error) {

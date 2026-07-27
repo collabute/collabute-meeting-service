@@ -866,6 +866,44 @@ describe('ChatService smart routing', () => {
     );
   });
 
+  it('emits done without waiting for post-stream persistence', async () => {
+    let releasePersistence: (() => void) | undefined;
+    const blockedPersistence = new Promise<void>((resolve) => {
+      releasePersistence = resolve;
+    });
+    service.saveConversationHistory
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => blockedPersistence);
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([
+        { type: 'chunk', content: 'Here are the priorities.' },
+        { type: 'done' },
+      ]),
+    );
+
+    const collectTerminalEvent = async (): Promise<string | undefined> => {
+      for await (const event of service.streamChat(
+        { message: 'show me my overdue task priorities' },
+        userContext,
+      )) {
+        if (event.type === 'done' || event.type === 'error') {
+          return event.type;
+        }
+      }
+      return undefined;
+    };
+
+    const terminalEvent = await Promise.race([
+      collectTerminalEvent(),
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 100)),
+    ]);
+
+    expect(terminalEvent).toBe('done');
+    await Promise.resolve();
+    expect(service.saveConversationHistory).toHaveBeenCalledTimes(2);
+    releasePersistence?.();
+  });
+
   it('terminates cleanly after a missing integration connect prompt tool result', async () => {
     service.aiService.streamChatWithTools.mockReturnValueOnce(
       makeAsyncGenerator([
