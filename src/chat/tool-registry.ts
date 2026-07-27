@@ -1,7 +1,7 @@
 import { TOOL_GROUPS, type ChatIntent } from './chat.types';
 import { getToolRisk, type ToolRisk } from './tool-risk';
 import { getToolIntegrationMeta } from './tool-authorization';
-import type { ToolDefinition } from '../ai/vercel-ai.service';
+import type { ToolDefinition } from '../ai/openrouter.service';
 
 /**
  * A searchable description of a single tool, derived from existing structures

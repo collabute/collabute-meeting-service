@@ -3,7 +3,7 @@ import type { UserContext } from './chat.types';
 import type { ToolDefinition, StreamEvent } from '../ai';
 
 jest.mock('../ai', () => ({
-  VercelAiService: class {},
+  OpenRouterService: class {},
   PosthogAnalyticsService: class {},
 }));
 
@@ -366,7 +366,7 @@ describe('ChatService smart routing', () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }
     ).planToolsForMessage(
-      'go ahead and create me these tasks please: 1. Collabute merchandise options research, 2. Collabute Vercel AI Gateway API feature for AI agents',
+      'go ahead and create me these tasks please: 1. Collabute merchandise options research, 2. Collabute OpenRouter API feature for AI agents',
       {},
       allTools,
     );
@@ -863,7 +863,7 @@ describe('ChatService smart routing', () => {
 
     const events: Array<{ type: string; content?: string; toolResultName?: string }> = [];
     for await (const event of service.streamAgentChat(
-      'create these tasks: 1. Collabute merchandise options research, 2. Collabute Vercel AI Gateway API feature for AI agents',
+      'create these tasks: 1. Collabute merchandise options research, 2. Collabute OpenRouter API feature for AI agents',
       [],
       userContext,
     )) {

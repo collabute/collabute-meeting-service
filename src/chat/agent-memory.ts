@@ -1,6 +1,6 @@
 import { createId } from '@paralleldrive/cuid2';
 import { z } from 'zod';
-import type { VercelAiService } from '../ai';
+import type { OpenRouterService } from '../ai';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
 import type { ChatIntent } from './chat.types';
 import type {
@@ -104,7 +104,7 @@ const extractJsonObject = (text: string): string | null => {
 };
 
 export async function extractAgentMemoriesFromConversation(options: {
-  aiService: Pick<VercelAiService, 'generateChatText'>;
+  aiService: Pick<OpenRouterService, 'generateChatText'>;
   userId: string;
   organizationId: string;
   messages: AgentMemoryConversationMessage[];

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText } from 'ai';
-import { VercelAiService, type LlmAnalyticsContext } from '../ai';
+import { OpenRouterService, type LlmAnalyticsContext } from '../ai';
 import { MEETING_BRIEFING_MODEL } from '../common/constants';
 import type { CalendarEvent } from '../database';
 import type {
@@ -46,7 +46,7 @@ Never exceed ~120 words. Never include a bullet you cannot support from the cont
 export class MeetingBriefingService {
   private readonly logger = new Logger(MeetingBriefingService.name);
 
-  constructor(private readonly aiService: VercelAiService) {}
+  constructor(private readonly aiService: OpenRouterService) {}
 
   /**
    * Generate a pre-meeting briefing (plain text + Slack blocks + Teams card).

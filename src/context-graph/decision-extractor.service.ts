@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
 import { embed, generateText, Output } from 'ai';
 import { z } from 'zod';
-import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
+import { OpenRouterService, type LlmAnalyticsContext } from '../ai/openrouter.service';
 import { ContextGraphPublisherService } from './context-graph-publisher.service';
 import {
   DEFAULT_CHAT_MODEL,
@@ -76,7 +76,7 @@ export class DecisionExtractorService {
   private readonly embeddingModel = DEFAULT_EMBEDDING_MODEL;
 
   constructor(
-    private readonly vercelAi: VercelAiService,
+    private readonly openRouter: OpenRouterService,
     private readonly contextGraphPublisher: ContextGraphPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
@@ -101,7 +101,7 @@ export class DecisionExtractorService {
   }
 
   isAvailable(): boolean {
-    return this.vercelAi.isAvailable();
+    return this.openRouter.isAvailable();
   }
 
   async extractDecisions(
@@ -111,7 +111,7 @@ export class DecisionExtractorService {
     participantMapping?: ParticipantMapping[],
     userId?: string,
   ): Promise<DecisionExtractionResult> {
-    if (!this.vercelAi.isAvailable()) {
+    if (!this.openRouter.isAvailable()) {
       this.logger.warn('Decision extraction unavailable - AI not configured');
       return { decisions: [], processingTime: 0 };
     }
@@ -175,8 +175,8 @@ Use this context to:
 `;
       }
 
-      if (!this.vercelAi.getGateway()) {
-        this.logger.warn('AI gateway not available for decision extraction');
+      if (!this.openRouter.getProvider()) {
+        this.logger.warn('OpenRouter not available for decision extraction');
         return { decisions: [], processingTime: Date.now() - startTime };
       }
 
@@ -207,7 +207,7 @@ Meeting transcript:
 ${transcriptText.slice(0, 15000)}`;
 
       const { output } = await generateText({
-        model: this.vercelAi.getLanguageModel(
+        model: this.openRouter.getLanguageModel(
           this.model,
           this.buildDecisionAnalyticsContext(meetingId, organizationId, userId, {
             phase: 'extract_decisions',
@@ -364,7 +364,7 @@ ${transcriptText.slice(0, 15000)}`;
       const truncatedText = text.slice(0, 8000);
 
       const { embedding } = await embed({
-        model: this.vercelAi.getEmbeddingModel(`openai/${this.embeddingModel}`, analytics),
+        model: this.openRouter.getEmbeddingModel(this.embeddingModel, analytics),
         value: truncatedText,
         providerOptions: { openai: { dimensions: EMBEDDING_DIMENSIONS } },
       });

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import {
-  VercelAiService,
+  OpenRouterService,
   PosthogAnalyticsService,
   type ToolDefinition,
   type LlmAnalyticsContext,
@@ -284,7 +284,7 @@ export class ChatService {
   private readonly logger = new Logger(ChatService.name);
 
   constructor(
-    private readonly aiService: VercelAiService,
+    private readonly aiService: OpenRouterService,
     private readonly analytics: PosthogAnalyticsService,
     private readonly calendarService: CalendarSyncService,
     private readonly gmailService: GmailService,
