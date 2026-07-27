@@ -41,6 +41,13 @@ interface LiveSession {
   startTime: number | null;
   lastActivityAt: number;
   processingTail: Promise<void>;
+  /**
+   * The Deepgram SDK transparently reconnects the transport socket (e.g. after
+   * an idle timeout), re-firing 'open'/'close' many times for a single logical
+   * session. These guards keep lifecycle analytics to once per logical session.
+   */
+  openCaptured: boolean;
+  closeCaptured: boolean;
 }
 
 type TranscriptCallback = (payload: RealtimeTranscriptPayload) => void;
@@ -328,6 +335,8 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         startTime: null,
         lastActivityAt: Date.now(),
         processingTail: Promise.resolve(),
+        openCaptured: false,
+        closeCaptured: false,
       };
 
       this.setupConnectionHandlers(session);
@@ -362,6 +371,13 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     const { connection, meetingId, source } = session;
 
     connection.on('open', () => {
+      // A transport reconnect re-fires 'open' for the same logical session; only
+      // the first open counts as a session lifecycle event.
+      if (session.openCaptured) {
+        this.logger.debug(`Deepgram socket reconnected for meeting ${meetingId} (${source})`);
+        return;
+      }
+      session.openCaptured = true;
       this.logger.log(`Deepgram session started for meeting ${meetingId} (${source})`);
       this.captureDeepgramEvent(meetingId, 'deepgram_session_opened', {
         source,
@@ -480,6 +496,12 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       const sessionKey = this.getSessionKey(meetingId, source, session.generation);
       this.sessions.delete(sessionKey);
       this.closeWaiters.get(sessionKey)?.();
+      // A transport reconnect re-fires 'close' for the same logical session; only
+      // the first close counts as a session lifecycle event.
+      if (session.closeCaptured) {
+        return;
+      }
+      session.closeCaptured = true;
       this.captureDeepgramEvent(meetingId, 'deepgram_session_closed', {
         source,
       });
