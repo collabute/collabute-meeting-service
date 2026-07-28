@@ -4,7 +4,6 @@ import { formatStreamErrorMessage } from '../common/utils/stream-error';
 import {
   streamText,
   generateText,
-  createGateway,
   stepCountIs,
   type ModelMessage,
   type PrepareStepFunction,
@@ -13,6 +12,11 @@ import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import { z } from 'zod';
 import { redactPiiInUnknown } from '../chat/pii-redact';
+import {
+  createOpenRouterProvider,
+  OPENROUTER_CHAT_MODEL,
+  OPENROUTER_EMBEDDING_MODEL,
+} from './openrouter-provider';
 import {
   buildDeterministicToolCompletion,
   serializeToolCompletionContext,
@@ -89,24 +93,22 @@ export interface StreamEvent {
 }
 
 @Injectable()
-export class VercelAiService implements OnModuleDestroy {
-  private readonly logger = new Logger(VercelAiService.name);
+export class OpenRouterService implements OnModuleDestroy {
+  private readonly logger = new Logger(OpenRouterService.name);
   private readonly apiKey: string;
-  private readonly gateway: ReturnType<typeof createGateway> | null;
+  private readonly provider: ReturnType<typeof createOpenRouterProvider> | null;
   private readonly posthogClient: PostHog | null;
 
   constructor(private readonly configService: ConfigService) {
-    this.apiKey = this.configService.get<string>('AI_GATEWAY_API_KEY', '');
+    this.apiKey = this.configService.get<string>('OPENROUTER_API_KEY', '');
     const posthogApiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
     const posthogHost = this.configService.get<string>('POSTHOG_HOST', 'https://us.i.posthog.com');
 
     if (!this.apiKey) {
-      this.logger.warn('AI_GATEWAY_API_KEY not configured - AI features disabled');
-      this.gateway = null;
+      this.logger.warn('OPENROUTER_API_KEY not configured - AI features disabled');
+      this.provider = null;
     } else {
-      this.gateway = createGateway({
-        apiKey: this.apiKey,
-      });
+      this.provider = createOpenRouterProvider(this.apiKey);
     }
 
     if (!posthogApiKey) {
@@ -170,21 +172,32 @@ export class VercelAiService implements OnModuleDestroy {
   getLanguageModel(
     modelId: string,
     analytics?: LlmAnalyticsContext,
-  ): ReturnType<ReturnType<typeof createGateway>['languageModel']> {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+  ): ReturnType<ReturnType<typeof createOpenRouterProvider>['chat']> {
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
-    return this.withPosthogTracing(this.gateway.languageModel(modelId), analytics);
+    if (modelId !== OPENROUTER_CHAT_MODEL) {
+      this.logger.warn(`Ignoring non-compliant model "${modelId}"; using ${OPENROUTER_CHAT_MODEL}`);
+    }
+    return this.withPosthogTracing(this.provider.chat(OPENROUTER_CHAT_MODEL), analytics);
   }
 
   getEmbeddingModel(
     modelId: string,
     analytics?: LlmAnalyticsContext,
-  ): ReturnType<ReturnType<typeof createGateway>['embeddingModel']> {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+  ): ReturnType<ReturnType<typeof createOpenRouterProvider>['embeddingModel']> {
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
-    return this.withPosthogTracing(this.gateway.embeddingModel(modelId), analytics);
+    if (modelId !== OPENROUTER_EMBEDDING_MODEL) {
+      this.logger.warn(
+        `Ignoring unsupported embedding model "${modelId}"; using ${OPENROUTER_EMBEDDING_MODEL}`,
+      );
+    }
+    return this.withPosthogTracing(
+      this.provider.embeddingModel(OPENROUTER_EMBEDDING_MODEL),
+      analytics,
+    );
   }
 
   private isContentPartEmpty(part: ContentPart): boolean {
@@ -216,57 +229,32 @@ export class VercelAiService implements OnModuleDestroy {
   }
 
   isAvailable(): boolean {
-    return this.gateway !== null;
+    return this.provider !== null;
   }
 
-  getGateway(): ReturnType<typeof createGateway> | null {
-    return this.gateway;
-  }
-
-  private buildStreamingProviderOptions(
-    modelId: string,
-    providerOptions?: ChatCompletionRequest['providerOptions'],
-  ): ChatCompletionRequest['providerOptions'] | undefined {
-    if (!modelId.startsWith('fireworks/qwen3')) {
-      return providerOptions;
-    }
-
-    return {
-      ...providerOptions,
-      fireworks: {
-        ...providerOptions?.fireworks,
-        reasoningEffort: providerOptions?.fireworks?.reasoningEffort ?? 'none',
-      },
-      'openai-compatible': {
-        ...providerOptions?.['openai-compatible'],
-        reasoningEffort: providerOptions?.['openai-compatible']?.reasoningEffort ?? 'none',
-      },
-    };
+  getProvider(): ReturnType<typeof createOpenRouterProvider> | null {
+    return this.provider;
   }
 
   /**
    * Stream chat completion using AI SDK streamText
-   * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
+   * The requested model is centrally pinned to openai/gpt-5.6-terra.
    */
   async *streamChatText(request: ChatCompletionRequest): AsyncGenerator<string> {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
 
-    this.logger.debug(`Streaming chat request: model=${request.model}`);
+    this.logger.debug(`Streaming chat request: model=${OPENROUTER_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
     const sanitizedMessages = this.sanitizeMessages(request.messages);
-    const providerOptions = this.buildStreamingProviderOptions(
-      request.model,
-      request.providerOptions,
-    );
     const { textStream } = streamText({
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
-      providerOptions,
+      providerOptions: request.providerOptions,
     });
 
     for await (const chunk of textStream) {
@@ -276,14 +264,14 @@ export class VercelAiService implements OnModuleDestroy {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * Model format: "provider/model" (e.g., "fireworks/kimi-k2.5")
+   * The requested model is centrally pinned to openai/gpt-5.6-terra.
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
 
-    this.logger.debug(`Generating chat response: model=${request.model}`);
+    this.logger.debug(`Generating chat response: model=${OPENROUTER_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
@@ -302,13 +290,13 @@ export class VercelAiService implements OnModuleDestroy {
    * Stream chat with tool support - AI decides when to use tools
    */
   async *streamChatWithTools(request: ChatWithToolsRequest): AsyncGenerator<StreamEvent> {
-    if (!this.gateway) {
-      yield { type: 'error', error: 'AI Gateway not configured' };
+    if (!this.provider) {
+      yield { type: 'error', error: 'OpenRouter not configured' };
       return;
     }
 
     this.logger.debug(
-      `Streaming chat with tools: model=${request.model}, tools=${Object.keys(request.tools).join(', ')}`,
+      `Streaming chat with tools: model=${OPENROUTER_CHAT_MODEL}, tools=${Object.keys(request.tools).join(', ')}`,
     );
 
     const model = this.getLanguageModel(request.model, request.analytics);
@@ -330,10 +318,6 @@ export class VercelAiService implements OnModuleDestroy {
 
     try {
       const sanitizedMessages = this.sanitizeMessages(request.messages);
-      const providerOptions = this.buildStreamingProviderOptions(
-        request.model,
-        request.providerOptions,
-      );
       const result = streamText({
         model,
         // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
@@ -341,7 +325,7 @@ export class VercelAiService implements OnModuleDestroy {
         system: request.system,
         tools: aiTools,
         toolChoice: request.toolChoice,
-        providerOptions,
+        providerOptions: request.providerOptions,
         stopWhen: stepCountIs(request.maxSteps ?? 3),
         // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
         // re-expands the visible set on later steps (e.g. after load_tools runs).

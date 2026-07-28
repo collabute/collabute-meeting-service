@@ -1,6 +1,7 @@
 import {
   browserSpeakerBindingWindow,
   resolveBrowserSpeakerName,
+  resolveSingleRemoteParticipantName,
 } from './browser-speaker-attribution.util';
 import { splitConsecutiveDiarizedWords } from './realtime-transcription.util';
 
@@ -45,6 +46,30 @@ describe('browser speaker interval attribution', () => {
     expect(resolveBrowserSpeakerName(epochTimeline, 1_750_000_000.25, 1_750_000_001.25)).toBe(
       'Alice',
     );
+  });
+
+  it('uses the latest one-person remote roster only when attribution is unambiguous', () => {
+    const snapshots = [
+      {
+        observedAt: 1_750_000_000_000,
+        participantNames: ['Sadi Ghaffari', 'Collabute Notetaker'],
+      },
+    ];
+    expect(
+      resolveSingleRemoteParticipantName(snapshots, 1_750_000_120_000, 1_750_000_121_000),
+    ).toBe('Sadi Ghaffari');
+    expect(
+      resolveSingleRemoteParticipantName(
+        [
+          {
+            observedAt: 1_750_000_000_000,
+            participantNames: ['Sadi Ghaffari', 'Alice Chen'],
+          },
+        ],
+        1_750_000_120_000,
+        1_750_000_121_000,
+      ),
+    ).toBeNull();
   });
 });
 

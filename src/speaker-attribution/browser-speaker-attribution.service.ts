@@ -1,10 +1,17 @@
-import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import type { RequestUser } from '../common';
 import {
   browserCompanionInstallations,
+  browserSpeakerObservationSessions,
   browserSpeakerObservations,
   DrizzleService,
   meetingCaptureConsentReceipts,
@@ -17,10 +24,16 @@ import {
 } from '../database';
 import { transcriptContentSha256 } from '../database/schema/meeting-capture-attribution.contracts';
 import { RedisService } from '../redis';
-import type { BrowserSpeakerObservationsInput } from '../capture/api/capture-api.schemas';
+import type {
+  BrowserSpeakerObservationsInput,
+  BrowserSpeakerSessionBindInput,
+  BrowserSpeakerSessionResolveInput,
+} from '../capture/api/capture-api.schemas';
 import {
   browserSpeakerBindingWindow,
+  filterEligibleRemoteParticipantNames,
   resolveBrowserSpeakerName,
+  resolveSingleRemoteParticipantName,
   type BrowserSpeakerTimelineEvent,
 } from '../transcription/browser-speaker-attribution.util';
 import {
@@ -35,6 +48,9 @@ const FUTURE_CLOCK_SKEW_MS = 30_000;
 const REDIS_TIMELINE_TTL_SECONDS = 7 * 24 * 60 * 60;
 const LOOKBACK_MS = 30_000;
 const MAX_LOCAL_MEETING_DURATION_MS = 12 * 60 * 60 * 1000;
+const ACTIVE_SESSION_FRESHNESS_MS = 90_000;
+const SESSION_BIND_FRESHNESS_MS = 5 * 60 * 1000;
+const ROSTER_FALLBACK_CACHE_MS = 15_000;
 
 type MeetingContext = {
   organizationId: string;
@@ -49,6 +65,7 @@ export class BrowserSpeakerAttributionService {
     string,
     { value: MeetingContext | null; expiresAt: number }
   >();
+  private readonly rosterFallbacks = new Map<string, { value: string | null; expiresAt: number }>();
 
   constructor(
     private readonly drizzle: DrizzleService,
@@ -106,6 +123,13 @@ export class BrowserSpeakerAttributionService {
     }
 
     const canonicalTargetSha256 = this.hash(input.meetingUrl);
+    const observationSession = await this.upsertObservationSession({
+      user,
+      installationId: installation.id,
+      input,
+      canonicalTargetSha256,
+      now,
+    });
     const captureSession = input.captureId
       ? await this.requireCaptureSession(user, input.captureId, canonicalTargetSha256)
       : null;
@@ -113,7 +137,8 @@ export class BrowserSpeakerAttributionService {
       !input.captureId && !captureSession
         ? await this.findActiveLocalMeeting(user, input.meetingUrl, input.events[0]!.observedAt)
         : null;
-    const meetingId = captureSession?.meetingId ?? localMeeting?.id ?? null;
+    const meetingId =
+      captureSession?.meetingId ?? localMeeting?.id ?? observationSession.localMeetingId ?? null;
     const expiry = new Date(now + (meetingId ? BOUND_RETENTION_MS : UNBOUND_RETENTION_MS));
     const inserted = await this.drizzle.db
       .insert(browserSpeakerObservations)
@@ -122,6 +147,7 @@ export class BrowserSpeakerAttributionService {
           organizationId: user.organizationId,
           userId: user.id,
           installationId: installation.id,
+          observationSessionId: input.observationSessionId,
           captureSessionId: captureSession?.id ?? null,
           meetingId,
           canonicalTargetSha256,
@@ -140,7 +166,14 @@ export class BrowserSpeakerAttributionService {
       .onConflictDoNothing()
       .returning({ eventId: browserSpeakerObservations.eventId });
 
-    if (meetingId) {
+    const targetMeetingIds = [
+      ...new Set(
+        [meetingId, observationSession.localMeetingId].filter((value): value is string =>
+          Boolean(value),
+        ),
+      ),
+    ];
+    if (meetingId && meetingId !== observationSession.localMeetingId) {
       await this.bindEarlierObservations({
         meetingId,
         organizationId: user.organizationId,
@@ -158,24 +191,273 @@ export class BrowserSpeakerAttributionService {
           now: new Date(now),
         }),
       });
-      await this.projectParticipantNames(meetingId);
-      this.meetingContexts.delete(meetingId);
     }
-    await this.cacheRecentTimeline({
-      meetingId,
-      organizationId: user.organizationId,
-      userId: user.id,
-      canonicalTargetSha256,
-    });
-    if (meetingId && input.events.some((event) => event.type === 'MEETING_ENDED')) {
-      await this.reconcileMeeting(meetingId);
+    for (const targetMeetingId of targetMeetingIds) {
+      await this.projectParticipantNames(targetMeetingId);
+      this.meetingContexts.delete(targetMeetingId);
+      this.rosterFallbacks.delete(targetMeetingId);
+      await this.cacheRecentTimeline({
+        meetingId: targetMeetingId,
+        organizationId: user.organizationId,
+        userId: user.id,
+      });
+      if (input.events.some((event) => event.type === 'MEETING_ENDED')) {
+        await this.reconcileMeeting(targetMeetingId);
+      }
     }
 
     return {
       accepted: inserted.length,
       replayed: input.events.length - inserted.length,
       boundMeetingId: meetingId,
+      boundLocalMeetingId: observationSession.localMeetingId,
     };
+  }
+
+  async resolveActiveSession(user: RequestUser, input: BrowserSpeakerSessionResolveInput) {
+    this.requireDesktopOwner(user);
+    const now = new Date();
+    const conditions = [
+      eq(browserSpeakerObservationSessions.organizationId, user.organizationId),
+      eq(browserSpeakerObservationSessions.userId, user.id),
+      isNull(browserSpeakerObservationSessions.endedAt),
+      isNull(browserSpeakerObservationSessions.localMeetingId),
+      gt(
+        browserSpeakerObservationSessions.lastObservedAt,
+        new Date(now.getTime() - ACTIVE_SESSION_FRESHNESS_MS),
+      ),
+      gt(browserSpeakerObservationSessions.expiresAt, now),
+    ];
+    if (input.meetingUrl) {
+      conditions.push(
+        eq(browserSpeakerObservationSessions.canonicalTargetSha256, this.hash(input.meetingUrl)),
+      );
+    }
+    const sessions = await this.drizzle.db
+      .select({
+        id: browserSpeakerObservationSessions.id,
+        meetingUrl: browserSpeakerObservationSessions.meetingUrl,
+        detectorVersion: browserSpeakerObservationSessions.detectorVersion,
+        lastParticipantCount: browserSpeakerObservationSessions.lastParticipantCount,
+        lastActiveSpeakerAt: browserSpeakerObservationSessions.lastActiveSpeakerAt,
+        lastObservedAt: browserSpeakerObservationSessions.lastObservedAt,
+      })
+      .from(browserSpeakerObservationSessions)
+      .where(and(...conditions))
+      .orderBy(desc(browserSpeakerObservationSessions.lastObservedAt))
+      .limit(2);
+    if (sessions.length === 0) return { session: null, reason: 'NOT_FOUND' as const };
+    if (sessions.length > 1) return { session: null, reason: 'AMBIGUOUS' as const };
+    const [session] = sessions;
+    return {
+      session: session
+        ? {
+            id: session.id,
+            meetingUrl: session.meetingUrl,
+            detectorVersion: session.detectorVersion,
+            participantCount: session.lastParticipantCount,
+            lastActiveSpeakerAt: session.lastActiveSpeakerAt?.toISOString() ?? null,
+            lastObservedAt: session.lastObservedAt.toISOString(),
+          }
+        : null,
+      reason: null,
+    };
+  }
+
+  async bindSession(user: RequestUser, sessionId: string, input: BrowserSpeakerSessionBindInput) {
+    this.requireDesktopOwner(user);
+    const now = new Date();
+    const bound = await this.drizzle.db.transaction(async (tx) => {
+      const [session] = await tx
+        .select()
+        .from(browserSpeakerObservationSessions)
+        .where(
+          and(
+            eq(browserSpeakerObservationSessions.id, sessionId),
+            eq(browserSpeakerObservationSessions.organizationId, user.organizationId),
+            eq(browserSpeakerObservationSessions.userId, user.id),
+            gt(browserSpeakerObservationSessions.expiresAt, now),
+            gt(
+              browserSpeakerObservationSessions.lastObservedAt,
+              new Date(now.getTime() - SESSION_BIND_FRESHNESS_MS),
+            ),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (!session) throw new NotFoundException('Browser speaker session is no longer active.');
+      if (session.localMeetingId && session.localMeetingId !== input.meetingId) {
+        throw new ConflictException('Browser speaker session is already bound to another meeting.');
+      }
+      const [meeting] = await tx
+        .select({
+          id: meetings.id,
+          meetingUrl: meetings.meetingUrl,
+        })
+        .from(meetings)
+        .where(
+          and(
+            eq(meetings.id, input.meetingId),
+            eq(meetings.organizationId, user.organizationId),
+            eq(meetings.createdBy, user.id),
+            inArray(meetings.status, ['IN_PROGRESS', 'PROCESSING']),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (!meeting || meeting.meetingUrl !== session.meetingUrl) {
+        throw new ConflictException('Meeting does not match the active browser session.');
+      }
+      await tx
+        .update(browserSpeakerObservationSessions)
+        .set({
+          localMeetingId: meeting.id,
+          boundAt: session.boundAt ?? now,
+          expiresAt: new Date(now.getTime() + BOUND_RETENTION_MS),
+          updatedAt: now,
+        })
+        .where(eq(browserSpeakerObservationSessions.id, session.id));
+      return { meetingId: meeting.id, sessionId: session.id };
+    });
+    this.meetingContexts.delete(bound.meetingId);
+    this.rosterFallbacks.delete(bound.meetingId);
+    await this.projectParticipantNames(bound.meetingId);
+    await this.cacheRecentTimeline({
+      meetingId: bound.meetingId,
+      organizationId: user.organizationId,
+      userId: user.id,
+    });
+    await this.reconcileMeeting(bound.meetingId);
+    return { ...bound, bound: true };
+  }
+
+  private requireDesktopOwner(user: RequestUser): void {
+    const provenance = user.captureProvenance;
+    if (
+      !provenance ||
+      provenance.trusted !== true ||
+      provenance.surface !== 'DESKTOP' ||
+      provenance.organizationId !== user.organizationId ||
+      provenance.userId !== user.id
+    ) {
+      throw new ForbiddenException(
+        'Only the trusted desktop meeting owner can claim browser speaker evidence.',
+      );
+    }
+  }
+
+  private async upsertObservationSession(input: {
+    user: RequestUser;
+    installationId: string;
+    input: BrowserSpeakerObservationsInput;
+    canonicalTargetSha256: string;
+    now: number;
+  }): Promise<{ id: string; localMeetingId: string | null }> {
+    const ordered = [...input.input.events].sort(
+      (left, right) => left.observedAt - right.observedAt,
+    );
+    const firstObservedAt = new Date(ordered[0]!.observedAt);
+    const lastObservedAt = new Date(ordered.at(-1)!.observedAt);
+    const latestFirst = [...ordered].reverse();
+    const endedAtValue = latestFirst.find((event) => event.type === 'MEETING_ENDED')?.observedAt;
+    const endedAt = endedAtValue === undefined ? null : new Date(endedAtValue);
+    const latestRoster = latestFirst.find((event) => event.type === 'PARTICIPANTS_SEEN');
+    const latestActive = latestFirst.find(
+      (event) => event.type === 'ACTIVE_SPEAKER_CHANGED' && Boolean(event.displayName),
+    );
+    const unboundExpiry = new Date(input.now + UNBOUND_RETENTION_MS);
+
+    await this.drizzle.db
+      .insert(browserSpeakerObservationSessions)
+      .values({
+        id: input.input.observationSessionId,
+        organizationId: input.user.organizationId,
+        userId: input.user.id,
+        installationId: input.installationId,
+        meetingUrl: input.input.meetingUrl,
+        canonicalTargetSha256: input.canonicalTargetSha256,
+        detectorVersion: input.input.detectorVersion,
+        lastParticipantCount:
+          latestRoster?.type === 'PARTICIPANTS_SEEN' ? latestRoster.participantCount : null,
+        lastActiveSpeakerAt: latestActive ? new Date(latestActive.observedAt) : null,
+        startedAt: firstObservedAt,
+        lastObservedAt,
+        endedAt,
+        expiresAt: unboundExpiry,
+      })
+      .onConflictDoNothing();
+
+    const [existing] = await this.drizzle.db
+      .select({
+        id: browserSpeakerObservationSessions.id,
+        organizationId: browserSpeakerObservationSessions.organizationId,
+        userId: browserSpeakerObservationSessions.userId,
+        installationId: browserSpeakerObservationSessions.installationId,
+        meetingUrl: browserSpeakerObservationSessions.meetingUrl,
+        canonicalTargetSha256: browserSpeakerObservationSessions.canonicalTargetSha256,
+      })
+      .from(browserSpeakerObservationSessions)
+      .where(eq(browserSpeakerObservationSessions.id, input.input.observationSessionId))
+      .limit(1);
+    if (
+      !existing ||
+      existing.organizationId !== input.user.organizationId ||
+      existing.userId !== input.user.id ||
+      existing.installationId !== input.installationId ||
+      existing.meetingUrl !== input.input.meetingUrl ||
+      existing.canonicalTargetSha256 !== input.canonicalTargetSha256
+    ) {
+      throw new ForbiddenException({
+        code: 'BROWSER_SPEAKER_SESSION_MISMATCH',
+        message: 'Speaker observation session does not match this browser meeting.',
+      });
+    }
+
+    const rosterObservedAt =
+      latestRoster?.type === 'PARTICIPANTS_SEEN' ? new Date(latestRoster.observedAt) : null;
+    const [session] = await this.drizzle.db
+      .update(browserSpeakerObservationSessions)
+      .set({
+        detectorVersion: input.input.detectorVersion,
+        startedAt: sql`least(${browserSpeakerObservationSessions.startedAt}, ${firstObservedAt})`,
+        lastObservedAt: sql`greatest(${browserSpeakerObservationSessions.lastObservedAt}, ${lastObservedAt})`,
+        ...(latestRoster?.type === 'PARTICIPANTS_SEEN' && rosterObservedAt
+          ? {
+              lastParticipantCount: sql`case
+                when ${browserSpeakerObservationSessions.lastObservedAt} <= ${rosterObservedAt}
+                then ${latestRoster.participantCount}
+                else ${browserSpeakerObservationSessions.lastParticipantCount}
+              end`,
+            }
+          : {}),
+        ...(latestActive
+          ? {
+              lastActiveSpeakerAt: sql`greatest(
+                coalesce(${browserSpeakerObservationSessions.lastActiveSpeakerAt}, ${new Date(0)}),
+                ${new Date(latestActive.observedAt)}
+              )`,
+            }
+          : {}),
+        ...(endedAt
+          ? {
+              endedAt: sql`least(
+                coalesce(${browserSpeakerObservationSessions.endedAt}, ${endedAt}),
+                ${endedAt}
+              )`,
+            }
+          : {}),
+        expiresAt: sql`greatest(${browserSpeakerObservationSessions.expiresAt}, ${unboundExpiry})`,
+        updatedAt: new Date(input.now),
+      })
+      .where(eq(browserSpeakerObservationSessions.id, existing.id))
+      .returning({
+        id: browserSpeakerObservationSessions.id,
+        localMeetingId: browserSpeakerObservationSessions.localMeetingId,
+      });
+    if (!session) {
+      throw new ForbiddenException('Browser speaker session could not be updated.');
+    }
+    return session;
   }
 
   async resolveDisplayName(input: {
@@ -194,7 +476,23 @@ export class BrowserSpeakerAttributionService {
         input.startTime < 1_000_000_000_000 ? input.startTime * 1000 : input.startTime;
       const endMs = input.endTime < 1_000_000_000_000 ? input.endTime * 1000 : input.endTime;
       const timeline = await this.loadTimeline(input.meetingId, context, startMs, endMs);
-      return resolveBrowserSpeakerName(timeline, startMs, endMs);
+      const activeSpeaker = resolveBrowserSpeakerName(timeline, startMs, endMs);
+      if (activeSpeaker) return activeSpeaker;
+      const cachedFallback = this.rosterFallbacks.get(input.meetingId);
+      if (cachedFallback && cachedFallback.expiresAt > Date.now()) {
+        return cachedFallback.value;
+      }
+      const participantSnapshots = await this.loadParticipantSnapshots(
+        input.meetingId,
+        context,
+        endMs,
+      );
+      const fallback = resolveSingleRemoteParticipantName(participantSnapshots, startMs, endMs);
+      this.rosterFallbacks.set(input.meetingId, {
+        value: fallback,
+        expiresAt: Date.now() + ROSTER_FALLBACK_CACHE_MS,
+      });
+      return fallback;
     } catch (error) {
       this.logger.warn(
         `Speaker attribution fallback for meeting ${input.meetingId}: ${
@@ -223,6 +521,9 @@ export class BrowserSpeakerAttributionService {
     await this.drizzle.db
       .delete(browserSpeakerObservations)
       .where(lte(browserSpeakerObservations.expiresAt, new Date()));
+    await this.drizzle.db
+      .delete(browserSpeakerObservationSessions)
+      .where(lte(browserSpeakerObservationSessions.expiresAt, new Date()));
   }
 
   private async reconcilePersistedMeeting(meetingId: string): Promise<number> {
@@ -531,6 +832,7 @@ export class BrowserSpeakerAttributionService {
   }
 
   private async projectParticipantNames(meetingId: string): Promise<void> {
+    const observationSessionIds = await this.observationSessionIdsForMeeting(meetingId);
     const [events, existing] = await Promise.all([
       this.drizzle.db
         .select({
@@ -541,7 +843,7 @@ export class BrowserSpeakerAttributionService {
         .from(browserSpeakerObservations)
         .where(
           and(
-            eq(browserSpeakerObservations.meetingId, meetingId),
+            this.observationMeetingScope(meetingId, observationSessionIds),
             eq(browserSpeakerObservations.eventType, 'PARTICIPANTS_SEEN'),
           ),
         )
@@ -562,7 +864,9 @@ export class BrowserSpeakerAttributionService {
       ),
     );
     for (const event of events) {
-      for (const displayName of event.participantNames ?? []) {
+      for (const displayName of filterEligibleRemoteParticipantNames(
+        event.participantNames ?? [],
+      )) {
         const normalizedHash = this.hash(this.normalizeName(displayName));
         if (known.has(normalizedHash)) continue;
         await this.drizzle.db
@@ -585,9 +889,9 @@ export class BrowserSpeakerAttributionService {
     meetingId: string | null;
     organizationId: string;
     userId: string;
-    canonicalTargetSha256: string;
   }): Promise<void> {
     if (!this.redis.isAvailable() || !input.meetingId) return;
+    const observationSessionIds = await this.observationSessionIdsForMeeting(input.meetingId);
     const cutoff = Date.now() - UNBOUND_RETENTION_MS;
     const rows = await this.drizzle.db
       .select({
@@ -601,7 +905,7 @@ export class BrowserSpeakerAttributionService {
         and(
           eq(browserSpeakerObservations.organizationId, input.organizationId),
           eq(browserSpeakerObservations.userId, input.userId),
-          eq(browserSpeakerObservations.meetingId, input.meetingId),
+          this.observationMeetingScope(input.meetingId, observationSessionIds),
           inArray(browserSpeakerObservations.eventType, [
             'ACTIVE_SPEAKER_CHANGED',
             'MEETING_ENDED',
@@ -648,6 +952,7 @@ export class BrowserSpeakerAttributionService {
       if (timeline.length > 0) return timeline;
     }
 
+    const observationSessionIds = await this.observationSessionIdsForMeeting(meetingId);
     const rows = await this.drizzle.db
       .select({
         eventType: browserSpeakerObservations.eventType,
@@ -659,7 +964,7 @@ export class BrowserSpeakerAttributionService {
         and(
           eq(browserSpeakerObservations.organizationId, context.organizationId),
           eq(browserSpeakerObservations.userId, context.userId),
-          eq(browserSpeakerObservations.meetingId, meetingId),
+          this.observationMeetingScope(meetingId, observationSessionIds),
           inArray(browserSpeakerObservations.eventType, [
             'ACTIVE_SPEAKER_CHANGED',
             'MEETING_ENDED',
@@ -673,6 +978,53 @@ export class BrowserSpeakerAttributionService {
       observedAt: row.observedAt.getTime(),
       displayName: row.eventType === 'ACTIVE_SPEAKER_CHANGED' ? row.displayName : null,
     }));
+  }
+
+  private async loadParticipantSnapshots(
+    meetingId: string,
+    context: MeetingContext,
+    endMs: number,
+  ): Promise<Array<{ observedAt: number; participantNames: string[] }>> {
+    const observationSessionIds = await this.observationSessionIdsForMeeting(meetingId);
+    const rows = await this.drizzle.db
+      .select({
+        observedAt: browserSpeakerObservations.observedAt,
+        participantNames: browserSpeakerObservations.participantNames,
+      })
+      .from(browserSpeakerObservations)
+      .where(
+        and(
+          eq(browserSpeakerObservations.organizationId, context.organizationId),
+          eq(browserSpeakerObservations.userId, context.userId),
+          this.observationMeetingScope(meetingId, observationSessionIds),
+          eq(browserSpeakerObservations.eventType, 'PARTICIPANTS_SEEN'),
+          lte(browserSpeakerObservations.observedAt, new Date(endMs)),
+        ),
+      )
+      .orderBy(desc(browserSpeakerObservations.observedAt))
+      .limit(1);
+    return rows.map((row) => ({
+      observedAt: row.observedAt.getTime(),
+      participantNames: row.participantNames ?? [],
+    }));
+  }
+
+  private async observationSessionIdsForMeeting(meetingId: string): Promise<string[]> {
+    const rows = await this.drizzle.db
+      .select({ id: browserSpeakerObservationSessions.id })
+      .from(browserSpeakerObservationSessions)
+      .where(eq(browserSpeakerObservationSessions.localMeetingId, meetingId));
+    return rows.map((row) => row.id);
+  }
+
+  private observationMeetingScope(meetingId: string, observationSessionIds: string[]) {
+    if (observationSessionIds.length === 0) {
+      return eq(browserSpeakerObservations.meetingId, meetingId);
+    }
+    return or(
+      eq(browserSpeakerObservations.meetingId, meetingId),
+      inArray(browserSpeakerObservations.observationSessionId, observationSessionIds),
+    )!;
   }
 
   private async getMeetingContext(meetingId: string): Promise<MeetingContext | null> {

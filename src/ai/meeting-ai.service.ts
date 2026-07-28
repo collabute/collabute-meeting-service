@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { embed, generateText, Output } from 'ai';
 import { z } from 'zod';
 import { createId } from '@paralleldrive/cuid2';
-import { VercelAiService, type LlmAnalyticsContext } from './vercel-ai.service';
+import { OpenRouterService, type LlmAnalyticsContext } from './openrouter.service';
 import { PosthogAnalyticsService } from './posthog-analytics.service';
 import {
   DEFAULT_CHAT_MODEL,
@@ -67,7 +67,7 @@ export class MeetingAiService {
   private readonly briefMemoryTimeoutMs = 1500;
 
   constructor(
-    private readonly vercelAi: VercelAiService,
+    private readonly openRouter: OpenRouterService,
     private readonly analytics: PosthogAnalyticsService,
     private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
@@ -94,7 +94,7 @@ export class MeetingAiService {
   }
 
   isAvailable(): boolean {
-    return this.vercelAi.isAvailable();
+    return this.openRouter.isAvailable();
   }
 
   /**
@@ -108,7 +108,7 @@ export class MeetingAiService {
     userId?: string,
     organizationId?: string,
   ): Promise<BriefResult> {
-    if (!this.vercelAi.isAvailable()) {
+    if (!this.openRouter.isAvailable()) {
       throw new Error('AI service not configured');
     }
 
@@ -179,7 +179,7 @@ export class MeetingAiService {
     userId?: string,
     organizationId?: string,
   ): Promise<BriefStreamResult> {
-    if (!this.vercelAi.isAvailable()) {
+    if (!this.openRouter.isAvailable()) {
       throw new Error('AI service not configured');
     }
 
@@ -283,7 +283,7 @@ export class MeetingAiService {
     userId?: string,
     organizationId?: string,
   ): Promise<EnrichmentResult> {
-    if (!this.vercelAi.isAvailable()) {
+    if (!this.openRouter.isAvailable()) {
       throw new Error('AI service not configured');
     }
 
@@ -383,7 +383,7 @@ export class MeetingAiService {
     userId?: string,
     organizationId?: string,
   ): Promise<AiProcessingResult> {
-    if (!this.vercelAi.isAvailable()) {
+    if (!this.openRouter.isAvailable()) {
       throw new Error('AI service not configured');
     }
 
@@ -538,7 +538,7 @@ Transcript:
 ${rawTranscript}`;
 
     try {
-      const cleanedText = await this.vercelAi.generateChatText({
+      const cleanedText = await this.openRouter.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
         analytics,
@@ -559,7 +559,7 @@ ${rawTranscript}`;
     const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum);
 
     try {
-      const summary = await this.vercelAi.generateChatText({
+      const summary = await this.openRouter.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
         analytics,
@@ -580,7 +580,7 @@ ${rawTranscript}`;
     analytics?: LlmAnalyticsContext,
   ): AsyncGenerator<string> {
     const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum);
-    const stream = this.vercelAi.streamChatText({
+    const stream = this.openRouter.streamChatText({
       model: this.model,
       messages: [{ role: 'user', content: prompt }],
       analytics,
@@ -600,7 +600,7 @@ ${rawTranscript}`;
     const prompt = this.buildTitlePrompt(rawTranscript, calendarEventTitle, memoryAddendum);
 
     try {
-      const title = await this.vercelAi.generateChatText({
+      const title = await this.openRouter.generateChatText({
         model: this.model,
         messages: [{ role: 'user', content: prompt }],
         analytics,
@@ -693,7 +693,7 @@ ${rawTranscript.slice(0, 8000)}`;
       const truncatedText = text.slice(0, 30000);
 
       const { embedding } = await embed({
-        model: this.vercelAi.getEmbeddingModel(`openai/${this.embeddingModel}`, analytics),
+        model: this.openRouter.getEmbeddingModel(this.embeddingModel, analytics),
         value: truncatedText,
         providerOptions: {
           openai: { dimensions: EMBEDDING_DIMENSIONS },
@@ -712,8 +712,8 @@ ${rawTranscript.slice(0, 8000)}`;
     memoryAddendum?: string,
     analytics?: LlmAnalyticsContext,
   ): Promise<ExtractedTopic[]> {
-    if (!this.vercelAi.getGateway()) {
-      this.logger.warn('AI gateway not available for topic extraction');
+    if (!this.openRouter.getProvider()) {
+      this.logger.warn('OpenRouter not available for topic extraction');
       return [];
     }
 
@@ -742,7 +742,7 @@ ${rawTranscript.slice(0, 15000)}`;
 
     try {
       const { output } = await generateText({
-        model: this.vercelAi.getLanguageModel(this.model, analytics),
+        model: this.openRouter.getLanguageModel(this.model, analytics),
         messages: [{ role: 'user', content: prompt }],
         output: Output.object({ schema: TopicsResponseSchema }),
       });

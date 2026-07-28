@@ -6,6 +6,7 @@ type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 type OTLPAttributeValue = {
   stringValue?: string;
   intValue?: string;
+  doubleValue?: number;
   boolValue?: boolean;
 };
 
@@ -129,7 +130,13 @@ export class PosthogLogsService implements OnModuleDestroy {
       return { key, value: { boolValue: value } };
     }
     if (typeof value === 'number') {
-      return { key, value: { intValue: String(value) } };
+      if (!Number.isFinite(value)) {
+        return { key, value: { stringValue: String(value) } };
+      }
+      if (Number.isInteger(value)) {
+        return { key, value: { intValue: String(value) } };
+      }
+      return { key, value: { doubleValue: value } };
     }
     return { key, value: { stringValue: String(value) } };
   }

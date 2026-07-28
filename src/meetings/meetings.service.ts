@@ -1073,15 +1073,9 @@ export class MeetingsService {
       await tx
         .delete(meetingDetectedActions)
         .where(eq(meetingDetectedActions.meetingId, meetingId));
-      await tx
-        .delete(meetingSearchChunks)
-        .where(eq(meetingSearchChunks.meetingId, meetingId));
-      await tx
-        .delete(meetingConversations)
-        .where(eq(meetingConversations.meetingId, meetingId));
-      await tx
-        .delete(meetingParticipants)
-        .where(eq(meetingParticipants.meetingId, meetingId));
+      await tx.delete(meetingSearchChunks).where(eq(meetingSearchChunks.meetingId, meetingId));
+      await tx.delete(meetingConversations).where(eq(meetingConversations.meetingId, meetingId));
+      await tx.delete(meetingParticipants).where(eq(meetingParticipants.meetingId, meetingId));
 
       if (transcriptionIds.length > 0) {
         await tx

@@ -1,7 +1,7 @@
 import { TOOL_GROUPS, type ChatIntent } from './chat.types';
 import { getToolRisk, type ToolRisk } from './tool-risk';
 import { getToolIntegrationMeta } from './tool-authorization';
-import type { ToolDefinition } from '../ai/vercel-ai.service';
+import type { ToolDefinition } from '../ai/openrouter.service';
 
 /**
  * A searchable description of a single tool, derived from existing structures
@@ -16,7 +16,15 @@ export interface ToolRegistryEntry {
   risk: ToolRisk;
   /** Comma-separated top-level parameter names, for load_tools result hints. */
   paramsHint: string;
-  requiredIntegration?: 'slack' | 'teams' | 'vercel' | 'linear' | 'jira' | 'posthog' | 'notion';
+  requiredIntegration?:
+    | 'slack'
+    | 'teams'
+    | 'vercel'
+    | 'linear'
+    | 'jira'
+    | 'posthog'
+    | 'notion'
+    | 'gmail';
   requiredFeature?: 'insights' | 'vercelBilling';
 }
 
@@ -94,7 +102,12 @@ export function findRegistryEntry(
 }
 
 function tokenize(value: string): string[] {
-  return value.toLowerCase().match(/[a-z0-9]+/g)?.filter((token) => token.length >= 2) ?? [];
+  return (
+    value
+      .toLowerCase()
+      .match(/[a-z0-9]+/g)
+      ?.filter((token) => token.length >= 2) ?? []
+  );
 }
 
 function truncate(value: string, max = 160): string {

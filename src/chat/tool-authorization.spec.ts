@@ -139,6 +139,16 @@ describe('authorizeToolAccess', () => {
     expect(result.allowed).toBe(true);
   });
 
+  it('allows Gmail reads when Gmail is disconnected so the user receives a connect prompt', () => {
+    const result = authorizeToolAccess(
+      'gmailSearchMessages',
+      baseUser({ permissions: [Permission.INTEGRATION_VIEW] }),
+      baseSettings(),
+    );
+
+    expect(result.allowed).toBe(true);
+  });
+
   it.each(['webSearch', 'fetchWebPage'])(
     'allows the read-only %s tool without a connected integration',
     (toolName) => {

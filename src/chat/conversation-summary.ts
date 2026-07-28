@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { VercelAiService } from '../ai';
+import type { OpenRouterService } from '../ai';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
 
 export interface ConversationSummaryMessage {
@@ -302,7 +302,7 @@ export function formatConversationSummaryForPrompt(summary: ConversationSummary 
 
 export async function summarizeHistory(options: {
   messages: ConversationSummaryMessage[];
-  aiService: Pick<VercelAiService, 'generateChatText'>;
+  aiService: Pick<OpenRouterService, 'generateChatText'>;
   existingSummary?: ConversationSummary | null;
 }): Promise<ConversationSummary> {
   const { messages, aiService, existingSummary } = options;

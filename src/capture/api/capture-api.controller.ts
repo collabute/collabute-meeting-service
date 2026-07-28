@@ -21,6 +21,8 @@ import {
 import { CaptureApiException } from './capture-api.error';
 import {
   BrowserCaptureSchema,
+  BrowserSpeakerSessionBindSchema,
+  BrowserSpeakerSessionResolveSchema,
   BrowserSpeakerObservationsSchema,
   CaptureIdSchema,
   CaptureConsentAcceptSchema,
@@ -31,6 +33,8 @@ import {
   type CapturePolicyUpdateInput,
   type BrowserCaptureInput,
   type BrowserSpeakerObservationsInput,
+  type BrowserSpeakerSessionBindInput,
+  type BrowserSpeakerSessionResolveInput,
   type ManualCaptureInput,
   type UpcomingCaptureQuery,
 } from './capture-api.schemas';
@@ -139,6 +143,31 @@ export class CaptureApiController {
     input: BrowserSpeakerObservationsInput,
   ) {
     return this.browserSpeakerAttribution.ingest(user, input);
+  }
+
+  @Post('browser/speaker-sessions/resolve')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ short: { limit: 10, ttl: 60_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  resolveBrowserSpeakerSession(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(BrowserSpeakerSessionResolveSchema))
+    input: BrowserSpeakerSessionResolveInput,
+  ) {
+    return this.browserSpeakerAttribution.resolveActiveSession(user, input);
+  }
+
+  @Post('browser/speaker-sessions/:sessionId/bind')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ short: { limit: 10, ttl: 60_000 } })
+  @RequirePermissions(Permission.MEETING_CAPTURE_USE)
+  bindBrowserSpeakerSession(
+    @CurrentUser() user: RequestUser,
+    @Param('sessionId', new ZodValidationPipe(CaptureIdSchema)) sessionId: string,
+    @Body(new ZodValidationPipe(BrowserSpeakerSessionBindSchema))
+    input: BrowserSpeakerSessionBindInput,
+  ) {
+    return this.browserSpeakerAttribution.bindSession(user, sessionId, input);
   }
 
   @Get('commands/:commandId')

@@ -44,6 +44,8 @@ describe('BrowserSpeakerAttributionService boundaries', () => {
         },
         {
           meetingUrl: 'https://meet.google.com/abc-defg-hij',
+          observationSessionId: '748c9a9e-b6c7-4e0c-b50d-a1565420f601',
+          detectorVersion: 'meet-v2',
           batchId: '5533f4a5-1a8f-4f4a-a4f1-b643ec701269',
           events: [
             {
@@ -96,6 +98,8 @@ describe('BrowserSpeakerAttributionService boundaries', () => {
         },
         {
           meetingUrl: 'https://meet.google.com/abc-defg-hij',
+          observationSessionId: '748c9a9e-b6c7-4e0c-b50d-a1565420f601',
+          detectorVersion: 'meet-v2',
           batchId: '5533f4a5-1a8f-4f4a-a4f1-b643ec701269',
           events: [
             {
@@ -111,5 +115,19 @@ describe('BrowserSpeakerAttributionService boundaries', () => {
       status: 403,
       message: 'Reconnect Browser Companion to enable participant speaker labels.',
     });
+  });
+
+  it('allows only the trusted desktop owner to resolve a claimable browser session', async () => {
+    await expect(
+      service.resolveActiveSession(
+        {
+          id: 'user-1',
+          organizationId: 'org-1',
+          role: 'member',
+          permissions: ['meeting_capture:use'],
+        },
+        {},
+      ),
+    ).rejects.toMatchObject({ status: 403 });
   });
 });

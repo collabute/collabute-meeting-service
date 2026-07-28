@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { VercelAiService } from '../../ai';
+import { OpenRouterService } from '../../ai';
 import { DEFAULT_CHAT_MODEL } from '../../common/constants';
 
 export interface ShareContent {
@@ -27,7 +27,7 @@ interface ShareInput {
 export class ShareGeneratorService {
   private readonly logger = new Logger(ShareGeneratorService.name);
 
-  constructor(private readonly aiService: VercelAiService) {}
+  constructor(private readonly aiService: OpenRouterService) {}
 
   async generateShareContent(input: ShareInput): Promise<ShareContent | null> {
     try {

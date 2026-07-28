@@ -11,6 +11,10 @@ export interface TranscriptChunk {
   source?: 'system' | 'microphone';
   timestamp: number;
   isFinal: boolean;
+  provider?: 'deepgram' | 'soniox' | 'xai';
+  model?: string;
+  providerModel?: string;
+  language?: string;
 }
 
 export interface StoredTranscriptChunk {
@@ -22,6 +26,10 @@ export interface StoredTranscriptChunk {
   confidence?: number;
   source?: 'system' | 'microphone';
   timestamp: number;
+  provider?: 'deepgram' | 'soniox' | 'xai';
+  model?: string;
+  providerModel?: string;
+  language?: string;
 }
 
 export interface TranscriptMetadata {
@@ -29,6 +37,10 @@ export interface TranscriptMetadata {
   startedAt: number;
   lastUpdatedAt: number;
   chunkCount: number;
+  provider?: 'deepgram' | 'soniox' | 'xai';
+  model?: string;
+  providerModel?: string;
+  detectedLanguage?: string;
 }
 
 export const TRANSCRIPT_TTL = 24 * 60 * 60; // 24 hours

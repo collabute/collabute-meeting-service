@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { zodSchema } from 'ai';
 import type { UserContext } from './chat.types';
 import type { ToolDefinition, StreamEvent } from '../ai';
 
 jest.mock('../ai', () => ({
-  VercelAiService: class {},
+  OpenRouterService: class {},
   PosthogAnalyticsService: class {},
 }));
 
@@ -49,6 +50,7 @@ const makeTool = (): ToolDefinition => ({
   inputSchema: z.object({}),
   execute: jest.fn().mockResolvedValue({ ok: true }),
 });
+type BuildToolsForTest = (userContext: UserContext) => Record<string, ToolDefinition>;
 
 const makeAsyncGenerator = async function* (
   events: StreamEvent[],
@@ -68,6 +70,11 @@ describe('ChatService smart routing', () => {
     organizationId: 'org_1',
     organizationName: 'Org',
   };
+  const buildRealTools = (): Record<string, ToolDefinition> =>
+    (ChatService.prototype as unknown as { buildTools: BuildToolsForTest }).buildTools.call(
+      service,
+      userContext,
+    );
 
   const allTools: Record<string, ToolDefinition> = {
     fetchWorkspaceContext: makeTool(),
@@ -156,10 +163,15 @@ describe('ChatService smart routing', () => {
     service.contextGraph = {
       publishChatCompleted: jest.fn().mockResolvedValue(undefined),
     };
+    service.webSearchClient = {
+      buildWebSearchTools: jest.fn().mockReturnValue({}),
+    };
     service.mcpToolBridge = {
       getPosthogStatus: jest.fn().mockResolvedValue({ isConnected: true, status: 'connected' }),
       listPosthogProjects: jest.fn().mockResolvedValue([]),
       buildPosthogTools: jest.fn().mockReturnValue({}),
+      buildNotionTools: jest.fn().mockReturnValue({}),
+      buildGmailTools: jest.fn().mockReturnValue({}),
     };
     service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
       activeTaskProvider: 'LINEAR',
@@ -395,7 +407,7 @@ describe('ChatService smart routing', () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }
     ).planToolsForMessage(
-      'go ahead and create me these tasks please: 1. Collabute merchandise options research, 2. Collabute Vercel AI Gateway API feature for AI agents',
+      'go ahead and create me these tasks please: 1. Collabute merchandise options research, 2. Collabute OpenRouter API feature for AI agents',
       {},
       allTools,
     );
@@ -575,6 +587,105 @@ describe('ChatService smart routing', () => {
       integrationName: 'Jira',
       toolName: 'task_preview',
     });
+  });
+
+  it('publishes provider-compatible built-in tool schemas without regex lookaround', () => {
+    const tools = buildRealTools();
+    const incompatibleTools = Object.entries(tools)
+      .filter(([, tool]) => JSON.stringify(zodSchema(tool.inputSchema).jsonSchema).includes('(?'))
+      .map(([toolName]) => toolName);
+
+    expect(incompatibleTools).toEqual([]);
+  });
+
+  it('rejects invalid assignee emails before resolving or preparing a task', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
+    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
+    service.maybeAutoExecutePreparedTaskAction = jest.fn(
+      (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
+        preview,
+    );
+    const tools = buildRealTools();
+
+    const result = await tools.prepareCreateTask.execute({
+      title: 'Prepare launch',
+      assigneeEmail: 'not-an-email',
+    });
+
+    expect(result).toMatchObject({
+      type: 'task_preview',
+      error: 'Assignee email must be valid',
+    });
+    expect(service.resolveAssigneeExternalId).not.toHaveBeenCalled();
+    expect(service.maybeAutoExecutePreparedTaskAction).not.toHaveBeenCalled();
+  });
+
+  it('normalizes a valid assignee email before task resolution', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
+    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
+    service.maybeAutoExecutePreparedTaskAction = jest.fn(
+      (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
+        preview,
+    );
+    const tools = buildRealTools();
+
+    const result = await tools.prepareCreateTask.execute({
+      title: 'Prepare launch',
+      assigneeEmail: '  Owner@Example.COM  ',
+    });
+
+    expect(service.resolveAssigneeExternalId).toHaveBeenCalledWith(
+      userContext.organizationId,
+      userContext.userId,
+      'owner@example.com',
+      'LINEAR',
+    );
+    expect(result).toMatchObject({
+      type: 'task_preview',
+      task: { assigneeEmail: 'owner@example.com' },
+    });
+  });
+
+  it('rejects invalid assignee emails in bulk task preparation', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
+    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
+    service.maybeAutoExecutePreparedTaskAction = jest.fn(
+      (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
+        preview,
+    );
+    const tools = buildRealTools();
+
+    const result = await tools.prepareBulkCreateTasks.execute({
+      tasks: [{ title: 'Prepare launch', assigneeEmail: 'not-an-email' }],
+    });
+
+    expect(result).toMatchObject({
+      type: 'bulk_task_preview',
+      error: 'Task 1 assignee email must be valid',
+    });
+    expect(service.resolveAssigneeExternalId).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid assignment email before fetching task data', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
+    service.resolveTaskId = jest.fn().mockResolvedValue({
+      taskId: 'task-1',
+      taskKey: 'ENG-1',
+    });
+    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
+    const tools = buildRealTools();
+
+    const result = await tools.prepareAssignTask.execute({
+      taskIdentifier: 'ENG-1',
+      assigneeEmail: 'not-an-email',
+    });
+
+    expect(result).toMatchObject({
+      type: 'task_preview',
+      error: 'Assignee email must be valid',
+    });
+    expect(service.resolveTaskId).not.toHaveBeenCalled();
+    expect(service.resolveAssigneeExternalId).not.toHaveBeenCalled();
   });
 
   it('streams deterministic task routes without buffering for retry', async () => {
@@ -789,6 +900,44 @@ describe('ChatService smart routing', () => {
     );
   });
 
+  it('emits done without waiting for post-stream persistence', async () => {
+    let releasePersistence: (() => void) | undefined;
+    const blockedPersistence = new Promise<void>((resolve) => {
+      releasePersistence = resolve;
+    });
+    service.saveConversationHistory
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => blockedPersistence);
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([
+        { type: 'chunk', content: 'Here are the priorities.' },
+        { type: 'done' },
+      ]),
+    );
+
+    const collectTerminalEvent = async (): Promise<string | undefined> => {
+      for await (const event of service.streamChat(
+        { message: 'show me my overdue task priorities' },
+        userContext,
+      )) {
+        if (event.type === 'done' || event.type === 'error') {
+          return event.type;
+        }
+      }
+      return undefined;
+    };
+
+    const terminalEvent = await Promise.race([
+      collectTerminalEvent(),
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 100)),
+    ]);
+
+    expect(terminalEvent).toBe('done');
+    await Promise.resolve();
+    expect(service.saveConversationHistory).toHaveBeenCalledTimes(2);
+    releasePersistence?.();
+  });
+
   it('terminates cleanly after a missing integration connect prompt tool result', async () => {
     service.aiService.streamChatWithTools.mockReturnValueOnce(
       makeAsyncGenerator([
@@ -892,7 +1041,7 @@ describe('ChatService smart routing', () => {
 
     const events: Array<{ type: string; content?: string; toolResultName?: string }> = [];
     for await (const event of service.streamAgentChat(
-      'create these tasks: 1. Collabute merchandise options research, 2. Collabute Vercel AI Gateway API feature for AI agents',
+      'create these tasks: 1. Collabute merchandise options research, 2. Collabute OpenRouter API feature for AI agents',
       [],
       userContext,
     )) {

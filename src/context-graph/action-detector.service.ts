@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
+import { OpenRouterService, type LlmAnalyticsContext } from '../ai/openrouter.service';
 import { ACTION_DETECTION_MODEL } from '../common/constants';
 import { DrizzleService } from '../database/drizzle.service';
 import { meetingDetectedActions } from '../database/schema/meeting-detected-actions';
@@ -72,12 +72,12 @@ export class ActionDetectorService {
   private readonly model = ACTION_DETECTION_MODEL;
 
   constructor(
-    private readonly vercelAi: VercelAiService,
+    private readonly openRouter: OpenRouterService,
     private readonly drizzle: DrizzleService,
   ) {}
 
   isAvailable(): boolean {
-    return this.vercelAi.isAvailable();
+    return this.openRouter.isAvailable();
   }
 
   private analyticsContext(
@@ -147,8 +147,8 @@ export class ActionDetectorService {
   }
 
   async detectActions(input: DetectActionsInput): Promise<DetectedAction[]> {
-    if (!this.vercelAi.isAvailable()) {
-      this.logger.warn('AI gateway unavailable; skipping action detection');
+    if (!this.openRouter.isAvailable()) {
+      this.logger.warn('OpenRouter unavailable; skipping action detection');
       return [];
     }
     const transcript = input.segments
@@ -165,13 +165,13 @@ export class ActionDetectorService {
       input.summary ? `Meeting summary:\n${input.summary}\n\n` : ''
     }${doNotRepeatBlock}Transcript:\n${transcript.slice(0, 15000)}`;
 
-    if (!this.vercelAi.getGateway()) {
-      this.logger.warn('AI gateway not available for action detection');
+    if (!this.openRouter.getProvider()) {
+      this.logger.warn('OpenRouter not available for action detection');
       return [];
     }
 
     const { output } = await generateText({
-      model: this.vercelAi.getLanguageModel(
+      model: this.openRouter.getLanguageModel(
         this.model,
         this.analyticsContext(input.meetingId, input.organizationId, input.userId),
       ),
@@ -192,9 +192,9 @@ export class ActionDetectorService {
     startTime?: number | null;
     userId?: string;
   }): Promise<DetectedAction> {
-    if (!this.vercelAi.isAvailable()) throw new Error('AI gateway unavailable');
+    if (!this.openRouter.isAvailable()) throw new Error('OpenRouter unavailable');
     const { output } = await generateText({
-      model: this.vercelAi.getLanguageModel(
+      model: this.openRouter.getLanguageModel(
         this.model,
         this.analyticsContext(input.meetingId, input.organizationId, input.userId),
       ),

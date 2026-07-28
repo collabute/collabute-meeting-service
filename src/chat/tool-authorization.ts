@@ -119,6 +119,15 @@ const NOTION_READ_TOOLS = new Set([
 
 const NOTION_WRITE_TOOLS = new Set(['prepareCreateNotionPage', 'prepareUpdateNotionPage']);
 
+const GMAIL_READ_TOOLS = new Set([
+  'gmailGetProfile',
+  'gmailListLabels',
+  'gmailSearchMessages',
+  'gmailGetMessage',
+  'gmailGetThread',
+  'gmailGetAttachment',
+]);
+
 const INSIGHTS_TOOLS = new Set([
   'getProductInsights',
   'getBuildRecommendations',
@@ -152,7 +161,15 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
  * (gating already happened via authorizeToolAccess / filterAuthorizedTools).
  */
 export function getToolIntegrationMeta(toolName: string): {
-  requiredIntegration?: 'slack' | 'teams' | 'vercel' | 'linear' | 'jira' | 'posthog' | 'notion';
+  requiredIntegration?:
+    | 'slack'
+    | 'teams'
+    | 'vercel'
+    | 'linear'
+    | 'jira'
+    | 'posthog'
+    | 'notion'
+    | 'gmail';
   requiredFeature?: 'insights' | 'vercelBilling';
 } {
   if (SLACK_READ_TOOLS.has(toolName) || SLACK_WRITE_TOOLS.has(toolName)) {
@@ -172,6 +189,9 @@ export function getToolIntegrationMeta(toolName: string): {
   }
   if (NOTION_READ_TOOLS.has(toolName) || NOTION_WRITE_TOOLS.has(toolName)) {
     return { requiredIntegration: 'notion' };
+  }
+  if (GMAIL_READ_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'gmail' };
   }
   if (LINEAR_READ_TOOLS.has(toolName) || LINEAR_WRITE_TOOLS.has(toolName)) {
     return { requiredIntegration: 'linear' };
@@ -397,6 +417,13 @@ export function authorizeToolAccess(
   if (NOTION_WRITE_TOOLS.has(toolName)) {
     if (!canWriteIntegrations(userContext)) {
       return { allowed: false, reason: 'You do not have permission to modify Notion content.' };
+    }
+    return { allowed: true };
+  }
+
+  if (GMAIL_READ_TOOLS.has(toolName)) {
+    if (!canReadIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access Gmail tools.' };
     }
     return { allowed: true };
   }

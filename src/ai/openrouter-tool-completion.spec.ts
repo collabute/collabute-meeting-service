@@ -1,9 +1,8 @@
 import { ConfigService } from '@nestjs/config';
-import { createGateway, generateText, streamText } from 'ai';
-import { VercelAiService, type StreamEvent } from './vercel-ai.service';
+import { generateText, streamText } from 'ai';
+import { OpenRouterService, type StreamEvent } from './openrouter.service';
 
 jest.mock('ai', () => ({
-  createGateway: jest.fn(),
   generateText: jest.fn(),
   streamText: jest.fn(),
   stepCountIs: jest.fn(() => ({ type: 'step-count' })),
@@ -17,7 +16,6 @@ jest.mock('posthog-node', () => ({
   PostHog: jest.fn(),
 }));
 
-const mockedCreateGateway = jest.mocked(createGateway);
 const mockedGenerateText = jest.mocked(generateText);
 const mockedStreamText = jest.mocked(streamText);
 
@@ -27,12 +25,9 @@ async function* streamParts(parts: unknown[]): AsyncGenerator<unknown> {
   }
 }
 
-describe('VercelAiService tool completion contract', () => {
+describe('OpenRouterService tool completion contract', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockedCreateGateway.mockReturnValue({
-      languageModel: jest.fn().mockReturnValue({ modelId: 'test-model' }),
-    } as never);
   });
 
   it('synthesizes a final answer when tools succeed but the model emits no text', async () => {
@@ -67,9 +62,9 @@ describe('VercelAiService tool completion contract', () => {
       text: 'Start with COL-419 because it carries compliance risk.',
     } as never);
 
-    const service = new VercelAiService({
+    const service = new OpenRouterService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-key';
+        if (key === 'OPENROUTER_API_KEY') return 'test-openrouter-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
@@ -127,9 +122,9 @@ describe('VercelAiService tool completion contract', () => {
     } as never);
     mockedGenerateText.mockResolvedValue({ text: '' } as never);
 
-    const service = new VercelAiService({
+    const service = new OpenRouterService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-key';
+        if (key === 'OPENROUTER_API_KEY') return 'test-openrouter-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),

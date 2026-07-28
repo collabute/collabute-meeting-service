@@ -90,6 +90,8 @@ export interface AudioChunkPayload {
   organizationId?: string;
   /** Trusted xAI streaming language formatting selected by the organization router. */
   transcriptionLanguage?: XaiTranscriptionLanguage;
+  /** Trusted, non-strict language hints selected by the organization router. */
+  transcriptionLanguageHints?: string[];
 }
 
 // Real-time transcript payload (WebSocket event)
@@ -114,12 +116,12 @@ export type RealtimeTranscriptPersistenceFence = () => Promise<boolean>;
 
 /**
  * Shared contract implemented by every live-transcription provider
- * (currently Deepgram via {@link RealtimeTranscriptionService} and xAI via
- * {@link XaiRealtimeTranscriptionService}). The WebSocket gateway injects the
- * active provider through the `REALTIME_TRANSCRIPTION_ACTIVE` token.
+ * (Deepgram, Soniox, and the existing xAI implementation). The WebSocket
+ * gateway injects the active organization-aware provider through the
+ * `REALTIME_TRANSCRIPTION_ACTIVE` token.
  */
 export interface LiveTranscriptionProvider {
-  readonly providerName: 'deepgram' | 'xai' | 'organization-router';
+  readonly providerName: 'deepgram' | 'xai' | 'soniox' | 'organization-router';
   isAvailable(): boolean;
   registerCallback(
     meetingId: string,
@@ -134,7 +136,10 @@ export interface LiveTranscriptionProvider {
   processAudioChunk(chunk: AudioChunkPayload): Promise<void>;
   closeSession(meetingId: string, source: 'system' | 'microphone', generation?: number): void;
   closeAllSessions(meetingId: string, generation?: number): Promise<void>;
-  getProviderName?(meetingId: string, generation?: number): 'deepgram' | 'xai' | 'pending';
+  getProviderName?(
+    meetingId: string,
+    generation?: number,
+  ): 'deepgram' | 'xai' | 'soniox' | 'pending';
 }
 
 export const REALTIME_TRANSCRIPTION_ACTIVE = 'REALTIME_TRANSCRIPTION_ACTIVE';
