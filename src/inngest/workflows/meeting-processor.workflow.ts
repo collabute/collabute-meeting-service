@@ -18,10 +18,7 @@ import { buildActionItemNotification } from './action-item-notification';
 
 const INTERNAL_CONTEXT_TTL_MS = 60_000;
 
-function signInternalContext(
-  payload: Record<string, unknown>,
-  secret: string,
-): string {
+function signInternalContext(payload: Record<string, unknown>, secret: string): string {
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const signature = createHmac('sha256', secret).update(encodedPayload).digest('base64url');
   return `${encodedPayload}.${signature}`;
@@ -62,8 +59,8 @@ function isUniqueConstraintError(error: unknown): boolean {
   const err = error as { code?: string; message?: string };
   return Boolean(
     err?.code === '23505' ||
-      err?.message?.includes('duplicate key') ||
-      err?.message?.includes('unique constraint'),
+    err?.message?.includes('duplicate key') ||
+    err?.message?.includes('unique constraint'),
   );
 }
 
@@ -339,54 +336,63 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           if (!transcription.fullText?.trim()) {
             return { detected: 0 };
           }
-          const segments = await deps.drizzle.db
-            .select({
-              id: transcriptionSegments.id,
-              text: transcriptionSegments.text,
-              startTime: transcriptionSegments.startTime,
-              endTime: transcriptionSegments.endTime,
-              speakerLabel: transcriptionSegments.speakerLabel,
-            })
-            .from(transcriptionSegments)
-            .where(eq(transcriptionSegments.transcriptionId, transcription.id));
-          const actions = await deps.actionDetector.detectActions({
-            meetingId,
-            transcriptionId: transcription.id,
-            organizationId,
-            fullText: transcription.fullText,
-            segments,
-            summary: briefResult?.summary,
-            userId: currentMeeting?.createdBy || undefined,
-            fromLivePass: false,
-          });
+          try {
+            const segments = await deps.drizzle.db
+              .select({
+                id: transcriptionSegments.id,
+                text: transcriptionSegments.text,
+                startTime: transcriptionSegments.startTime,
+                endTime: transcriptionSegments.endTime,
+                speakerLabel: transcriptionSegments.speakerLabel,
+              })
+              .from(transcriptionSegments)
+              .where(eq(transcriptionSegments.transcriptionId, transcription.id));
+            const actions = await deps.actionDetector.detectActions({
+              meetingId,
+              transcriptionId: transcription.id,
+              organizationId,
+              fullText: transcription.fullText,
+              segments,
+              summary: briefResult?.summary,
+              userId: currentMeeting?.createdBy || undefined,
+              fromLivePass: false,
+            });
 
-          if (currentMeeting?.createdBy && deps.inboxClient?.isAvailable()) {
-            const notificationPayload = buildActionItemNotification(actions, currentMeeting?.title);
+            if (currentMeeting?.createdBy && deps.inboxClient?.isAvailable()) {
+              const notificationPayload = buildActionItemNotification(
+                actions,
+                currentMeeting?.title,
+              );
 
-            if (notificationPayload) {
-              const actionShareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
-              const actionShareUrl = actionShareToken
-                ? deps.shareLink!.buildShareUrl(actionShareToken)
-                : undefined;
+              if (notificationPayload) {
+                const actionShareToken =
+                  await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
+                const actionShareUrl = actionShareToken
+                  ? deps.shareLink!.buildShareUrl(actionShareToken)
+                  : undefined;
 
-              const notification = await deps.inboxClient.createNotification({
-                userId: currentMeeting.createdBy,
-                organizationId,
-                category: 'MEETING_SUMMARY',
-                type: 'ACTION_ITEM_DETECTED',
-                title: notificationPayload.title,
-                sourceType: 'MEETING',
-                sourceId: meetingId,
-                actionUrl: actionShareUrl,
-                metadata: notificationPayload.metadata,
-              });
-              if (notification && deps.websocket) {
-                deps.websocket.emitInboxNotification(currentMeeting.createdBy, notification);
+                const notification = await deps.inboxClient.createNotification({
+                  userId: currentMeeting.createdBy,
+                  organizationId,
+                  category: 'MEETING_SUMMARY',
+                  type: 'ACTION_ITEM_DETECTED',
+                  title: notificationPayload.title,
+                  sourceType: 'MEETING',
+                  sourceId: meetingId,
+                  actionUrl: actionShareUrl,
+                  metadata: notificationPayload.metadata,
+                });
+                if (notification && deps.websocket) {
+                  deps.websocket.emitInboxNotification(currentMeeting.createdBy, notification);
+                }
               }
             }
-          }
 
-          return { detected: actions.length };
+            return { detected: actions.length };
+          } catch (error) {
+            console.error(`Smart action detection failed for meeting ${meetingId}:`, error);
+            return { detected: 0 };
+          }
         });
 
         const backgroundMeetingInfo = await step.run('get-background-meeting-info', async () => {
@@ -468,9 +474,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           const internalServiceKey = process.env.INTERNAL_SERVICE_KEY;
           const userId = backgroundMeetingInfo?.createdBy;
           if (!taskServiceUrl || !transcription.fullText || !internalServiceKey || !userId) {
-            console.log(
-              'Task suggestion generation prerequisites missing, skipping suggestions',
-            );
+            console.log('Task suggestion generation prerequisites missing, skipping suggestions');
             return;
           }
 

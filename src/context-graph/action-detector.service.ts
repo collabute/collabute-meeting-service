@@ -19,12 +19,12 @@ const DetectedItemSchema = z.object({
   routing: z.enum(ROUTING),
   confidence: z.number().min(0).max(1),
   quote: z.string(),
-  sourceSpeakerLabel: z.string().optional(),
+  sourceSpeakerLabel: z.string().nullable(),
   title: z.string(),
-  assigneeName: z.string().optional(),
-  dueDate: z.string().optional(),
-  channel: z.string().optional(),
-  recipientName: z.string().optional(),
+  assigneeName: z.string().nullable(),
+  dueDate: z.string().nullable(),
+  channel: z.string().nullable(),
+  recipientName: z.string().nullable(),
 });
 const DetectionResponseSchema = z.object({ actions: z.array(DetectedItemSchema) });
 type DetectedItem = z.infer<typeof DetectedItemSchema>;
@@ -63,7 +63,7 @@ Rules:
 - "quote" MUST be copied verbatim from the transcript (used to anchor the action).
 - confidence: 0.9+ explicit, 0.7-0.9 strong, 0.5-0.7 soft. Below 0.5: skip.
 - title: action-oriented, 2-10 words.
-- Fill assigneeName / dueDate / recipientName / channel ONLY when explicitly stated.
+- Fill sourceSpeakerLabel / assigneeName / dueDate / recipientName / channel ONLY when explicitly stated; otherwise use null.
 - Return an empty array if nothing qualifies.`;
 
 @Injectable()
@@ -139,10 +139,7 @@ export class ActionDetectorService {
         aiModel: this.model,
       };
     });
-    const inserted = await this.drizzle.db
-      .insert(meetingDetectedActions)
-      .values(rows)
-      .returning();
+    const inserted = await this.drizzle.db.insert(meetingDetectedActions).values(rows).returning();
     return inserted.map(toWireDetectedAction);
   }
 
