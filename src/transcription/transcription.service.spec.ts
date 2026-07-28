@@ -185,4 +185,101 @@ describe('TranscriptionService', () => {
     expect(transcriptStore.clearTranscript).toHaveBeenCalledWith('meeting-1');
     expect(reconcileMeeting).toHaveBeenCalledWith('meeting-1');
   });
+
+  it('persists the Soniox model and dominant detected language from structured chunks', async () => {
+    const transcriptionValues = jest.fn().mockReturnValue({
+      returning: jest.fn().mockResolvedValue([
+        {
+          id: 'transcription-1',
+          meetingId: 'meeting-1',
+          fullText: '[00:00:01] Speaker 1: سلام دنیا',
+          language: 'fa',
+          confidence: null,
+          wordCount: 3,
+          durationSeconds: 2,
+        },
+      ]),
+    });
+    const segmentValues = jest.fn().mockResolvedValue(undefined);
+    let selectCall = 0;
+    let insertCall = 0;
+    const drizzle = {
+      db: {
+        select: jest.fn(() => {
+          selectCall += 1;
+          if (selectCall === 1) {
+            return {
+              from: jest.fn().mockReturnValue({
+                where: jest.fn().mockReturnValue({
+                  limit: jest.fn().mockResolvedValue([
+                    {
+                      id: 'meeting-1',
+                      organizationId: 'org-1',
+                      createdBy: null,
+                    },
+                  ]),
+                }),
+              }),
+            };
+          }
+          return {
+            from: jest.fn().mockReturnValue({
+              where: jest.fn().mockResolvedValue([]),
+            }),
+          };
+        }),
+        insert: jest.fn(() => {
+          insertCall += 1;
+          return {
+            values: insertCall === 1 ? transcriptionValues : segmentValues,
+          };
+        }),
+      },
+    };
+    const transcriptStore = {
+      getTranscript: jest.fn().mockResolvedValue('[00:00:01] Speaker 1: سلام دنیا hello'),
+      getMetadata: jest.fn().mockResolvedValue({
+        startedAt: 1000,
+        lastUpdatedAt: 3000,
+        providerModel: 'soniox-stt-rt-v5',
+      }),
+      getStructuredChunks: jest.fn().mockResolvedValue([
+        {
+          text: 'سلام دنیا',
+          speaker: 'them-0',
+          startTime: 1,
+          endTime: 2,
+          source: 'system',
+          timestamp: 1000,
+          providerModel: 'soniox-stt-rt-v5',
+          language: 'fa',
+        },
+        {
+          text: 'hello',
+          speaker: 'them-1',
+          startTime: 2,
+          endTime: 3,
+          source: 'system',
+          timestamp: 2000,
+          providerModel: 'soniox-stt-rt-v5',
+          language: 'en',
+        },
+      ]),
+      clearTranscript: jest.fn(),
+    };
+    const service = new TranscriptionService(
+      drizzle as unknown as ConstructorParameters<typeof TranscriptionService>[0],
+      transcriptStore as unknown as ConstructorParameters<typeof TranscriptionService>[1],
+    );
+
+    await service.processMeeting('meeting-1', 'org-1');
+
+    expect(transcriptionValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelUsed: 'soniox-stt-rt-v5',
+        language: 'fa',
+      }),
+    );
+    expect(segmentValues).toHaveBeenCalledTimes(1);
+  });
 });

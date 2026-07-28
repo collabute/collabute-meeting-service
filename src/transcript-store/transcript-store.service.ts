@@ -52,6 +52,10 @@ export class TranscriptStoreService {
       confidence: chunk.confidence,
       source: chunk.source,
       timestamp: chunk.timestamp,
+      provider: chunk.provider,
+      model: chunk.model,
+      providerModel: chunk.providerModel,
+      language: chunk.language,
     });
     await this.redis.expire(chunksKey, TRANSCRIPT_TTL);
 
@@ -59,6 +63,18 @@ export class TranscriptStoreService {
     const now = Date.now();
     await this.redis.hset(metaKey, 'lastUpdatedAt', now.toString());
     await this.redis.hset(metaKey, 'meetingId', chunk.meetingId);
+    if (chunk.providerModel) {
+      await this.redis.hset(metaKey, 'providerModel', chunk.providerModel);
+    }
+    if (chunk.provider) {
+      await this.redis.hset(metaKey, 'provider', chunk.provider);
+    }
+    if (chunk.model) {
+      await this.redis.hset(metaKey, 'model', chunk.model);
+    }
+    if (chunk.language) {
+      await this.redis.hset(metaKey, 'detectedLanguage', chunk.language);
+    }
 
     const exists = await this.redis.hget(metaKey, 'startedAt');
     if (!exists) {
@@ -151,6 +167,13 @@ export class TranscriptStoreService {
       startedAt: parseInt(data.startedAt, 10),
       lastUpdatedAt: parseInt(data.lastUpdatedAt, 10),
       chunkCount: parseInt(data.chunkCount, 10),
+      provider:
+        data.provider === 'deepgram' || data.provider === 'soniox' || data.provider === 'xai'
+          ? data.provider
+          : undefined,
+      model: data.model || undefined,
+      providerModel: data.providerModel || undefined,
+      detectedLanguage: data.detectedLanguage || undefined,
     };
   }
 

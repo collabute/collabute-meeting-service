@@ -56,6 +56,8 @@ export const BrowserSpeakerObservationsSchema = z
       .max(2048)
       .refine((value) => /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/u.test(value)),
     captureId: boundedId.optional(),
+    observationSessionId: z.string().uuid(),
+    detectorVersion: z.string().trim().min(1).max(64),
     batchId: z.string().uuid(),
     events: z
       .array(
@@ -92,6 +94,18 @@ export const BrowserSpeakerObservationsSchema = z
   })
   .strict();
 
+export const BrowserSpeakerSessionResolveSchema = z
+  .object({
+    meetingUrl: z
+      .string()
+      .max(2048)
+      .refine((value) => /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/u.test(value))
+      .optional(),
+  })
+  .strict();
+
+export const BrowserSpeakerSessionBindSchema = z.object({ meetingId: boundedId }).strict();
+
 /** Acceptance is intentionally bodyless: the server selects the active disclosure. */
 export const CaptureConsentAcceptSchema = z.object({}).strict();
 
@@ -100,3 +114,5 @@ export type UpcomingCaptureQuery = z.infer<typeof UpcomingCaptureQuerySchema>;
 export type ManualCaptureInput = z.infer<typeof ManualCaptureSchema>;
 export type BrowserCaptureInput = z.infer<typeof BrowserCaptureSchema>;
 export type BrowserSpeakerObservationsInput = z.infer<typeof BrowserSpeakerObservationsSchema>;
+export type BrowserSpeakerSessionResolveInput = z.infer<typeof BrowserSpeakerSessionResolveSchema>;
+export type BrowserSpeakerSessionBindInput = z.infer<typeof BrowserSpeakerSessionBindSchema>;

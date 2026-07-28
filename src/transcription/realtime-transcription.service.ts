@@ -499,6 +499,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         source: chunk.source,
         timestamp: chunk.timestamp,
         isFinal: chunk.isFinal,
+        provider: 'deepgram',
+        model: 'nova-3',
+        providerModel: 'deepgram-nova-3',
       });
     } catch (error) {
       this.logger.error('Failed to store transcript chunk', error);

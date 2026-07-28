@@ -7,6 +7,18 @@
 declare module 'ws' {
   namespace WebSocket {
     type RawData = Buffer | ArrayBuffer | Buffer[];
+
+    interface WebSocketServerOptions {
+      port: number;
+    }
+
+    class WebSocketServer {
+      constructor(options: WebSocketServerOptions);
+      on(event: 'listening', listener: () => void): this;
+      on(event: 'connection', listener: (socket: WebSocket) => void): this;
+      address(): { port: number } | string | null;
+      close(callback?: (error?: Error) => void): void;
+    }
   }
 
   interface ClientOptions {
@@ -24,12 +36,13 @@ declare module 'ws' {
     constructor(address: string, options?: ClientOptions);
 
     on(event: 'open', listener: () => void): this;
-    on(event: 'message', listener: (data: WebSocket.RawData) => void): this;
+    on(event: 'message', listener: (data: WebSocket.RawData, isBinary: boolean) => void): this;
     on(event: 'error', listener: (err: Error) => void): this;
     on(event: 'close', listener: (code: number, reason: Buffer) => void): this;
 
     send(data: string | Buffer | ArrayBuffer | ArrayBufferView): void;
     close(code?: number, reason?: string): void;
+    terminate(): void;
   }
 
   export = WebSocket;

@@ -8,9 +8,9 @@ const organizationAwareModule =
 /* oxlint-enable typescript/no-require-imports */
 const { OrganizationAwareRealtimeTranscriptionService } = organizationAwareModule;
 
-function provider(available = true) {
+function provider(available = true, providerName: 'deepgram' | 'soniox' = 'deepgram') {
   return {
-    providerName: 'deepgram' as const,
+    providerName,
     isAvailable: jest.fn().mockReturnValue(available),
     registerCallback: jest.fn(),
     unregisterCallback: jest.fn(),
@@ -48,6 +48,7 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
+      provider(false, 'soniox') as never,
     );
 
     await service.processAudioChunk(chunk());
@@ -71,6 +72,7 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
+      provider(false, 'soniox') as never,
     );
 
     await service.processAudioChunk(chunk());
@@ -93,6 +95,7 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
+      provider(false, 'soniox') as never,
     );
     const callback = jest.fn();
     const fence = jest.fn().mockResolvedValue(true);
@@ -122,6 +125,7 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
+      provider(false, 'soniox') as never,
     );
 
     await service.processAudioChunk(chunk({ sequenceNumber: 1 }));
@@ -147,6 +151,7 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     const service = new OrganizationAwareRealtimeTranscriptionService(
       policy as never,
       deepgram as never,
+      provider(false, 'soniox') as never,
     );
 
     await expect(service.processAudioChunk(chunk())).rejects.toThrow(
@@ -159,10 +164,116 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     const service = new OrganizationAwareRealtimeTranscriptionService(
       { resolve: jest.fn() } as never,
       provider() as never,
+      provider(false, 'soniox') as never,
     );
 
     await expect(service.processAudioChunk(chunk({ organizationId: undefined }))).rejects.toThrow(
       'Trusted organization ID is required',
     );
+  });
+
+  it('routes an enrolled organization to Soniox and pins it for the generation', async () => {
+    const policy = {
+      resolve: jest.fn().mockResolvedValue({
+        provider: 'soniox',
+        languageHints: ['fa', 'en'],
+        source: 'workos-feature-flag',
+      }),
+    };
+    const deepgram = provider();
+    const soniox = provider(true, 'soniox');
+    const service = new OrganizationAwareRealtimeTranscriptionService(
+      policy as never,
+      deepgram as never,
+      soniox as never,
+    );
+
+    await service.processAudioChunk(chunk({ captureGeneration: 3, sequenceNumber: 1 }));
+    policy.resolve.mockResolvedValue({ provider: 'deepgram', source: 'default' });
+    await service.processAudioChunk(chunk({ captureGeneration: 3, sequenceNumber: 2 }));
+
+    expect(policy.resolve).toHaveBeenCalledTimes(1);
+    expect(soniox.processAudioChunk).toHaveBeenCalledTimes(2);
+    expect(soniox.processAudioChunk).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        transcriptionLanguageHints: ['fa', 'en'],
+        sequenceNumber: 2,
+      }),
+    );
+    expect(deepgram.processAudioChunk).not.toHaveBeenCalled();
+    expect(service.getProviderName('meeting-1', 3)).toBe('soniox');
+  });
+
+  it('falls back to Deepgram only when the first Soniox chunk fails', async () => {
+    const policy = {
+      resolve: jest.fn().mockResolvedValue({
+        provider: 'soniox',
+        languageHints: ['fa', 'en'],
+        source: 'workos-feature-flag',
+      }),
+    };
+    const deepgram = provider();
+    const soniox = provider(true, 'soniox');
+    soniox.processAudioChunk.mockRejectedValueOnce(new Error('connection failed'));
+    const service = new OrganizationAwareRealtimeTranscriptionService(
+      policy as never,
+      deepgram as never,
+      soniox as never,
+    );
+
+    await service.processAudioChunk(chunk());
+
+    expect(soniox.processAudioChunk).toHaveBeenCalledTimes(1);
+    expect(deepgram.processAudioChunk).toHaveBeenCalledTimes(1);
+    expect(service.getProviderName('meeting-1')).toBe('deepgram');
+  });
+
+  it('uses Deepgram before capture when Soniox configuration is missing', async () => {
+    const policy = {
+      resolve: jest.fn().mockResolvedValue({
+        provider: 'soniox',
+        languageHints: ['fa', 'en'],
+        source: 'workos-feature-flag',
+      }),
+    };
+    const deepgram = provider();
+    const soniox = provider(false, 'soniox');
+    const service = new OrganizationAwareRealtimeTranscriptionService(
+      policy as never,
+      deepgram as never,
+      soniox as never,
+    );
+
+    await service.processAudioChunk(chunk());
+
+    expect(soniox.processAudioChunk).not.toHaveBeenCalled();
+    expect(deepgram.processAudioChunk).toHaveBeenCalledTimes(1);
+    expect(service.getProviderName('meeting-1')).toBe('deepgram');
+  });
+
+  it('never switches providers after Soniox accepted audio', async () => {
+    const policy = {
+      resolve: jest.fn().mockResolvedValue({
+        provider: 'soniox',
+        languageHints: ['fa', 'en'],
+        source: 'workos-feature-flag',
+      }),
+    };
+    const deepgram = provider();
+    const soniox = provider(true, 'soniox');
+    const service = new OrganizationAwareRealtimeTranscriptionService(
+      policy as never,
+      deepgram as never,
+      soniox as never,
+    );
+
+    await service.processAudioChunk(chunk({ sequenceNumber: 1 }));
+    soniox.processAudioChunk.mockRejectedValueOnce(new Error('terminal provider error'));
+
+    await expect(service.processAudioChunk(chunk({ sequenceNumber: 2 }))).rejects.toThrow(
+      'terminal provider error',
+    );
+    expect(deepgram.processAudioChunk).not.toHaveBeenCalled();
+    expect(service.getProviderName('meeting-1')).toBe('soniox');
   });
 });

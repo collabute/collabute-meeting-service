@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import type { XaiTranscriptionLanguage } from '../config/xai-transcription.config';
+import { PosthogLogsService } from '../ai';
 import { OrganizationTranscriptionPolicyService } from './organization-transcription-policy.service';
 import { RealtimeTranscriptionService } from './realtime-transcription.service';
 import type {
@@ -9,11 +10,14 @@ import type {
   RealtimeTranscriptCallback,
   RealtimeTranscriptPersistenceFence,
 } from './transcription.types';
+import { SonioxRealtimeTranscriptionService } from './soniox-realtime-transcription.service';
 
 interface ProviderRoute {
-  provider: RealtimeTranscriptionService;
+  provider: LiveTranscriptionProvider;
   organizationId: string;
   language?: XaiTranscriptionLanguage;
+  languageHints?: string[];
+  audioAccepted: boolean;
 }
 
 interface CallbackRegistration {
@@ -38,10 +42,13 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
   constructor(
     private readonly policy: OrganizationTranscriptionPolicyService,
     private readonly deepgram: RealtimeTranscriptionService,
+    private readonly soniox: SonioxRealtimeTranscriptionService,
+    @Optional()
+    private readonly posthogLogs?: PosthogLogsService,
   ) {}
 
   isAvailable(): boolean {
-    return this.deepgram.isAvailable();
+    return this.deepgram.isAvailable() || this.soniox.isAvailable();
   }
 
   registerCallback(
@@ -90,10 +97,45 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
 
     const generation = chunk.captureGeneration ?? 0;
     const route = await this.getOrCreateRoute(chunk.meetingId, organizationId, generation);
-    await route.provider.processAudioChunk({
-      ...chunk,
-      transcriptionLanguage: route.language,
-    });
+    try {
+      await route.provider.processAudioChunk({
+        ...chunk,
+        transcriptionLanguage: route.language,
+        transcriptionLanguageHints: route.languageHints,
+      });
+      route.audioAccepted = true;
+    } catch (error) {
+      if (
+        route.provider.providerName === 'soniox' &&
+        !route.audioAccepted &&
+        this.deepgram.isAvailable()
+      ) {
+        this.logger.warn(
+          `Initial Soniox session failed for meeting ${chunk.meetingId}; falling back to Deepgram before audio was accepted`,
+        );
+        this.posthogLogs?.info('[transcription] provider_route_fallback', {
+          meetingId: chunk.meetingId,
+          organizationId,
+          generation,
+          selectedProvider: 'soniox',
+          provider: 'deepgram',
+          reason: 'initial_connection_failed',
+        });
+        route.provider.unregisterCallback(chunk.meetingId, generation);
+        route.provider = this.deepgram;
+        route.language = undefined;
+        route.languageHints = undefined;
+        this.registerRouteState(route, chunk.meetingId, generation);
+        await route.provider.processAudioChunk({
+          ...chunk,
+          transcriptionLanguage: undefined,
+          transcriptionLanguageHints: undefined,
+        });
+        route.audioAccepted = true;
+        return;
+      }
+      throw error;
+    }
   }
 
   closeSession(meetingId: string, source: 'system' | 'microphone', generation = 0): void {
@@ -117,10 +159,12 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
     }
   }
 
-  getProviderName(meetingId: string, generation = 0): 'deepgram' | 'xai' | 'pending' {
-    return (
-      this.routes.get(this.getCaptureKey(meetingId, generation))?.provider.providerName ?? 'pending'
-    );
+  getProviderName(meetingId: string, generation = 0): 'deepgram' | 'xai' | 'soniox' | 'pending' {
+    const providerName = this.routes.get(this.getCaptureKey(meetingId, generation))?.provider
+      .providerName;
+    return providerName === 'deepgram' || providerName === 'xai' || providerName === 'soniox'
+      ? providerName
+      : 'pending';
   }
 
   getLanguage(meetingId: string, generation = 0): XaiTranscriptionLanguage | undefined {
@@ -159,18 +203,58 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
     const captureKey = this.getCaptureKey(meetingId, generation);
     const resolved = await this.policy.resolve(organizationId);
 
-    if (!this.deepgram.isAvailable()) {
-      throw new Error('Deepgram is unavailable for real-time transcription');
+    let provider: LiveTranscriptionProvider;
+    if (resolved.provider === 'soniox') {
+      provider = this.soniox.isAvailable() ? this.soniox : this.deepgram;
+      if (provider === this.deepgram) {
+        this.logger.warn(
+          `Soniox is selected for organization ${organizationId} but unavailable; using Deepgram before capture starts`,
+        );
+      }
+    } else {
+      provider = this.deepgram;
     }
-    const provider = this.deepgram;
+    if (!provider.isAvailable()) {
+      const providerLabel = resolved.provider === 'soniox' ? 'Soniox' : 'Deepgram';
+      throw new Error(`${providerLabel} is unavailable for real-time transcription`);
+    }
     const language = resolved.language;
 
-    const route: ProviderRoute = { provider, organizationId, language };
+    const route: ProviderRoute = {
+      provider,
+      organizationId,
+      language,
+      languageHints: provider.providerName === 'soniox' ? resolved.languageHints : undefined,
+      audioAccepted: false,
+    };
     this.routes.set(captureKey, route);
 
+    this.registerRouteState(route, meetingId, generation);
+
+    this.logger.log(
+      `Meeting ${meetingId} routed to ${provider.providerName} for organization ${organizationId}` +
+        (language ? ` with language=${language}` : '') +
+        (route.languageHints?.length ? ` with hints=${route.languageHints.join(',')}` : '') +
+        ` (${resolved.source})`,
+    );
+    this.posthogLogs?.info('[transcription] provider_route_decided', {
+      meetingId,
+      organizationId,
+      generation,
+      selectedProvider: resolved.provider,
+      provider: provider.providerName,
+      decisionSource: resolved.source,
+      sonioxAvailable: this.soniox.isAvailable(),
+      deepgramAvailable: this.deepgram.isAvailable(),
+    });
+    return route;
+  }
+
+  private registerRouteState(route: ProviderRoute, meetingId: string, generation: number): void {
+    const captureKey = this.getCaptureKey(meetingId, generation);
     const registration = this.callbacks.get(captureKey);
     if (registration) {
-      provider.registerCallback(
+      route.provider.registerCallback(
         meetingId,
         registration.callback,
         generation,
@@ -178,14 +262,7 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
       );
     }
     const mode = this.meetingModes.get(captureKey);
-    if (mode) provider.setMeetingMode(meetingId, mode, generation);
-
-    this.logger.log(
-      `Meeting ${meetingId} routed to ${provider.providerName} for organization ${organizationId}` +
-        (language ? ` with language=${language}` : '') +
-        ` (${resolved.source})`,
-    );
-    return route;
+    if (mode) route.provider.setMeetingMode(meetingId, mode, generation);
   }
 
   private getCaptureKey(meetingId: string, generation: number): string {

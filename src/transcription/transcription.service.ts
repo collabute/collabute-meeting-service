@@ -122,6 +122,11 @@ export class TranscriptionService {
     }
 
     // Save original transcript to database
+    const detectedLanguage = this.getDominantLanguage(structuredChunks);
+    const modelUsed =
+      metadata?.providerModel ??
+      structuredChunks.find((chunk) => chunk.providerModel)?.providerModel ??
+      'deepgram-nova-3';
     let reusedExistingTranscription = false;
     const [transcription] = await this.drizzle.db
       .insert(transcriptions)
@@ -129,11 +134,11 @@ export class TranscriptionService {
         organizationId,
         meetingId,
         fullText: finalTranscript,
-        language: 'en',
+        language: detectedLanguage ?? metadata?.detectedLanguage ?? 'en',
         wordCount,
         durationSeconds,
         processedAt: new Date(),
-        modelUsed: 'deepgram-nova-3',
+        modelUsed,
       })
       .returning()
       .catch((error: unknown) => {
@@ -234,6 +239,25 @@ export class TranscriptionService {
       current = candidate.cause;
     }
     return false;
+  }
+
+  private getDominantLanguage(chunks: StoredTranscriptChunk[]): string | undefined {
+    const totals = new Map<string, number>();
+    for (const chunk of chunks) {
+      const language = chunk.language?.trim();
+      if (!language) continue;
+      const weight = Math.max(1, chunk.text.trim().split(/\s+/u).length);
+      totals.set(language, (totals.get(language) ?? 0) + weight);
+    }
+    let dominant: string | undefined;
+    let highestWeight = 0;
+    for (const [language, weight] of totals) {
+      if (weight > highestWeight) {
+        dominant = language;
+        highestWeight = weight;
+      }
+    }
+    return dominant;
   }
 
   private async getTranscriptWithEmptyRetry(meetingId: string): Promise<string | null> {

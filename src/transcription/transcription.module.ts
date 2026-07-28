@@ -11,6 +11,7 @@ import { AudioModule } from '../audio/audio.module';
 import { TranscriptStoreModule } from '../transcript-store';
 import { AiModule } from '../ai';
 import { BrowserSpeakerAttributionModule } from '../speaker-attribution/browser-speaker-attribution.module';
+import { SonioxRealtimeTranscriptionService } from './soniox-realtime-transcription.service';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { BrowserSpeakerAttributionModule } from '../speaker-attribution/browser-
     WhisperService,
     DeepgramService,
     RealtimeTranscriptionService,
+    SonioxRealtimeTranscriptionService,
     OrganizationAwareRealtimeTranscriptionService,
     SpeechInputTranscriptionService,
     {
@@ -37,6 +39,7 @@ import { BrowserSpeakerAttributionModule } from '../speaker-attribution/browser-
     WhisperService,
     DeepgramService,
     RealtimeTranscriptionService,
+    SonioxRealtimeTranscriptionService,
     SpeechInputTranscriptionService,
     REALTIME_TRANSCRIPTION_ACTIVE,
   ],

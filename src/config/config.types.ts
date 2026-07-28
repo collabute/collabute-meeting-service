@@ -41,12 +41,44 @@ export const EnvSchema = z
     // xAI (Speech-to-Text; optional real-time transcription provider)
     XAI_API_KEY: z.string().optional(),
 
+    // Soniox (organization-targeted real-time transcription provider)
+    SONIOX_API_KEY: z.string().min(1).optional(),
+    SONIOX_STT_MODEL: z.string().min(1).default('stt-rt-v5'),
+    SONIOX_STT_WEBSOCKET_URL: z
+      .url({ protocol: /^wss$/ })
+      .default('wss://stt-rt.soniox.com/transcribe-websocket')
+      .transform((url) => url.toString()),
+    SONIOX_TRANSCRIPTION_FEATURE_FLAG_SLUG: z.string().min(1).optional(),
+
     // Live-transcription provider selector: 'deepgram' (default) or 'xai'
     TRANSCRIPTION_PROVIDER: z.enum(['xai', 'deepgram']).default('deepgram'),
 
-    // WorkOS organization-targeted xAI rollout. When absent, only the legacy
-    // service-wide TRANSCRIPTION_PROVIDER selector applies.
+    // WorkOS organization-targeted live-transcription rollout.
     WORKOS_API_KEY: z.string().optional(),
+    WORKOS_ORGANIZATION_ID_ALIASES_JSON: z
+      .string()
+      .default('{}')
+      .superRefine((value, ctx) => {
+        try {
+          const parsed: unknown = JSON.parse(value);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('must be a JSON object');
+          }
+          for (const [source, target] of Object.entries(parsed)) {
+            if (!source.trim() || typeof target !== 'string' || !target.trim()) {
+              throw new Error('keys and values must be non-empty organization IDs');
+            }
+          }
+        } catch (error) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              error instanceof Error
+                ? `Invalid WorkOS organization alias map: ${error.message}`
+                : 'Invalid WorkOS organization alias map',
+          });
+        }
+      }),
     XAI_TRANSCRIPTION_FEATURE_FLAG_SLUG: z.string().min(1).optional(),
     WORKOS_FEATURE_FLAGS_READY_TIMEOUT_MS: z.coerce
       .number()
