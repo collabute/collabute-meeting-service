@@ -39,7 +39,9 @@ describe('BOT execution persistence contract', () => {
   it('rechecks live server consent and effective policy inside the authority transaction', () => {
     expect(source).toContain('assertCurrentBotConsentAndPolicyInTransaction');
     expect(source).toContain("policy.mode === 'DISABLED'");
-    expect(source).toContain('policy.consentVersion !== disclosure.version');
+    expect(source).toContain('isCaptureConsentPolicyCurrent({');
+    expect(source).toContain('policyConsentVersion: policy.consentVersion');
+    expect(source).toContain('disclosureVersion: disclosure.version');
     expect(source).toContain(
       'eq(meetingCaptureConsentReceipts.acceptedClientSessionId, input.clientSessionId)',
     );

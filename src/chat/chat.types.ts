@@ -237,6 +237,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getTaskCreationContext',
     'getMyTasks',
     'getOverdueTasks',
+    'getBacklogRiskTasks',
     'searchTasks',
     'getProjectStatus',
     'getRecentActivity',

@@ -134,4 +134,10 @@ describe('buildFallbackResponse', () => {
 
     expect(result).toBe('Connect Linear or Jira to continue.');
   });
+
+  it('asks for a retry without blaming the user when results cannot be summarized', () => {
+    expect(buildFallbackResponse([], false)).toBe(
+      "I retrieved data for this request but couldn't turn it into a reliable answer. Please retry; you don't need to rephrase the request.",
+    );
+  });
 });

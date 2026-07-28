@@ -747,7 +747,7 @@ export const meetingCaptureOwnerships = pgTable(
     ),
     surfaceModeCheck: check(
       'capture_ownerships_surface_mode_check',
-      sql`(${table.ownerMode} = 'BOT' and ${table.ownerSurface} in ('WEB', 'DESKTOP', 'AUTOMATION')) or (${table.ownerMode} = 'LOCAL_SYSTEM_AUDIO' and ${table.ownerSurface} in ('DESKTOP', 'LEGACY'))`,
+      sql`(${table.ownerMode} = 'BOT' and ${table.ownerSurface} in ('WEB', 'DESKTOP', 'BROWSER_EXTENSION', 'AUTOMATION')) or (${table.ownerMode} = 'LOCAL_SYSTEM_AUDIO' and ${table.ownerSurface} in ('DESKTOP', 'LEGACY'))`,
     ),
     activeLinkCheck: check(
       'capture_ownerships_active_link_check',

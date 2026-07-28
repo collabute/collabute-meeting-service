@@ -1,10 +1,11 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { captureCommandFingerprint } from '../../database/schema/meeting-capture.contracts';
 import {
   BOT_EXECUTION_RESERVATION,
   BotExecutionConsentError,
   type BotExecutionReserver,
 } from '../bot-execution/bot-execution.types';
+import { isCaptureConsentPolicyCurrent } from './capture-consent-policy';
 import { CaptureApiException } from './capture-api.error';
 import type {
   BrowserCaptureInput,
@@ -31,6 +32,8 @@ import {
 
 @Injectable()
 export class CaptureApiService {
+  private readonly logger = new Logger(CaptureApiService.name);
+
   constructor(
     @Inject(CAPTURE_API_REPOSITORY) private readonly repository: CaptureApiRepository,
     @Inject(CAPTURE_ENTITLEMENT_RESOLVER)
@@ -338,6 +341,11 @@ export class CaptureApiService {
           'The consent receipt is invalid or no longer applicable.',
         );
       }
+      this.logger.warn({
+        event: 'bot_execution_reservation_failed',
+        captureId: sessionId,
+        ...this.describeReservationFailure(error),
+      });
       throw new CaptureApiException(
         'CAPTURE_CONFLICT',
         'conflict',
@@ -372,6 +380,38 @@ export class CaptureApiService {
     return platform;
   }
 
+  private describeReservationFailure(error: unknown): {
+    errorName: string;
+    errorMessage: string;
+    errorCode?: string;
+    errorConstraint?: string;
+  } {
+    let current: unknown = error;
+    let deepest: unknown = error;
+    while (current && typeof current === 'object') {
+      deepest = current;
+      current = (current as { cause?: unknown }).cause;
+    }
+    const details =
+      deepest && typeof deepest === 'object'
+        ? (deepest as {
+            name?: unknown;
+            message?: unknown;
+            code?: unknown;
+            constraint?: unknown;
+          })
+        : {};
+    return {
+      errorName: typeof details.name === 'string' ? details.name : 'UnknownError',
+      errorMessage:
+        typeof details.message === 'string'
+          ? details.message.slice(0, 500)
+          : 'Unknown bot reservation failure',
+      ...(typeof details.code === 'string' ? { errorCode: details.code } : {}),
+      ...(typeof details.constraint === 'string' ? { errorConstraint: details.constraint } : {}),
+    };
+  }
+
   private validateBrowserTarget(input: BrowserCaptureInput): 'GOOGLE_MEET' {
     try {
       const url = new URL(input.meetingUrl);
@@ -401,7 +441,13 @@ export class CaptureApiService {
       );
     }
     const disclosure = await this.requireCurrentConsent(actor);
-    if (!policy.consentVersion || policy.consentVersion !== disclosure.version) {
+    if (
+      !isCaptureConsentPolicyCurrent({
+        surface: actor.captureProvenance!.surface,
+        policyConsentVersion: policy.consentVersion,
+        disclosureVersion: disclosure.version,
+      })
+    ) {
       throw new CaptureApiException(
         'CAPTURE_CONSENT_REQUIRED',
         'consent',

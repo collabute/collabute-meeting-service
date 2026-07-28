@@ -28,6 +28,7 @@ import { reduceCaptureProviderEvent } from '../state/capture-state.reducer';
 import { BOT_TERMINALIZER, type BotTerminalizer } from '../bot-execution/bot-terminalizer.types';
 import { requiresProviderCancellation } from './capture-cancellation';
 import { resolveRetryScheduledJoinAt } from './capture-retry';
+import { RECONCILABLE_CAPTURE_SESSION_STATUSES } from '../reconciliation/capture-reconciliation-policy';
 
 const ACTIVE_ATTEMPTS: CaptureAttemptStatus[] = [
   'CREATED',
@@ -39,14 +40,6 @@ const ACTIVE_ATTEMPTS: CaptureAttemptStatus[] = [
   'CALL_ENDED',
   'UNKNOWN',
 ];
-const ACTIVE_SESSIONS: CaptureSessionStatus[] = [
-  'SCHEDULED',
-  'DISPATCHING',
-  'ACTIVE',
-  'PROCESSING',
-  'CANCEL_REQUESTED',
-];
-
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
@@ -889,7 +882,7 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
     return this.listReconcile(
       and(
         or(
-          inArray(meetingCaptureSessions.status, ACTIVE_SESSIONS),
+          inArray(meetingCaptureSessions.status, RECONCILABLE_CAPTURE_SESSION_STATUSES),
           and(
             inArray(meetingCaptureAttempts.status, ['CREATED', 'UNKNOWN']),
             sql`${meetingCaptureAttempts.providerAttemptId} is null`,
@@ -990,8 +983,8 @@ export class CaptureSchedulerRepository implements CaptureSchedulerStore {
         (!unresolved &&
           (currentAttempt.providerAttemptId !== snapshot.providerAttemptId ||
             session.version !== attempt.sessionVersion ||
-            !['SCHEDULED', 'DISPATCHING', 'ACTIVE', 'PROCESSING', 'CANCEL_REQUESTED'].includes(
-              session.status,
+            !RECONCILABLE_CAPTURE_SESSION_STATUSES.includes(
+              session.status as (typeof RECONCILABLE_CAPTURE_SESSION_STATUSES)[number],
             ) ||
             (session.status === 'CANCEL_REQUESTED' &&
               !['FAILED', 'DONE'].includes(currentAttempt.status))))

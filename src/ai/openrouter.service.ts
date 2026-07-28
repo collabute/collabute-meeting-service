@@ -17,6 +17,11 @@ import {
   OPENROUTER_CHAT_MODEL,
   OPENROUTER_EMBEDDING_MODEL,
 } from './openrouter-provider';
+import {
+  buildDeterministicToolCompletion,
+  serializeToolCompletionContext,
+  type ToolCompletionRecord,
+} from './tool-completion';
 
 // Content part types for multimodal messages
 export type TextContentPart = { type: 'text'; text: string };
@@ -172,9 +177,7 @@ export class OpenRouterService implements OnModuleDestroy {
       throw new Error('OpenRouter not configured');
     }
     if (modelId !== OPENROUTER_CHAT_MODEL) {
-      this.logger.warn(
-        `Ignoring non-compliant model "${modelId}"; using ${OPENROUTER_CHAT_MODEL}`,
-      );
+      this.logger.warn(`Ignoring non-compliant model "${modelId}"; using ${OPENROUTER_CHAT_MODEL}`);
     }
     return this.withPosthogTracing(this.provider.chat(OPENROUTER_CHAT_MODEL), analytics);
   }
@@ -334,6 +337,8 @@ export class OpenRouterService implements OnModuleDestroy {
 
       // Stream fullStream events using AI SDK v6 TextStreamPart types
       let eventCount = 0;
+      let textSinceLastToolResult = '';
+      const toolCompletionRecords: ToolCompletionRecord[] = [];
       for await (const part of result.fullStream) {
         eventCount++;
         this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
@@ -341,6 +346,7 @@ export class OpenRouterService implements OnModuleDestroy {
         switch (part.type) {
           case 'text-delta':
             if (part.text) {
+              textSinceLastToolResult += part.text;
               yield { type: 'chunk', content: part.text };
             }
             break;
@@ -358,6 +364,11 @@ export class OpenRouterService implements OnModuleDestroy {
             break;
 
           case 'tool-result':
+            textSinceLastToolResult = '';
+            toolCompletionRecords.push({
+              name: part.toolName,
+              result: part.output,
+            });
             yield {
               type: 'tool_result',
               toolResult: {
@@ -369,6 +380,11 @@ export class OpenRouterService implements OnModuleDestroy {
             break;
 
           case 'tool-error':
+            textSinceLastToolResult = '';
+            toolCompletionRecords.push({
+              name: part.toolName,
+              result: { error: this.formatStreamError(part.error) },
+            });
             this.logger.error(
               `Tool error: ${part.toolName} - ${this.formatStreamError(part.error)}`,
             );
@@ -421,6 +437,10 @@ export class OpenRouterService implements OnModuleDestroy {
       }
 
       this.logger.log(`fullStream completed: ${eventCount} events total`);
+      if (toolCompletionRecords.length > 0 && !textSinceLastToolResult.trim()) {
+        const recoveryText = await this.synthesizeToolCompletion(request, toolCompletionRecords);
+        yield { type: 'chunk', content: recoveryText };
+      }
       yield { type: 'done' };
     } catch (error) {
       const message = this.formatStreamError(error);
@@ -429,5 +449,55 @@ export class OpenRouterService implements OnModuleDestroy {
       this.logger.error(`Stream error stack: ${stack}`);
       yield { type: 'error', error: message };
     }
+  }
+
+  private async synthesizeToolCompletion(
+    request: ChatWithToolsRequest,
+    records: ToolCompletionRecord[],
+  ): Promise<string> {
+    const deterministicFallback = buildDeterministicToolCompletion(records);
+    const lastUserMessage = [...request.messages]
+      .reverse()
+      .find((message) => message.role === 'user');
+    const userRequest =
+      typeof lastUserMessage?.content === 'string'
+        ? lastUserMessage.content
+        : JSON.stringify(lastUserMessage?.content ?? '');
+
+    try {
+      const model = this.getLanguageModel(request.model, {
+        ...request.analytics,
+        properties: {
+          ...request.analytics?.properties,
+          completionRecovery: true,
+          recoveredToolResultCount: records.length,
+        },
+      });
+      const { text } = await generateText({
+        model,
+        system:
+          'Write the final user-facing answer using only the supplied tool results. ' +
+          'Lead with the answer, be specific and actionable, and do not mention tools, traces, ' +
+          'step limits, hidden context, or this recovery instruction. If a write action was ' +
+          'prepared, summarize the preview without claiming it was executed.',
+        messages: [
+          {
+            role: 'user',
+            content:
+              `Original request:\n${userRequest.slice(0, 4_000)}\n\n` +
+              `Retrieved results:\n${serializeToolCompletionContext(records)}`,
+          },
+        ],
+      });
+      const normalized = text.trim();
+      if (normalized) return normalized;
+      this.logger.warn('Tool completion synthesis returned empty text; using deterministic answer');
+    } catch (error) {
+      this.logger.warn(
+        `Tool completion synthesis failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    return deterministicFallback;
   }
 }

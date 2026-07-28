@@ -22,6 +22,7 @@ import {
   type CaptureCommandStatus,
 } from '../../database/schema';
 import { createId } from '../../database/schema/utils';
+import { isCaptureConsentPolicyCurrent } from '../api/capture-consent-policy';
 import { CaptureOwnershipRepository } from '../ownership/ownership.repository';
 import type {
   CaptureOwnershipDecision,
@@ -630,7 +631,7 @@ export class BotExecutionRepository {
       policies.find((candidate) => candidate.scope === 'USER') ??
       policies.find((candidate) => candidate.scope === 'ORGANIZATION') ??
       null;
-    if (!policy || policy.mode === 'DISABLED' || !policy.consentVersion) {
+    if (!policy || policy.mode === 'DISABLED') {
       throw new BotExecutionConsentError('BOT execution policy is no longer enabled');
     }
 
@@ -651,7 +652,14 @@ export class BotExecutionRepository {
       .orderBy(desc(meetingCaptureDisclosures.publishedAt))
       .limit(1)
       .for('share');
-    if (!disclosure || policy.consentVersion !== disclosure.version) {
+    if (
+      !disclosure ||
+      !isCaptureConsentPolicyCurrent({
+        surface: input.surface,
+        policyConsentVersion: policy.consentVersion,
+        disclosureVersion: disclosure.version,
+      })
+    ) {
       throw new BotExecutionConsentError('BOT execution disclosure is no longer current');
     }
 

@@ -192,6 +192,7 @@ describe('MeetingsService dashboard reads', () => {
         mode: 'STANDARD',
         scheduledStart: null,
         actualStart: new Date('2026-07-23T10:00:00.000Z'),
+        actualEnd: new Date('2026-07-23T10:42:00.000Z'),
         participantCount: 3,
         taskCount: 0,
         hasTranscription: true,
@@ -221,7 +222,13 @@ describe('MeetingsService dashboard reads', () => {
         { page: 1, limit: 50 },
       ),
     ).resolves.toEqual({
-      meetings: [expect.objectContaining({ id: 'meeting-1', participantCount: 3 })],
+      meetings: [
+        expect.objectContaining({
+          id: 'meeting-1',
+          actualEnd: new Date('2026-07-23T10:42:00.000Z'),
+          participantCount: 3,
+        }),
+      ],
       total: 1,
       page: 1,
       limit: 50,
@@ -239,6 +246,7 @@ describe('MeetingsService dashboard reads', () => {
       mode: 'STANDARD',
       scheduledStart: null,
       actualStart: new Date('2026-07-23T10:00:00.000Z'),
+      actualEnd: new Date('2026-07-23T10:42:00.000Z'),
       participantCount: 2,
       taskCount: 0,
       hasTranscription: true,
@@ -265,6 +273,7 @@ describe('MeetingsService dashboard reads', () => {
       mode: 'STANDARD',
       scheduledStart: null,
       actualStart: new Date('2026-07-23T10:00:00.000Z'),
+      actualEnd: new Date('2026-07-23T10:42:00.000Z'),
       participantCount: 2,
       taskCount: 0,
       hasTranscription: true,

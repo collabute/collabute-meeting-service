@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, gt, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import {
   DrizzleService,
   calendarEvents,
@@ -128,6 +128,7 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
             ),
           ),
         );
+      await this.terminalizeDeadLetteredMeetingsInTransaction(tx, now);
       const [job] = await tx
         .select()
         .from(meetingCaptureTranscriptIngestionJobs)
@@ -290,6 +291,40 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
         leaseToken,
       };
     });
+  }
+
+  /**
+   * Transcript jobs can become terminal while recovering an expired final
+   * lease, before a worker owns a claim. Repair those public meetings on every
+   * queue tick so a missed worker callback or an older deployment can never
+   * strand an already-dead-lettered capture in SCHEDULED/PROCESSING.
+   */
+  private async terminalizeDeadLetteredMeetingsInTransaction(
+    tx: DatabaseTransaction,
+    now: Date,
+  ): Promise<void> {
+    await tx
+      .update(meetings)
+      .set({
+        status: 'FAILED',
+        actualEnd: sql`coalesce(${meetings.actualEnd}, ${now})`,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          inArray(meetings.status, ['SCHEDULED', 'IN_PROGRESS', 'PROCESSING']),
+          sql`exists (
+            select 1
+            from ${meetingCaptureSessions} failed_session
+            join ${meetingCaptureTranscriptIngestionJobs} failed_job
+              on failed_job.session_id = failed_session.id
+             and failed_job.organization_id = failed_session.organization_id
+            where failed_session.meeting_id = ${meetings.id}
+              and failed_session.organization_id = ${meetings.organizationId}
+              and failed_job.status = 'DEAD_LETTER'
+          )`,
+        ),
+      );
   }
 
   /**
@@ -522,7 +557,39 @@ export class TranscriptIngestionJobRepository implements TranscriptIngestionJobS
             gt(meetingCaptureTranscriptIngestionJobs.leaseExpiresAt, sql`clock_timestamp()`),
           ),
         );
-      return (updated.rowCount ?? 0) === 1;
+      if ((updated.rowCount ?? 0) !== 1) return false;
+      if (terminal) {
+        const [session] = await tx
+          .select({
+            endedAt: meetingCaptureSessions.endedAt,
+          })
+          .from(meetingCaptureSessions)
+          .where(
+            and(
+              eq(meetingCaptureSessions.id, claim.sessionId),
+              eq(meetingCaptureSessions.organizationId, claim.organizationId),
+            ),
+          )
+          .limit(1);
+        // A terminal transcript failure must also terminalise the public
+        // meeting. Otherwise the capture is finished while the dashboard
+        // remains indefinitely SCHEDULED/PROCESSING with an empty detail page.
+        await tx
+          .update(meetings)
+          .set({
+            status: 'FAILED',
+            actualEnd: session?.endedAt ?? now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(meetings.id, claim.meetingId),
+              eq(meetings.organizationId, claim.organizationId),
+              inArray(meetings.status, ['SCHEDULED', 'IN_PROGRESS', 'PROCESSING']),
+            ),
+          );
+      }
+      return true;
     });
   }
 

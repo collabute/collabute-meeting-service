@@ -85,6 +85,7 @@ describe('ChatService smart routing', () => {
     prepareAssignTask: makeTool(),
     confirmAction: makeTool(),
     getOverdueTasks: makeTool(),
+    getBacklogRiskTasks: makeTool(),
     listVercelProjects: makeTool(),
     listVercelDeployments: makeTool(),
     getVercelDeployment: makeTool(),
@@ -283,6 +284,39 @@ describe('ChatService smart routing', () => {
     expect(plan.candidateIntents).toContain('task');
     expect(plan.selectedTools).toEqual(
       expect.arrayContaining(['prepareUpdateTask', 'prepareAssignTask']),
+    );
+  });
+
+  it('routes ownerless stalled backlog triage exclusively to the scoped backlog tool', async () => {
+    const message =
+      'Help me prioritize and assign the 136 ownerless tasks in Collabute. Which should be assigned, deferred, or closed? Start with the ones stalled 30+ days.';
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(message, {}, allTools);
+
+    expect(plan.intent).toBe('task');
+    expect(plan.candidateIntents).toContain('task');
+    expect(plan.eligibleToolNames).toEqual(['getBacklogRiskTasks']);
+    expect(plan.selectedTools).toEqual(['getBacklogRiskTasks']);
+    expect(
+      (
+        service as unknown as { shouldRequireToolCallForPlan: Function }
+      ).shouldRequireToolCallForPlan(message, plan, plan.tools),
+    ).toBe(true);
+
+    const dynamicTooling = (
+      service as unknown as { buildDynamicToolingContext: Function }
+    ).buildDynamicToolingContext(plan.tools, plan.selectedTools, {
+      restrictToWarmStart: true,
+    });
+    expect(Object.keys(dynamicTooling.tools)).toEqual(['getBacklogRiskTasks']);
+    expect(dynamicTooling.activeTools).toEqual(['getBacklogRiskTasks']);
+    expect(dynamicTooling.capabilityIndex).toBe('');
+    expect(dynamicTooling.prepareStep({ stepNumber: 0 })).toEqual(
+      expect.objectContaining({ toolChoice: 'required' }),
+    );
+    expect(dynamicTooling.prepareStep({ stepNumber: 1 })).toEqual(
+      expect.objectContaining({ toolChoice: 'auto' }),
     );
   });
 

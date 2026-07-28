@@ -26,6 +26,45 @@ const claim: ClaimedTranscriptIngestionJob = {
 };
 
 describe('TranscriptIngestionJobRepository lease renewal', () => {
+  it('repairs meetings linked to already dead-lettered transcript jobs before claiming', async () => {
+    const exhaustedWhere = jest.fn().mockResolvedValue({ rowCount: 0 });
+    const meetingWhere = jest.fn().mockResolvedValue({ rowCount: 1 });
+    const exhaustedSet = jest.fn(() => ({ where: exhaustedWhere }));
+    const meetingSet = jest.fn(() => ({ where: meetingWhere }));
+    const tx = {
+      update: jest
+        .fn()
+        .mockReturnValueOnce({ set: exhaustedSet })
+        .mockReturnValueOnce({ set: meetingSet }),
+      select: jest.fn(() => ({
+        from: jest.fn(() => ({
+          where: jest.fn(() => ({
+            orderBy: jest.fn(() => ({
+              limit: jest.fn(() => ({ for: jest.fn().mockResolvedValue([]) })),
+            })),
+          })),
+        })),
+      })),
+    };
+    const repository = new TranscriptIngestionJobRepository({
+      db: {
+        transaction: async (operation: (transaction: typeof tx) => Promise<unknown>) =>
+          operation(tx),
+      },
+    } as unknown as DrizzleService);
+    const now = new Date('2026-07-26T13:22:00.000Z');
+
+    await expect(repository.claimDue('worker-1', now, 90_000)).resolves.toBeNull();
+
+    expect(meetingSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'FAILED',
+        updatedAt: now,
+      }),
+    );
+    expect(meetingWhere).toHaveBeenCalledTimes(1);
+  });
+
   it('extends only the claimed lease and never persists the raw token', async () => {
     const where = jest.fn().mockResolvedValue({ rowCount: 1 });
     const set = jest.fn(() => ({ where }));
@@ -116,6 +155,63 @@ describe('TranscriptIngestionJobRepository lease renewal', () => {
     expect(where).toHaveBeenCalledTimes(1);
   });
 
+  it('marks the linked meeting failed when transcript ingestion terminalises', async () => {
+    const tokenHash = createHash('sha256').update(claim.leaseToken).digest('hex');
+    const current = {
+      status: 'LEASED',
+      leaseGeneration: claim.jobLeaseGeneration,
+      leaseTokenSha256: tokenHash,
+      attemptCount: 1,
+      maxAttempts: 3,
+    };
+    const jobWhere = jest.fn().mockResolvedValue({ rowCount: 1 });
+    const meetingWhere = jest.fn().mockResolvedValue({ rowCount: 1 });
+    const jobSet = jest.fn(() => ({ where: jobWhere }));
+    const meetingSet = jest.fn(() => ({ where: meetingWhere }));
+    const tx = {
+      select: jest
+        .fn()
+        .mockReturnValueOnce({
+          from: jest.fn(() => ({
+            where: jest.fn(() => ({
+              limit: jest.fn(() => ({ for: jest.fn().mockResolvedValue([current]) })),
+            })),
+          })),
+        })
+        .mockReturnValueOnce({
+          from: jest.fn(() => ({
+            where: jest.fn(() => ({
+              limit: jest.fn().mockResolvedValue([{ endedAt: new Date('2026-07-25T12:06:28Z') }]),
+            })),
+          })),
+        }),
+      update: jest
+        .fn()
+        .mockReturnValueOnce({ set: jobSet })
+        .mockReturnValueOnce({ set: meetingSet }),
+    };
+    const repository = new TranscriptIngestionJobRepository({
+      db: {
+        transaction: async (operation: (transaction: typeof tx) => Promise<unknown>) =>
+          operation(tx),
+      },
+    } as unknown as DrizzleService);
+    const now = new Date('2026-07-25T12:06:28.000Z');
+
+    await expect(repository.retryOrDeadLetter(claim, 'PAYLOAD_INVALID', null, now)).resolves.toBe(
+      true,
+    );
+
+    expect(meetingSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'FAILED',
+        actualEnd: now,
+        updatedAt: now,
+      }),
+    );
+    expect(meetingWhere).toHaveBeenCalledTimes(1);
+  });
+
   it('does not let a clock-ahead worker reclaim or dead-letter an unexpired lease', async () => {
     const predicateSql: string[] = [];
     const dialect = new PgDialect();
@@ -127,6 +223,10 @@ describe('TranscriptIngestionJobRepository lease renewal', () => {
       .mockImplementationOnce(async (predicate: unknown) => {
         recordPredicate(predicate);
         return { rowCount: 0 };
+      })
+      .mockImplementationOnce(async (predicate: unknown) => {
+        recordPredicate(predicate);
+        return { rowCount: 1 };
       })
       .mockImplementationOnce(async (predicate: unknown) => {
         recordPredicate(predicate);

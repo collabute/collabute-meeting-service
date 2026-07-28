@@ -174,6 +174,8 @@ function policyView(policy: CapturePolicyView = organizationPolicy): CapturePoli
 
 function fakeDatabase(options: {
   policies?: Array<Record<string, unknown>>;
+  disclosures?: Array<Record<string, unknown>>;
+  receipts?: Array<Record<string, unknown>>;
   commands?: Array<Record<string, unknown>>;
   sessions?: Array<Record<string, unknown>>;
   calendarEvents?: Array<Record<string, unknown>>;
@@ -183,35 +185,39 @@ function fakeDatabase(options: {
   const now = new Date('2026-07-11T00:00:00.000Z');
   const committed = {
     policies: structuredClone(options.policies ?? []),
-    disclosures: [
-      {
-        id: 'disclosure-web-v1',
-        surface: 'WEB',
-        version: 'v1',
-        sha256: 'a'.repeat(64),
-        documentUrl: 'https://collabute.ai/legal/meeting-capture-v1',
-        publishedAt: new Date('2026-07-01T00:00:00.000Z'),
-        expiresAt: null,
-        revokedAt: null,
-      },
-    ],
-    receipts: [
-      {
-        id: 'receipt-1',
-        organizationId: 'org-1',
-        userId: 'user-1',
-        disclosureId: 'disclosure-web-v1',
-        surface: 'WEB',
-        acceptedClientSessionId: 'client-session-1',
-        action: 'GRANTED',
-        disclosureVersion: 'v1',
-        disclosureSha256: 'a'.repeat(64),
-        acceptedAt: now,
-        expiresAt: new Date('2027-07-11T00:00:00.000Z'),
-        revokedAt: null,
-        occurredAt: now,
-      },
-    ] as Array<Record<string, unknown>>,
+    disclosures: structuredClone(
+      options.disclosures ?? [
+        {
+          id: 'disclosure-web-v1',
+          surface: 'WEB',
+          version: 'v1',
+          sha256: 'a'.repeat(64),
+          documentUrl: 'https://collabute.ai/legal/meeting-capture-v1',
+          publishedAt: new Date('2026-07-01T00:00:00.000Z'),
+          expiresAt: null,
+          revokedAt: null,
+        },
+      ],
+    ),
+    receipts: structuredClone(
+      options.receipts ?? [
+        {
+          id: 'receipt-1',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          disclosureId: 'disclosure-web-v1',
+          surface: 'WEB',
+          acceptedClientSessionId: 'client-session-1',
+          action: 'GRANTED',
+          disclosureVersion: 'v1',
+          disclosureSha256: 'a'.repeat(64),
+          acceptedAt: now,
+          expiresAt: new Date('2027-07-11T00:00:00.000Z'),
+          revokedAt: null,
+          occurredAt: now,
+        },
+      ],
+    ) as Array<Record<string, unknown>>,
     sessions: structuredClone(options.sessions ?? []) as Array<Record<string, unknown>>,
     commands: [...(options.commands ?? [])],
     calendarEvents: structuredClone(options.calendarEvents ?? []),
@@ -388,8 +394,38 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
     );
   });
 
-  it('serializes distinct browser event IDs for the same meeting before checking for a replay', async () => {
-    const fake = fakeDatabase({ policies: [organizationPolicy] });
+  it('persists an installation-bound browser receipt independently of the web policy disclosure version', async () => {
+    const browserDisclosure = {
+      id: 'disclosure-browser-v2',
+      surface: 'BROWSER_EXTENSION',
+      version: 'browser-v2',
+      sha256: 'b'.repeat(64),
+      documentUrl: 'https://collabute.ai/legal/browser-speaker-labels-v2',
+      publishedAt: new Date('2026-07-10T00:00:00.000Z'),
+      expiresAt: null,
+      revokedAt: null,
+    };
+    const fake = fakeDatabase({
+      policies: [organizationPolicy],
+      disclosures: [browserDisclosure],
+      receipts: [
+        {
+          id: 'receipt-browser-v2',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          disclosureId: browserDisclosure.id,
+          surface: 'BROWSER_EXTENSION',
+          acceptedClientSessionId: 'browser-installation-1',
+          action: 'GRANTED',
+          disclosureVersion: browserDisclosure.version,
+          disclosureSha256: browserDisclosure.sha256,
+          acceptedAt: new Date('2026-07-11T00:00:00.000Z'),
+          expiresAt: new Date('2027-07-11T00:00:00.000Z'),
+          revokedAt: null,
+          occurredAt: new Date('2026-07-11T00:00:00.000Z'),
+        },
+      ],
+    });
     const repository = new DrizzleCaptureApiRepository({ db: fake.db } as never);
     await repository.reserveManual({
       ...manualInput(policyView()),
@@ -398,6 +434,11 @@ describe('DrizzleCaptureApiRepository transaction boundaries', () => {
       source: 'BROWSER',
     });
     expect(fake.operations).toEqual(['advisory-lock', 'session', 'command']);
+    expect(fake.committed.sessions[0]).toEqual(
+      expect.objectContaining({
+        consentDisclosureVersion: 'browser-v2',
+      }),
+    );
   });
 
   it('reuses the synced calendar capture session instead of creating a parallel meeting path', async () => {

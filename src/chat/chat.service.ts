@@ -543,6 +543,7 @@ export class ChatService {
       getProjectStatus: 'Checking project status',
       getMyTasks: 'Fetching your tasks',
       getOverdueTasks: 'Finding overdue tasks',
+      getBacklogRiskTasks: 'Loading ownerless backlog',
       searchTasks: 'Searching tasks',
       getRecentActivity: 'Getting recent activity',
       getSlackConversations: 'Fetching Slack messages',
@@ -782,6 +783,10 @@ export class ChatService {
     plan: Pick<RoutedMessagePlan, 'candidateIntents' | 'selectedTools'>,
     tools: Record<string, ToolDefinition>,
   ): boolean {
+    if (this.isScopedBacklogRiskQuery(message) && tools.getBacklogRiskTasks) {
+      return true;
+    }
+
     if (/search slack,\s*meetings,\s*and tasks for/i.test(message)) {
       return true;
     }
@@ -798,6 +803,18 @@ export class ChatService {
     return plan.selectedTools.some(
       (toolName) => toolName in tools && CONFIRMATION_REQUIRED_TOOLS.has(toolName),
     );
+  }
+
+  private isScopedBacklogRiskQuery(message: string): boolean {
+    const normalized = message.toLowerCase();
+    const targetsBacklogPopulation =
+      /\b(ownerless|unassigned|unowned|no assignee|without an assignee)\b/.test(normalized) ||
+      /\btriage\b.*\bbacklog\b/.test(normalized);
+    const requestsRiskTriage =
+      /\b(stalled|stale|untouched|inactive|30\+?\s*days?)\b/.test(normalized) ||
+      /\b(assign|defer|close|prioriti[sz]e|triage)\b/.test(normalized);
+
+    return targetsBacklogPopulation && requestsRiskTriage;
   }
 
   private async planToolsForMessage(
@@ -843,7 +860,10 @@ export class ChatService {
     // per-domain regex routing to pre-prune within a domain — the model expands
     // beyond the warm-start on demand via the search_tools/load_tools meta-tools,
     // so over-pruning here can no longer make a capability unreachable.
-    const tools = eligibleTools;
+    const tools =
+      this.isScopedBacklogRiskQuery(message) && eligibleTools.getBacklogRiskTasks
+        ? this.pickToolsByNames(['getBacklogRiskTasks'], eligibleTools)
+        : eligibleTools;
     const eligibleToolNames = Object.keys(tools);
     const selectedTools = eligibleToolNames;
 
@@ -883,6 +903,7 @@ export class ChatService {
   private buildDynamicToolingContext(
     allTools: Record<string, ToolDefinition>,
     warmStartNames: string[],
+    options: { restrictToWarmStart?: boolean } = {},
   ): {
     tools: Record<string, ToolDefinition>;
     activeTools: string[];
@@ -890,9 +911,10 @@ export class ChatService {
     warmStartTools: Record<string, ToolDefinition>;
     capabilityIndex: string;
   } {
+    const restrictToWarmStart = options.restrictToWarmStart === true;
     const registry = buildToolRegistry(allTools);
     const activatedSet = new Set<string>();
-    const META = ['search_tools', 'load_tools'];
+    const META = restrictToWarmStart ? [] : ['search_tools', 'load_tools'];
 
     const searchTool: ToolDefinition = {
       description:
@@ -970,11 +992,13 @@ export class ChatService {
       },
     };
 
-    const tools: Record<string, ToolDefinition> = {
-      ...allTools,
-      search_tools: searchTool,
-      load_tools: loadTool,
-    };
+    const tools: Record<string, ToolDefinition> = restrictToWarmStart
+      ? { ...allTools }
+      : {
+          ...allTools,
+          search_tools: searchTool,
+          load_tools: loadTool,
+        };
 
     const warmStart = warmStartNames.filter((name) => allTools[name]);
     if (warmStart.includes('fetchWorkspaceContext') && allTools.getWorkspaceContext) {
@@ -984,8 +1008,11 @@ export class ChatService {
     for (const name of warmStart) warmStartTools[name] = allTools[name];
 
     const activeTools = [...new Set([...warmStart, ...META])];
-    const prepareStep: PrepareStepFunction = () => ({
+    const prepareStep: PrepareStepFunction = ({ stepNumber }) => ({
       activeTools: [...new Set([...warmStart, ...activatedSet, ...META])],
+      ...(restrictToWarmStart
+        ? { toolChoice: stepNumber === 0 ? ('required' as const) : ('auto' as const) }
+        : {}),
     });
 
     return {
@@ -993,7 +1020,9 @@ export class ChatService {
       activeTools,
       prepareStep,
       warmStartTools,
-      capabilityIndex: this.buildCapabilityIndex(registryDomains(registry)),
+      capabilityIndex: restrictToWarmStart
+        ? ''
+        : this.buildCapabilityIndex(registryDomains(registry)),
     };
   }
 
@@ -1767,9 +1796,14 @@ export class ChatService {
     // Progressive disclosure: register the full authorized tool set with the model,
     // expose only the warm-start subset + the search_tools/load_tools meta-tools, and
     // let the model activate anything else on demand. `tools` is the full registered set.
+    const restrictToBacklogRiskTool = this.isScopedBacklogRiskQuery(textContent);
+    const registeredTools = restrictToBacklogRiskTool
+      ? this.pickToolsByNames(effectiveRoutedPlan.selectedTools, allTools)
+      : allTools;
     const dynamicTooling = this.buildDynamicToolingContext(
-      allTools,
+      registeredTools,
       effectiveRoutedPlan.selectedTools,
+      { restrictToWarmStart: restrictToBacklogRiskTool },
     );
     const tools = dynamicTooling.tools;
 
@@ -2587,6 +2621,66 @@ export class ChatService {
           const cacheKey = `tool:tasks:overdue:${userContext.userId}:${limit}`;
           return this.getCachedOrExecute(cacheKey, 30, () =>
             this.executeOverdueTasksTool(userContext, limit, sessionContext?.preferredTaskProvider),
+          );
+        }),
+      },
+
+      getBacklogRiskTasks: {
+        description:
+          'Get the exact ownerless, stale task backlog for one Linear or Jira project, including tasks with or without due dates. Use this instead of repeated broad task searches when the user asks to triage, prioritize, assign, defer, or close ownerless/stalled backlog items.',
+        inputSchema: z.object({
+          providerType: z
+            .enum(['LINEAR', 'JIRA'])
+            .optional()
+            .catch(undefined)
+            .describe('Task provider. Omit to use the connected provider.'),
+          projectId: z
+            .string()
+            .optional()
+            .describe('Exact provider project/team ID when supplied by a proactive card.'),
+          projectName: z
+            .string()
+            .optional()
+            .describe('Project name from the user request, such as Collabute.'),
+          missingDueDate: z
+            .boolean()
+            .catch(false)
+            .default(false)
+            .describe(
+              'Set true only when the user or briefing card explicitly asks for tasks without due dates.',
+            ),
+          staleDays: z.coerce
+            .number()
+            .int()
+            .min(1)
+            .max(365)
+            .catch(30)
+            .default(30)
+            .describe('Minimum inactivity age in days.'),
+          limit: z.coerce
+            .number()
+            .int()
+            .min(1)
+            .max(50)
+            .catch(25)
+            .default(25)
+            .describe('Maximum tasks to return.'),
+          offset: z.coerce.number().int().min(0).catch(0).default(0).describe('Pagination offset.'),
+        }),
+        execute: wrapWithSpan('getBacklogRiskTasks', async (args: unknown) => {
+          const input = args as {
+            providerType?: TaskProviderPreference;
+            projectId?: string;
+            projectName?: string;
+            missingDueDate: boolean;
+            staleDays: number;
+            limit: number;
+            offset: number;
+          };
+          return this.executeBacklogRiskTasksTool(
+            userContext,
+            input,
+            sessionContext?.preferredTaskProvider,
           );
         }),
       },
@@ -4592,6 +4686,123 @@ export class ChatService {
         tasks: [],
         total: 0,
         error: 'Failed to search tasks',
+      };
+    }
+  }
+
+  private async executeBacklogRiskTasksTool(
+    userContext: UserContext,
+    options: {
+      providerType?: TaskProviderPreference;
+      projectId?: string;
+      projectName?: string;
+      missingDueDate?: boolean;
+      staleDays: number;
+      limit: number;
+      offset: number;
+    },
+    preferredTaskProvider?: TaskProviderPreference,
+  ) {
+    const active = await this.getActiveTaskProvider(userContext.organizationId);
+    const provider = options.providerType ?? preferredTaskProvider ?? active.provider;
+    if (!provider) {
+      return this.createNotConnectedResponse(
+        'backlog_risk_tasks',
+        this.resolveTaskProviderPromptType(preferredTaskProvider),
+      );
+    }
+
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    if (!taskServiceUrl) {
+      return {
+        type: 'backlog_risk_tasks',
+        tasks: [],
+        ownerlessTotal: 0,
+        staleTotal: 0,
+        error: 'Task service not available',
+      };
+    }
+
+    try {
+      const params = new URLSearchParams({
+        providerType: provider,
+        staleDays: String(options.staleDays),
+        limit: String(options.limit),
+        offset: String(options.offset),
+      });
+      if (options.missingDueDate) params.set('missingDueDate', 'true');
+      if (options.projectId) params.set('projectId', options.projectId);
+      if (options.projectName) params.set('projectName', options.projectName);
+
+      const headers = this.buildTaskServiceHeaders(userContext);
+      const [response, membersResponse] = await Promise.all([
+        fetch(`${taskServiceUrl}/external-tasks/backlog-risk?${params}`, { headers }),
+        fetch(
+          `${taskServiceUrl}/external-tasks/team-members?providerType=${encodeURIComponent(provider)}`,
+          { headers },
+        ).catch(() => null),
+      ]);
+      if (!response.ok) {
+        this.logger.error(`Task service backlog-risk error: ${response.status}`);
+        return {
+          type: 'backlog_risk_tasks',
+          tasks: [],
+          ownerlessTotal: 0,
+          staleTotal: 0,
+          error: 'Failed to fetch ownerless backlog',
+        };
+      }
+
+      const data = (await response.json()) as {
+        tasks?: Array<Record<string, unknown>>;
+        ownerlessTotal?: number;
+        staleTotal?: number;
+        criteria?: Record<string, unknown>;
+      };
+      const memberData = membersResponse?.ok
+        ? ((await membersResponse.json()) as {
+            members?: Array<{
+              externalId?: string;
+              displayName?: string;
+              email?: string | null;
+            }>;
+          })
+        : null;
+      return {
+        type: 'backlog_risk_tasks',
+        ownerlessTotal: data.ownerlessTotal ?? 0,
+        staleTotal: data.staleTotal ?? 0,
+        criteria: data.criteria,
+        returned: data.tasks?.length ?? 0,
+        hasMore: options.offset + (data.tasks?.length ?? 0) < (data.staleTotal ?? 0),
+        teamMembers: (memberData?.members ?? []).slice(0, 30).map((member) => ({
+          externalId: member.externalId,
+          displayName: member.displayName,
+          email: member.email,
+        })),
+        tasks: (data.tasks ?? []).map((task) => ({
+          id: task.id,
+          externalKey: task.externalKey,
+          title: task.title,
+          description: task.description,
+          externalUrl: task.externalUrl,
+          status: task.status,
+          priority: task.priority,
+          projectId: task.projectId,
+          projectName: task.projectName,
+          dueDate: task.dueDate,
+          activityAt: task.activityAt,
+          staleDays: task.staleDays,
+        })),
+      };
+    } catch (error) {
+      this.logger.error(`Backlog-risk tool error: ${error}`);
+      return {
+        type: 'backlog_risk_tasks',
+        tasks: [],
+        ownerlessTotal: 0,
+        staleTotal: 0,
+        error: 'Failed to fetch ownerless backlog',
       };
     }
   }
@@ -7371,7 +7582,15 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     // Progressive disclosure: the prompt above describes the warm-start tools; register
     // the full authorized set + the search_tools/load_tools meta-tools so the model can
     // discover and activate anything else on demand.
-    const dynamicTooling = this.buildDynamicToolingContext(allTools, routedPlan.selectedTools);
+    const restrictToBacklogRiskTool = this.isScopedBacklogRiskQuery(safeMessage);
+    const registeredTools = restrictToBacklogRiskTool
+      ? this.pickToolsByNames(routedPlan.selectedTools, allTools)
+      : allTools;
+    const dynamicTooling = this.buildDynamicToolingContext(
+      registeredTools,
+      routedPlan.selectedTools,
+      { restrictToWarmStart: restrictToBacklogRiskTool },
+    );
     tools = dynamicTooling.tools;
     systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
 
@@ -7764,6 +7983,12 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     if (this.hasAnyTool(toolNames, TASK_TOOL_NAMES)) {
       capabilities.push('- Task management (Linear)');
       toolGuidance.push('- For task management: Use task tools');
+      if (toolNames.includes('getBacklogRiskTasks')) {
+        toolGuidance.push(
+          '- For ownerless, stalled, or backlog-triage requests, call getBacklogRiskTasks once with the project name or ID and requested inactivity window. It includes ownerless tasks with or without due dates. Do not approximate this population with repeated searchTasks calls.',
+          '- After getBacklogRiskTasks, group the returned tasks into assign, defer, or close; explain each recommendation briefly, use only returned team members for named owner suggestions, and clearly state that no task was changed.',
+        );
+      }
     }
     if (this.hasAnyTool(toolNames, SLACK_TOOL_NAMES)) {
       capabilities.push('- Slack conversations');

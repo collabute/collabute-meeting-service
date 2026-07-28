@@ -45,6 +45,7 @@ class PosthogSpanHandle {
 export class PosthogTraceHandle {
   readonly id: string;
   private readonly startedAt = Date.now();
+  private latestOutput?: unknown;
 
   constructor(
     private readonly analytics: PosthogAnalyticsService,
@@ -95,6 +96,9 @@ export class PosthogTraceHandle {
   }
 
   update(payload: { output?: unknown; metadata?: Record<string, unknown> }): void {
+    if (payload.output !== undefined) {
+      this.latestOutput = payload.output;
+    }
     this.analytics.captureEvent('ai_trace_updated', this.identifiers, {
       traceName: this.name,
       output: payload.output,
@@ -114,6 +118,15 @@ export class PosthogTraceHandle {
         statusMessage,
       },
     );
+    this.analytics.captureEvent('$ai_trace', this.identifiers, {
+      $ai_trace_id: this.id,
+      $ai_span_name: this.name,
+      $ai_input_state: this.input,
+      $ai_output_state: this.latestOutput,
+      $ai_latency: durationMs / 1_000,
+      $ai_is_error: Boolean(statusMessage),
+      ...(statusMessage ? { $ai_error: statusMessage } : {}),
+    });
   }
 }
 

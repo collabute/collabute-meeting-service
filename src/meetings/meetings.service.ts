@@ -762,6 +762,7 @@ export class MeetingsService {
         mode: meetings.mode,
         scheduledStart: meetings.scheduledStart,
         actualStart: meetings.actualStart,
+        actualEnd: meetings.actualEnd,
         participantCount: sql<number>`(
           select count(*)::integer
           from meeting_participants dashboard_participant
@@ -804,6 +805,7 @@ export class MeetingsService {
         mode: meetings.mode,
         scheduledStart: meetings.scheduledStart,
         actualStart: meetings.actualStart,
+        actualEnd: meetings.actualEnd,
         taskCount: sql<number>`0::integer`.mapWith(Number),
         hasTranscription: sql<boolean>`exists (
           select 1
@@ -1071,15 +1073,9 @@ export class MeetingsService {
       await tx
         .delete(meetingDetectedActions)
         .where(eq(meetingDetectedActions.meetingId, meetingId));
-      await tx
-        .delete(meetingSearchChunks)
-        .where(eq(meetingSearchChunks.meetingId, meetingId));
-      await tx
-        .delete(meetingConversations)
-        .where(eq(meetingConversations.meetingId, meetingId));
-      await tx
-        .delete(meetingParticipants)
-        .where(eq(meetingParticipants.meetingId, meetingId));
+      await tx.delete(meetingSearchChunks).where(eq(meetingSearchChunks.meetingId, meetingId));
+      await tx.delete(meetingConversations).where(eq(meetingConversations.meetingId, meetingId));
+      await tx.delete(meetingParticipants).where(eq(meetingParticipants.meetingId, meetingId));
 
       if (transcriptionIds.length > 0) {
         await tx

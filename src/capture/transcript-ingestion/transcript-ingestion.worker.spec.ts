@@ -80,6 +80,35 @@ describe('TranscriptIngestionWorker', () => {
     );
   });
 
+  it('terminalises an empty provider transcript instead of retrying it as an internal error', async () => {
+    const jobs = {
+      claimDue: jest.fn().mockResolvedValueOnce(claim).mockResolvedValueOnce(null),
+      complete: jest.fn(),
+      retryOrDeadLetter: jest.fn().mockResolvedValue(true),
+    };
+    const worker = new TranscriptIngestionWorker(
+      jobs as never,
+      { execute: jest.fn().mockRejectedValue(new Error('Transcript content is invalid')) },
+      {
+        enabled: true,
+        workerId: 'worker-1',
+        leaseMs: 90_000,
+        retryBaseMs: 5_000,
+        maxJobsPerTick: 1,
+        operationTimeoutMs: 72_000,
+      },
+    );
+
+    await worker.runOnce(new Date('2026-07-25T12:06:28.000Z'));
+
+    expect(jobs.retryOrDeadLetter).toHaveBeenCalledWith(
+      claim,
+      'PAYLOAD_INVALID',
+      null,
+      expect.any(Date),
+    );
+  });
+
   it('does not race a second local tick while a leased claim is still executing', async () => {
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {
