@@ -9,7 +9,11 @@ import {
 import { eq } from 'drizzle-orm';
 import type { MeetingProcessingResult } from '../inngest.types';
 import type { InngestDependencies } from '../inngest.functions';
-import { MEETING_ANALYTICS_EVENTS, trackMeetingEvent } from '../../analytics/collabute-analytics';
+import {
+  MEETING_ANALYTICS_EVENTS,
+  sanitizeAnalyticsError,
+  trackMeetingEvent,
+} from '../../analytics/collabute-analytics';
 import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
 import type { BriefResult, EnrichmentResult } from '../../ai';
 import { buildSpeakerUserMapping } from '../../transcription/speaker-attribution.util';
@@ -967,6 +971,10 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             .where(eq(meetings.id, meetingId));
         });
 
+        // Never attach the raw error message: database query errors embed their
+        // bound parameters (e.g. the full transcript body) in `error.message`.
+        const sanitizedError = sanitizeAnalyticsError(error);
+
         trackMeetingEvent(deps.analytics, {
           event: MEETING_ANALYTICS_EVENTS.WORKFLOW_FAILED,
           distinctId: workflowUserId,
@@ -975,7 +983,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           properties: {
             workflowType: 'meeting_processing',
             meetingId,
-            error: error instanceof Error ? error.message : 'Unknown error',
+            ...sanitizedError,
           },
         });
 
@@ -983,7 +991,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           meetingId,
           transcriptionId: null,
           status: 'failed',
-          error: error instanceof Error ? error.message : 'Unknown error',
+          error: sanitizedError.error,
         };
       }
     },
