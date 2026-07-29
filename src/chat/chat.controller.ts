@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
-import { CurrentUser, type RequestUser, InternalAuthGuard } from '../common';
+import { CurrentUser, type RequestUser, InternalAuthGuard, ZodValidationPipe } from '../common';
 import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { ChatService } from './chat.service';
@@ -107,19 +107,16 @@ export class ChatController {
   @Post('stream')
   async streamChat(
     @CurrentUser() user: RequestUser,
-    @Body() input: ChatMessageInput,
+    @Body(new ZodValidationPipe(ChatMessageSchema)) input: ChatMessageInput,
     @Res() res: Response,
   ): Promise<void> {
     if (!user.organizationId) {
       throw new BadRequestException('User must be part of an organization');
     }
 
-    // Validate input
-    const validated = ChatMessageSchema.parse(input);
-
     // Log request with file count if multimodal
     const fileParts =
-      validated.parts?.filter((p): p is MessagePart & { type: 'file' } => p.type === 'file') || [];
+      input.parts?.filter((p): p is MessagePart & { type: 'file' } => p.type === 'file') || [];
     this.logger.log(
       `Chat stream request from user ${user.id}${fileParts.length > 0 ? ` with ${fileParts.length} file(s)` : ''}`,
     );
@@ -150,7 +147,7 @@ export class ChatController {
         permissions: user.permissions,
       };
 
-      const generator = this.chatService.streamChat(validated, userContext);
+      const generator = this.chatService.streamChat(input, userContext);
 
       for await (const event of generator) {
         const data = JSON.stringify(event);
@@ -184,13 +181,11 @@ export class ChatController {
   @Post()
   async chat(
     @CurrentUser() user: RequestUser,
-    @Body() input: ChatMessageInput,
+    @Body(new ZodValidationPipe(ChatMessageSchema)) input: ChatMessageInput,
   ): Promise<{ message: string; conversationId: string }> {
     if (!user.organizationId) {
       throw new BadRequestException('User must be part of an organization');
     }
-
-    const validated = ChatMessageSchema.parse(input);
 
     this.logger.log(`Chat request from user ${user.id}`);
 
@@ -204,7 +199,7 @@ export class ChatController {
       permissions: user.permissions,
     };
 
-    return this.chatService.getResponse(validated, userContext);
+    return this.chatService.getResponse(input, userContext);
   }
 
   /**
