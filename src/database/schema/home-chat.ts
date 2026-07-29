@@ -2,11 +2,51 @@ import { pgTable, text, timestamp, index, jsonb } from 'drizzle-orm/pg-core';
 import { relations, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
 
-export interface HomeChatDisplayPart {
+export interface HomeChatPastedTextDisplayPart {
   type: 'pasted_text';
   label: string;
   text: string;
 }
+
+export const HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES = [
+  'task_preview',
+  'bulk_task_preview',
+  'calendar_event_preview',
+  'email_preview',
+  'notion_page_preview',
+  'company_brain_preview',
+] as const;
+
+export const HOME_CHAT_CONFIRMATION_ACTIONS = [
+  'ingest',
+  'correct',
+  'remove',
+  'create',
+  'update',
+  'assign',
+  'append',
+  'update_properties',
+] as const;
+
+export interface HomeChatAssistantConfirmationDisplayPart {
+  type: 'assistant_confirmation';
+  pendingId: string;
+  artifactType: (typeof HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES)[number];
+  toolName: string;
+  preview: {
+    action?: (typeof HOME_CHAT_CONFIRMATION_ACTIONS)[number];
+    title?: string;
+    description?: string;
+    providerType?: string;
+    destructive?: boolean;
+    requiresConfirmation?: boolean;
+  };
+  confirmationState: 'pending';
+}
+
+export type HomeChatDisplayPart =
+  | HomeChatPastedTextDisplayPart
+  | HomeChatAssistantConfirmationDisplayPart;
 
 /**
  * Homepage AI chat sessions (last 3 retained per user).
