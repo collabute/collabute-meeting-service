@@ -6,14 +6,18 @@ import {
   type ToolAuthorizationUserContext,
 } from './tool-authorization';
 
-const baseUser = (overrides: Partial<ToolAuthorizationUserContext> = {}): ToolAuthorizationUserContext => ({
+const baseUser = (
+  overrides: Partial<ToolAuthorizationUserContext> = {},
+): ToolAuthorizationUserContext => ({
   organizationId: 'org_1',
   role: 'member',
   permissions: [],
   ...overrides,
 });
 
-const baseSettings = (overrides: Partial<OrganizationToolSettings> = {}): OrganizationToolSettings => ({
+const baseSettings = (
+  overrides: Partial<OrganizationToolSettings> = {},
+): OrganizationToolSettings => ({
   activeTaskProvider: 'LINEAR',
   hasSlackConnected: true,
   hasTeamsConnected: true,
@@ -187,6 +191,46 @@ describe('authorizeToolAccess', () => {
     );
 
     expect(result.allowed).toBe(true);
+  });
+
+  it('allows members to read but not modify the company brain', () => {
+    expect(
+      authorizeToolAccess(
+        'searchCompanyBrain',
+        baseUser({ permissions: [Permission.ORG_VIEW] }),
+        baseSettings(),
+      ).allowed,
+    ).toBe(true);
+    expect(
+      authorizeToolAccess(
+        'prepareCompanyBrainIngestion',
+        baseUser({ permissions: [Permission.ORG_VIEW] }),
+        baseSettings(),
+      ),
+    ).toMatchObject({
+      allowed: false,
+      reason: expect.stringMatching(/admins|modify/i),
+    });
+  });
+
+  it('allows organization admins to prepare and confirm company-brain writes', () => {
+    const admin = baseUser({
+      role: 'admin',
+      permissions: [Permission.ORG_VIEW, Permission.ORG_UPDATE],
+    });
+
+    expect(authorizeToolAccess('prepareCompanyBrainIngestion', admin, baseSettings()).allowed).toBe(
+      true,
+    );
+    expect(authorizeToolAccess('confirmAction', admin, baseSettings()).allowed).toBe(true);
+  });
+
+  it('does not treat an empty legacy permission array as company-brain write access', () => {
+    const member = baseUser({ role: 'member', permissions: [] });
+
+    expect(
+      authorizeToolAccess('prepareCompanyBrainIngestion', member, baseSettings()).allowed,
+    ).toBe(false);
   });
 
   it('filters unauthorized tools out of the exposed tool list', () => {
