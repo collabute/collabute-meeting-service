@@ -6,6 +6,7 @@ import {
   meetingParticipants,
   meetings,
   members,
+  organizationSettings,
   users,
 } from '../../database';
 import type { MeetingUserSummary, MeetingViewerAccess } from '../meetings.types';
@@ -60,6 +61,18 @@ export class MeetingAccessService {
         and mis.recipient_user_id = ${viewer.userId}
         and mis.revoked_at is null
     )`;
+    const policyAccess = sql<boolean>`exists (
+      select 1
+      from organization_settings os
+      where os.organization_id = ${viewer.organizationId}
+        and (
+          os.meeting_auto_share_mode = 'organization'
+          or (
+            os.meeting_auto_share_mode = 'selected'
+            and os.meeting_auto_share_user_ids @> jsonb_build_array(${viewer.userId}::text)
+          )
+        )
+    )`;
 
     return sql<boolean>`
       ${meetings.organizationId} = ${viewer.organizationId}
@@ -68,6 +81,7 @@ export class MeetingAccessService {
         or ${participantByUser}
         or ${participantByEmail}
         or ${sharedAccess}
+        or ${policyAccess}
       )
     `;
   }
@@ -106,6 +120,30 @@ export class MeetingAccessService {
         canRegenerateSummary: false,
         canDelete: false,
       });
+    }
+
+    const [policy] = await this.drizzle.db
+      .select({
+        mode: organizationSettings.meetingAutoShareMode,
+        userIds: organizationSettings.meetingAutoShareUserIds,
+      })
+      .from(organizationSettings)
+      .where(eq(organizationSettings.organizationId, viewer.organizationId))
+      .limit(1);
+    const policyCoversViewer =
+      policy?.mode === 'organization' ||
+      (policy?.mode === 'selected' && policy.userIds.includes(viewer.userId));
+    if (policyCoversViewer) {
+      for (const meetingId of meetingIds) {
+        if (accessMap.has(meetingId)) continue;
+        accessMap.set(meetingId, {
+          kind: policy.mode === 'organization' ? 'shared_org' : 'shared_direct',
+          sharedBy: null,
+          canShare: false,
+          canRegenerateSummary: false,
+          canDelete: false,
+        });
+      }
     }
 
     return accessMap;
