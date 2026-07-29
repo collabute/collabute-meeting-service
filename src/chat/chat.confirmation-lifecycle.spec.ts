@@ -1,0 +1,324 @@
+jest.mock('@paralleldrive/cuid2', () => ({
+  createId: () => 'confirmation-lock-owner',
+  init: () => () => 'confirmation-lock-owner',
+  getConstants: () => ({}),
+  isCuid: () => true,
+}));
+jest.mock('nanoid', () => ({ nanoid: () => 'mock-nanoid' }));
+
+import { ChatService } from './chat.service';
+import type { UserContext } from './chat.types';
+import {
+  PENDING_ACTION_EXECUTION_KEY_PREFIX,
+  PENDING_ACTION_KEY_PREFIX,
+  PENDING_ACTION_LOCK_KEY_PREFIX,
+  PENDING_ACTION_RESULT_KEY_PREFIX,
+  type PendingIngestCompanyBrain,
+} from './pending-action.types';
+
+type ConfirmationRedisMock = {
+  isAvailable: jest.Mock;
+  getJSON: jest.Mock;
+  setJSON: jest.Mock;
+  setIfNotExists: jest.Mock;
+  del: jest.Mock;
+  deleteIfValue: jest.Mock;
+};
+
+type ConfirmationLifecycleTestService = Pick<ChatService, 'confirmAction'> & {
+  redis: ConfirmationRedisMock;
+  logger: {
+    error: jest.Mock;
+    warn: jest.Mock;
+    debug: jest.Mock;
+    log: jest.Mock;
+  };
+  resolveOrganizationToolSettings: jest.Mock;
+  gatewayMemory: {
+    ingestCompanyBrainSource: jest.Mock;
+    removeCompanyBrainSource: jest.Mock;
+    recordTrustOutcome: jest.Mock;
+  };
+};
+
+describe('ChatService confirmation lifecycle', () => {
+  let service: ConfirmationLifecycleTestService;
+  let values: Map<string, unknown>;
+  let redis: ConfirmationRedisMock;
+
+  const userContext: UserContext = {
+    userId: 'user_1',
+    userName: 'User',
+    userEmail: 'user@example.com',
+    organizationId: 'org_1',
+    organizationName: 'Org',
+    role: 'admin',
+    permissions: ['org:update'],
+  };
+
+  const pending: PendingIngestCompanyBrain = {
+    action: 'ingest_company_brain',
+    userId: userContext.userId,
+    organizationId: userContext.organizationId,
+    createdAt: new Date().toISOString(),
+    payload: {
+      title: 'Planning transcript',
+      content: 'Speaker A: launch on Friday.',
+      sourceType: 'meeting_transcript',
+    },
+  };
+
+  beforeEach(() => {
+    values = new Map<string, unknown>([[`${PENDING_ACTION_KEY_PREFIX}pending-1`, pending]]);
+    redis = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      getJSON: jest.fn(async (key: string) => values.get(key) ?? null),
+      setJSON: jest.fn(async (key: string, value: unknown) => {
+        values.set(key, value);
+      }),
+      setIfNotExists: jest.fn(async (key: string, value: string) => {
+        if (values.has(key)) return false;
+        values.set(key, value);
+        return true;
+      }),
+      del: jest.fn(async (key: string) => {
+        values.delete(key);
+      }),
+      deleteIfValue: jest.fn(async (key: string, expectedValue: string) => {
+        if (values.get(key) !== expectedValue) return false;
+        values.delete(key);
+        return true;
+      }),
+    };
+
+    service = Object.create(ChatService.prototype) as ConfirmationLifecycleTestService;
+    service.redis = redis;
+    service.logger = {
+      error: jest.fn(),
+      warn: jest.fn(),
+      debug: jest.fn(),
+      log: jest.fn(),
+    };
+    service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
+      activeTaskProvider: 'LINEAR',
+      hasSlackConnected: false,
+      hasTeamsConnected: false,
+      hasVercelConnected: false,
+      hasPosthogConnected: false,
+      hasNotionConnected: false,
+      hasInsightsFeature: true,
+      hasVercelBillingAccess: false,
+    });
+    service.gatewayMemory = {
+      ingestCompanyBrainSource: jest.fn().mockResolvedValue({
+        id: 'brain_1',
+        title: pending.payload.title,
+        sourceType: pending.payload.sourceType,
+        status: 'ready',
+        characterCount: pending.payload.content.length,
+        chunkCount: 1,
+        version: 1,
+      }),
+      removeCompanyBrainSource: jest.fn(),
+      recordTrustOutcome: jest.fn().mockResolvedValue(undefined),
+    };
+  });
+
+  it('returns a canonical company-brain completion and retains it for duplicate approval', async () => {
+    const first = await service.confirmAction(userContext, 'pending-1', true);
+    const duplicate = await service.confirmAction(userContext, 'pending-1', true);
+
+    expect(first).toMatchObject({
+      type: 'company_brain_executed',
+      action: 'ingest',
+      status: 'ready',
+      message: 'Saved to the company brain: Planning transcript.',
+      continuation: {
+        pendingId: 'pending-1',
+        state: 'succeeded',
+        message: 'Saved to the company brain: Planning transcript.',
+        retryable: false,
+        completedAt: expect.any(String),
+      },
+    });
+    expect(duplicate).toEqual(first);
+    expect(service.gatewayMemory.ingestCompanyBrainSource).toHaveBeenCalledTimes(1);
+    expect(values.has(`${PENDING_ACTION_KEY_PREFIX}pending-1`)).toBe(false);
+    expect(values.get(`${PENDING_ACTION_RESULT_KEY_PREFIX}pending-1`)).toEqual({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      result: first,
+    });
+
+    const unauthorized = await service.confirmAction(
+      { ...userContext, userId: 'other-user' },
+      'pending-1',
+      true,
+    );
+    expect(unauthorized).toMatchObject({
+      type: 'task_cancelled',
+      message: 'Unauthorized',
+      continuation: { state: 'failed', retryable: false },
+    });
+    expect(unauthorized).not.toHaveProperty('source');
+    expect(service.gatewayMemory.ingestCompanyBrainSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry automatically when an execution attempt has an unknown outcome', async () => {
+    service.gatewayMemory.ingestCompanyBrainSource.mockRejectedValueOnce(
+      new Error('upstream unavailable'),
+    );
+
+    const failed = await service.confirmAction(userContext, 'pending-1', true);
+
+    expect(failed).toMatchObject({
+      type: 'confirmation_outcome_unknown',
+      outcomeUncertain: true,
+      message:
+        'The action may have completed, but its outcome could not be verified. It will not be retried automatically.',
+      continuation: {
+        pendingId: 'pending-1',
+        state: 'failed',
+        retryable: false,
+        outcomeUncertain: true,
+      },
+    });
+    expect(values.has(`${PENDING_ACTION_KEY_PREFIX}pending-1`)).toBe(false);
+
+    const retried = await service.confirmAction(userContext, 'pending-1', true);
+    expect(retried).toEqual(failed);
+    expect(service.gatewayMemory.ingestCompanyBrainSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns in-progress without executing when another confirmation owns the lock', async () => {
+    values.set(`${PENDING_ACTION_LOCK_KEY_PREFIX}pending-1`, 'other-request');
+
+    const result = await service.confirmAction(userContext, 'pending-1', true);
+
+    expect(result).toMatchObject({
+      type: 'confirmation_in_progress',
+      continuation: {
+        pendingId: 'pending-1',
+        state: 'in_progress',
+        retryable: true,
+      },
+    });
+    expect(service.gatewayMemory.ingestCompanyBrainSource).not.toHaveBeenCalled();
+  });
+
+  it('classifies expired and not-found actions as terminal non-retryable failures', async () => {
+    values.delete(`${PENDING_ACTION_KEY_PREFIX}pending-1`);
+    const expired = await service.confirmAction(userContext, 'pending-1', true);
+    expect(expired).toMatchObject({
+      type: 'task_cancelled',
+      continuation: { state: 'failed', retryable: false },
+    });
+
+    values.set(`${PENDING_ACTION_KEY_PREFIX}pending-remove`, {
+      action: 'remove_company_brain',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: {
+        sourceId: 'brain_missing',
+        title: 'Missing source',
+        characterCount: 10,
+        chunkCount: 1,
+      },
+    });
+    service.gatewayMemory.removeCompanyBrainSource.mockResolvedValue({
+      removed: false,
+      sourceId: 'brain_missing',
+    });
+
+    const notFound = await service.confirmAction(userContext, 'pending-remove', true);
+    expect(notFound).toMatchObject({
+      type: 'company_brain_executed',
+      status: 'not_found',
+      continuation: { state: 'failed', retryable: false },
+    });
+    expect(values.has(`${PENDING_ACTION_KEY_PREFIX}pending-remove`)).toBe(false);
+    expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
+  });
+
+  it('keeps a successful side effect successful when trust bookkeeping fails', async () => {
+    service.gatewayMemory.recordTrustOutcome.mockRejectedValueOnce(
+      new Error('trust service unavailable'),
+    );
+
+    const first = await service.confirmAction(userContext, 'pending-1', true);
+    const duplicate = await service.confirmAction(userContext, 'pending-1', true);
+
+    expect(first).toMatchObject({
+      type: 'company_brain_executed',
+      continuation: { state: 'succeeded', retryable: false },
+    });
+    expect(duplicate).toEqual(first);
+    expect(service.gatewayMemory.ingestCompanyBrainSource).toHaveBeenCalledTimes(1);
+    expect(service.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Trust outcome bookkeeping failed'),
+    );
+  });
+
+  it('uses the execution journal when result-cache retention fails after mutation', async () => {
+    let failResultCacheOnce = true;
+    redis.setJSON.mockImplementation(async (key: string, value: unknown) => {
+      if (key.startsWith(PENDING_ACTION_RESULT_KEY_PREFIX) && failResultCacheOnce) {
+        failResultCacheOnce = false;
+        throw new Error('result cache unavailable');
+      }
+      values.set(key, value);
+    });
+
+    const first = await service.confirmAction(userContext, 'pending-1', true);
+    expect(first).toMatchObject({
+      type: 'company_brain_executed',
+      continuation: { state: 'succeeded', retryable: false },
+    });
+    expect(values.has(`${PENDING_ACTION_KEY_PREFIX}pending-1`)).toBe(false);
+    expect(values.has(`${PENDING_ACTION_RESULT_KEY_PREFIX}pending-1`)).toBe(false);
+    expect(values.get(`${PENDING_ACTION_EXECUTION_KEY_PREFIX}pending-1`)).toMatchObject({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      state: 'completed',
+      result: first,
+    });
+
+    const duplicate = await service.confirmAction(userContext, 'pending-1', true);
+    expect(duplicate).toEqual(first);
+    expect(service.gatewayMemory.ingestCompanyBrainSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('turns an abandoned started journal into a terminal unknown outcome', async () => {
+    values.set(`${PENDING_ACTION_EXECUTION_KEY_PREFIX}pending-1`, {
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      state: 'started',
+      startedAt: new Date().toISOString(),
+    });
+
+    const result = await service.confirmAction(userContext, 'pending-1', true);
+
+    expect(result).toMatchObject({
+      type: 'confirmation_outcome_unknown',
+      continuation: {
+        state: 'failed',
+        retryable: false,
+        outcomeUncertain: true,
+      },
+    });
+    expect(values.has(`${PENDING_ACTION_KEY_PREFIX}pending-1`)).toBe(false);
+    expect(service.gatewayMemory.ingestCompanyBrainSource).not.toHaveBeenCalled();
+  });
+
+  it('leaves the pending action untouched when Redis fails before lock acquisition', async () => {
+    redis.getJSON.mockRejectedValueOnce(new Error('Redis unavailable'));
+
+    await expect(service.confirmAction(userContext, 'pending-1', true)).rejects.toThrow(
+      'Redis unavailable',
+    );
+    expect(values.get(`${PENDING_ACTION_KEY_PREFIX}pending-1`)).toEqual(pending);
+    expect(redis.setIfNotExists).not.toHaveBeenCalled();
+    expect(redis.del).not.toHaveBeenCalled();
+  });
+});

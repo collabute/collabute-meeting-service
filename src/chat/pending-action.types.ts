@@ -309,3 +309,10 @@ export interface PendingAssignTask {
 
 export const PENDING_ACTION_TTL_SECONDS = 300; // 5 minutes
 export const PENDING_ACTION_KEY_PREFIX = 'pending:action:';
+export const PENDING_ACTION_RESULT_TTL_SECONDS = 86_400; // 24 hours
+export const PENDING_ACTION_RESULT_KEY_PREFIX = 'pending:action-result:';
+export const PENDING_ACTION_EXECUTION_TTL_SECONDS = 86_400; // 24 hours
+export const PENDING_ACTION_EXECUTION_KEY_PREFIX = 'pending:action-execution:';
+// Longer than the service's longest bounded AI/provider request deadline.
+export const PENDING_ACTION_LOCK_TTL_SECONDS = 360;
+export const PENDING_ACTION_LOCK_KEY_PREFIX = 'pending:action-lock:';

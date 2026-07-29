@@ -107,6 +107,25 @@ export class RedisService implements OnModuleDestroy {
     await this.withTimeout(`DEL ${key}`, this.ensureClient().del(key));
   }
 
+  /** Atomically deletes a key only when it is still owned by the expected value. */
+  async deleteIfValue(key: string, expectedValue: string): Promise<boolean> {
+    const result = await this.withTimeout(
+      `COMPARE-AND-DEL ${key}`,
+      this.ensureClient().eval(
+        `
+          if redis.call("GET", KEYS[1]) == ARGV[1] then
+            return redis.call("DEL", KEYS[1])
+          end
+          return 0
+        `,
+        1,
+        key,
+        expectedValue,
+      ),
+    );
+    return result === 1;
+  }
+
   async hset(key: string, field: string, value: string): Promise<void> {
     await this.withTimeout(`HSET ${key}`, this.ensureClient().hset(key, field, value));
   }

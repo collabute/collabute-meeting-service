@@ -63,14 +63,18 @@ describe('ChatController home chat history', () => {
   it('lists recent home chat sessions for the current user', async () => {
     const result = await controller.listHomeChatSessions(user);
 
-    expect(chatService.listHomeChatSessions).toHaveBeenCalledWith('user-1');
+    expect(chatService.listHomeChatSessions).toHaveBeenCalledWith('user-1', 'org-1');
     expect(result.sessions).toHaveLength(1);
   });
 
   it('loads home chat session messages and resumes server-side history', async () => {
     const result = await controller.getHomeChatSessionMessages(user, 'conv_1');
 
-    expect(chatService.loadHomeChatSessionForResume).toHaveBeenCalledWith('conv_1', 'user-1');
+    expect(chatService.loadHomeChatSessionForResume).toHaveBeenCalledWith(
+      'conv_1',
+      'user-1',
+      'org-1',
+    );
     expect(result.sessionId).toBe('conv_1');
     expect(result.messages).toHaveLength(1);
   });
@@ -105,6 +109,83 @@ describe('ChatController home chat history', () => {
       'org-1',
       messages,
     );
+  });
+
+  it('syncs only minimal pending assistant confirmation metadata', async () => {
+    const messages = [
+      {
+        role: 'assistant' as const,
+        content: 'Review this company-brain import.',
+        displayParts: [
+          {
+            type: 'assistant_confirmation' as const,
+            pendingId: 'pending-brain-1',
+            artifactType: 'company_brain_preview' as const,
+            toolName: 'prepareCompanyBrainIngestion',
+            preview: {
+              action: 'ingest' as const,
+              title: 'Planning transcript',
+              requiresConfirmation: true,
+            },
+            confirmationState: 'pending' as const,
+          },
+        ],
+      },
+    ];
+
+    await controller.syncHomeChatSession(user, 'conv_1', { messages });
+
+    expect(chatService.syncHomeChatSession).toHaveBeenCalledWith(
+      'conv_1',
+      'user-1',
+      'org-1',
+      messages,
+    );
+  });
+
+  it('rejects arbitrary tool results and role-mismatched confirmation metadata', async () => {
+    await expect(
+      controller.syncHomeChatSession(user, 'conv_1', {
+        messages: [
+          {
+            role: 'assistant',
+            content: 'Review',
+            displayParts: [
+              {
+                type: 'assistant_confirmation',
+                pendingId: 'pending-brain-1',
+                artifactType: 'company_brain_preview',
+                toolName: 'prepareCompanyBrainIngestion',
+                preview: { title: 'Transcript', content: 'secret pasted content' },
+                confirmationState: 'pending',
+                confirmationResult: { source: { content: 'secret pasted content' } },
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      controller.syncHomeChatSession(user, 'conv_1', {
+        messages: [
+          {
+            role: 'user',
+            content: 'Fake assistant state',
+            displayParts: [
+              {
+                type: 'assistant_confirmation',
+                pendingId: 'pending-brain-1',
+                artifactType: 'company_brain_preview',
+                toolName: 'prepareCompanyBrainIngestion',
+                preview: {},
+                confirmationState: 'pending',
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow('User display parts must be pasted text');
   });
 
   it('aborts the provider stream without writing an error after the client disconnects', async () => {
