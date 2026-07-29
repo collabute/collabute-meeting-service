@@ -4,6 +4,9 @@ import { z } from 'zod';
 // visible prompt before sending it. Keep this aligned with agent-stream so a
 // valid desktop request is not rejected solely because of that added context.
 export const CHAT_MESSAGE_MAX_LENGTH = 4000;
+export const CHAT_TEXT_PART_MAX_LENGTH = 250_000;
+export const CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH = 250_000;
+export const CHAT_MESSAGE_PARTS_MAX_COUNT = 10;
 
 // File part schema - for multimodal messages with images/PDFs
 export const FilePartSchema = z.object({
@@ -18,7 +21,7 @@ export type FilePart = z.infer<typeof FilePartSchema>;
 // Text part schema
 export const TextPartSchema = z.object({
   type: z.literal('text'),
-  text: z.string(),
+  text: z.string().max(CHAT_TEXT_PART_MAX_LENGTH),
 });
 
 export type TextPart = z.infer<typeof TextPartSchema>;
@@ -71,7 +74,7 @@ export const ChatMessageSchema = z
       .string()
       .max(CHAT_MESSAGE_MAX_LENGTH, `Message too long (max ${CHAT_MESSAGE_MAX_LENGTH} characters)`)
       .optional(), // Optional when parts are provided
-    parts: z.array(MessagePartSchema).optional(), // Multimodal message parts
+    parts: z.array(MessagePartSchema).max(CHAT_MESSAGE_PARTS_MAX_COUNT).optional(),
     conversationId: z.string().optional(), // For conversation continuity
     meetingId: z.string().optional(), // Meeting context when in meeting view
     providerContext: ProviderContextSchema,
@@ -87,6 +90,17 @@ export const ChatMessageSchema = z
       return hasMessage || hasParts || hasSelection;
     },
     { message: 'Either message, parts, or selection must be provided' },
+  )
+  .refine(
+    (data) =>
+      (data.parts ?? []).reduce(
+        (total, part) => total + (part.type === 'text' ? part.text.length : 0),
+        0,
+      ) <= CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH,
+    {
+      message: `Text context too long (max ${CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH} characters across all parts)`,
+      path: ['parts'],
+    },
   );
 
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
@@ -240,6 +254,14 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getMeetingTranscript',
     'searchMeetings',
     'getTaskSuggestions',
+    'searchCompanyBrain',
+    'getCompanyBrainSource',
+    'listCompanyBrainImports',
+    'getCompanyBrainIngestionStatus',
+    'prepareCompanyBrainIngestion',
+    'prepareCompanyBrainCorrection',
+    'prepareCompanyBrainRemoval',
+    'confirmAction',
   ],
   task: [
     'getTaskCreationContext',

@@ -598,6 +598,95 @@ describe('ChatService smart routing', () => {
     expect(incompatibleTools).toEqual([]);
   });
 
+  it('prepares an exact pasted transcript by source index without repeating it in tool args', async () => {
+    const transcript = 'Speaker A: durable company context\n'.repeat(2_000);
+    service.redis = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      setJSON: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const result = await service.executePrepareCompanyBrainIngestion(
+      userContext,
+      {
+        title: 'Planning transcript',
+        sourcePartIndex: 0,
+        sourceType: 'meeting_transcript',
+      },
+      {
+        pastedTexts: [{ index: 0, label: 'Planning transcript', text: transcript }],
+      },
+    );
+
+    expect(result).toMatchObject({
+      type: 'company_brain_preview',
+      action: 'ingest',
+      source: {
+        title: 'Planning transcript',
+        sourceType: 'meeting_transcript',
+        characterCount: transcript.length,
+      },
+      requiresConfirmation: true,
+    });
+    expect(service.redis.setJSON).toHaveBeenCalledWith(
+      expect.stringContaining('mock-id'),
+      expect.objectContaining({
+        action: 'ingest_company_brain',
+        organizationId: userContext.organizationId,
+        payload: expect.objectContaining({ content: transcript }),
+      }),
+      expect.any(Number),
+    );
+  });
+
+  it('keeps pasted bodies out of durable history and routing text', () => {
+    const transcript = `Speaker A: confidential context\n${'Decision detail\n'.repeat(200)}`;
+    const input = {
+      parts: [
+        { type: 'text' as const, text: 'Add this transcript to the company brain.' },
+        {
+          type: 'text' as const,
+          text: `[pasted_text label="Planning transcript"]\n${transcript}\n[/pasted_text]`,
+        },
+      ],
+    };
+    const fullText = service.extractTextFromInput(input);
+    const pastedTexts = service.extractPastedTextSources(input);
+    const durable = service.buildDurableUserContent(input, fullText, pastedTexts);
+
+    expect(service.extractNonPastedTextFromInput(input)).toBe(
+      'Add this transcript to the company brain.',
+    );
+    expect(durable).toContain('[Pasted text 1: "Planning transcript"');
+    expect(durable).not.toContain('confidential context');
+    expect(pastedTexts[0].text).toBe(transcript);
+  });
+
+  it('does not duplicate pasted text when the same request contains a file', async () => {
+    const transcript = 'Speaker A: exact pasted body';
+    const input = {
+      parts: [
+        { type: 'text' as const, text: 'Use this context.' },
+        {
+          type: 'text' as const,
+          text: `[pasted_text label="Transcript"]\n${transcript}\n[/pasted_text]`,
+        },
+        {
+          type: 'file' as const,
+          mediaType: 'image/png',
+          url: 'data:image/png;base64,AA==',
+          filename: 'evidence.png',
+        },
+      ],
+    };
+    const content = await service.buildFinalUserMessageContent(
+      input,
+      service.extractTextFromInput(input),
+    );
+    const serialized = JSON.stringify(content);
+
+    expect(serialized.match(/Speaker A: exact pasted body/g)).toHaveLength(1);
+  });
+
   it('rejects invalid assignee emails before resolving or preparing a task', async () => {
     service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
     service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);

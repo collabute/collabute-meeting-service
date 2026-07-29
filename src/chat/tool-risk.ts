@@ -120,6 +120,15 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   // Workspace context (read)
   fetchWorkspaceContext: 'read',
 
+  // Company brain (organization-scoped reads and confirmed internal writes)
+  searchCompanyBrain: 'read',
+  getCompanyBrainSource: 'read',
+  listCompanyBrainImports: 'read',
+  getCompanyBrainIngestionStatus: 'read',
+  prepareCompanyBrainIngestion: 'mutate_internal',
+  prepareCompanyBrainCorrection: 'mutate_internal',
+  prepareCompanyBrainRemoval: 'destructive',
+
   // Web search (read-only, no integration required)
   webSearch: 'read',
   fetchWebPage: 'read',

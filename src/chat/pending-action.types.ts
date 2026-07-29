@@ -54,6 +54,9 @@ export type PendingTaskAction =
 
 export type PendingAction =
   | PendingTaskAction
+  | PendingIngestCompanyBrain
+  | PendingCorrectCompanyBrain
+  | PendingRemoveCompanyBrain
   | PendingCreateCalendarEvent
   | PendingUpdateCalendarEvent
   | PendingCreateEmail
@@ -65,6 +68,52 @@ export type PendingAction =
   | PendingUpdateJiraIssue
   | PendingCreateNotionPage
   | PendingUpdateNotionPage;
+
+export interface PendingIngestCompanyBrain {
+  action: 'ingest_company_brain';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    title: string;
+    content: string;
+    sourceType: 'meeting_transcript' | 'document' | 'notes' | 'pasted_text';
+    sourceRef?: string;
+    meetingId?: string;
+    tags?: string[];
+    idempotencyKey?: string;
+  };
+}
+
+export interface PendingCorrectCompanyBrain {
+  action: 'correct_company_brain';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    sourceId: string;
+    currentTitle: string;
+    title: string;
+    content: string;
+    sourceType: 'meeting_transcript' | 'document' | 'notes' | 'pasted_text';
+    sourceRef?: string;
+    meetingId?: string;
+    tags?: string[];
+  };
+}
+
+export interface PendingRemoveCompanyBrain {
+  action: 'remove_company_brain';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    sourceId: string;
+    title: string;
+    characterCount: number;
+    chunkCount: number;
+  };
+}
 
 // --- Slack message pending action ---
 
