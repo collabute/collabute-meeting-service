@@ -84,9 +84,20 @@ const SyncHomeChatSessionSchema = z.object({
       z.object({
         role: z.enum(['user', 'assistant']),
         content: z.string(),
+        displayParts: z
+          .array(
+            z.object({
+              type: z.literal('pasted_text'),
+              label: z.string().min(1).max(160),
+              text: z.string().min(1).max(100_000),
+            }),
+          )
+          .max(3)
+          .optional(),
       }),
     )
-    .min(1),
+    .min(1)
+    .max(200),
 });
 
 @Controller('chat')
@@ -116,6 +127,14 @@ export class ChatController {
 
     // Validate input
     const validated = ChatMessageSchema.parse(input);
+    const abortController = new AbortController();
+    const abortOnDisconnect = (): void => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.once('close', abortOnDisconnect);
+    let terminalEventSent = false;
 
     // Log request with file count if multimodal
     const fileParts =
@@ -150,9 +169,17 @@ export class ChatController {
         permissions: user.permissions,
       };
 
-      const generator = this.chatService.streamChat(validated, userContext);
+      const generator = this.chatService.streamChat(
+        validated,
+        userContext,
+        undefined,
+        abortController.signal,
+      );
 
       for await (const event of generator) {
+        if (abortController.signal.aborted || res.destroyed) {
+          break;
+        }
         const data = JSON.stringify(event);
         res.write(`data: ${data}\n\n`);
 
@@ -162,18 +189,25 @@ export class ChatController {
         }
 
         if (event.type === 'error' || event.type === 'done') {
+          terminalEventSent = true;
           break;
         }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Chat stream error: ${message}`);
-      // Raw error text (provider payloads, stack fragments) must not reach chat.
-      res.write(
-        `data: ${JSON.stringify({ type: 'error', error: toUserFacingStreamError(error) })}\n\n`,
-      );
+      if (!abortController.signal.aborted && !terminalEventSent && !res.destroyed) {
+        // Raw error text (provider payloads, stack fragments) must not reach chat.
+        res.write(
+          `data: ${JSON.stringify({ type: 'error', error: toUserFacingStreamError(error) })}\n\n`,
+        );
+        terminalEventSent = true;
+      }
     } finally {
-      res.end();
+      res.off('close', abortOnDisconnect);
+      if (!res.destroyed && !res.writableEnded) {
+        res.end();
+      }
     }
   }
 
@@ -226,6 +260,15 @@ export class ChatController {
       throw new BadRequestException('User must be part of an organization');
     }
 
+    const abortController = new AbortController();
+    const abortOnDisconnect = (): void => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.once('close', abortOnDisconnect);
+    let terminalEventSent = false;
+
     const validated = AgentStreamRequestSchema.parse(input);
 
     this.logger.log(
@@ -261,9 +304,13 @@ export class ChatController {
         validated.jiraContext,
         validated.source,
         validated.channelContext,
+        abortController.signal,
       );
 
       for await (const event of generator) {
+        if (abortController.signal.aborted || res.destroyed) {
+          break;
+        }
         const data = JSON.stringify(event);
         res.write(`data: ${data}\n\n`);
 
@@ -273,18 +320,25 @@ export class ChatController {
         }
 
         if (event.type === 'error' || event.type === 'done') {
+          terminalEventSent = true;
           break;
         }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Agent stream error: ${message}`);
-      // Raw error text (provider payloads, stack fragments) must not reach chat.
-      res.write(
-        `data: ${JSON.stringify({ type: 'error', error: toUserFacingStreamError(error) })}\n\n`,
-      );
+      if (!abortController.signal.aborted && !terminalEventSent && !res.destroyed) {
+        // Raw error text (provider payloads, stack fragments) must not reach chat.
+        res.write(
+          `data: ${JSON.stringify({ type: 'error', error: toUserFacingStreamError(error) })}\n\n`,
+        );
+        terminalEventSent = true;
+      }
     } finally {
-      res.end();
+      res.off('close', abortOnDisconnect);
+      if (!res.destroyed && !res.writableEnded) {
+        res.end();
+      }
     }
   }
 
