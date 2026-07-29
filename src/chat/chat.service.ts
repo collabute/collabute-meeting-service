@@ -122,6 +122,12 @@ import {
   type PendingCorrectCompanyBrain,
   type PendingRemoveCompanyBrain,
   type TaskProviderType,
+  PENDING_ACTION_EXECUTION_KEY_PREFIX,
+  PENDING_ACTION_EXECUTION_TTL_SECONDS,
+  PENDING_ACTION_LOCK_KEY_PREFIX,
+  PENDING_ACTION_LOCK_TTL_SECONDS,
+  PENDING_ACTION_RESULT_KEY_PREFIX,
+  PENDING_ACTION_RESULT_TTL_SECONDS,
   PENDING_ACTION_TTL_SECONDS,
   PENDING_ACTION_KEY_PREFIX,
 } from './pending-action.types';
@@ -131,6 +137,20 @@ import { generateText, Output, type PrepareStepFunction } from 'ai';
 interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
+}
+
+interface RetainedConfirmationOutcome {
+  userId: string;
+  organizationId: string;
+  result: Record<string, unknown>;
+}
+
+interface ConfirmationExecutionJournal {
+  userId: string;
+  organizationId: string;
+  state: 'started' | 'completed' | 'outcome_unknown';
+  startedAt: string;
+  result?: Record<string, unknown>;
 }
 
 // Keep model-facing schemas within the JSON Schema subset accepted by OpenAI-compatible
@@ -6997,6 +7017,393 @@ Return a concise ticket title, markdown description with one quoted meeting snip
   ): Promise<Record<string, unknown>> {
     const pendingId = String(args.pendingId ?? '').trim();
     const confirmed = args.confirmed === true;
+
+    if (!pendingId) {
+      return this.buildConfirmationContinuation(
+        pendingId,
+        { type: 'task_executed', error: 'Missing pendingId' },
+        'failed',
+        false,
+      );
+    }
+
+    if (!this.redis.isAvailable()) {
+      return this.buildConfirmationContinuation(
+        pendingId,
+        {
+          type: 'task_executed',
+          error: 'Confirmation service unavailable',
+        },
+        'failed',
+        true,
+      );
+    }
+
+    const resultKey = `${PENDING_ACTION_RESULT_KEY_PREFIX}${pendingId}`;
+    const retainedResult = await this.redis.getJSON<RetainedConfirmationOutcome>(resultKey);
+    if (retainedResult) {
+      return this.readAuthorizedRetainedConfirmation(retainedResult, userContext, pendingId);
+    }
+
+    const lockKey = `${PENDING_ACTION_LOCK_KEY_PREFIX}${pendingId}`;
+    const lockOwner = createId();
+    const acquired = await this.redis.setIfNotExists(
+      lockKey,
+      lockOwner,
+      PENDING_ACTION_LOCK_TTL_SECONDS,
+    );
+    if (!acquired) {
+      return this.buildConfirmationContinuation(
+        pendingId,
+        { type: 'confirmation_in_progress' },
+        'in_progress',
+        true,
+      );
+    }
+
+    const executionKey = `${PENDING_ACTION_EXECUTION_KEY_PREFIX}${pendingId}`;
+    let executionAttemptStarted = false;
+    let executionStartedAt: string | undefined;
+    try {
+      // The previous executor may have completed between our first retained-result
+      // read and this lock acquisition.
+      const resultAfterLock = await this.redis.getJSON<RetainedConfirmationOutcome>(resultKey);
+      if (resultAfterLock) {
+        return this.readAuthorizedRetainedConfirmation(resultAfterLock, userContext, pendingId);
+      }
+
+      const existingExecution =
+        await this.redis.getJSON<ConfirmationExecutionJournal>(executionKey);
+      if (existingExecution) {
+        if (
+          existingExecution.userId !== userContext.userId ||
+          existingExecution.organizationId !== userContext.organizationId
+        ) {
+          return this.buildConfirmationContinuation(
+            pendingId,
+            { type: 'task_cancelled', message: 'Unauthorized' },
+            'failed',
+            false,
+          );
+        }
+        if (existingExecution.state !== 'started' && existingExecution.result) {
+          return existingExecution.result;
+        }
+
+        const unknown = this.buildUnknownConfirmationOutcome(pendingId);
+        await this.persistUnknownConfirmationOutcomeBestEffort(
+          executionKey,
+          resultKey,
+          pendingId,
+          userContext,
+          existingExecution.startedAt,
+          unknown,
+        );
+        return unknown;
+      }
+
+      const startExecutionAttempt = async (): Promise<void> => {
+        executionStartedAt = new Date().toISOString();
+        await this.redis.setJSON(
+          executionKey,
+          {
+            userId: userContext.userId,
+            organizationId: userContext.organizationId,
+            state: 'started',
+            startedAt: executionStartedAt,
+          } satisfies ConfirmationExecutionJournal,
+          PENDING_ACTION_EXECUTION_TTL_SECONDS,
+        );
+        executionAttemptStarted = true;
+      };
+
+      const result = await this.executePendingActionOnce(userContext, args, startExecutionAttempt);
+      const outcome = this.classifyConfirmationOutcome(result, confirmed);
+      let continuation = this.buildConfirmationContinuation(
+        pendingId,
+        result,
+        outcome.state,
+        outcome.retryable,
+      );
+
+      if (executionAttemptStarted && outcome.retryable) {
+        continuation = this.buildUnknownConfirmationOutcome(pendingId);
+        await this.persistUnknownConfirmationOutcomeBestEffort(
+          executionKey,
+          resultKey,
+          pendingId,
+          userContext,
+          executionStartedAt ?? new Date().toISOString(),
+          continuation,
+        );
+        return continuation;
+      }
+
+      if (executionAttemptStarted) {
+        // The execution journal is the at-most-once boundary. Persist the known
+        // result there before consuming the pending action. If this write fails,
+        // the prior `started` marker prevents a second side effect.
+        await this.redis.setJSON(
+          executionKey,
+          {
+            userId: userContext.userId,
+            organizationId: userContext.organizationId,
+            state: 'completed',
+            startedAt: executionStartedAt ?? new Date().toISOString(),
+            result: continuation,
+          } satisfies ConfirmationExecutionJournal,
+          PENDING_ACTION_EXECUTION_TTL_SECONDS,
+        );
+        await this.retainConfirmationResultBestEffort(resultKey, userContext, continuation);
+        await this.consumePendingConfirmationBestEffort(pendingId);
+      } else if (outcome.state === 'cancelled') {
+        // Retain the exact terminal response before consuming the pending action.
+        // A repeated approval can then return the same outcome without executing
+        // the mutation twice, even if the first HTTP response was lost.
+        await this.redis.setJSON(
+          resultKey,
+          {
+            userId: userContext.userId,
+            organizationId: userContext.organizationId,
+            result: continuation,
+          } satisfies RetainedConfirmationOutcome,
+          PENDING_ACTION_RESULT_TTL_SECONDS,
+        );
+        await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`);
+      }
+
+      return continuation;
+    } catch (error) {
+      this.logger.error(`Confirm action lifecycle error: ${error}`);
+      if (executionAttemptStarted) {
+        const unknown = this.buildUnknownConfirmationOutcome(pendingId);
+        await this.persistUnknownConfirmationOutcomeBestEffort(
+          executionKey,
+          resultKey,
+          pendingId,
+          userContext,
+          executionStartedAt ?? new Date().toISOString(),
+          unknown,
+        );
+        return unknown;
+      }
+      return this.buildConfirmationContinuation(
+        pendingId,
+        {
+          type: 'task_executed',
+          error: toUserFacingStreamError(error),
+        },
+        'failed',
+        true,
+      );
+    } finally {
+      await this.redis
+        .deleteIfValue(lockKey, lockOwner)
+        .catch((error) =>
+          this.logger.warn(`Failed to release confirmation lock ${pendingId}: ${error}`),
+        );
+    }
+  }
+
+  private buildUnknownConfirmationOutcome(pendingId: string): Record<string, unknown> {
+    return this.buildConfirmationContinuation(
+      pendingId,
+      {
+        type: 'confirmation_outcome_unknown',
+        outcomeUncertain: true,
+        message:
+          'The action may have completed, but its outcome could not be verified. It will not be retried automatically.',
+      },
+      'failed',
+      false,
+    );
+  }
+
+  private async persistUnknownConfirmationOutcomeBestEffort(
+    executionKey: string,
+    resultKey: string,
+    pendingId: string,
+    userContext: UserContext,
+    startedAt: string,
+    result: Record<string, unknown>,
+  ): Promise<void> {
+    await this.redis
+      .setJSON(
+        executionKey,
+        {
+          userId: userContext.userId,
+          organizationId: userContext.organizationId,
+          state: 'outcome_unknown',
+          startedAt,
+          result,
+        } satisfies ConfirmationExecutionJournal,
+        PENDING_ACTION_EXECUTION_TTL_SECONDS,
+      )
+      .catch((error) =>
+        this.logger.warn(`Failed to retain unknown confirmation outcome ${pendingId}: ${error}`),
+      );
+    await this.retainConfirmationResultBestEffort(resultKey, userContext, result);
+    await this.consumePendingConfirmationBestEffort(pendingId);
+  }
+
+  private async retainConfirmationResultBestEffort(
+    resultKey: string,
+    userContext: UserContext,
+    result: Record<string, unknown>,
+  ): Promise<void> {
+    await this.redis
+      .setJSON(
+        resultKey,
+        {
+          userId: userContext.userId,
+          organizationId: userContext.organizationId,
+          result,
+        } satisfies RetainedConfirmationOutcome,
+        PENDING_ACTION_RESULT_TTL_SECONDS,
+      )
+      .catch((error) => this.logger.warn(`Failed to retain confirmation result: ${error}`));
+  }
+
+  private async consumePendingConfirmationBestEffort(pendingId: string): Promise<void> {
+    await this.redis
+      .del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`)
+      .catch((error) =>
+        this.logger.warn(`Failed to consume terminal confirmation ${pendingId}: ${error}`),
+      );
+  }
+
+  private readAuthorizedRetainedConfirmation(
+    retained: RetainedConfirmationOutcome,
+    userContext: UserContext,
+    pendingId: string,
+  ): Record<string, unknown> {
+    if (
+      retained.userId === userContext.userId &&
+      retained.organizationId === userContext.organizationId
+    ) {
+      return retained.result;
+    }
+    return this.buildConfirmationContinuation(
+      pendingId,
+      { type: 'task_cancelled', message: 'Unauthorized' },
+      'failed',
+      false,
+    );
+  }
+
+  private classifyConfirmationOutcome(
+    result: Record<string, unknown>,
+    confirmed: boolean,
+  ): {
+    state: 'succeeded' | 'failed' | 'cancelled';
+    retryable: boolean;
+  } {
+    if (!confirmed && result.type === 'task_cancelled' && !result.error) {
+      return { state: 'cancelled', retryable: false };
+    }
+
+    if (
+      result.type === 'task_cancelled' ||
+      result.type === 'tool_authorization_error' ||
+      result.disabled === true ||
+      (result.type === 'company_brain_executed' &&
+        result.action === 'remove' &&
+        result.status !== 'removed')
+    ) {
+      return { state: 'failed', retryable: false };
+    }
+
+    if (result.error) {
+      return { state: 'failed', retryable: true };
+    }
+
+    return { state: 'succeeded', retryable: false };
+  }
+
+  private buildConfirmationContinuation(
+    pendingId: string,
+    result: Record<string, unknown>,
+    state: 'succeeded' | 'failed' | 'cancelled' | 'in_progress',
+    retryable: boolean,
+  ): Record<string, unknown> {
+    const message = this.getConfirmationContinuationMessage(result, state);
+    return {
+      ...result,
+      message,
+      continuation: {
+        pendingId,
+        state,
+        message,
+        retryable,
+        ...(result.outcomeUncertain === true ? { outcomeUncertain: true } : {}),
+        ...(state === 'succeeded' || state === 'cancelled' || result.outcomeUncertain === true
+          ? { completedAt: new Date().toISOString() }
+          : {}),
+      },
+    };
+  }
+
+  private getConfirmationContinuationMessage(
+    result: Record<string, unknown>,
+    state: 'succeeded' | 'failed' | 'cancelled' | 'in_progress',
+  ): string {
+    if (typeof result.message === 'string' && result.message.trim()) {
+      return result.message.trim();
+    }
+
+    if (state === 'in_progress') {
+      return 'This action is already in progress. Please wait a moment, then try again.';
+    }
+    if (state === 'cancelled') {
+      return 'Action cancelled.';
+    }
+    if (state === 'failed') {
+      if (typeof result.error === 'string' && result.error.trim()) {
+        return result.error.trim();
+      }
+      return 'The action could not be completed. Please try again.';
+    }
+
+    if (result.type === 'company_brain_executed') {
+      if (result.action === 'remove') {
+        return result.status === 'removed'
+          ? 'Removed from the company brain.'
+          : 'The company-brain source was not found.';
+      }
+      const source =
+        result.source && typeof result.source === 'object'
+          ? (result.source as Record<string, unknown>)
+          : {};
+      const title =
+        typeof source.title === 'string' && source.title.trim() ? `: ${source.title.trim()}` : '';
+      return result.action === 'correct'
+        ? `Updated in the company brain${title}.`
+        : `Saved to the company brain${title}.`;
+    }
+
+    const messagesByType: Record<string, string> = {
+      calendar_executed: 'Calendar action completed.',
+      task_executed: 'Task action completed.',
+      slack_message_sent: 'Slack message sent.',
+      teams_message_sent: 'Teams message sent.',
+      notion_page_written: 'Notion action completed.',
+      linear_sub_issue_created: 'Linear sub-issue created.',
+      linear_issue_updated: 'Linear issue updated.',
+      jira_sub_task_created: 'Jira sub-task created.',
+      jira_issue_updated: 'Jira issue updated.',
+    };
+    return typeof result.type === 'string' && messagesByType[result.type]
+      ? messagesByType[result.type]
+      : 'Action completed.';
+  }
+
+  private async executePendingActionOnce(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    onBeforeMutation?: () => Promise<void>,
+  ): Promise<Record<string, unknown>> {
+    const pendingId = String(args.pendingId ?? '').trim();
+    const confirmed = args.confirmed === true;
     const modifications = (args.modifications as Record<string, unknown>) ?? {};
     const autoExecuted = args.autoExecuted === true;
     const autonomyDecision = args.autonomyDecision as AutonomyDecision | undefined;
@@ -7031,10 +7438,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       return { type: 'task_cancelled', message: 'Unauthorized' };
     }
 
-    await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`);
-
     if (!confirmed) {
-      await this.recordTrustOutcomeForPending(
+      await this.recordTrustOutcomeForPendingBestEffort(
         userContext,
         pending,
         'dismissed',
@@ -7069,6 +7474,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     }
 
     if (pending.action === 'create_calendar_event') {
+      await onBeforeMutation?.();
       const created = await this.calendarService.createEvent(userContext.userId, pending.payload);
       return this.withOptionalAutonomyMetadata(
         {
@@ -7093,6 +7499,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         };
       }
 
+      await onBeforeMutation?.();
       const updated = await this.calendarService.updateEvent(
         userContext.userId,
         pending.payload.externalEventId,
@@ -7127,6 +7534,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
 
     if (pending.action === 'ingest_company_brain' || pending.action === 'correct_company_brain') {
       const payload = pending.payload;
+      await onBeforeMutation?.();
       const source = await this.gatewayMemory.ingestCompanyBrainSource({
         organizationId: userContext.organizationId,
         createdBy: userContext.userId,
@@ -7167,23 +7575,29 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     }
 
     if (pending.action === 'remove_company_brain') {
+      await onBeforeMutation?.();
       const result = await this.gatewayMemory.removeCompanyBrainSource({
         organizationId: userContext.organizationId,
         sourceId: pending.payload.sourceId,
         removedBy: userContext.userId,
       });
+      const removalResult = {
+        type: 'company_brain_executed',
+        action: 'remove',
+        status: result.removed ? 'removed' : 'not_found',
+        sourceId: result.sourceId,
+        message: result.removed ? undefined : 'The company-brain source was not found.',
+      };
+      if (!result.removed) {
+        return removalResult;
+      }
       return this.finalizeConfirmedPendingAction(
         userContext,
         pending,
         modifications,
         autoExecuted,
         autonomyDecision,
-        {
-          type: 'company_brain_executed',
-          action: 'remove',
-          status: result.removed ? 'removed' : 'not_found',
-          sourceId: result.sourceId,
-        },
+        removalResult,
       );
     }
 
@@ -7234,6 +7648,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           projectId: projectId || undefined,
         };
 
+        await onBeforeMutation?.();
         const res = await fetch(`${taskServiceUrl}/external-tasks`, {
           method: 'POST',
           headers,
@@ -7287,6 +7702,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           };
         });
 
+        await onBeforeMutation?.();
         const res = await fetch(`${taskServiceUrl}/external-tasks/bulk`, {
           method: 'POST',
           headers,
@@ -7380,6 +7796,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           return { type: 'task_executed', error: 'No changes to apply' };
         }
 
+        await onBeforeMutation?.();
         const res = await fetch(`${taskServiceUrl}/external-tasks/${p.taskId}`, {
           method: 'PATCH',
           headers,
@@ -7426,6 +7843,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
             (modifications.assigneeExternalId as string) ?? p.newAssigneeExternalId,
         };
 
+        await onBeforeMutation?.();
         const res = await fetch(`${taskServiceUrl}/external-tasks/${p.taskId}`, {
           method: 'PATCH',
           headers,
@@ -7468,6 +7886,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       // --- Slack message send ---
       if (pending.action === 'send_slack_message') {
         const p = (pending as PendingSendSlackMessage).payload;
+        await onBeforeMutation?.();
         const result = await this.executeSlackSendMessageTool(
           userContext,
           p.channelId,
@@ -7491,6 +7910,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       // --- Microsoft Teams message send ---
       if (pending.action === 'send_teams_message') {
         const p = (pending as PendingSendTeamsMessage).payload;
+        await onBeforeMutation?.();
         const result = await this.executeTeamsSendMessageTool(
           userContext,
           p.channelId,
@@ -7514,6 +7934,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       // --- Notion page create ---
       if (pending.action === 'create_notion_page') {
         const p = (pending as PendingCreateNotionPage).payload;
+        await onBeforeMutation?.();
         const result = await this.executeNotionWrite(userContext, 'notion.create_page', {
           ...(p.parent.kind === 'page'
             ? { parentPageId: p.parent.id }
@@ -7539,6 +7960,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       // --- Notion page update (append or properties) ---
       if (pending.action === 'update_notion_page') {
         const p = (pending as PendingUpdateNotionPage).payload;
+        await onBeforeMutation?.();
         const result =
           p.mode === 'append'
             ? await this.executeNotionWrite(userContext, 'notion.append_to_page', {
@@ -7567,6 +7989,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       // --- Linear sub-issue create ---
       if (pending.action === 'create_linear_sub_issue') {
         const p = (pending as PendingCreateLinearSubIssue).payload;
+        await onBeforeMutation?.();
         const result = await this.executeCreateSubIssueTool(
           userContext,
           p.parentIssueId,
@@ -7591,6 +8014,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       // --- Linear issue update ---
       if (pending.action === 'update_linear_issue') {
         const p = (pending as PendingUpdateLinearIssue).payload;
+        await onBeforeMutation?.();
         const result = await this.executeUpdateIssueTool(
           userContext,
           p.issueId,
@@ -7616,6 +8040,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       // --- Jira sub-task create ---
       if (pending.action === 'create_jira_sub_task') {
         const p = (pending as PendingCreateJiraSubTask).payload;
+        await onBeforeMutation?.();
         const result = await this.executeCreateJiraSubTaskTool(
           userContext,
           p.parentIssueId,
@@ -7640,6 +8065,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       // --- Jira issue update ---
       if (pending.action === 'update_jira_issue') {
         const p = (pending as PendingUpdateJiraIssue).payload;
+        await onBeforeMutation?.();
         const result = await this.executeUpdateJiraIssueTool(
           userContext,
           p.issueId,
@@ -7672,7 +8098,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       return this.withOptionalAutonomyMetadata(
         {
           type: 'task_executed',
-          error: error instanceof Error ? error.message : 'Unknown error',
+          error: toUserFacingStreamError(error),
         },
         autonomyDecision,
         false,
@@ -7689,7 +8115,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     result: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     if (!result.error) {
-      await this.recordTrustOutcomeForPending(
+      await this.recordTrustOutcomeForPendingBestEffort(
         userContext,
         pending,
         this.getTrustOutcomeForPending(pending, modifications),
@@ -7699,6 +8125,28 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     }
 
     return this.withOptionalAutonomyMetadata(result, autonomyDecision, false);
+  }
+
+  private async recordTrustOutcomeForPendingBestEffort(
+    userContext: UserContext,
+    pending: PendingAction,
+    outcome: TrustOutcome,
+    modifications: Record<string, unknown>,
+    autoExecuted: boolean,
+  ): Promise<void> {
+    try {
+      await this.recordTrustOutcomeForPending(
+        userContext,
+        pending,
+        outcome,
+        modifications,
+        autoExecuted,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Trust outcome bookkeeping failed after confirmation ${pending.action}: ${error}`,
+      );
+    }
   }
 
   private isReversibleTrustAction(pending: PendingTaskAction): boolean {
@@ -10654,15 +11102,23 @@ You can:
     return Buffer.from(match[2], 'base64');
   }
 
-  async listHomeChatSessions(userId: string): Promise<HomeChatSessionSummary[]> {
-    return this.homeChatHistory.listSessions(userId);
+  async listHomeChatSessions(
+    userId: string,
+    organizationId: string,
+  ): Promise<HomeChatSessionSummary[]> {
+    return this.homeChatHistory.listSessions(userId, organizationId);
   }
 
   async loadHomeChatSessionForResume(
     sessionId: string,
     userId: string,
+    organizationId: string,
   ): Promise<{ sessionId: string; messages: HomeChatPersistedMessage[] }> {
-    const messages = await this.homeChatHistory.getSessionMessages(sessionId, userId);
+    const messages = await this.homeChatHistory.getSessionMessages(
+      sessionId,
+      userId,
+      organizationId,
+    );
     const history = messages.map((message) => ({
       role: message.role,
       content: message.content,

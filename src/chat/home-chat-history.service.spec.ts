@@ -84,7 +84,7 @@ describe('HomeChatHistoryService', () => {
       },
     ]);
 
-    const sessions = await service.listSessions('user-1');
+    const sessions = await service.listSessions('user-1', 'org-1');
 
     expect(db.orderBy).toHaveBeenCalled();
     expect(db.limit).toHaveBeenCalledWith(3);
@@ -101,7 +101,7 @@ describe('HomeChatHistoryService', () => {
   it('prunes sessions beyond the three most recent', async () => {
     queueResult([{ id: 'conv_1' }, { id: 'conv_2' }, { id: 'conv_3' }, { id: 'conv_4' }]);
 
-    await service.pruneSessions('user-1');
+    await service.pruneSessions('user-1', 'org-1');
 
     expect(db.delete).toHaveBeenCalled();
   });
@@ -109,7 +109,7 @@ describe('HomeChatHistoryService', () => {
   it('throws when loading messages for a session owned by another user', async () => {
     queueResult([]);
 
-    await expect(service.getSessionMessages('conv_1', 'user-1')).rejects.toBeInstanceOf(
+    await expect(service.getSessionMessages('conv_1', 'user-1', 'org-1')).rejects.toBeInstanceOf(
       NotFoundException,
     );
   });
@@ -126,7 +126,7 @@ describe('HomeChatHistoryService', () => {
       },
     ]);
 
-    const messages = await service.getSessionMessages('conv_1', 'user-1');
+    const messages = await service.getSessionMessages('conv_1', 'user-1', 'org-1');
 
     expect(messages).toEqual([
       {
@@ -153,7 +153,7 @@ describe('HomeChatHistoryService', () => {
       },
     ]);
 
-    const messages = await service.getSessionMessages('conv_1', 'user-1');
+    const messages = await service.getSessionMessages('conv_1', 'user-1', 'org-1');
 
     expect(messages[0]).toMatchObject({
       content: 'Remember this',
@@ -202,5 +202,114 @@ describe('HomeChatHistoryService', () => {
         }),
       ]),
     );
+  });
+
+  it('persists and reloads only allowlisted pending assistant confirmation metadata', async () => {
+    queueResult([]);
+    queueResult([{ id: 'conv_1' }]);
+
+    const confirmationPart = {
+      type: 'assistant_confirmation' as const,
+      pendingId: 'pending-brain-1',
+      artifactType: 'company_brain_preview' as const,
+      toolName: 'prepareCompanyBrainIngestion',
+      preview: {
+        action: 'ingest' as const,
+        title: 'Planning transcript',
+        description: 'A review-safe summary',
+        requiresConfirmation: true,
+      },
+      confirmationState: 'pending' as const,
+    };
+
+    await service.syncSession({
+      sessionId: 'conv_1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      messages: [
+        { role: 'user', content: 'Save this transcript' },
+        {
+          role: 'assistant',
+          content: '',
+          displayParts: [confirmationPart],
+        },
+      ],
+    });
+
+    expect(db.values).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'assistant',
+          content: '',
+          displayParts: [confirmationPart],
+        }),
+      ]),
+    );
+
+    const createdAt = new Date('2026-07-29T20:00:00.000Z');
+    queueResult([{ id: 'conv_1' }]);
+    queueResult([
+      {
+        id: 'msg-confirmation',
+        role: 'assistant',
+        content: '',
+        displayParts: [
+          {
+            ...confirmationPart,
+            preview: {
+              ...confirmationPart.preview,
+              arbitrarySecret: 'must not survive load',
+            },
+            confirmationResult: {
+              content: 'must not survive load',
+            },
+          },
+        ],
+        createdAt,
+      },
+    ]);
+
+    await expect(service.getSessionMessages('conv_1', 'user-1', 'org-1')).resolves.toEqual([
+      {
+        id: 'msg-confirmation',
+        role: 'assistant',
+        content: '',
+        displayParts: [confirmationPart],
+        createdAt: createdAt.toISOString(),
+      },
+    ]);
+  });
+
+  it('drops assistant confirmation metadata from user messages and malformed stored values', async () => {
+    const createdAt = new Date('2026-07-29T20:00:00.000Z');
+    queueResult([{ id: 'conv_1' }]);
+    queueResult([
+      {
+        id: 'msg-unsafe',
+        role: 'user',
+        content: 'Hello',
+        displayParts: [
+          {
+            type: 'assistant_confirmation',
+            pendingId: '../other-user',
+            artifactType: 'unknown_preview',
+            toolName: 'bad tool',
+            preview: { content: 'secret' },
+            confirmationState: 'pending',
+          },
+          null,
+        ],
+        createdAt,
+      },
+    ]);
+
+    await expect(service.getSessionMessages('conv_1', 'user-1', 'org-1')).resolves.toEqual([
+      {
+        id: 'msg-unsafe',
+        role: 'user',
+        content: 'Hello',
+        createdAt: createdAt.toISOString(),
+      },
+    ]);
   });
 });

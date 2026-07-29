@@ -78,26 +78,96 @@ const ReplayRunSchema = z.object({
   intent: ChatIntentSchema.optional(),
 });
 
+const HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES = [
+  'task_preview',
+  'bulk_task_preview',
+  'calendar_event_preview',
+  'email_preview',
+  'notion_page_preview',
+  'company_brain_preview',
+] as const;
+
+const HOME_CHAT_CONFIRMATION_ACTIONS = [
+  'ingest',
+  'correct',
+  'remove',
+  'create',
+  'update',
+  'assign',
+  'append',
+  'update_properties',
+] as const;
+
+const HomeChatPastedTextDisplayPartSchema = z
+  .object({
+    type: z.literal('pasted_text'),
+    label: z.string().trim().min(1).max(160),
+    text: z.string().min(1).max(100_000),
+  })
+  .strict();
+
+const HomeChatAssistantConfirmationDisplayPartSchema = z
+  .object({
+    type: z.literal('assistant_confirmation'),
+    pendingId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .regex(/^[A-Za-z0-9_-]+$/),
+    artifactType: z.enum(HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES),
+    toolName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(100)
+      .regex(/^[A-Za-z][A-Za-z0-9_.:-]*$/),
+    preview: z
+      .object({
+        action: z.enum(HOME_CHAT_CONFIRMATION_ACTIONS).optional(),
+        title: z.string().trim().min(1).max(300).optional(),
+        description: z.string().trim().min(1).max(2_000).optional(),
+        providerType: z.string().trim().min(1).max(32).optional(),
+        destructive: z.boolean().optional(),
+        requiresConfirmation: z.boolean().optional(),
+      })
+      .strict(),
+    confirmationState: z.literal('pending'),
+  })
+  .strict();
+
+const HomeChatDisplayPartSchema = z.discriminatedUnion('type', [
+  HomeChatPastedTextDisplayPartSchema,
+  HomeChatAssistantConfirmationDisplayPartSchema,
+]);
+
+const SyncHomeChatMessageSchema = z
+  .object({
+    role: z.enum(['user', 'assistant']),
+    content: z.string(),
+    displayParts: z.array(HomeChatDisplayPartSchema).max(3).optional(),
+  })
+  .strict()
+  .superRefine((message, context) => {
+    for (const [index, part] of (message.displayParts ?? []).entries()) {
+      const allowed =
+        (message.role === 'user' && part.type === 'pasted_text') ||
+        (message.role === 'assistant' && part.type === 'assistant_confirmation');
+      if (!allowed) {
+        context.addIssue({
+          code: 'custom',
+          path: ['displayParts', index, 'type'],
+          message:
+            message.role === 'user'
+              ? 'User display parts must be pasted text'
+              : 'Assistant display parts must be confirmation metadata',
+        });
+      }
+    }
+  });
+
 const SyncHomeChatSessionSchema = z.object({
-  messages: z
-    .array(
-      z.object({
-        role: z.enum(['user', 'assistant']),
-        content: z.string(),
-        displayParts: z
-          .array(
-            z.object({
-              type: z.literal('pasted_text'),
-              label: z.string().min(1).max(160),
-              text: z.string().min(1).max(100_000),
-            }),
-          )
-          .max(3)
-          .optional(),
-      }),
-    )
-    .min(1)
-    .max(200),
+  messages: z.array(SyncHomeChatMessageSchema).min(1).max(200),
 });
 
 @Controller('chat')
@@ -526,7 +596,10 @@ export class ChatController {
   async listHomeChatSessions(
     @CurrentUser() user: RequestUser,
   ): Promise<{ sessions: Awaited<ReturnType<ChatService['listHomeChatSessions']>> }> {
-    const sessions = await this.chatService.listHomeChatSessions(user.id);
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    const sessions = await this.chatService.listHomeChatSessions(user.id, user.organizationId);
     return { sessions };
   }
 
@@ -539,7 +612,10 @@ export class ChatController {
     @CurrentUser() user: RequestUser,
     @Param('sessionId') sessionId: string,
   ): Promise<Awaited<ReturnType<ChatService['loadHomeChatSessionForResume']>>> {
-    return this.chatService.loadHomeChatSessionForResume(sessionId, user.id);
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    return this.chatService.loadHomeChatSessionForResume(sessionId, user.id, user.organizationId);
   }
 
   /**

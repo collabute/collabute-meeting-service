@@ -2,6 +2,8 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
+  HOME_CHAT_CONFIRMATION_ACTIONS,
+  HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES,
   homeChatMessages,
   homeChatSessions,
   type HomeChatDisplayPart,
@@ -14,6 +16,15 @@ const MAX_MESSAGE_LENGTH = 4000;
 const MAX_DISPLAY_PARTS = 3;
 const MAX_DISPLAY_LABEL_LENGTH = 160;
 const MAX_DISPLAY_TEXT_LENGTH = 100_000;
+const MAX_CONFIRMATION_PENDING_ID_LENGTH = 128;
+const MAX_CONFIRMATION_TOOL_NAME_LENGTH = 100;
+const MAX_CONFIRMATION_TITLE_LENGTH = 300;
+const MAX_CONFIRMATION_DESCRIPTION_LENGTH = 2_000;
+const MAX_CONFIRMATION_PROVIDER_TYPE_LENGTH = 32;
+const SAFE_CONFIRMATION_PENDING_ID = /^[A-Za-z0-9_-]+$/;
+const SAFE_CONFIRMATION_TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]*$/;
+const CONFIRMATION_ARTIFACT_TYPES = new Set<string>(HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES);
+const CONFIRMATION_ACTIONS = new Set<string>(HOME_CHAT_CONFIRMATION_ACTIONS);
 
 export interface HomeChatSessionSummary {
   id: string;
@@ -110,22 +121,21 @@ export class HomeChatHistoryService {
       });
     }
 
-    await this.pruneSessions(input.userId);
+    await this.pruneSessions(input.userId, input.organizationId);
   }
 
   async syncSession(input: SyncHomeChatSessionInput): Promise<void> {
     const messages = input.messages
-      .filter(
-        (message) =>
-          (message.role === 'user' || message.role === 'assistant') &&
-          message.content.trim().length > 0,
-      )
       .map((message) => ({
         role: message.role,
         content: this.capContent(message.content),
-        displayParts:
-          message.role === 'user' ? this.sanitizeDisplayParts(message.displayParts) : undefined,
-      }));
+        displayParts: this.sanitizeDisplayParts(message.displayParts, message.role),
+      }))
+      .filter(
+        (message) =>
+          (message.role === 'user' || message.role === 'assistant') &&
+          (message.content.trim().length > 0 || Boolean(message.displayParts?.length)),
+      );
 
     if (messages.length === 0) {
       return;
@@ -142,7 +152,11 @@ export class HomeChatHistoryService {
       .select({ id: homeChatSessions.id })
       .from(homeChatSessions)
       .where(
-        and(eq(homeChatSessions.id, input.sessionId), eq(homeChatSessions.userId, input.userId)),
+        and(
+          eq(homeChatSessions.id, input.sessionId),
+          eq(homeChatSessions.userId, input.userId),
+          eq(homeChatSessions.organizationId, input.organizationId),
+        ),
       )
       .limit(1);
 
@@ -162,7 +176,11 @@ export class HomeChatHistoryService {
           updatedAt: new Date(),
         })
         .where(
-          and(eq(homeChatSessions.id, input.sessionId), eq(homeChatSessions.userId, input.userId)),
+          and(
+            eq(homeChatSessions.id, input.sessionId),
+            eq(homeChatSessions.userId, input.userId),
+            eq(homeChatSessions.organizationId, input.organizationId),
+          ),
         );
     }
 
@@ -185,11 +203,12 @@ export class HomeChatHistoryService {
       })),
     );
 
-    await this.pruneSessions(input.userId);
+    await this.pruneSessions(input.userId, input.organizationId);
   }
 
   async listSessions(
     userId: string,
+    organizationId: string,
     limit = MAX_SESSIONS_PER_USER,
   ): Promise<HomeChatSessionSummary[]> {
     const rows = await this.drizzle.db
@@ -200,7 +219,12 @@ export class HomeChatHistoryService {
         updatedAt: homeChatSessions.updatedAt,
       })
       .from(homeChatSessions)
-      .where(eq(homeChatSessions.userId, userId))
+      .where(
+        and(
+          eq(homeChatSessions.userId, userId),
+          eq(homeChatSessions.organizationId, organizationId),
+        ),
+      )
       .orderBy(desc(homeChatSessions.updatedAt))
       .limit(limit);
 
@@ -212,11 +236,21 @@ export class HomeChatHistoryService {
     }));
   }
 
-  async getSessionMessages(sessionId: string, userId: string): Promise<HomeChatPersistedMessage[]> {
+  async getSessionMessages(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+  ): Promise<HomeChatPersistedMessage[]> {
     const session = await this.drizzle.db
       .select({ id: homeChatSessions.id })
       .from(homeChatSessions)
-      .where(and(eq(homeChatSessions.id, sessionId), eq(homeChatSessions.userId, userId)))
+      .where(
+        and(
+          eq(homeChatSessions.id, sessionId),
+          eq(homeChatSessions.userId, userId),
+          eq(homeChatSessions.organizationId, organizationId),
+        ),
+      )
       .limit(1);
 
     if (session.length === 0) {
@@ -235,20 +269,28 @@ export class HomeChatHistoryService {
       .where(and(eq(homeChatMessages.sessionId, sessionId), eq(homeChatMessages.userId, userId)))
       .orderBy(asc(homeChatMessages.createdAt));
 
-    return rows.map((row) => ({
-      id: row.id,
-      role: row.role,
-      content: row.content,
-      ...(row.displayParts?.length ? { displayParts: row.displayParts } : {}),
-      createdAt: row.createdAt.toISOString(),
-    }));
+    return rows.map((row) => {
+      const displayParts = this.sanitizeDisplayParts(row.displayParts, row.role);
+      return {
+        id: row.id,
+        role: row.role,
+        content: row.content,
+        ...(displayParts?.length ? { displayParts } : {}),
+        createdAt: row.createdAt.toISOString(),
+      };
+    });
   }
 
-  async pruneSessions(userId: string): Promise<void> {
+  async pruneSessions(userId: string, organizationId: string): Promise<void> {
     const sessions = await this.drizzle.db
       .select({ id: homeChatSessions.id })
       .from(homeChatSessions)
-      .where(eq(homeChatSessions.userId, userId))
+      .where(
+        and(
+          eq(homeChatSessions.userId, userId),
+          eq(homeChatSessions.organizationId, organizationId),
+        ),
+      )
       .orderBy(desc(homeChatSessions.updatedAt));
 
     const staleSessionIds = sessions.slice(MAX_SESSIONS_PER_USER).map((session) => session.id);
@@ -274,25 +316,107 @@ export class HomeChatHistoryService {
   }
 
   private sanitizeDisplayParts(
-    displayParts: HomeChatDisplayPart[] | undefined,
+    displayParts: unknown,
+    role: 'user' | 'assistant',
   ): HomeChatDisplayPart[] | undefined {
-    if (!displayParts?.length) {
+    if (!Array.isArray(displayParts) || displayParts.length === 0) {
       return undefined;
     }
 
     let remainingTextLength = MAX_DISPLAY_TEXT_LENGTH;
     const sanitized: HomeChatDisplayPart[] = [];
-    for (const part of displayParts.slice(0, MAX_DISPLAY_PARTS)) {
-      if (part.type !== 'pasted_text' || remainingTextLength <= 0) {
+    for (const candidate of displayParts.slice(0, MAX_DISPLAY_PARTS)) {
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
         continue;
       }
-      const text = part.text.slice(0, remainingTextLength);
-      if (!text.trim()) {
+      const part = candidate as Record<string, unknown>;
+
+      if (part.type === 'pasted_text') {
+        if (role !== 'user' || remainingTextLength <= 0) {
+          continue;
+        }
+        if (typeof part.text !== 'string') {
+          continue;
+        }
+        const text = part.text.slice(0, remainingTextLength);
+        if (!text.trim()) {
+          continue;
+        }
+        const label =
+          (typeof part.label === 'string'
+            ? part.label.trim().slice(0, MAX_DISPLAY_LABEL_LENGTH)
+            : '') || 'Pasted text';
+        sanitized.push({ type: 'pasted_text', label, text });
+        remainingTextLength -= text.length;
         continue;
       }
-      const label = part.label.trim().slice(0, MAX_DISPLAY_LABEL_LENGTH) || 'Pasted text';
-      sanitized.push({ type: 'pasted_text', label, text });
-      remainingTextLength -= text.length;
+
+      if (role !== 'assistant' || part.type !== 'assistant_confirmation') {
+        continue;
+      }
+      const pendingId =
+        typeof part.pendingId === 'string'
+          ? part.pendingId.trim().slice(0, MAX_CONFIRMATION_PENDING_ID_LENGTH)
+          : '';
+      const toolName =
+        typeof part.toolName === 'string'
+          ? part.toolName.trim().slice(0, MAX_CONFIRMATION_TOOL_NAME_LENGTH)
+          : '';
+      const artifactType = typeof part.artifactType === 'string' ? part.artifactType : '';
+      if (
+        part.confirmationState !== 'pending' ||
+        !SAFE_CONFIRMATION_PENDING_ID.test(pendingId) ||
+        !SAFE_CONFIRMATION_TOOL_NAME.test(toolName) ||
+        !CONFIRMATION_ARTIFACT_TYPES.has(artifactType)
+      ) {
+        continue;
+      }
+
+      const previewInput =
+        part.preview && typeof part.preview === 'object' && !Array.isArray(part.preview)
+          ? (part.preview as Record<string, unknown>)
+          : {};
+      const preview: Extract<HomeChatDisplayPart, { type: 'assistant_confirmation' }>['preview'] =
+        {};
+      if (
+        typeof previewInput.action === 'string' &&
+        CONFIRMATION_ACTIONS.has(previewInput.action)
+      ) {
+        preview.action = previewInput.action as NonNullable<typeof preview.action>;
+      }
+      const title =
+        typeof previewInput.title === 'string'
+          ? previewInput.title.trim().slice(0, MAX_CONFIRMATION_TITLE_LENGTH)
+          : '';
+      if (title) preview.title = title;
+      const description =
+        typeof previewInput.description === 'string'
+          ? previewInput.description.trim().slice(0, MAX_CONFIRMATION_DESCRIPTION_LENGTH)
+          : '';
+      if (description) preview.description = description;
+      const providerType =
+        typeof previewInput.providerType === 'string'
+          ? previewInput.providerType.trim().slice(0, MAX_CONFIRMATION_PROVIDER_TYPE_LENGTH)
+          : '';
+      if (providerType) preview.providerType = providerType;
+      if (typeof previewInput.destructive === 'boolean') {
+        preview.destructive = previewInput.destructive;
+      }
+      if (typeof previewInput.requiresConfirmation === 'boolean') {
+        preview.requiresConfirmation = previewInput.requiresConfirmation;
+      }
+
+      sanitized.push({
+        type: 'assistant_confirmation',
+        pendingId,
+        artifactType: artifactType as Extract<
+          HomeChatDisplayPart,
+          { type: 'assistant_confirmation' }
+        >['artifactType'],
+        toolName,
+        preview,
+        confirmationState: 'pending',
+      });
     }
     return sanitized.length > 0 ? sanitized : undefined;
   }
