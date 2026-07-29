@@ -137,6 +137,19 @@ const INSIGHTS_TOOLS = new Set([
   'getFeatureRequestDetails',
 ]);
 
+const COMPANY_BRAIN_READ_TOOLS = new Set([
+  'searchCompanyBrain',
+  'getCompanyBrainSource',
+  'listCompanyBrainImports',
+  'getCompanyBrainIngestionStatus',
+]);
+
+const COMPANY_BRAIN_WRITE_TOOLS = new Set([
+  'prepareCompanyBrainIngestion',
+  'prepareCompanyBrainCorrection',
+  'prepareCompanyBrainRemoval',
+]);
+
 const ALWAYS_ALLOWED_TOOLS = new Set([
   'fetchWorkspaceContext',
   'getWorkspaceContext',
@@ -205,7 +218,10 @@ export function getToolIntegrationMeta(toolName: string): {
   return {};
 }
 
-const hasRoleAtLeast = (role: string | null | undefined, minimum: 'member' | 'admin' | 'owner'): boolean => {
+const hasRoleAtLeast = (
+  role: string | null | undefined,
+  minimum: 'member' | 'admin' | 'owner',
+): boolean => {
   const normalizedRole = (role ?? 'member').toLowerCase() as (typeof ROLE_ORDER)[number];
   const roleIndex = ROLE_ORDER.indexOf(normalizedRole);
   const minimumIndex = ROLE_ORDER.indexOf(minimum);
@@ -264,7 +280,11 @@ const canReadTasks = (userContext: ToolAuthorizationUserContext): boolean => {
 
   return (
     hasRoleAtLeast(userContext.role, 'admin') ||
-    hasAnyPermission(userContext, [Permission.TASK_VIEW, Permission.TASK_SYNC, Permission.TASK_CREATE])
+    hasAnyPermission(userContext, [
+      Permission.TASK_VIEW,
+      Permission.TASK_SYNC,
+      Permission.TASK_CREATE,
+    ])
   );
 };
 
@@ -288,7 +308,22 @@ const canReadInsights = (userContext: ToolAuthorizationUserContext): boolean => 
 
   return (
     hasRoleAtLeast(userContext.role, 'admin') ||
-    hasAnyPermission(userContext, [Permission.MEETING_VIEW, Permission.ACTIVITY_VIEW, Permission.ORG_VIEW])
+    hasAnyPermission(userContext, [
+      Permission.MEETING_VIEW,
+      Permission.ACTIVITY_VIEW,
+      Permission.ORG_VIEW,
+    ])
+  );
+};
+
+const canReadCompanyBrain = (userContext: ToolAuthorizationUserContext): boolean => {
+  return Boolean(userContext.organizationId);
+};
+
+const canWriteCompanyBrain = (userContext: ToolAuthorizationUserContext): boolean => {
+  return (
+    hasRoleAtLeast(userContext.role, 'admin') ||
+    hasAnyPermission(userContext, [Permission.ORG_UPDATE])
   );
 };
 
@@ -299,6 +334,22 @@ export function authorizeToolAccess(
 ): ToolAuthorizationResult {
   if (ALWAYS_ALLOWED_TOOLS.has(toolName)) {
     return { allowed: true };
+  }
+
+  if (COMPANY_BRAIN_READ_TOOLS.has(toolName)) {
+    return canReadCompanyBrain(userContext)
+      ? { allowed: true }
+      : { allowed: false, reason: 'You do not have permission to read the company brain.' };
+  }
+
+  if (COMPANY_BRAIN_WRITE_TOOLS.has(toolName)) {
+    return canWriteCompanyBrain(userContext)
+      ? { allowed: true }
+      : {
+          allowed: false,
+          reason:
+            'Organization admin or update permission is required to modify the company brain.',
+        };
   }
 
   if (TASK_READ_TOOLS.has(toolName)) {
@@ -331,14 +382,20 @@ export function authorizeToolAccess(
 
   if (TEAMS_READ_TOOLS.has(toolName)) {
     if (!canReadIntegrations(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to access Microsoft Teams tools.' };
+      return {
+        allowed: false,
+        reason: 'You do not have permission to access Microsoft Teams tools.',
+      };
     }
     return { allowed: true };
   }
 
   if (TEAMS_WRITE_TOOLS.has(toolName)) {
     if (!canWriteIntegrations(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to send Microsoft Teams messages.' };
+      return {
+        allowed: false,
+        reason: 'You do not have permission to send Microsoft Teams messages.',
+      };
     }
     return { allowed: true };
   }
@@ -395,7 +452,10 @@ export function authorizeToolAccess(
       return { allowed: false, reason: 'Vercel billing tools are disabled for this organization.' };
     }
     if (!canReadIntegrations(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to access Vercel billing tools.' };
+      return {
+        allowed: false,
+        reason: 'You do not have permission to access Vercel billing tools.',
+      };
     }
     return { allowed: true };
   }
@@ -430,7 +490,10 @@ export function authorizeToolAccess(
 
   if (INSIGHTS_TOOLS.has(toolName)) {
     if (!orgSettings.hasInsightsFeature) {
-      return { allowed: false, reason: 'Product insights tools are disabled for this organization.' };
+      return {
+        allowed: false,
+        reason: 'Product insights tools are disabled for this organization.',
+      };
     }
     if (!canReadInsights(userContext)) {
       return { allowed: false, reason: 'You do not have permission to access product insights.' };
@@ -443,10 +506,14 @@ export function authorizeToolAccess(
     // write tools (Slack/Teams/Notion) this user could authorize, or an
     // active task provider (Linear/Jira) they can write to.
     const hasIntegrationWriteAccess =
-      (orgSettings.hasSlackConnected || orgSettings.hasTeamsConnected || orgSettings.hasNotionConnected) &&
+      (orgSettings.hasSlackConnected ||
+        orgSettings.hasTeamsConnected ||
+        orgSettings.hasNotionConnected) &&
       canWriteIntegrations(userContext);
     const allowed =
-      hasIntegrationWriteAccess || (orgSettings.activeTaskProvider !== null && canWriteTasks(userContext));
+      hasIntegrationWriteAccess ||
+      (orgSettings.activeTaskProvider !== null && canWriteTasks(userContext)) ||
+      canWriteCompanyBrain(userContext);
 
     return allowed
       ? { allowed: true }
@@ -461,5 +528,7 @@ export function filterAuthorizedToolNames(
   userContext: ToolAuthorizationUserContext,
   orgSettings: OrganizationToolSettings,
 ): string[] {
-  return toolNames.filter((toolName) => authorizeToolAccess(toolName, userContext, orgSettings).allowed);
+  return toolNames.filter(
+    (toolName) => authorizeToolAccess(toolName, userContext, orgSettings).allowed,
+  );
 }

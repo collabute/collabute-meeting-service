@@ -42,6 +42,34 @@ export interface EmbedResponse {
   embeddings: number[][];
 }
 
+export type CompanyBrainSourceType = 'meeting_transcript' | 'document' | 'notes' | 'pasted_text';
+
+export interface CompanyBrainSource {
+  id: string;
+  title: string;
+  sourceType: CompanyBrainSourceType;
+  sourceRef?: string;
+  meetingId?: string;
+  tags: string[];
+  status: 'ready' | 'removed';
+  contentHash: string;
+  characterCount: number;
+  chunkCount: number;
+  version: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CompanyBrainSearchResult {
+  sourceId: string;
+  sourceTitle: string;
+  sourceType: CompanyBrainSourceType;
+  chunkIndex: number;
+  excerpt: string;
+  score: number;
+}
+
 export interface UserContextResponse {
   recentMeetings: Array<{
     id: string;
@@ -168,7 +196,10 @@ export class GatewayMemoryClient {
   /** Fetch memory context for an AI intent */
   async getMemory(request: MemoryInjectionRequest): Promise<MemoryInjectionResponse> {
     try {
-      const response = await this.post<Partial<MemoryInjectionResponse>>('/internal/context/memory', request);
+      const response = await this.post<Partial<MemoryInjectionResponse>>(
+        '/internal/context/memory',
+        request,
+      );
       return {
         systemPromptAddendum: response.systemPromptAddendum ?? '',
         structuredContext: response.structuredContext ?? {},
@@ -275,10 +306,59 @@ export class GatewayMemoryClient {
     }
   }
 
-  private async post<T>(path: string, body: unknown): Promise<T> {
+  async ingestCompanyBrainSource(request: {
+    organizationId: string;
+    createdBy: string;
+    title: string;
+    content: string;
+    sourceType: CompanyBrainSourceType;
+    sourceRef?: string;
+    meetingId?: string;
+    tags?: string[];
+    idempotencyKey?: string;
+    sourceId?: string;
+  }): Promise<CompanyBrainSource> {
+    return this.post<CompanyBrainSource>('/internal/context/company-brain/ingest', request, 60_000);
+  }
+
+  async searchCompanyBrain(request: {
+    organizationId: string;
+    query: string;
+    limit?: number;
+  }): Promise<{ results: CompanyBrainSearchResult[] }> {
+    return this.post('/internal/context/company-brain/search', request);
+  }
+
+  async getCompanyBrainSource(request: {
+    organizationId: string;
+    sourceId: string;
+    offset?: number;
+    limit?: number;
+  }): Promise<CompanyBrainSource & { chunks: Array<{ index: number; content: string }> }> {
+    return this.post('/internal/context/company-brain/source', request);
+  }
+
+  async listCompanyBrainSources(request: {
+    organizationId: string;
+    status?: 'ready' | 'removed';
+    offset?: number;
+    limit?: number;
+  }): Promise<{ sources: CompanyBrainSource[] }> {
+    return this.post('/internal/context/company-brain/sources', request);
+  }
+
+  async removeCompanyBrainSource(request: {
+    organizationId: string;
+    sourceId: string;
+    removedBy: string;
+  }): Promise<{ removed: boolean; sourceId: string }> {
+    return this.post('/internal/context/company-brain/remove', request);
+  }
+
+  private async post<T>(path: string, body: unknown, timeoutMs = TIMEOUT): Promise<T> {
     const url = `${this.gatewayUrl}${path}`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(url, {
@@ -303,7 +383,7 @@ export class GatewayMemoryClient {
       clearTimeout(timeoutId);
 
       if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error(`Gateway ${path} timeout after ${TIMEOUT}ms`);
+        throw new Error(`Gateway ${path} timeout after ${timeoutMs}ms`);
       }
 
       throw error;
