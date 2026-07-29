@@ -40,7 +40,6 @@
     "migrate": "tsx scripts/schema-owner-guard.ts migrate"
   },
   "dependencies": {
-    "@ai-sdk/fireworks": "^0.2.16",
     "@ai-sdk/google-vertex": "^4.0.113",
     "@ai-sdk/openai": "^3.0.54",
     "@aws-sdk/client-s3": "^3.1038.0",
@@ -107,9 +106,15 @@
   "pnpm": {
     "overrides": {
       "@xmldom/xmldom": "0.8.13",
+      "@opentelemetry/propagator-jaeger": "2.10.0",
+      "body-parser": "2.3.0",
+      "brace-expansion@>=1.0.0 <2.0.0": "1.1.16",
+      "brace-expansion@>=2.0.0 <3.0.0": "2.1.2",
+      "brace-expansion@>=5.0.0 <6.0.0": "5.0.8",
+      "fast-uri": "3.1.4",
       "lodash": "4.18.1",
       "path-to-regexp": "8.4.2",
-      "protobufjs": "7.6.3",
+      "protobufjs": "7.6.5",
       "socket.io-parser": "4.2.6",
       "underscore": "1.13.8",
       "form-data": "^4.0.6",
