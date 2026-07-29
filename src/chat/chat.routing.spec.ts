@@ -83,6 +83,9 @@ describe('ChatService smart routing', () => {
     prepareBulkCreateTasks: makeTool(),
     prepareUpdateTask: makeTool(),
     prepareAssignTask: makeTool(),
+    prepareCompanyBrainIngestion: makeTool(),
+    searchCompanyBrain: makeTool(),
+    getCompanyBrainIngestionStatus: makeTool(),
     confirmAction: makeTool(),
     getOverdueTasks: makeTool(),
     getBacklogRiskTasks: makeTool(),
@@ -659,6 +662,91 @@ describe('ChatService smart routing', () => {
     expect(durable).toContain('[Pasted text 1: "Planning transcript"');
     expect(durable).not.toContain('confidential context');
     expect(pastedTexts[0].text).toBe(transcript);
+  });
+
+  it('routes the exact desktop memory request to a preview and never claims it was saved', async () => {
+    const transcript = 'Speaker A: exact company context';
+    const assistantHint = `[assistant_hint]
+- ✅ complete
+- 📋 tasks
+[/assistant_hint]`;
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([
+        {
+          type: 'tool_call',
+          toolCall: {
+            id: 'company-brain-preview-1',
+            name: 'prepareCompanyBrainIngestion',
+            arguments: {
+              title: 'Reproduced with the exact captured text',
+              sourcePartIndex: 0,
+            },
+          },
+        },
+        {
+          type: 'tool_result',
+          toolResult: {
+            id: 'company-brain-preview-1',
+            name: 'prepareCompanyBrainIngestion',
+            result: {
+              type: 'company_brain_preview',
+              action: 'ingest',
+              requiresConfirmation: true,
+              pendingId: 'pending-1',
+            },
+          },
+        },
+        { type: 'chunk', content: 'Saved to memory.' },
+        { type: 'done' },
+      ]),
+    );
+
+    const events: Array<{ type: string; content?: string }> = [];
+    for await (const event of service.streamChat(
+      {
+        message: `Hey attach this to my memory\n\n${assistantHint}`,
+        parts: [
+          {
+            type: 'text',
+            text:
+              `[pasted_text: Reproduced with the exact captured text]\n` +
+              `${transcript}\n[/pasted_text]`,
+          },
+        ],
+      },
+      userContext,
+    )) {
+      events.push({ type: event.type, content: event.content });
+    }
+
+    const request = service.aiService.streamChatWithTools.mock.calls[0][0] as {
+      activeTools: string[];
+      toolChoice: string;
+      analytics: { properties: { primaryIntent: string } };
+    };
+    expect(request.activeTools).toContain('prepareCompanyBrainIngestion');
+    expect(request.activeTools).not.toContain('prepareCreateTask');
+    expect(request.toolChoice).toBe('required');
+    expect(request.analytics.properties.primaryIntent).toBe('meeting');
+    expect(service.saveConversationHistory).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'user',
+          content: expect.not.stringContaining('[assistant_hint]'),
+        }),
+      ]),
+    );
+    expect(events).toEqual(
+      expect.arrayContaining([
+        {
+          type: 'chunk',
+          content: "Review the company-brain import preview above and confirm when you're ready.",
+        },
+        { type: 'done', content: expect.any(String) },
+      ]),
+    );
+    expect(events).not.toContainEqual({ type: 'chunk', content: 'Saved to memory.' });
   });
 
   it('does not duplicate pasted text when the same request contains a file', async () => {

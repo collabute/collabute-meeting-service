@@ -100,6 +100,7 @@ import {
   type HomeChatPersistedMessage,
   type HomeChatSessionSummary,
 } from './home-chat-history.service';
+import type { HomeChatDisplayPart } from '../database/schema/home-chat';
 import type { ReplayRunResult, Run } from './run.types';
 import {
   type PendingTaskAction,
@@ -694,7 +695,7 @@ export class ChatService {
       hasMeeting:
         scopedHints.hasMeeting ||
         has(
-          /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b/,
+          /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b|\borganizational memory\b|\b(?:my|our)\s+memory\b/,
         ),
     };
   }
@@ -866,10 +867,21 @@ export class ChatService {
   private isCompanyBrainMutationQuery(message: string): boolean {
     const normalized = message.toLowerCase();
     return (
-      /\b(company brain|company memory|workspace brain|organizational memory)\b/.test(normalized) &&
-      /\b(add|remember|store|save|ingest|import|correct|replace|remove|delete|forget)\b/.test(
+      /\b(company brain|company memory|workspace brain|organizational memory|my memory|our memory)\b/.test(
+        normalized,
+      ) &&
+      /\b(add|attach|remember|store|save|ingest|import|correct|replace|remove|delete|forget)\b/.test(
         normalized,
       )
+    );
+  }
+
+  private isCompanyBrainIngestionQuery(message: string): boolean {
+    const normalized = message.toLowerCase();
+    return (
+      /\b(company brain|company memory|workspace brain|organizational memory|my memory|our memory)\b/.test(
+        normalized,
+      ) && /\b(add|attach|remember|store|save|ingest|import)\b/.test(normalized)
     );
   }
 
@@ -929,9 +941,11 @@ export class ChatService {
     // beyond the warm-start on demand via the search_tools/load_tools meta-tools,
     // so over-pruning here can no longer make a capability unreachable.
     const tools =
-      this.isScopedBacklogRiskQuery(message) && eligibleTools.getBacklogRiskTasks
-        ? this.pickToolsByNames(['getBacklogRiskTasks'], eligibleTools)
-        : eligibleTools;
+      this.isCompanyBrainIngestionQuery(message) && eligibleTools.prepareCompanyBrainIngestion
+        ? this.pickToolsByNames(['prepareCompanyBrainIngestion'], eligibleTools)
+        : this.isScopedBacklogRiskQuery(message) && eligibleTools.getBacklogRiskTasks
+          ? this.pickToolsByNames(['getBacklogRiskTasks'], eligibleTools)
+          : eligibleTools;
     const eligibleToolNames = Object.keys(tools);
     const selectedTools = eligibleToolNames;
 
@@ -1466,6 +1480,7 @@ export class ChatService {
     input: ChatMessageInput,
     userContext: UserContext,
     replayOptions?: ReplayChatOptions,
+    abortSignal?: AbortSignal,
   ): AsyncGenerator<ChatStreamEvent> {
     const requestStartedAt = Date.now();
     const effectiveModel = replayOptions?.model ?? DEFAULT_CHAT_MODEL;
@@ -1970,6 +1985,7 @@ export class ChatService {
               toolCount: Object.keys(attemptTools).length,
             },
           }),
+          abortSignal,
         });
       };
 
@@ -2165,6 +2181,26 @@ export class ChatService {
                 result: uiResult,
               },
             };
+            if (result.type === 'company_brain_preview' && result.requiresConfirmation === true) {
+              const previewMessage = this.sanitizePublicOutput(
+                "Review the company-brain import preview above and confirm when you're ready.",
+              );
+              fullResponse = previewMessage;
+              yield { type: 'chunk', content: previewMessage };
+              yield this.createProgressStep(
+                'generate_answer',
+                'generate_answer',
+                'Generating answer',
+                'complete',
+                'model',
+              );
+              this.schedulePostStreamFinalization(
+                'company brain preview response',
+                finalizeSuccessfulResponse,
+              );
+              yield { type: 'done', content: conversationId };
+              return;
+            }
             if (result.type === 'connect_prompt' && result.notConnected === true) {
               const fallback = this.sanitizePublicOutput(buildFallbackResponse(toolCalls, false));
               if (fallback && !fullResponse) {
@@ -2279,6 +2315,9 @@ export class ChatService {
         }
       }
     } catch (error) {
+      if (abortSignal?.aborted) {
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Chat streaming error: ${message}`);
       trace?.update({
@@ -8005,6 +8044,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     },
     requestedSource?: AgentChannelSource,
     channelContext?: AgentChannelContext,
+    abortSignal?: AbortSignal,
   ): AsyncGenerator<ChatStreamEvent> {
     if (!this.aiService.isAvailable()) {
       yield { type: 'error', error: 'AI service not configured' };
@@ -8300,6 +8340,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
               toolCount: Object.keys(attemptTools).length,
             },
           }),
+          abortSignal,
         });
       };
 
@@ -8395,6 +8436,19 @@ Return a concise ticket title, markdown description with one quoted meeting snip
                 result: uiResult,
               },
             };
+            if (result.type === 'company_brain_preview' && result.requiresConfirmation === true) {
+              const previewMessage = this.sanitizePublicOutput(
+                "Review the company-brain import preview above and confirm when you're ready.",
+              );
+              fullResponse = previewMessage;
+              yield { type: 'chunk', content: previewMessage };
+              this.schedulePostStreamFinalization(
+                'agent company brain preview response',
+                finalizeSuccessfulAgentResponse,
+              );
+              yield { type: 'done', content: conversationId };
+              return;
+            }
             if (result.type === 'connect_prompt' && result.notConnected === true) {
               const fallback = this.sanitizePublicOutput(buildFallbackResponse(toolCalls, false));
               if (fallback && !fullResponse) {
@@ -8464,6 +8518,9 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         }
       }
     } catch (error) {
+      if (abortSignal?.aborted) {
+        return;
+      }
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Agent chat streaming error: ${errorMessage}`);
       trace?.update({ output: { error: errorMessage } });
@@ -10421,15 +10478,21 @@ You can:
     return sources;
   }
 
+  private stripAssistantHintBlocks(text: string): string {
+    return text.replace(/\[assistant_hint\][\s\S]*?\[\/assistant_hint\]/gi, '').trim();
+  }
+
   private extractNonPastedTextFromInput(input: ChatMessageInput): string {
-    if (input.message?.trim()) return input.message;
-    return (input.parts ?? [])
-      .filter(
-        (part): part is MessagePart & { type: 'text' } =>
-          part.type === 'text' && this.parsePastedTextPart(part.text) === null,
-      )
-      .map((part) => part.text)
-      .join('\n');
+    const text = input.message?.trim()
+      ? input.message
+      : (input.parts ?? [])
+          .filter(
+            (part): part is MessagePart & { type: 'text' } =>
+              part.type === 'text' && this.parsePastedTextPart(part.text) === null,
+          )
+          .map((part) => part.text)
+          .join('\n');
+    return this.stripAssistantHintBlocks(text);
   }
 
   private buildDurableUserContent(
@@ -10612,7 +10675,11 @@ You can:
     sessionId: string,
     userId: string,
     organizationId: string,
-    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+    messages: Array<{
+      role: 'user' | 'assistant';
+      content: string;
+      displayParts?: HomeChatDisplayPart[];
+    }>,
   ): Promise<void> {
     await this.homeChatHistory.syncSession({
       sessionId,

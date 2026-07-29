@@ -1,30 +1,21 @@
 import { NotFoundException } from '@nestjs/common';
+
+jest.mock('@paralleldrive/cuid2', () => ({ createId: () => 'test-id' }));
+
 import { HomeChatHistoryService } from './home-chat-history.service';
 
 function createDbMock() {
   const pendingResults: unknown[] = [];
   const db: Record<string, jest.Mock> = {};
 
-  for (const method of [
-    'select',
-    'from',
-    'where',
-    'insert',
-    'update',
-    'delete',
-    'values',
-    'set',
-  ]) {
+  for (const method of ['select', 'from', 'where', 'insert', 'update', 'delete', 'values', 'set']) {
     db[method] = jest.fn(() => db);
   }
 
   db.limit = jest.fn(async () => pendingResults.shift());
   db.orderBy = jest.fn(() => ({
     limit: db.limit,
-    then: (
-      resolve: (value: unknown) => void,
-      reject?: (reason: unknown) => void,
-    ) => {
+    then: (resolve: (value: unknown) => void, reject?: (reason: unknown) => void) => {
       void Promise.resolve(pendingResults.shift()).then(resolve, reject);
     },
   }));
@@ -108,12 +99,7 @@ describe('HomeChatHistoryService', () => {
   });
 
   it('prunes sessions beyond the three most recent', async () => {
-    queueResult([
-      { id: 'conv_1' },
-      { id: 'conv_2' },
-      { id: 'conv_3' },
-      { id: 'conv_4' },
-    ]);
+    queueResult([{ id: 'conv_1' }, { id: 'conv_2' }, { id: 'conv_3' }, { id: 'conv_4' }]);
 
     await service.pruneSessions('user-1');
 
@@ -152,6 +138,31 @@ describe('HomeChatHistoryService', () => {
     ]);
   });
 
+  it('returns pasted-text display metadata without mixing it into message content', async () => {
+    const createdAt = new Date('2026-05-29T12:00:00.000Z');
+    queueResult([{ id: 'conv_1' }]);
+    queueResult([
+      {
+        id: 'msg-1',
+        role: 'user',
+        content: 'Remember this',
+        displayParts: [
+          { type: 'pasted_text', label: 'Meeting transcript', text: 'Exact transcript' },
+        ],
+        createdAt,
+      },
+    ]);
+
+    const messages = await service.getSessionMessages('conv_1', 'user-1');
+
+    expect(messages[0]).toMatchObject({
+      content: 'Remember this',
+      displayParts: [
+        { type: 'pasted_text', label: 'Meeting transcript', text: 'Exact transcript' },
+      ],
+    });
+  });
+
   it('replaces session messages when syncing a full thread', async () => {
     queueResult([]);
     queueResult([{ id: 'conv_1' }]);
@@ -161,7 +172,13 @@ describe('HomeChatHistoryService', () => {
       userId: 'user-1',
       organizationId: 'org-1',
       messages: [
-        { role: 'user', content: 'First question' },
+        {
+          role: 'user',
+          content: 'First question',
+          displayParts: [
+            { type: 'pasted_text', label: 'Meeting transcript', text: 'Exact transcript' },
+          ],
+        },
         { role: 'assistant', content: 'First answer' },
         { role: 'user', content: 'Second question' },
         { role: 'assistant', content: 'Second answer' },
@@ -170,5 +187,20 @@ describe('HomeChatHistoryService', () => {
 
     expect(db.insert).toHaveBeenCalled();
     expect(db.delete).toHaveBeenCalled();
+    expect(db.values).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'user',
+          content: 'First question',
+          displayParts: [
+            { type: 'pasted_text', label: 'Meeting transcript', text: 'Exact transcript' },
+          ],
+        }),
+        expect.objectContaining({
+          role: 'assistant',
+          displayParts: undefined,
+        }),
+      ]),
+    );
   });
 });

@@ -1,12 +1,19 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { DrizzleService } from '../database';
-import { homeChatMessages, homeChatSessions } from '../database/schema/home-chat';
+import {
+  homeChatMessages,
+  homeChatSessions,
+  type HomeChatDisplayPart,
+} from '../database/schema/home-chat';
 
 const MAX_SESSIONS_PER_USER = 3;
 const MAX_TITLE_LENGTH = 60;
 const MAX_PREVIEW_LENGTH = 120;
 const MAX_MESSAGE_LENGTH = 4000;
+const MAX_DISPLAY_PARTS = 3;
+const MAX_DISPLAY_LABEL_LENGTH = 160;
+const MAX_DISPLAY_TEXT_LENGTH = 100_000;
 
 export interface HomeChatSessionSummary {
   id: string;
@@ -19,6 +26,7 @@ export interface HomeChatPersistedMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  displayParts?: HomeChatDisplayPart[];
   createdAt: string;
 }
 
@@ -34,7 +42,11 @@ export interface SyncHomeChatSessionInput {
   sessionId: string;
   userId: string;
   organizationId: string;
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  messages: Array<{
+    role: 'user' | 'assistant';
+    content: string;
+    displayParts?: HomeChatDisplayPart[];
+  }>;
 }
 
 @Injectable()
@@ -111,6 +123,8 @@ export class HomeChatHistoryService {
       .map((message) => ({
         role: message.role,
         content: this.capContent(message.content),
+        displayParts:
+          message.role === 'user' ? this.sanitizeDisplayParts(message.displayParts) : undefined,
       }));
 
     if (messages.length === 0) {
@@ -167,13 +181,17 @@ export class HomeChatHistoryService {
         userId: input.userId,
         role: message.role,
         content: message.content,
+        displayParts: message.displayParts,
       })),
     );
 
     await this.pruneSessions(input.userId);
   }
 
-  async listSessions(userId: string, limit = MAX_SESSIONS_PER_USER): Promise<HomeChatSessionSummary[]> {
+  async listSessions(
+    userId: string,
+    limit = MAX_SESSIONS_PER_USER,
+  ): Promise<HomeChatSessionSummary[]> {
     const rows = await this.drizzle.db
       .select({
         id: homeChatSessions.id,
@@ -194,10 +212,7 @@ export class HomeChatHistoryService {
     }));
   }
 
-  async getSessionMessages(
-    sessionId: string,
-    userId: string,
-  ): Promise<HomeChatPersistedMessage[]> {
+  async getSessionMessages(sessionId: string, userId: string): Promise<HomeChatPersistedMessage[]> {
     const session = await this.drizzle.db
       .select({ id: homeChatSessions.id })
       .from(homeChatSessions)
@@ -213,6 +228,7 @@ export class HomeChatHistoryService {
         id: homeChatMessages.id,
         role: homeChatMessages.role,
         content: homeChatMessages.content,
+        displayParts: homeChatMessages.displayParts,
         createdAt: homeChatMessages.createdAt,
       })
       .from(homeChatMessages)
@@ -223,6 +239,7 @@ export class HomeChatHistoryService {
       id: row.id,
       role: row.role,
       content: row.content,
+      ...(row.displayParts?.length ? { displayParts: row.displayParts } : {}),
       createdAt: row.createdAt.toISOString(),
     }));
   }
@@ -254,6 +271,30 @@ export class HomeChatHistoryService {
       return trimmed;
     }
     return `${trimmed.slice(0, MAX_MESSAGE_LENGTH)}...`;
+  }
+
+  private sanitizeDisplayParts(
+    displayParts: HomeChatDisplayPart[] | undefined,
+  ): HomeChatDisplayPart[] | undefined {
+    if (!displayParts?.length) {
+      return undefined;
+    }
+
+    let remainingTextLength = MAX_DISPLAY_TEXT_LENGTH;
+    const sanitized: HomeChatDisplayPart[] = [];
+    for (const part of displayParts.slice(0, MAX_DISPLAY_PARTS)) {
+      if (part.type !== 'pasted_text' || remainingTextLength <= 0) {
+        continue;
+      }
+      const text = part.text.slice(0, remainingTextLength);
+      if (!text.trim()) {
+        continue;
+      }
+      const label = part.label.trim().slice(0, MAX_DISPLAY_LABEL_LENGTH) || 'Pasted text';
+      sanitized.push({ type: 'pasted_text', label, text });
+      remainingTextLength -= text.length;
+    }
+    return sanitized.length > 0 ? sanitized : undefined;
   }
 
   private truncate(content: string, maxLength: number): string {
