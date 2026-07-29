@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import type { Response } from 'express';
 import type { RequestUser } from '../common';
 import type { ChatController as ChatControllerType } from './chat.controller';
 
@@ -26,6 +28,7 @@ describe('ChatController home chat history', () => {
     listHomeChatSessions: jest.Mock;
     loadHomeChatSessionForResume: jest.Mock;
     syncHomeChatSession: jest.Mock;
+    streamChat: jest.Mock;
   };
   let controller: ChatControllerType;
 
@@ -51,6 +54,7 @@ describe('ChatController home chat history', () => {
         ],
       }),
       syncHomeChatSession: jest.fn().mockResolvedValue(undefined),
+      streamChat: jest.fn(),
     };
 
     controller = new ChatController(chatService as never, {} as never);
@@ -76,12 +80,98 @@ describe('ChatController home chat history', () => {
       messages: [{ role: 'user', content: 'Hello' }],
     });
 
+    expect(chatService.syncHomeChatSession).toHaveBeenCalledWith('conv_1', 'user-1', 'org-1', [
+      { role: 'user', content: 'Hello' },
+    ]);
+    expect(result).toEqual({ ok: true });
+  });
+
+  it('syncs pasted-text display metadata separately from user content', async () => {
+    const messages = [
+      {
+        role: 'user' as const,
+        content: 'Attach this to my memory',
+        displayParts: [
+          { type: 'pasted_text' as const, label: 'Meeting transcript', text: 'Exact transcript' },
+        ],
+      },
+    ];
+
+    await controller.syncHomeChatSession(user, 'conv_1', { messages });
+
     expect(chatService.syncHomeChatSession).toHaveBeenCalledWith(
       'conv_1',
       'user-1',
       'org-1',
-      [{ role: 'user', content: 'Hello' }],
+      messages,
     );
-    expect(result).toEqual({ ok: true });
+  });
+
+  it('aborts the provider stream without writing an error after the client disconnects', async () => {
+    let forwardedSignal: AbortSignal | undefined;
+    chatService.streamChat.mockImplementation(
+      (_input: unknown, _context: unknown, _replay: unknown, signal: AbortSignal) => {
+        forwardedSignal = signal;
+        return (async function* () {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          if (!signal.aborted) {
+            yield { type: 'done' as const };
+          }
+        })();
+      },
+    );
+
+    const response = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      destroyed: false,
+      setHeader: jest.fn(),
+      flushHeaders: jest.fn(),
+      socket: { setNoDelay: jest.fn() },
+      write: jest.fn(),
+      end: jest.fn(),
+    }) as unknown as Response;
+
+    const request = controller.streamChat(user, { message: 'Hello' }, response);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    (response as Response & { destroyed: boolean }).destroyed = true;
+    response.emit('close');
+    await request;
+
+    expect(forwardedSignal?.aborted).toBe(true);
+    expect(response.write).not.toHaveBeenCalled();
+  });
+
+  it('writes only one terminal SSE error when the model stream times out', async () => {
+    chatService.streamChat.mockReturnValue(
+      (async function* () {
+        yield {
+          type: 'error' as const,
+          error: 'The connection to the AI service was interrupted. Please try again.',
+        };
+        yield { type: 'error' as const, error: 'duplicate' };
+      })(),
+    );
+    const response = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      destroyed: false,
+      setHeader: jest.fn(),
+      flushHeaders: jest.fn(),
+      socket: { setNoDelay: jest.fn() },
+      write: jest.fn(),
+      end: jest.fn(function (this: { writableEnded: boolean }) {
+        this.writableEnded = true;
+      }),
+    }) as unknown as Response;
+
+    await controller.streamChat(user, { message: 'Hello' }, response);
+
+    expect(response.write).toHaveBeenCalledTimes(1);
+    expect(response.write).toHaveBeenCalledWith(
+      expect.stringContaining(
+        '"error":"The connection to the AI service was interrupted. Please try again."',
+      ),
+    );
   });
 });

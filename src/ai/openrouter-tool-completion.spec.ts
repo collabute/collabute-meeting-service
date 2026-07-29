@@ -154,4 +154,69 @@ describe('OpenRouterService tool completion contract', () => {
     });
     expect(events.at(-1)).toEqual({ type: 'done' });
   });
+
+  it('bounds every tool stream and emits exactly one terminal timeout error', async () => {
+    mockedStreamText.mockReturnValue({
+      fullStream: streamParts([{ type: 'abort' }]),
+    } as never);
+    const abortController = new AbortController();
+    const service = new OpenRouterService({
+      get: jest.fn((key: string, fallback?: unknown) => {
+        if (key === 'OPENROUTER_API_KEY') return 'test-openrouter-key';
+        if (key === 'POSTHOG_PROJECT_API_KEY') return '';
+        return fallback;
+      }),
+    } as unknown as ConfigService);
+
+    const events: StreamEvent[] = [];
+    for await (const event of service.streamChatWithTools({
+      model: 'gateway/test-model',
+      messages: [{ role: 'user', content: 'Attach this to my memory.' }],
+      tools: {},
+      abortSignal: abortController.signal,
+    })) {
+      events.push(event);
+    }
+
+    expect(mockedStreamText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        abortSignal: abortController.signal,
+        timeout: {
+          totalMs: 4 * 60 * 1000,
+          stepMs: 2 * 60 * 1000,
+          chunkMs: 45 * 1000,
+        },
+      }),
+    );
+    expect(events).toEqual([
+      { type: 'error', error: 'The AI response timed out before it finished.' },
+    ]);
+  });
+
+  it('ends silently when the downstream caller cancels the stream', async () => {
+    mockedStreamText.mockReturnValue({
+      fullStream: streamParts([{ type: 'abort' }]),
+    } as never);
+    const abortController = new AbortController();
+    abortController.abort();
+    const service = new OpenRouterService({
+      get: jest.fn((key: string, fallback?: unknown) => {
+        if (key === 'OPENROUTER_API_KEY') return 'test-openrouter-key';
+        if (key === 'POSTHOG_PROJECT_API_KEY') return '';
+        return fallback;
+      }),
+    } as unknown as ConfigService);
+
+    const events: StreamEvent[] = [];
+    for await (const event of service.streamChatWithTools({
+      model: 'gateway/test-model',
+      messages: [{ role: 'user', content: 'Cancel this response.' }],
+      tools: {},
+      abortSignal: abortController.signal,
+    })) {
+      events.push(event);
+    }
+
+    expect(events).toEqual([]);
+  });
 });

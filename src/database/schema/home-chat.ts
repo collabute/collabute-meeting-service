@@ -1,6 +1,12 @@
-import { pgTable, text, timestamp, index } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, index, jsonb } from 'drizzle-orm/pg-core';
 import { relations, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
+
+export interface HomeChatDisplayPart {
+  type: 'pasted_text';
+  label: string;
+  text: string;
+}
 
 /**
  * Homepage AI chat sessions (last 3 retained per user).
@@ -21,10 +27,7 @@ export const homeChatSessions = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => ({
-    userUpdatedIdx: index('home_chat_sessions_user_updated_idx').on(
-      table.userId,
-      table.updatedAt,
-    ),
+    userUpdatedIdx: index('home_chat_sessions_user_updated_idx').on(table.userId, table.updatedAt),
   }),
 );
 
@@ -38,6 +41,7 @@ export const homeChatMessages = pgTable(
     userId: text('user_id').notNull(),
     role: text('role').notNull().$type<'user' | 'assistant'>(),
     content: text('content').notNull(),
+    displayParts: jsonb('display_parts').$type<HomeChatDisplayPart[]>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({

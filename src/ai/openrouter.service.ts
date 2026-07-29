@@ -44,6 +44,7 @@ export interface ChatCompletionRequest {
   system?: string;
   analytics?: LlmAnalyticsContext;
   providerOptions?: Record<string, JsonObject>;
+  abortSignal?: AbortSignal;
 }
 
 export interface ToolDefinition {
@@ -91,6 +92,12 @@ export interface StreamEvent {
   };
   error?: string;
 }
+
+const OPENROUTER_STREAM_TIMEOUT = {
+  totalMs: 4 * 60 * 1000,
+  stepMs: 2 * 60 * 1000,
+  chunkMs: 45 * 1000,
+} as const;
 
 @Injectable()
 export class OpenRouterService implements OnModuleDestroy {
@@ -255,6 +262,8 @@ export class OpenRouterService implements OnModuleDestroy {
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
       providerOptions: request.providerOptions,
+      abortSignal: request.abortSignal,
+      timeout: OPENROUTER_STREAM_TIMEOUT,
     });
 
     for await (const chunk of textStream) {
@@ -281,6 +290,8 @@ export class OpenRouterService implements OnModuleDestroy {
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
       providerOptions: request.providerOptions,
+      abortSignal: request.abortSignal,
+      timeout: OPENROUTER_STREAM_TIMEOUT,
     });
 
     return text;
@@ -333,6 +344,8 @@ export class OpenRouterService implements OnModuleDestroy {
         ...(request.prepareStep
           ? { prepareStep: request.prepareStep as PrepareStepFunction<typeof aiTools> }
           : {}),
+        abortSignal: request.abortSignal,
+        timeout: OPENROUTER_STREAM_TIMEOUT,
       });
 
       // Stream fullStream events using AI SDK v6 TextStreamPart types
@@ -411,7 +424,9 @@ export class OpenRouterService implements OnModuleDestroy {
 
           case 'abort':
             this.logger.warn('Stream aborted before completion');
-            yield { type: 'error', error: 'The AI response was interrupted before it finished.' };
+            if (!request.abortSignal?.aborted) {
+              yield { type: 'error', error: 'The AI response timed out before it finished.' };
+            }
             return;
 
           case 'start':
@@ -445,6 +460,10 @@ export class OpenRouterService implements OnModuleDestroy {
     } catch (error) {
       const message = this.formatStreamError(error);
       const stack = error instanceof Error ? error.stack : '';
+      if (request.abortSignal?.aborted) {
+        this.logger.debug('Stream stopped after the downstream client disconnected');
+        return;
+      }
       this.logger.error(`Stream with tools error: ${message}`);
       this.logger.error(`Stream error stack: ${stack}`);
       yield { type: 'error', error: message };
@@ -488,6 +507,8 @@ export class OpenRouterService implements OnModuleDestroy {
               `Retrieved results:\n${serializeToolCompletionContext(records)}`,
           },
         ],
+        abortSignal: request.abortSignal,
+        timeout: OPENROUTER_STREAM_TIMEOUT,
       });
       const normalized = text.trim();
       if (normalized) return normalized;
