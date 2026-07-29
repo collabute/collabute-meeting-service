@@ -1,6 +1,7 @@
 export * from './enums';
 export * from './utils';
 export * from './auth';
+export * from './organization-settings';
 export * from './meetings';
 export * from './audio';
 export * from './transcriptions';
