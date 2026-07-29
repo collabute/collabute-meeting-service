@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+// Desktop appends bounded assistant-routing and response-style hints to the
+// visible prompt before sending it. Keep this aligned with agent-stream so a
+// valid desktop request is not rejected solely because of that added context.
+export const CHAT_MESSAGE_MAX_LENGTH = 4000;
+
 // File part schema - for multimodal messages with images/PDFs
 export const FilePartSchema = z.object({
   type: z.literal('file'),
@@ -62,7 +67,10 @@ export const ConversationHistoryMessageSchema = z.object({
 // Request validation schema for web client
 export const ChatMessageSchema = z
   .object({
-    message: z.string().max(2000, 'Message too long (max 2000 characters)').optional(), // Optional when parts are provided
+    message: z
+      .string()
+      .max(CHAT_MESSAGE_MAX_LENGTH, `Message too long (max ${CHAT_MESSAGE_MAX_LENGTH} characters)`)
+      .optional(), // Optional when parts are provided
     parts: z.array(MessagePartSchema).optional(), // Multimodal message parts
     conversationId: z.string().optional(), // For conversation continuity
     meetingId: z.string().optional(), // Meeting context when in meeting view
@@ -141,7 +149,7 @@ export const AgentStreamRequestSchema = z.object({
   message: z
     .string()
     .min(1, 'Message cannot be empty')
-    .max(4000, 'Message too long (max 4000 characters)'),
+    .max(CHAT_MESSAGE_MAX_LENGTH, `Message too long (max ${CHAT_MESSAGE_MAX_LENGTH} characters)`),
   conversationId: z.string().optional(), // UUID for conversation tracking
   history: z.array(ConversationHistoryMessageSchema).default([]),
   selection: DisambiguationSelectionSchema.optional(),

@@ -1,4 +1,4 @@
-import { AgentStreamRequestSchema, ChatMessageSchema } from './chat.types';
+import { AgentStreamRequestSchema, CHAT_MESSAGE_MAX_LENGTH, ChatMessageSchema } from './chat.types';
 
 describe('ChatMessageSchema', () => {
   it('preserves mentioned integrations in provider context', () => {
@@ -21,6 +21,24 @@ describe('ChatMessageSchema', () => {
       'outlook_calendar',
     ]);
     expect(result.data.providerContext?.posthog?.projectId).toBe('305636');
+  });
+
+  it('accepts the desktop prompt plus its injected response-style hint', () => {
+    const desktopVisiblePrompt = 'P'.repeat(2159);
+    const desktopResponseStyleHint = 'H'.repeat(775);
+    const result = ChatMessageSchema.safeParse({
+      message: `${desktopVisiblePrompt}\n\n${desktopResponseStyleHint}`,
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('still rejects chat payloads above the bounded message limit', () => {
+    const result = ChatMessageSchema.safeParse({
+      message: 'P'.repeat(CHAT_MESSAGE_MAX_LENGTH + 1),
+    });
+
+    expect(result.success).toBe(false);
   });
 });
 
