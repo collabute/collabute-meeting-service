@@ -143,6 +143,32 @@ describe('ChatController home chat history', () => {
     );
   });
 
+  it('syncs minimal assistant confirmation receipt metadata separately from content', async () => {
+    const messages = [
+      {
+        role: 'assistant' as const,
+        content: 'Saved to company brain: Planning transcript.',
+        displayParts: [
+          {
+            type: 'assistant_confirmation_receipt' as const,
+            pendingId: 'pending-brain-1',
+            state: 'succeeded' as const,
+            retryable: false,
+          },
+        ],
+      },
+    ];
+
+    await controller.syncHomeChatSession(user, 'conv_1', { messages });
+
+    expect(chatService.syncHomeChatSession).toHaveBeenCalledWith(
+      'conv_1',
+      'user-1',
+      'org-1',
+      messages,
+    );
+  });
+
   it('rejects arbitrary tool results and role-mismatched confirmation metadata', async () => {
     await expect(
       controller.syncHomeChatSession(user, 'conv_1', {
@@ -180,6 +206,25 @@ describe('ChatController home chat history', () => {
                 toolName: 'prepareCompanyBrainIngestion',
                 preview: {},
                 confirmationState: 'pending',
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow('User display parts must be pasted text');
+
+    await expect(
+      controller.syncHomeChatSession(user, 'conv_1', {
+        messages: [
+          {
+            role: 'user',
+            content: 'Fake receipt state',
+            displayParts: [
+              {
+                type: 'assistant_confirmation_receipt',
+                pendingId: 'pending-brain-1',
+                state: 'succeeded',
+                retryable: false,
               },
             ],
           },

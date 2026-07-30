@@ -136,9 +136,24 @@ const HomeChatAssistantConfirmationDisplayPartSchema = z
   })
   .strict();
 
+const HomeChatAssistantConfirmationReceiptDisplayPartSchema = z
+  .object({
+    type: z.literal('assistant_confirmation_receipt'),
+    pendingId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .regex(/^[A-Za-z0-9_-]+$/),
+    state: z.enum(['succeeded', 'failed', 'cancelled', 'in_progress']),
+    retryable: z.boolean(),
+  })
+  .strict();
+
 const HomeChatDisplayPartSchema = z.discriminatedUnion('type', [
   HomeChatPastedTextDisplayPartSchema,
   HomeChatAssistantConfirmationDisplayPartSchema,
+  HomeChatAssistantConfirmationReceiptDisplayPartSchema,
 ]);
 
 const SyncHomeChatMessageSchema = z
@@ -152,7 +167,9 @@ const SyncHomeChatMessageSchema = z
     for (const [index, part] of (message.displayParts ?? []).entries()) {
       const allowed =
         (message.role === 'user' && part.type === 'pasted_text') ||
-        (message.role === 'assistant' && part.type === 'assistant_confirmation');
+        (message.role === 'assistant' &&
+          (part.type === 'assistant_confirmation' ||
+            part.type === 'assistant_confirmation_receipt'));
       if (!allowed) {
         context.addIssue({
           code: 'custom',

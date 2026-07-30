@@ -96,6 +96,7 @@ import {
 import { checkToolRateLimit } from './tool-ratelimit';
 import { RunService } from './run.service';
 import {
+  buildHomeChatResumeHistory,
   HomeChatHistoryService,
   type HomeChatPersistedMessage,
   type HomeChatSessionSummary,
@@ -11119,10 +11120,7 @@ You can:
       userId,
       organizationId,
     );
-    const history = messages.map((message) => ({
-      role: message.role,
-      content: message.content,
-    }));
+    const history = buildHomeChatResumeHistory(messages);
     await this.saveConversationHistory(sessionId, history);
     return { sessionId, messages };
   }

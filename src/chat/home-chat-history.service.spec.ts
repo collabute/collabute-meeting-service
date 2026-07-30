@@ -2,7 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 
 jest.mock('@paralleldrive/cuid2', () => ({ createId: () => 'test-id' }));
 
-import { HomeChatHistoryService } from './home-chat-history.service';
+import { buildHomeChatResumeHistory, HomeChatHistoryService } from './home-chat-history.service';
 
 function createDbMock() {
   const pendingResults: unknown[] = [];
@@ -276,6 +276,100 @@ describe('HomeChatHistoryService', () => {
         content: '',
         displayParts: [confirmationPart],
         createdAt: createdAt.toISOString(),
+      },
+    ]);
+  });
+
+  it('stores and reloads receipt metadata separately from plain assistant content', async () => {
+    queueResult([{ id: 'conv_1' }]);
+    queueResult([{ id: 'conv_1' }]);
+    const receiptPart = {
+      type: 'assistant_confirmation_receipt' as const,
+      pendingId: 'pending-brain-1',
+      state: 'succeeded' as const,
+      retryable: false,
+    };
+
+    await service.syncSession({
+      sessionId: 'conv_1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      messages: [
+        { role: 'user', content: 'Save this transcript' },
+        {
+          role: 'assistant',
+          content: 'Saved to company brain: Planning transcript.',
+          displayParts: [receiptPart],
+        },
+      ],
+    });
+
+    expect(db.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preview: 'Saved to company brain: Planning transcript.',
+      }),
+    );
+    expect(db.values).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'assistant',
+          content: 'Saved to company brain: Planning transcript.',
+          displayParts: [receiptPart],
+        }),
+      ]),
+    );
+
+    const createdAt = new Date('2026-07-30T08:00:00.000Z');
+    queueResult([{ id: 'conv_1' }]);
+    queueResult([
+      {
+        id: 'msg-receipt',
+        role: 'assistant',
+        content: 'Saved to company brain: Planning transcript.',
+        displayParts: [
+          {
+            ...receiptPart,
+            message: 'must not survive sanitization',
+            arbitrary: { secret: true },
+          },
+        ],
+        createdAt,
+      },
+    ]);
+
+    await expect(service.getSessionMessages('conv_1', 'user-1', 'org-1')).resolves.toEqual([
+      {
+        id: 'msg-receipt',
+        role: 'assistant',
+        content: 'Saved to company brain: Planning transcript.',
+        displayParts: [receiptPart],
+        createdAt: createdAt.toISOString(),
+      },
+    ]);
+  });
+
+  it('builds resumed model history from plain content only', () => {
+    expect(
+      buildHomeChatResumeHistory([
+        {
+          id: 'msg-receipt',
+          role: 'assistant',
+          content: 'Saved to company brain: Planning transcript.',
+          displayParts: [
+            {
+              type: 'assistant_confirmation_receipt',
+              pendingId: 'pending-brain-1',
+              state: 'succeeded',
+              retryable: false,
+            },
+          ],
+          createdAt: '2026-07-30T08:00:00.000Z',
+        },
+      ]),
+    ).toEqual([
+      {
+        role: 'assistant',
+        content: 'Saved to company brain: Planning transcript.',
       },
     ]);
   });
