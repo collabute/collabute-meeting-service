@@ -104,15 +104,22 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
         });
         workflowUserId = currentMeeting?.createdBy ?? undefined;
 
-        trackMeetingEvent(deps.analytics, {
-          event: MEETING_ANALYTICS_EVENTS.WORKFLOW_STARTED,
-          distinctId: workflowUserId,
-          organizationId,
-          traceId: workflowTraceId,
-          properties: {
-            workflowType: 'meeting_processing',
-            meetingId,
-          },
+        // Emit lifecycle telemetry from inside a durable step so Inngest
+        // memoizes it. Code outside `step.run` re-executes on every workflow
+        // re-invocation (once per remaining step, plus retries), which would
+        // otherwise inflate this single start into one event per later step.
+        await step.run('track-workflow-started', async () => {
+          trackMeetingEvent(deps.analytics, {
+            event: MEETING_ANALYTICS_EVENTS.WORKFLOW_STARTED,
+            distinctId: workflowUserId,
+            organizationId,
+            traceId: workflowTraceId,
+            properties: {
+              workflowType: 'meeting_processing',
+              meetingId,
+            },
+          });
+          return null;
         });
 
         // Step 3: Mark transcript available as soon as it is safely persisted.
@@ -941,16 +948,19 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
         });
 
-        trackMeetingEvent(deps.analytics, {
-          event: MEETING_ANALYTICS_EVENTS.WORKFLOW_COMPLETED,
-          distinctId: workflowUserId,
-          organizationId,
-          traceId: workflowTraceId,
-          properties: {
-            workflowType: 'meeting_processing',
-            meetingId,
-            transcriptionId: transcription.id,
-          },
+        await step.run('track-workflow-completed', async () => {
+          trackMeetingEvent(deps.analytics, {
+            event: MEETING_ANALYTICS_EVENTS.WORKFLOW_COMPLETED,
+            distinctId: workflowUserId,
+            organizationId,
+            traceId: workflowTraceId,
+            properties: {
+              workflowType: 'meeting_processing',
+              meetingId,
+              transcriptionId: transcription.id,
+            },
+          });
+          return null;
         });
 
         return {
@@ -967,16 +977,19 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             .where(eq(meetings.id, meetingId));
         });
 
-        trackMeetingEvent(deps.analytics, {
-          event: MEETING_ANALYTICS_EVENTS.WORKFLOW_FAILED,
-          distinctId: workflowUserId,
-          organizationId,
-          traceId: workflowTraceId,
-          properties: {
-            workflowType: 'meeting_processing',
-            meetingId,
-            error: error instanceof Error ? error.message : 'Unknown error',
-          },
+        await step.run('track-workflow-failed', async () => {
+          trackMeetingEvent(deps.analytics, {
+            event: MEETING_ANALYTICS_EVENTS.WORKFLOW_FAILED,
+            distinctId: workflowUserId,
+            organizationId,
+            traceId: workflowTraceId,
+            properties: {
+              workflowType: 'meeting_processing',
+              meetingId,
+              error: error instanceof Error ? error.message : 'Unknown error',
+            },
+          });
+          return null;
         });
 
         return {
