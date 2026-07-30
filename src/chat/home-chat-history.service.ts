@@ -25,6 +25,7 @@ const SAFE_CONFIRMATION_PENDING_ID = /^[A-Za-z0-9_-]+$/;
 const SAFE_CONFIRMATION_TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]*$/;
 const CONFIRMATION_ARTIFACT_TYPES = new Set<string>(HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES);
 const CONFIRMATION_ACTIONS = new Set<string>(HOME_CHAT_CONFIRMATION_ACTIONS);
+const CONFIRMATION_RECEIPT_STATES = new Set(['succeeded', 'failed', 'cancelled', 'in_progress']);
 
 export interface HomeChatSessionSummary {
   id: string;
@@ -58,6 +59,15 @@ export interface SyncHomeChatSessionInput {
     content: string;
     displayParts?: HomeChatDisplayPart[];
   }>;
+}
+
+export function buildHomeChatResumeHistory(
+  messages: HomeChatPersistedMessage[],
+): Array<{ role: 'user' | 'assistant'; content: string }> {
+  return messages.map((message) => ({
+    role: message.role,
+    content: message.content,
+  }));
 }
 
 @Injectable()
@@ -348,6 +358,35 @@ export class HomeChatHistoryService {
             : '') || 'Pasted text';
         sanitized.push({ type: 'pasted_text', label, text });
         remainingTextLength -= text.length;
+        continue;
+      }
+
+      if (part.type === 'assistant_confirmation_receipt') {
+        if (role !== 'assistant') {
+          continue;
+        }
+        const pendingId =
+          typeof part.pendingId === 'string'
+            ? part.pendingId.trim().slice(0, MAX_CONFIRMATION_PENDING_ID_LENGTH)
+            : '';
+        const state = typeof part.state === 'string' ? part.state : '';
+        if (
+          !SAFE_CONFIRMATION_PENDING_ID.test(pendingId) ||
+          !CONFIRMATION_RECEIPT_STATES.has(state) ||
+          typeof part.retryable !== 'boolean'
+        ) {
+          continue;
+        }
+
+        sanitized.push({
+          type: 'assistant_confirmation_receipt',
+          pendingId,
+          state: state as Extract<
+            HomeChatDisplayPart,
+            { type: 'assistant_confirmation_receipt' }
+          >['state'],
+          retryable: part.retryable,
+        });
         continue;
       }
 

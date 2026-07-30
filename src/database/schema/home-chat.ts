@@ -44,9 +44,17 @@ export interface HomeChatAssistantConfirmationDisplayPart {
   confirmationState: 'pending';
 }
 
+export interface HomeChatAssistantConfirmationReceiptDisplayPart {
+  type: 'assistant_confirmation_receipt';
+  pendingId: string;
+  state: 'succeeded' | 'failed' | 'cancelled' | 'in_progress';
+  retryable: boolean;
+}
+
 export type HomeChatDisplayPart =
   | HomeChatPastedTextDisplayPart
-  | HomeChatAssistantConfirmationDisplayPart;
+  | HomeChatAssistantConfirmationDisplayPart
+  | HomeChatAssistantConfirmationReceiptDisplayPart;
 
 /**
  * Homepage AI chat sessions (last 3 retained per user).
