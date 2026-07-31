@@ -80,6 +80,11 @@ export interface CaptureApiRepository {
     source?: 'MANUAL' | 'BROWSER';
     policy: CapturePolicyView;
   }): Promise<CaptureCommandAck>;
+  failUnstartedReservation(input: {
+    organizationId: string;
+    sessionId: string;
+    failureCode: 'bot_reservation_failed';
+  }): Promise<boolean>;
   getActiveDisclosure(
     surface: 'WEB' | 'DESKTOP' | 'BROWSER_EXTENSION',
     now: Date,
