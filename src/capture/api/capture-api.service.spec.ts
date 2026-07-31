@@ -51,6 +51,7 @@ function setup(enabled = true) {
       replayed: false,
       captureId: 'capture-1',
     }),
+    failUnstartedReservation: jest.fn().mockResolvedValue(true),
     reserveSessionCommand: jest.fn().mockResolvedValue({
       commandId: 'command-2',
       status: 'PENDING',
@@ -234,6 +235,36 @@ describe('CaptureApiService', () => {
         intent: { action: 'MANUAL_CREATE', idempotencyKey: 'browser-request-123' },
       }),
     );
+  });
+
+  it('terminalizes an unstarted browser reservation when BOT authority creation fails', async () => {
+    const { service, repository, botReservations } = setup();
+    botReservations.reserve.mockRejectedValueOnce(
+      Object.assign(new Error('ownership constraint rejected the browser surface'), {
+        code: '23514',
+        constraint: 'capture_ownerships_surface_mode_check',
+      }),
+    );
+    const browserActor = {
+      ...actor,
+      captureProvenance: {
+        ...actor.captureProvenance,
+        surface: 'BROWSER_EXTENSION' as const,
+        clientSessionId: 'browser-installation-1',
+        installationIdSha256: 'a'.repeat(64),
+      },
+    };
+
+    await expect(
+      service.createBrowser(browserActor, 'browser-request-failed', {
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      }),
+    ).rejects.toMatchObject({ code: 'CAPTURE_CONFLICT' });
+    expect(repository.failUnstartedReservation).toHaveBeenCalledWith({
+      organizationId: 'org-1',
+      sessionId: 'capture-1',
+      failureCode: 'bot_reservation_failed',
+    });
   });
 
   it('accepts a current installation-bound browser disclosure independently of the web policy disclosure version', async () => {

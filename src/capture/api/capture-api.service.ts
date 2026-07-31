@@ -341,11 +341,26 @@ export class CaptureApiService {
           'The consent receipt is invalid or no longer applicable.',
         );
       }
-      this.logger.warn({
-        event: 'bot_execution_reservation_failed',
-        captureId: sessionId,
-        ...this.describeReservationFailure(error),
-      });
+      const failure = this.describeReservationFailure(error);
+      this.logger.warn(
+        `bot_execution_reservation_failed ${JSON.stringify({ captureId: sessionId, ...failure })}`,
+      );
+      if (intent.action === 'MANUAL_CREATE') {
+        try {
+          await this.repository.failUnstartedReservation({
+            organizationId: actor.organizationId,
+            sessionId,
+            failureCode: 'bot_reservation_failed',
+          });
+        } catch (terminalizationError) {
+          this.logger.error(
+            `bot_execution_reservation_terminalization_failed ${JSON.stringify({
+              captureId: sessionId,
+              ...this.describeReservationFailure(terminalizationError),
+            })}`,
+          );
+        }
+      }
       throw new CaptureApiException(
         'CAPTURE_CONFLICT',
         'conflict',
@@ -382,7 +397,6 @@ export class CaptureApiService {
 
   private describeReservationFailure(error: unknown): {
     errorName: string;
-    errorMessage: string;
     errorCode?: string;
     errorConstraint?: string;
   } {
@@ -403,10 +417,6 @@ export class CaptureApiService {
         : {};
     return {
       errorName: typeof details.name === 'string' ? details.name : 'UnknownError',
-      errorMessage:
-        typeof details.message === 'string'
-          ? details.message.slice(0, 500)
-          : 'Unknown bot reservation failure',
       ...(typeof details.code === 'string' ? { errorCode: details.code } : {}),
       ...(typeof details.constraint === 'string' ? { errorConstraint: details.constraint } : {}),
     };
