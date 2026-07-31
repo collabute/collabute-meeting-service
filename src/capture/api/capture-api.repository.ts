@@ -5,6 +5,7 @@ import { DrizzleService } from '../../database';
 import {
   calendarEvents,
   createId,
+  meetingCaptureAttempts,
   meetingCaptureCommands,
   meetingCaptureConsentReceipts,
   meetingCaptureDisclosures,
@@ -712,6 +713,45 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
     }
   }
 
+  async failUnstartedReservation(
+    input: Parameters<CaptureApiRepository['failUnstartedReservation']>[0],
+  ): Promise<boolean> {
+    const now = new Date();
+    const failed = await this.drizzle.db
+      .update(meetingCaptureSessions)
+      .set({
+        status: 'FAILED',
+        lastProviderCode: 'reservation_failed',
+        lastProviderSubCode: input.failureCode,
+        lastError: null,
+        endedAt: now,
+        updatedAt: now,
+        version: sql`${meetingCaptureSessions.version} + 1`,
+      })
+      .where(
+        and(
+          eq(meetingCaptureSessions.id, input.sessionId),
+          eq(meetingCaptureSessions.organizationId, input.organizationId),
+          eq(meetingCaptureSessions.status, 'REQUESTED'),
+          sql`not exists (
+            select 1
+            from ${meetingCaptureAttempts}
+            where ${meetingCaptureAttempts.organizationId} = ${input.organizationId}
+              and ${meetingCaptureAttempts.sessionId} = ${input.sessionId}
+          )`,
+          sql`not exists (
+            select 1
+            from ${meetingCaptureCommands}
+            where ${meetingCaptureCommands.organizationId} = ${input.organizationId}
+              and ${meetingCaptureCommands.sessionId} = ${input.sessionId}
+              and ${meetingCaptureCommands.targetKind} = 'BOT_EXECUTION'
+          )`,
+        ),
+      )
+      .returning({ id: meetingCaptureSessions.id });
+    return failed.length === 1;
+  }
+
   async assertBotSessionAction(input: {
     organizationId: string;
     userId: string;
@@ -1075,6 +1115,9 @@ export class DrizzleCaptureApiRepository implements CaptureApiRepository {
       }
       if (failureCode.startsWith('provider_lookup_')) {
         return 'Collabute could not confirm the meeting bot state. Retry while the meeting is still open.';
+      }
+      if (failureCode === 'bot_reservation_failed') {
+        return 'The notetaker was not sent to this meeting. Retry while the meeting is still open.';
       }
       if (row.status === 'PARTIAL') {
         return 'Some meeting content is available. Retry while the meeting is still open to capture the rest.';
