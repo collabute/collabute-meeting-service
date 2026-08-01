@@ -142,6 +142,42 @@ describe('Recall v1.11 final transcript parser', () => {
     ]);
   });
 
+  it('accepts presentation-audio tracks whose provider participant platform is null', () => {
+    const parsed = parseRecallV111FinalTranscript(
+      [
+        {
+          participant: {
+            id: 0,
+            name: null,
+            is_host: null,
+            extra_data: null,
+            platform: null,
+          },
+          language_code: 'en',
+          words: [
+            {
+              text: 'Controlled presentation audio',
+              start_timestamp: { relative: 1, absolute: '2026-08-01T15:12:01.000Z' },
+              end_timestamp: { relative: 2, absolute: '2026-08-01T15:12:02.000Z' },
+            },
+          ],
+        },
+      ],
+      context,
+      { providerTranscriptId: 'artifact_presentation', providerRecordingId: 'recording_1' },
+    );
+
+    expect(parsed).toMatchObject({
+      fullText: 'Controlled presentation audio',
+      providerRecordingId: 'recording_1',
+    });
+    expect(parsed.segments).toHaveLength(1);
+    expect(parsed.participants[0]).toMatchObject({
+      providerParticipantId: '0',
+      normalizedEmail: null,
+    });
+  });
+
   it('normalizes multilingual completed-artifact tracks as one multi-language transcript', () => {
     const parsed = parseRecallV111FinalTranscript(
       [
