@@ -140,13 +140,31 @@ export class MeetingInternalSharesService {
       meetingId,
       viewerContext,
     );
-    const eligibleByUserId = new Map(eligibleMembers.map((member) => [member.userId, member]));
+    const explicitEmailRecipients =
+      input.scope === 'direct'
+        ? await this.accessService.findExplicitRecipientsByEmail(
+            meetingId,
+            viewerContext,
+            input.recipientEmails,
+          )
+        : [];
+    const eligibleByUserId = new Map(
+      [...eligibleMembers, ...explicitEmailRecipients].map((member) => [member.userId, member]),
+    );
 
     let targetRecipientIds: string[];
+    let requestedRecipientCount: number;
     if (input.scope === 'organization') {
       targetRecipientIds = eligibleMembers.map((member) => member.userId);
+      requestedRecipientCount = targetRecipientIds.length;
     } else {
-      targetRecipientIds = input.recipientUserIds;
+      targetRecipientIds = Array.from(
+        new Set([
+          ...input.recipientUserIds,
+          ...explicitEmailRecipients.map((recipient) => recipient.userId),
+        ]),
+      );
+      requestedRecipientCount = input.recipientUserIds.length + input.recipientEmails.length;
     }
 
     if (targetRecipientIds.length === 0) {
@@ -190,7 +208,7 @@ export class MeetingInternalSharesService {
 
     return {
       created: recipientsToInsert.length,
-      skipped: targetRecipientIds.length - recipientsToInsert.length,
+      skipped: Math.max(0, requestedRecipientCount - recipientsToInsert.length),
       shares: await this.listShares(meetingId, viewer),
     };
   }
