@@ -4,7 +4,10 @@ import { DrizzleService, calendarEvents, members, users } from '../../database';
 import type { MeetingParticipantPreview } from '../meetings.types';
 import {
   buildParticipantsPreview,
+  buildAttendeeProfilesByMeetingReference,
+  getAttendeeProfilesForMeeting,
   parseAttendeeProfiles,
+  type AttendeeProfilesByMeetingReference,
   type BuildParticipantsPreviewInput,
   type OrgUserAvatarLookup,
   type ParticipantPreviewParticipant,
@@ -67,16 +70,12 @@ export class ParticipantPreviewService {
     normalizedUserIds: string[],
   ): Promise<OrgUserAvatarLookup> {
     const emailFilter =
-      normalizedEmails.length > 0
-        ? inArray(users.email, normalizedEmails)
-        : undefined;
+      normalizedEmails.length > 0 ? inArray(users.email, normalizedEmails) : undefined;
     const userIdFilter =
       normalizedUserIds.length > 0 ? inArray(users.id, normalizedUserIds) : undefined;
 
     const identityFilter =
-      emailFilter && userIdFilter
-        ? or(emailFilter, userIdFilter)
-        : (emailFilter ?? userIdFilter);
+      emailFilter && userIdFilter ? or(emailFilter, userIdFilter) : (emailFilter ?? userIdFilter);
 
     if (!identityFilter) {
       return { byEmail: new Map(), byUserId: new Map() };
@@ -106,8 +105,8 @@ export class ParticipantPreviewService {
   async loadAttendeeProfilesByEvent(
     externalIds: string[],
     createdByUserIds: string[],
-  ): Promise<Map<string, MeetingParticipantPreview[]>> {
-    const attendeeProfilesByEventId = new Map<string, MeetingParticipantPreview[]>();
+  ): Promise<AttendeeProfilesByMeetingReference> {
+    const attendeeProfilesByEventId: AttendeeProfilesByMeetingReference = new Map();
 
     if (externalIds.length === 0 || createdByUserIds.length === 0) {
       return attendeeProfilesByEventId;
@@ -116,23 +115,23 @@ export class ParticipantPreviewService {
     try {
       const calendarProfileRows = await this.drizzle.db
         .select({
+          id: calendarEvents.id,
           externalEventId: calendarEvents.externalEventId,
+          userId: calendarEvents.userId,
           attendeeProfiles: calendarEvents.attendeeProfiles,
         })
         .from(calendarEvents)
         .where(
           and(
             inArray(calendarEvents.userId, createdByUserIds),
-            inArray(calendarEvents.externalEventId, externalIds),
+            or(
+              inArray(calendarEvents.id, externalIds),
+              inArray(calendarEvents.externalEventId, externalIds),
+            ),
           ),
         );
 
-      for (const row of calendarProfileRows) {
-        attendeeProfilesByEventId.set(
-          row.externalEventId,
-          this.parseAttendeeProfiles(row.attendeeProfiles),
-        );
-      }
+      return buildAttendeeProfilesByMeetingReference(calendarProfileRows);
     } catch (error) {
       if (!this.isMissingAttendeeProfilesColumn(error)) {
         throw error;
@@ -146,9 +145,18 @@ export class ParticipantPreviewService {
     return attendeeProfilesByEventId;
   }
 
-  collectParticipantIdentity(
-    participants: ParticipantPreviewParticipant[],
-  ): { emails: string[]; userIds: string[] } {
+  getAttendeeProfilesForMeeting(
+    lookup: AttendeeProfilesByMeetingReference,
+    userId: string | null,
+    eventId: string | null,
+  ): MeetingParticipantPreview[] {
+    return getAttendeeProfilesForMeeting(lookup, userId, eventId);
+  }
+
+  collectParticipantIdentity(participants: ParticipantPreviewParticipant[]): {
+    emails: string[];
+    userIds: string[];
+  } {
     const emails: string[] = [];
     const userIds: string[] = [];
 
