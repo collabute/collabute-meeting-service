@@ -59,12 +59,15 @@ describe('ShareLinkService', () => {
       transcriptionService as never,
     );
 
-    await expect(service.getSharedContent('public-token')).resolves.toMatchObject({
+    const result = await service.getSharedContent('public-token');
+
+    expect(result).toMatchObject({
       title: 'Cross-org planning',
       summary: 'We agreed on the launch plan.',
       participants: [{ displayName: 'External Partner', email: null }],
       transcript: null,
     });
+    expect(result).not.toHaveProperty('organizationId');
     expect(transcriptionService.getTranscription).not.toHaveBeenCalled();
   });
 });

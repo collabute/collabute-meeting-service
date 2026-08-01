@@ -41,6 +41,7 @@ export interface SharedMeetingContent {
   duration: string | null;
   qualityScore: string | null;
   accessMode: 'public' | 'private';
-  organizationId: string;
+  /** Present only for authenticated private shares; public overview links omit tenant metadata. */
+  organizationId?: string;
   transcript: SharedMeetingTranscript | null;
 }
