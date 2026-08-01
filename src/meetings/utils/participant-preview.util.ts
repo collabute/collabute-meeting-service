@@ -18,9 +18,21 @@ export interface BuildParticipantsPreviewInput {
   max: number;
 }
 
-export function normalizeParticipantEmail(
-  email: string | null | undefined,
-): string | null {
+export interface BuildParticipantSummaryInput extends Omit<BuildParticipantsPreviewInput, 'max'> {
+  participantRowCount: number;
+  previewLimit: number;
+}
+
+export interface CalendarAttendeeProfileRow {
+  id: string;
+  externalEventId: string;
+  userId: string;
+  attendeeProfiles: unknown;
+}
+
+export type AttendeeProfilesByMeetingReference = Map<string, MeetingParticipantPreview[]>;
+
+export function normalizeParticipantEmail(email: string | null | undefined): string | null {
   if (!email) return null;
   const normalized = email.trim().toLowerCase();
   return normalized.length > 0 ? normalized : null;
@@ -55,6 +67,33 @@ export function parseAttendeeProfiles(raw: unknown): MeetingParticipantPreview[]
   return parsed;
 }
 
+function attendeeProfileLookupKey(userId: string, eventId: string): string {
+  return `${userId}\u0000${eventId}`;
+}
+
+export function buildAttendeeProfilesByMeetingReference(
+  rows: CalendarAttendeeProfileRow[],
+): AttendeeProfilesByMeetingReference {
+  const lookup: AttendeeProfilesByMeetingReference = new Map();
+
+  for (const row of rows) {
+    const profiles = parseAttendeeProfiles(row.attendeeProfiles);
+    lookup.set(attendeeProfileLookupKey(row.userId, row.id), profiles);
+    lookup.set(attendeeProfileLookupKey(row.userId, row.externalEventId), profiles);
+  }
+
+  return lookup;
+}
+
+export function getAttendeeProfilesForMeeting(
+  lookup: AttendeeProfilesByMeetingReference,
+  userId: string | null,
+  eventId: string | null,
+): MeetingParticipantPreview[] {
+  if (!userId || !eventId) return [];
+  return lookup.get(attendeeProfileLookupKey(userId, eventId)) ?? [];
+}
+
 export function findProfileByEmail(
   profiles: MeetingParticipantPreview[],
   email: string | null,
@@ -62,9 +101,7 @@ export function findProfileByEmail(
   const normalized = normalizeParticipantEmail(email);
   if (!normalized) return undefined;
 
-  return profiles.find(
-    (profile) => normalizeParticipantEmail(profile.email) === normalized,
-  );
+  return profiles.find((profile) => normalizeParticipantEmail(profile.email) === normalized);
 }
 
 export function resolveParticipantAvatar(
@@ -149,12 +186,7 @@ export function buildParticipantsPreview(
   }
 
   for (const profile of input.attendeeProfiles) {
-    const avatar = resolveParticipantAvatar(
-      profile.avatarUrl,
-      profile.email,
-      null,
-      orgUserAvatars,
-    );
+    const avatar = resolveParticipantAvatar(profile.avatarUrl, profile.email, null, orgUserAvatars);
 
     addProfile({
       ...profile,
@@ -164,4 +196,21 @@ export function buildParticipantsPreview(
   }
 
   return Array.from(merged.values()).slice(0, input.max);
+}
+
+export function buildParticipantSummary(input: BuildParticipantSummaryInput): {
+  participantCount: number;
+  participantsPreview: MeetingParticipantPreview[];
+} {
+  const mergedParticipants = buildParticipantsPreview({
+    participants: input.participants,
+    attendeeProfiles: input.attendeeProfiles,
+    orgUserAvatars: input.orgUserAvatars,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  return {
+    participantCount: Math.max(input.participantRowCount, mergedParticipants.length),
+    participantsPreview: mergedParticipants.slice(0, input.previewLimit),
+  };
 }

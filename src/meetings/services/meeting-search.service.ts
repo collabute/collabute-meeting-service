@@ -20,6 +20,7 @@ import type {
 } from '../meetings.types';
 import { type MeetingViewerContext, MeetingAccessService } from './meeting-access.service';
 import { ParticipantPreviewService } from './participant-preview.service';
+import { buildParticipantSummary } from '../utils/participant-preview.util';
 
 interface SearchChunkInput {
   source: MeetingSearchChunkSource;
@@ -428,9 +429,18 @@ export class MeetingSearchService {
     return rows.map((row) => {
       const participants = participantsByMeeting.get(row.id) ?? [];
       const meetingMetadata = meetingMetadataById.get(row.id);
-      const attendeeProfiles = meetingMetadata?.externalId
-        ? (attendeeProfilesByEventId.get(meetingMetadata.externalId) ?? [])
-        : [];
+      const attendeeProfiles = this.participantPreviewService.getAttendeeProfilesForMeeting(
+        attendeeProfilesByEventId,
+        meetingMetadata?.createdBy ?? null,
+        meetingMetadata?.externalId ?? null,
+      );
+      const participantSummary = buildParticipantSummary({
+        participants,
+        attendeeProfiles,
+        orgUserAvatars,
+        participantRowCount: participantCountMap.get(row.id) ?? Number(row.participant_count ?? 0),
+        previewLimit: 5,
+      });
 
       return {
         id: row.id,
@@ -444,16 +454,11 @@ export class MeetingSearchService {
         actualStart: this.asDate(row.actual_start),
         actualEnd: this.asDate(row.actual_end),
         createdAt: this.asDate(row.created_at) ?? new Date(),
-        participantCount: participantCountMap.get(row.id) ?? Number(row.participant_count ?? 0),
+        participantCount: participantSummary.participantCount,
         taskCount: 0,
         hasTranscription: transcriptionSet.has(row.id) || Boolean(row.has_transcription),
         mode: row.mode ?? 'STANDARD',
-        participantsPreview: this.participantPreviewService.buildParticipantsPreview({
-          participants,
-          attendeeProfiles,
-          orgUserAvatars,
-          max: 5,
-        }),
+        participantsPreview: participantSummary.participantsPreview,
         viewerAccess: viewerAccessByMeeting.get(row.id) ?? this.defaultViewerAccess(),
         search: {
           snippet: this.buildSnippet(row.chunk_text),

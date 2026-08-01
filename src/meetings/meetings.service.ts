@@ -48,7 +48,11 @@ import type {
 import { type MeetingViewerContext, MeetingAccessService } from './services/meeting-access.service';
 import { MeetingSearchService } from './services/meeting-search.service';
 import { ParticipantPreviewService } from './services/participant-preview.service';
-import { findProfileByEmail } from './utils/participant-preview.util';
+import {
+  buildParticipantSummary,
+  findProfileByEmail,
+  type AttendeeProfilesByMeetingReference,
+} from './utils/participant-preview.util';
 import type { RequestUser } from '../common';
 import { AudioService } from '../audio/audio.service';
 import { CaptureOwnershipService } from '../capture/ownership/ownership.service';
@@ -655,7 +659,7 @@ export class MeetingsService {
       ),
     );
 
-    let attendeeProfilesByEventId = new Map<string, MeetingParticipantPreview[]>();
+    let attendeeProfilesByEventId: AttendeeProfilesByMeetingReference = new Map();
 
     if (externalIds.length > 0 && createdByUserIds.length > 0) {
       attendeeProfilesByEventId = await this.participantPreviewService.loadAttendeeProfilesByEvent(
@@ -717,21 +721,25 @@ export class MeetingsService {
 
     const meetingsWithCounts = meetingsList.map((meeting) => {
       const participants = participantsByMeeting.get(meeting.id) ?? [];
-      const attendeeProfiles = meeting.externalId
-        ? (attendeeProfilesByEventId.get(meeting.externalId) ?? [])
-        : [];
+      const attendeeProfiles = this.participantPreviewService.getAttendeeProfilesForMeeting(
+        attendeeProfilesByEventId,
+        meeting.createdBy,
+        meeting.externalId,
+      );
+      const participantSummary = buildParticipantSummary({
+        participants,
+        attendeeProfiles,
+        orgUserAvatars,
+        participantRowCount: participantCountMap.get(meeting.id) ?? 0,
+        previewLimit: 5,
+      });
 
       return this.mapToMeetingResponse({
         ...meeting,
-        participantCount: participantCountMap.get(meeting.id) ?? 0,
+        participantCount: participantSummary.participantCount,
         taskCount: 0, // Task count comes from Task Service now
         hasTranscription: transcriptionSet.has(meeting.id),
-        participantsPreview: this.participantPreviewService.buildParticipantsPreview({
-          participants,
-          attendeeProfiles,
-          orgUserAvatars,
-          max: 5,
-        }),
+        participantsPreview: participantSummary.participantsPreview,
         viewerAccess: viewerAccessByMeeting.get(meeting.id) ?? this.defaultViewerAccess(),
       });
     });
@@ -912,7 +920,11 @@ export class MeetingsService {
           [meeting.externalId],
           [meeting.createdBy],
         );
-      attendeeProfiles = attendeeProfilesByEventId.get(meeting.externalId) ?? [];
+      attendeeProfiles = this.participantPreviewService.getAttendeeProfilesForMeeting(
+        attendeeProfilesByEventId,
+        meeting.createdBy,
+        meeting.externalId,
+      );
       this.logger.log(`[attendeeProfiles] profiles loaded: ${attendeeProfiles.length}`);
     } else {
       this.logger.log(
@@ -951,22 +963,25 @@ export class MeetingsService {
       return this.mapToParticipantResponse(participant, preview);
     });
 
+    const participantSummary = buildParticipantSummary({
+      participants: participants.map((participant) => ({
+        displayName: participant.displayName,
+        email: participant.email,
+        matchedUserId: participant.matchedUserId,
+      })),
+      attendeeProfiles,
+      orgUserAvatars,
+      participantRowCount: participantCount,
+      previewLimit: 5,
+    });
+
     return {
       ...this.mapToMeetingResponse({
         ...meeting,
-        participantCount,
+        participantCount: participantSummary.participantCount,
         taskCount: 0,
         hasTranscription: Boolean(transcription),
-        participantsPreview: this.participantPreviewService.buildParticipantsPreview({
-          participants: participants.map((participant) => ({
-            displayName: participant.displayName,
-            email: participant.email,
-            matchedUserId: participant.matchedUserId,
-          })),
-          attendeeProfiles,
-          orgUserAvatars,
-          max: 5,
-        }),
+        participantsPreview: participantSummary.participantsPreview,
         viewerAccess,
       }),
       participants: participantsWithAvatars,
@@ -1490,17 +1505,13 @@ export class MeetingsService {
     const calendarAttendeeDetailsByEmail = new Map(
       calendarAttendeeDetails.map((attendee) => [attendee.email.trim().toLowerCase(), attendee]),
     );
-    const calendarParticipants =
-      input.twoAttendeeSpeakerAttribution && input.calendarAttendees?.length === 2
-        ? input.calendarAttendees.map((email) => ({
-            email,
-            displayName: calendarAttendeeDetailsByEmail.get(email.trim().toLowerCase())
-              ?.displayName,
-            isSelf:
-              calendarAttendeeDetailsByEmail.get(email.trim().toLowerCase())?.isSelf ??
-              email.trim().toLowerCase() === selfEmail,
-          }))
-        : [];
+    const calendarParticipants = (input.calendarAttendees ?? []).map((email) => ({
+      email,
+      displayName: calendarAttendeeDetailsByEmail.get(email.trim().toLowerCase())?.displayName,
+      isSelf:
+        calendarAttendeeDetailsByEmail.get(email.trim().toLowerCase())?.isSelf ??
+        email.trim().toLowerCase() === selfEmail,
+    }));
 
     for (const participant of [...explicitParticipants, ...calendarParticipants]) {
       const email = participant.email?.trim().toLowerCase() ?? null;
@@ -1526,7 +1537,7 @@ export class MeetingsService {
       }
     }
 
-    return Array.from(normalized.values()).slice(0, 2);
+    return Array.from(normalized.values()).slice(0, 10);
   }
 
   private async findOrganizationUsersByEmail(
