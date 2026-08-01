@@ -57,7 +57,6 @@ export class MeetingAccessService {
       select 1
       from meeting_internal_shares mis
       where mis.meeting_id = ${meetings.id}
-        and mis.organization_id = ${viewer.organizationId}
         and mis.recipient_user_id = ${viewer.userId}
         and mis.revoked_at is null
     )`;
@@ -74,16 +73,18 @@ export class MeetingAccessService {
         )
     )`;
 
-    return sql<boolean>`
-      ${meetings.organizationId} = ${viewer.organizationId}
-      and (
-        ${meetings.createdBy} = ${viewer.userId}
-        or ${participantByUser}
-        or ${participantByEmail}
-        or ${sharedAccess}
-        or ${policyAccess}
+    return sql<boolean>`(
+      (
+        ${meetings.organizationId} = ${viewer.organizationId}
+        and (
+          ${meetings.createdBy} = ${viewer.userId}
+          or ${policyAccess}
+        )
       )
-    `;
+      or ${participantByUser}
+      or ${participantByEmail}
+      or ${sharedAccess}
+    )`;
   }
 
   async getViewerAccessForMeetings(
@@ -230,6 +231,57 @@ export class MeetingAccessService {
     });
   }
 
+  async findExplicitRecipientsByEmail(
+    meetingId: string,
+    viewer: MeetingViewerContext,
+    emails: string[],
+  ): Promise<
+    Array<{
+      userId: string;
+      name: string | null;
+      email: string | null;
+      image: string | null;
+    }>
+  > {
+    const normalizedEmails = Array.from(
+      new Set(
+        emails
+          .map((email) => this.normalizeEmail(email))
+          .filter((email): email is string => !!email),
+      ),
+    );
+    if (normalizedEmails.length === 0) return [];
+
+    const participantRows = await this.drizzle.db
+      .select({
+        matchedUserId: meetingParticipants.matchedUserId,
+        email: meetingParticipants.email,
+      })
+      .from(meetingParticipants)
+      .where(eq(meetingParticipants.meetingId, meetingId));
+    const participantUserIds = new Set(
+      participantRows.map((row) => row.matchedUserId).filter((id): id is string => !!id),
+    );
+    const participantEmails = new Set(
+      participantRows
+        .map((row) => this.normalizeEmail(row.email))
+        .filter((email): email is string => !!email),
+    );
+
+    const rows = await this.drizzle.db
+      .select({ userId: users.id, name: users.name, email: users.email, image: users.image })
+      .from(users)
+      .where(inArray(sql<string>`lower(${users.email})`, normalizedEmails));
+
+    return rows.filter((recipient) => {
+      if (recipient.userId === viewer.userId || participantUserIds.has(recipient.userId)) {
+        return false;
+      }
+      const email = this.normalizeEmail(recipient.email);
+      return Boolean(email && !participantEmails.has(email));
+    });
+  }
+
   private async getParticipantMeetingIds(
     meetingIds: string[],
     viewer: MeetingViewerContext,
@@ -241,7 +293,6 @@ export class MeetingAccessService {
       .where(
         and(
           inArray(meetings.id, meetingIds),
-          eq(meetings.organizationId, viewer.organizationId),
           sql<boolean>`(
             ${meetings.createdBy} = ${viewer.userId}
             or exists (
@@ -291,7 +342,6 @@ export class MeetingAccessService {
       .where(
         and(
           inArray(meetingInternalShares.meetingId, meetingIds),
-          eq(meetingInternalShares.organizationId, viewer.organizationId),
           eq(meetingInternalShares.recipientUserId, viewer.userId),
           isNull(meetingInternalShares.revokedAt),
         ),

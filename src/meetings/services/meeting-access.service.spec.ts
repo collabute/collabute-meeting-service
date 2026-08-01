@@ -45,7 +45,7 @@ function organizationMeetingsQuery(rows: Array<{ id: string }>) {
   return query;
 }
 
-describe('MeetingAccessService organization auto-share policy', () => {
+describe('MeetingAccessService sharing isolation', () => {
   it.each([
     {
       policy: { mode: 'organization' as const, userIds: [] },
@@ -117,5 +117,57 @@ describe('MeetingAccessService organization auto-share policy', () => {
         organizationId: 'org-1',
       }),
     ).rejects.toThrow('Meeting not found');
+  });
+
+  it('grants a directly shared meeting across organization boundaries', async () => {
+    const select = jest
+      .fn()
+      .mockReturnValueOnce(participantQuery([]))
+      .mockReturnValueOnce(
+        sharesQuery([
+          {
+            meetingId: 'other-org-meeting',
+            scope: 'direct',
+            sharedByUserId: 'owner-user',
+            sharedByName: 'Meeting Owner',
+            sharedByEmail: 'owner@example.com',
+            sharedByImage: null,
+            createdAt: new Date('2026-08-01T08:00:00.000Z'),
+          },
+        ]),
+      )
+      .mockReturnValueOnce(policyQuery([{ mode: 'off', userIds: [] }]));
+    const service = new MeetingAccessService({ db: { select } } as unknown as DrizzleService);
+
+    await expect(
+      service.getViewerAccessForMeeting('other-org-meeting', {
+        userId: 'external-viewer',
+        organizationId: 'org-external',
+      }),
+    ).resolves.toMatchObject({
+      kind: 'shared_direct',
+      sharedBy: { userId: 'owner-user' },
+      canShare: false,
+    });
+  });
+
+  it('grants a matched meeting participant access across organization boundaries', async () => {
+    const select = jest
+      .fn()
+      .mockReturnValueOnce(participantQuery([{ id: 'other-org-meeting' }]))
+      .mockReturnValueOnce(sharesQuery([]))
+      .mockReturnValueOnce(policyQuery([{ mode: 'off', userIds: [] }]));
+    const service = new MeetingAccessService({ db: { select } } as unknown as DrizzleService);
+
+    await expect(
+      service.getViewerAccessForMeeting('other-org-meeting', {
+        userId: 'external-participant',
+        organizationId: 'org-external',
+        email: 'participant@external.example',
+      }),
+    ).resolves.toMatchObject({
+      kind: 'participant',
+      canShare: true,
+    });
   });
 });
