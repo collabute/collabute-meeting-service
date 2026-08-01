@@ -97,6 +97,28 @@ describe('InternalAuthGuard', () => {
     expect(() => guard.canActivate(context)).toThrow('Invalid signed internal context signature');
   });
 
+  it('rejects replaying a gateway v2 context against another meeting endpoint', () => {
+    const now = Date.now();
+    const { context } = createContext(
+      {
+        'x-collabute-internal-context': signContext({
+          version: 2,
+          audience: 'meeting',
+          method: 'GET',
+          path: '/meetings/original',
+          jti: 'request-1',
+          userId: 'user-1',
+          organizationId: 'org-1',
+          iat: now,
+          exp: now + 60_000,
+        }),
+      },
+      { method: 'GET', originalUrl: '/meetings/different' },
+    );
+
+    expect(() => guard.canActivate(context)).toThrow('Invalid signed internal context binding');
+  });
+
   it('rejects expired signed contexts', () => {
     const now = Date.now();
     const { context } = createContext({
@@ -201,7 +223,9 @@ describe('InternalAuthGuard', () => {
       { method: 'POST', originalUrl: '/meeting-capture/browser' },
     );
     expect(guard.canActivate(context)).toBe(true);
-    expect((request as typeof request & { user?: { captureProvenance?: unknown } }).user).toMatchObject({
+    expect(
+      (request as typeof request & { user?: { captureProvenance?: unknown } }).user,
+    ).toMatchObject({
       captureProvenance: { surface: 'BROWSER_EXTENSION', installationIdSha256: 'b'.repeat(64) },
     });
   });

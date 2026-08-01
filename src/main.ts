@@ -1,9 +1,10 @@
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { serve } from 'inngest/express';
-import type { Request, Response, NextFunction } from 'express';
+import { json, urlencoded, type Request, type Response, type NextFunction } from 'express';
 import { pino } from 'pino';
 import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 import { AppModule } from './app.module';
 import {
   CAPTURE_WEBHOOK_CONFIG,
@@ -44,16 +45,27 @@ async function bootstrap() {
     level: process.env.LOG_LEVEL || 'info',
   });
 
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bodyParser: false,
+  });
 
   app.useLogger(new PinoLoggerService(logger));
+  app.use(helmet());
   app.use(cookieParser());
   registerRecallWebhookRawBody(app, app.get<CaptureWebhookRuntimeConfig>(CAPTURE_WEBHOOK_CONFIG));
-  app.useBodyParser('json', { limit: '50mb' }); // Larger limit for audio chunks
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const isAudioChunkUpload = /^\/meetings\/[^/]+\/audio\/chunks(?:[/?#]|$)/.test(req.url);
+    json({ limit: isAudioChunkUpload ? '25mb' : '1mb' })(req, res, next);
+  });
+  app.use(urlencoded({ extended: false, limit: '100kb' }));
 
   // Enable CORS for API Gateway
+  const gatewayOrigin = process.env.API_GATEWAY_URL;
+  if (process.env.NODE_ENV === 'production' && !gatewayOrigin) {
+    throw new Error('API_GATEWAY_URL is required in production');
+  }
   app.enableCors({
-    origin: process.env.API_GATEWAY_URL || '*',
+    origin: gatewayOrigin ?? 'http://localhost:3000',
     credentials: true,
   });
 

@@ -134,7 +134,11 @@ export class MeetingAccessService {
       policy?.mode === 'organization' ||
       (policy?.mode === 'selected' && policy.userIds.includes(viewer.userId));
     if (policyCoversViewer) {
-      for (const meetingId of meetingIds) {
+      const organizationMeetingIds = await this.getOrganizationMeetingIds(
+        meetingIds,
+        viewer.organizationId,
+      );
+      for (const meetingId of organizationMeetingIds) {
         if (accessMap.has(meetingId)) continue;
         accessMap.set(meetingId, {
           kind: policy.mode === 'organization' ? 'shared_org' : 'shared_direct',
@@ -254,6 +258,18 @@ export class MeetingAccessService {
       );
 
     return new Set(participantRows.map((row) => row.id));
+  }
+
+  private async getOrganizationMeetingIds(
+    meetingIds: string[],
+    organizationId: string,
+  ): Promise<Set<string>> {
+    const rows = await this.drizzle.db
+      .select({ id: meetings.id })
+      .from(meetings)
+      .where(and(inArray(meetings.id, meetingIds), eq(meetings.organizationId, organizationId)));
+
+    return new Set(rows.map((row) => row.id));
   }
 
   private async getEarliestShareRows(
