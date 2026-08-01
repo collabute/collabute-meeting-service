@@ -301,7 +301,7 @@ export class ShareLinkService {
       duration: share.sharedDuration,
       qualityScore: share.sharedQualityScore,
       accessMode: share.accessMode as 'public' | 'private',
-      organizationId: share.organizationId,
+      ...(isPublic ? {} : { organizationId: share.organizationId }),
       transcript,
     };
   }
