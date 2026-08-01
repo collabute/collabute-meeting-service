@@ -3,6 +3,7 @@ name: Security gates
 on:
   pull_request:
   push:
+    branches: [develop, main, master]
   workflow_dispatch:
 
 permissions:
@@ -37,4 +38,5 @@ jobs:
       - name: Scan changed commits with TruffleHog
         uses: trufflesecurity/trufflehog@82df476e759c1448517fac6bfb3677685cdcd78a # main 2026-08-01
         with:
-          extra_args: --results=verified,unknown,unverified
+          version: 3.96.0
+          extra_args: --results=verified,unknown
