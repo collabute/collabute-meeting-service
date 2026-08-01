@@ -149,7 +149,15 @@ function normalizeCompletedArtifact(
       ['id', 'name', 'is_host', 'extra_data', 'platform', 'email'],
       'Recall completed transcript participant',
     );
-    if (typeof participant.platform !== 'string' || !participant.platform.trim()) {
+    // Presentation-audio tracks are not tied to a Meet participant, so Recall
+    // legitimately emits a null platform. The capture session already owns the
+    // trusted platform context used below; keep rejecting malformed non-null
+    // provider values without discarding these provider-generated tracks.
+    if (
+      participant.platform !== undefined &&
+      participant.platform !== null &&
+      (typeof participant.platform !== 'string' || !participant.platform.trim())
+    ) {
       throw new Error('Recall completed transcript participant platform is invalid');
     }
     const participantId = artifactParticipantId(participant.id);
