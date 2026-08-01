@@ -135,7 +135,7 @@ function normalizeCompletedArtifact(
   const providerRecordingId = boundedId(identity.providerRecordingId, 'Recall recording id');
   const participants = new Map<string, Record<string, unknown>>();
   const utterances: Record<string, unknown>[] = [];
-  let language: string | undefined;
+  const languages = new Set<string>();
   for (const track of value) {
     const entry = object(track, 'Recall completed transcript track');
     strictKeys(
@@ -171,13 +171,11 @@ function normalizeCompletedArtifact(
     if (!Array.isArray(entry.words)) {
       throw new Error('Recall completed transcript words are invalid');
     }
-    if (typeof entry.language_code !== 'string' || !entry.language_code.trim()) {
+    const trackLanguage = optionalLanguage(entry.language_code);
+    if (!trackLanguage) {
       throw new Error('Recall completed transcript language is invalid');
     }
-    if (language && language !== entry.language_code) {
-      throw new Error('Recall completed transcript languages conflict');
-    }
-    language = entry.language_code;
+    languages.add(trackLanguage);
     for (const word of entry.words) {
       const rawWord = object(word, 'Recall completed transcript word');
       strictKeys(
@@ -221,7 +219,7 @@ function normalizeCompletedArtifact(
       revision: identity.providerRevision ?? 1,
       participants: [...participants.values()],
       utterances,
-      language,
+      language: languages.size === 1 ? languages.values().next().value : 'multi',
     },
     absoluteTimes,
   };

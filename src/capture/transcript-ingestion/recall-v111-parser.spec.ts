@@ -142,6 +142,58 @@ describe('Recall v1.11 final transcript parser', () => {
     ]);
   });
 
+  it('normalizes multilingual completed-artifact tracks as one multi-language transcript', () => {
+    const parsed = parseRecallV111FinalTranscript(
+      [
+        {
+          participant: {
+            id: 42,
+            name: 'Ada',
+            is_host: true,
+            extra_data: {},
+            platform: 'google_meet',
+            email: null,
+          },
+          language_code: 'en',
+          words: [
+            {
+              text: 'Hello',
+              start_timestamp: { relative: 1, absolute: '2026-07-18T07:00:01.000Z' },
+              end_timestamp: { relative: 1.4, absolute: '2026-07-18T07:00:01.400Z' },
+            },
+          ],
+        },
+        {
+          participant: {
+            id: 7,
+            name: 'Grace',
+            is_host: false,
+            extra_data: {},
+            platform: 'google_meet',
+            email: null,
+          },
+          language_code: 'es',
+          words: [
+            {
+              text: 'Hola',
+              start_timestamp: { relative: 2, absolute: '2026-07-18T07:00:02.000Z' },
+              end_timestamp: { relative: 2.4, absolute: '2026-07-18T07:00:02.400Z' },
+            },
+          ],
+        },
+      ],
+      context,
+      { providerTranscriptId: 'artifact_1', providerRecordingId: 'recording_1' },
+    );
+
+    expect(parsed).toMatchObject({
+      language: 'multi',
+      fullText: 'Hello\nHola',
+    });
+    expect(parsed.participants).toHaveLength(2);
+    expect(parsed.segments).toHaveLength(2);
+  });
+
   it('uses an exact unique calendar match with evidence, but leaves ambiguous matches provider-only', () => {
     // Parser uses an HMAC, so obtain its exact value from a first parse.
     const baseline = parseRecallV111FinalTranscript(fixture(), context);
