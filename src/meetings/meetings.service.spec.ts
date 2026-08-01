@@ -350,6 +350,54 @@ describe('MeetingsService.create calendar idempotency', () => {
   });
 });
 
+describe('MeetingsService quick-start calendar participants', () => {
+  it('keeps every calendar attendee while two-person speaker attribution stays disabled', () => {
+    const { service } = createService([]);
+    const prepareQuickStartParticipants = (
+      service as unknown as {
+        prepareQuickStartParticipants: (
+          user: { email: string; name: string },
+          input: {
+            calendarAttendees: string[];
+            calendarAttendeeDetails: Array<{
+              email: string;
+              displayName: string;
+              isSelf: boolean;
+            }>;
+            twoAttendeeSpeakerAttribution: boolean;
+          },
+        ) => Array<{ email: string | null }>;
+      }
+    ).prepareQuickStartParticipants.bind(service);
+
+    const participants = prepareQuickStartParticipants(
+      { email: 'behrooz@collabute.com', name: 'Behrooz' },
+      {
+        calendarAttendees: [
+          'behrooz@collabute.com',
+          'alice@example.com',
+          'bob@example.com',
+          'carol@example.com',
+        ],
+        calendarAttendeeDetails: [
+          { email: 'behrooz@collabute.com', displayName: 'Behrooz', isSelf: true },
+          { email: 'alice@example.com', displayName: 'Alice', isSelf: false },
+          { email: 'bob@example.com', displayName: 'Bob', isSelf: false },
+          { email: 'carol@example.com', displayName: 'Carol', isSelf: false },
+        ],
+        twoAttendeeSpeakerAttribution: false,
+      },
+    );
+
+    expect(participants.map((participant) => participant.email)).toEqual([
+      'behrooz@collabute.com',
+      'alice@example.com',
+      'bob@example.com',
+      'carol@example.com',
+    ]);
+  });
+});
+
 describe('MeetingsService.endMeeting', () => {
   it('starts processing when an in-progress meeting ends from audio end', async () => {
     const meeting = createMeeting('IN_PROGRESS');
