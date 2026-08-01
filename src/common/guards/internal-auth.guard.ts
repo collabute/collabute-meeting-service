@@ -64,6 +64,7 @@ export class InternalAuthGuard implements CanActivate {
     const signedContext = this.verifySignedContext(
       typeof rawSignedContext === 'string' ? rawSignedContext : undefined,
     );
+    this.validateRequestBinding(signedContext, request);
 
     const userId = signedContext.userId;
     const organizationId = signedContext.organizationId;
@@ -125,16 +126,9 @@ export class InternalAuthGuard implements CanActivate {
       }
       return {};
     }
-    const normalizedPath = ((request.originalUrl || request.url || '/').split('?')[0] || '/')
-      .replace(/^\/api/, '')
-      .replace(/\/{2,}/g, '/');
     const expiry = payload.captureProvenanceExpiresAt;
     if (
       payload.version !== 2 ||
-      payload.audience !== 'meeting' ||
-      payload.method !== request.method.toUpperCase() ||
-      payload.path !== normalizedPath ||
-      !payload.jti ||
       !payload.captureClientSessionId ||
       !payload.captureMembershipId ||
       !Number.isSafeInteger(payload.captureProvenanceVersion) ||
@@ -179,6 +173,27 @@ export class InternalAuthGuard implements CanActivate {
         requestId: payload.requestId ?? null,
       },
     };
+  }
+
+  private validateRequestBinding(payload: SignedInternalContext, request: Request): void {
+    // Gateway v2 contexts are bound to one service endpoint so a valid signed
+    // header cannot be replayed against a different method, path, or service.
+    // Legacy service-to-service callers remain accepted until their clients are
+    // migrated to v2; any declared version must satisfy the complete contract.
+    if (payload.version === undefined) return;
+
+    const normalizedPath = ((request.originalUrl || request.url || '/').split('?')[0] || '/')
+      .replace(/^\/api/, '')
+      .replace(/\/{2,}/g, '/');
+    if (
+      payload.version !== 2 ||
+      payload.audience !== 'meeting' ||
+      payload.method !== request.method?.toUpperCase() ||
+      payload.path !== normalizedPath ||
+      !payload.jti
+    ) {
+      throw new UnauthorizedException('Invalid signed internal context binding');
+    }
   }
 
   private verifySignedContext(header: string | undefined): SignedInternalContext {

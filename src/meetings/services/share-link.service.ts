@@ -268,17 +268,28 @@ export class ShareLinkService {
       }
     }
 
-    const transcript = await this.loadSharedTranscript(share.meetingId, share.organizationId);
+    const isPublic = share.accessMode === 'public';
+    const participants = share.sharedParticipants
+      ? (
+          JSON.parse(share.sharedParticipants) as Array<{
+            displayName: string;
+            email: string | null;
+          }>
+        ).map((participant) => ({
+          displayName: participant.displayName,
+          // Public links are deliberately overview-only. Email addresses and
+          // transcript content remain available only to authenticated private shares.
+          email: isPublic ? null : participant.email,
+        }))
+      : null;
+    const transcript = isPublic
+      ? null
+      : await this.loadSharedTranscript(share.meetingId, share.organizationId);
 
     return {
       title: share.sharedTitle,
       summary: share.sharedSummary,
-      participants: share.sharedParticipants
-        ? (JSON.parse(share.sharedParticipants) as Array<{
-            displayName: string;
-            email: string | null;
-          }>)
-        : null,
+      participants,
       topics: share.sharedTopics
         ? (JSON.parse(share.sharedTopics) as Array<{
             id: string;
