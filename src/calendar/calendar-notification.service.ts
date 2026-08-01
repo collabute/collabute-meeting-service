@@ -4,6 +4,7 @@ import { PosthogAnalyticsService } from '../ai';
 import { MEETING_ANALYTICS_EVENTS, trackMeetingEvent } from '../analytics/collabute-analytics';
 import { DrizzleService, calendarEvents, users, type CalendarEvent } from '../database';
 import { isCalendarEventsSchemaMismatch } from '../database/pg-error';
+import { retryTransientDatabaseRead } from '../database/transient-database-retry';
 import { WebSocketService } from '../websocket/websocket.service';
 import {
   GatewayMemoryClient,
@@ -212,17 +213,26 @@ export class CalendarNotificationService {
 
     let dueEvents: CalendarEvent[];
     try {
-      dueEvents = await this.drizzle.db
-        .select()
-        .from(calendarEvents)
-        .where(
-          and(
-            gt(calendarEvents.startTime, now),
-            lte(calendarEvents.startTime, windowEnd),
-            isNull(calendarEvents.briefingSentAt),
-            eq(calendarEvents.isDismissed, false),
-          ),
-        );
+      dueEvents = await retryTransientDatabaseRead(
+        () =>
+          this.drizzle.db
+            .select()
+            .from(calendarEvents)
+            .where(
+              and(
+                gt(calendarEvents.startTime, now),
+                lte(calendarEvents.startTime, windowEnd),
+                isNull(calendarEvents.briefingSentAt),
+                eq(calendarEvents.isDismissed, false),
+              ),
+            ),
+        {
+          onRetry: (_error, nextAttempt, delayMs) =>
+            this.logger.warn(
+              `Calendar briefing read could not connect to PostgreSQL; retrying attempt ${nextAttempt}/4 in ${delayMs}ms`,
+            ),
+        },
+      );
     } catch (error) {
       if (isCalendarEventsSchemaMismatch(error)) {
         this.logger.warn(
