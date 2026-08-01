@@ -80,7 +80,7 @@ describe('TranscriptIngestionWorker', () => {
     );
   });
 
-  it('terminalises an empty provider transcript instead of retrying it as an internal error', async () => {
+  it('retries a completed transcript artifact while Recall still returns an empty body', async () => {
     const jobs = {
       claimDue: jest.fn().mockResolvedValueOnce(claim).mockResolvedValueOnce(null),
       complete: jest.fn(),
@@ -88,7 +88,11 @@ describe('TranscriptIngestionWorker', () => {
     };
     const worker = new TranscriptIngestionWorker(
       jobs as never,
-      { execute: jest.fn().mockRejectedValue(new Error('Transcript content is invalid')) },
+      {
+        execute: jest
+          .fn()
+          .mockRejectedValue(new Error('Recall transcript artifact is not ready')),
+      },
       {
         enabled: true,
         workerId: 'worker-1',
@@ -103,8 +107,8 @@ describe('TranscriptIngestionWorker', () => {
 
     expect(jobs.retryOrDeadLetter).toHaveBeenCalledWith(
       claim,
-      'PAYLOAD_INVALID',
-      null,
+      'ARTIFACT_NOT_READY',
+      new Date('2026-07-25T12:06:38.000Z'),
       expect.any(Date),
     );
   });
