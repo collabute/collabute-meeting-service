@@ -101,4 +101,38 @@ describe('RecallTranscriptIngestionExecutor', () => {
     expect(writer.persistCanonical).not.toHaveBeenCalled();
     expect(writer.emitReindex).not.toHaveBeenCalled();
   });
+
+  it('retries a temporarily empty completed artifact and persists only after it converges', async () => {
+    let download = 0;
+    const client = {
+      downloadArtifact: jest.fn(
+        async (
+          _selector: unknown,
+          sink: { write(chunk: Uint8Array): Promise<void>; complete(): Promise<void> },
+        ) => {
+          download += 1;
+          await sink.write(Buffer.from(download === 1 ? '[]' : payload()));
+          await sink.complete();
+        },
+      ),
+    };
+    const writer = {
+      calendarCandidates: jest.fn(async () => []),
+      persistCanonical: jest.fn(),
+      emitReindex: jest.fn(),
+    };
+    const executor = new RecallTranscriptIngestionExecutor(client as never, writer, 's'.repeat(32));
+
+    await expect(executor.execute(claim)).rejects.toThrow(
+      'Recall transcript artifact is not ready',
+    );
+    expect(writer.calendarCandidates).not.toHaveBeenCalled();
+    expect(writer.persistCanonical).not.toHaveBeenCalled();
+    expect(writer.emitReindex).not.toHaveBeenCalled();
+
+    await expect(executor.execute(claim)).resolves.toBeUndefined();
+    expect(client.downloadArtifact).toHaveBeenCalledTimes(2);
+    expect(writer.persistCanonical).toHaveBeenCalledTimes(1);
+    expect(writer.emitReindex).toHaveBeenCalledTimes(1);
+  });
 });

@@ -62,6 +62,13 @@ export class RecallTranscriptIngestionExecutor implements TranscriptIngestionExe
       } catch {
         throw new Error('Recall transcript payload is invalid');
       }
+      // Recall can publish transcript.done before its signed artifact has
+      // converged from [] to the final participant tracks. Treat only that
+      // exact documented envelope as transient; malformed non-empty content
+      // still fails closed in the strict parser below.
+      if (Array.isArray(raw) && raw.length === 0) {
+        throw new Error('Recall transcript artifact is not ready');
+      }
       const candidates = await this.writer.calendarCandidates({
         organizationId: claim.organizationId,
         sessionId: claim.sessionId,
