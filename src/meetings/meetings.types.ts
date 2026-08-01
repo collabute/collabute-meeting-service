@@ -95,10 +95,15 @@ export const QuickStartMeetingSchema = z
   });
 
 export const CreateMeetingInternalSharesSchema = z.union([
-  z.object({
-    scope: z.literal('direct'),
-    recipientUserIds: z.array(z.string().min(1)).min(1),
-  }),
+  z
+    .object({
+      scope: z.literal('direct'),
+      recipientUserIds: z.array(z.string().min(1)).max(50).default([]),
+      recipientEmails: z.array(z.string().trim().email()).max(50).default([]),
+    })
+    .refine((input) => input.recipientUserIds.length + input.recipientEmails.length > 0, {
+      message: 'At least one recipient is required',
+    }),
   z.object({
     scope: z.literal('organization'),
   }),
