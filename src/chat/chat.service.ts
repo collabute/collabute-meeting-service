@@ -210,6 +210,7 @@ interface IntentSignalSet {
   hasTeams: boolean;
   hasInsights: boolean;
   hasMeeting: boolean;
+  hasOrgOverview: boolean;
 }
 
 type IntegrationMentionProvider =
@@ -718,6 +719,9 @@ export class ChatService {
         has(
           /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b|\borganizational memory\b|\b(?:my|our)\s+memory\b/,
         ),
+      hasOrgOverview: has(
+        /\bwhat(?:'s|s| is)?\s+going\s+on\b|\bcatch\s+me\s+up\b|\bat\s+my\s+org\b|\bin\s+my\s+org\b|\bat\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bin\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bwork\s+today\b|\bstatus\s+of\s+(?:the\s+)?(?:org|organization|workspace|company)\b|\borg(?:anization)?\s+(?:status|overview|update)\b/,
+      ),
     };
   }
 
@@ -750,10 +754,21 @@ export class ChatService {
     if (signals.hasInsights) addCandidate('insights');
     if (signals.hasMeeting) addCandidate('meeting');
 
+    // Broad org/workplace status questions should warm-start across domains
+    // instead of collapsing into a single task-tool path.
+    if (signals.hasOrgOverview) {
+      addCandidate('meeting');
+      addCandidate('calendar');
+      addCandidate('task');
+    }
+
     let primaryIntent: ChatIntent = 'general';
     let routeReason = 'fallback:general';
 
-    if (candidates.length === 0) {
+    if (signals.hasOrgOverview && candidates.length > 0) {
+      primaryIntent = 'general';
+      routeReason = 'rule:org_overview';
+    } else if (candidates.length === 0) {
       const classified = await this.classifyMessage(message);
       primaryIntent = classified.intent;
       routeReason = `llm_classifier:${primaryIntent}`;
@@ -2874,7 +2889,7 @@ export class ChatService {
 
       getProjectStatus: {
         description:
-          'Get project health metrics from Linear (task counts by status and priority). Use when the user asks for overall project status.',
+          'Get project health metrics from the active task provider (Collabute, Linear, or Jira). Use when the user asks for overall project or task status.',
         inputSchema: z.object({}),
         execute: wrapWithSpan('getProjectStatus', async () => {
           const cacheKey = `tool:project:status:${userContext.organizationId}`;
@@ -2911,7 +2926,7 @@ export class ChatService {
 
       getMyTasks: {
         description:
-          'Get tasks assigned to the current user from Linear. Use when the user asks for their tasks or personal task list.',
+          'Get tasks assigned to the current user from the active task provider (Collabute, Linear, or Jira). Use when the user asks for their tasks or personal task list.',
         inputSchema: z.object({
           includeCompleted: z
             .boolean()
@@ -4680,7 +4695,10 @@ export class ChatService {
     userContext: UserContext,
     preferredTaskProvider?: TaskProviderPreference,
   ) {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) {
       return this.createNotConnectedResponse(
         'project_status',
@@ -4736,7 +4754,10 @@ export class ChatService {
     limit: number,
     preferredTaskProvider?: TaskProviderPreference,
   ) {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) {
       return this.createNotConnectedResponse(
         'my_tasks',
@@ -4809,7 +4830,10 @@ export class ChatService {
     limit: number,
     preferredTaskProvider?: TaskProviderPreference,
   ) {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) {
       return this.createNotConnectedResponse(
         'recent_activity',
@@ -4878,7 +4902,10 @@ export class ChatService {
     limit: number,
     preferredTaskProvider?: TaskProviderPreference,
   ) {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) {
       return this.createNotConnectedResponse(
         'overdue_tasks',
@@ -4959,7 +4986,10 @@ export class ChatService {
     options: { status?: string; priority?: string; limit: number },
     preferredTaskProvider?: TaskProviderPreference,
   ) {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) {
       return this.createNotConnectedResponse(
         'task_search',
@@ -5050,13 +5080,28 @@ export class ChatService {
     },
     preferredTaskProvider?: TaskProviderPreference,
   ) {
-    const active = await this.getActiveTaskProvider(userContext.organizationId);
+    const active = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     const provider = options.providerType ?? preferredTaskProvider ?? active.provider;
     if (!provider) {
       return this.createNotConnectedResponse(
         'backlog_risk_tasks',
         this.resolveTaskProviderPromptType(preferredTaskProvider),
       );
+    }
+
+    // Backlog-risk analysis requires Linear or Jira project metadata.
+    if (provider === 'COLLABUTE') {
+      return {
+        type: 'backlog_risk_tasks',
+        tasks: [],
+        ownerlessTotal: 0,
+        staleTotal: 0,
+        error:
+          'Backlog risk analysis needs Linear or Jira. Native Collabute tasks do not include this report.',
+      };
     }
 
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
@@ -5251,8 +5296,11 @@ export class ChatService {
   ): Promise<Record<string, unknown>> {
     const forcedProvider = options?.forcedProvider;
     const activeProvider = forcedProvider
-      ? { provider: forcedProvider }
-      : await this.getActiveTaskProvider(userContext.organizationId);
+      ? { provider: forcedProvider as TaskProviderType | null }
+      : await this.getActiveTaskProvider(
+          userContext.organizationId,
+          preferredTaskProvider,
+        );
 
     if (forcedProvider) {
       const connected =
@@ -5636,7 +5684,10 @@ export class ChatService {
     args: Record<string, unknown>,
     preferredTaskProvider?: TaskProviderPreference,
   ): Promise<Record<string, unknown>> {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) {
       return this.createNotConnectedResponse(
         'bulk_task_preview',
@@ -5742,7 +5793,10 @@ export class ChatService {
     args: Record<string, unknown>,
     preferredTaskProvider?: TaskProviderPreference,
   ): Promise<Record<string, unknown>> {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) {
       return this.createNotConnectedResponse(
         'task_preview',
@@ -5829,7 +5883,10 @@ export class ChatService {
     args: Record<string, unknown>,
     preferredTaskProvider?: TaskProviderPreference,
   ): Promise<Record<string, unknown>> {
-    const { provider } = await this.getActiveTaskProvider(userContext.organizationId);
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
     if (!provider) {
       return this.createNotConnectedResponse(
         'task_preview',
@@ -9162,6 +9219,7 @@ When the user asks to check, read, summarize, or observe Microsoft Teams directl
         2,
         0,
         '- If personalized workspace context could help, call fetchWorkspaceContext early before other tools.',
+        '- For broad org/workplace status questions (catch me up, what is going on at my org): call fetchWorkspaceContext, then combine getRecentMeetings, getUpcomingCalendarEvents, and task summary tools as needed. Synthesize across domains; do not stop after a single tool or integration gate.',
       );
     }
     if (capabilities.length === 1) {
@@ -14028,19 +14086,34 @@ You can:
   }
 
   /**
-   * Detect which task provider is active for an organization.
-   * Only one provider can be connected at a time.
+   * Resolve the task provider for an organization.
+   * Prefers an explicitly mentioned external provider when connected;
+   * otherwise Jira → Linear → native Collabute (always available).
+   * Returns null only when a preferred external provider is required but missing.
    */
   private async getActiveTaskProvider(
     organizationId: string,
-  ): Promise<{ provider: 'JIRA' | 'LINEAR' | null; error?: string }> {
+    preferredTaskProvider?: TaskProviderPreference,
+  ): Promise<{ provider: TaskProviderType | null; error?: string }> {
+    if (preferredTaskProvider === 'JIRA') {
+      const jira = await this.checkJiraConnection(organizationId);
+      if (jira.isConnected) return { provider: 'JIRA' };
+      return { provider: null, error: 'Jira is not connected' };
+    }
+
+    if (preferredTaskProvider === 'LINEAR') {
+      const linear = await this.checkLinearConnection(organizationId);
+      if (linear.isConnected) return { provider: 'LINEAR' };
+      return { provider: null, error: 'Linear is not connected' };
+    }
+
     const jira = await this.checkJiraConnection(organizationId);
     if (jira.isConnected) return { provider: 'JIRA' };
 
     const linear = await this.checkLinearConnection(organizationId);
     if (linear.isConnected) return { provider: 'LINEAR' };
 
-    return { provider: null, error: 'No task provider connected' };
+    return { provider: 'COLLABUTE' };
   }
 
   /**
@@ -14537,14 +14610,15 @@ Rules:
 - intent: Only classify if NOT casual. Categories:
   - calendar: Schedule, meetings today, upcoming events, free time
   - meeting: Meeting notes, transcripts, summaries, what was discussed, company-brain imports/search
-  - task: Tasks, todos, Linear, project status, overdue, priorities, or explicit requests to create/update/assign tasks
+  - task: Explicit tasks, todos, Linear/Jira issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign tasks. Do NOT use task for broad org/workplace catch-up questions.
   - slack: Slack messages, channels, conversations
   - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
   - posthog: Product analytics, funnels, dashboards, insights, HogQL, web analytics, error tracking, LLM costs in PostHog
   - notion: Notion pages, docs, wikis, Notion databases; reading, creating, or updating Notion content
   - web: Current events, news, public documentation, prices, or anything on the public internet outside the user's workspace
   - insights: Product feedback, user feedback, what to build, recommendations
-  - general: Unclear or multiple categories
+  - general: Unclear, multiple categories, or broad org/workplace status questions such as "what's going on at my org", "catch me up", or "status of the workspace"
+- Broad org overview / catch-me-up questions that could span meetings, calendar, and tasks must be classified as general, not task.
 - If the user is explicitly asking to create, update, assign, or confirm a task, classify as task even when the task title or description mentions another domain such as Vercel, Slack, meetings, billing, deployments, APIs, or logs.
 - Mentions of another domain inside task content describe what the task is about. They do not automatically make the request belong to that domain.
 

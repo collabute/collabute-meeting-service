@@ -78,6 +78,12 @@ describe('ChatService smart routing', () => {
 
   const allTools: Record<string, ToolDefinition> = {
     fetchWorkspaceContext: makeTool(),
+    getRecentMeetings: makeTool(),
+    getMeetingSummary: makeTool(),
+    getUpcomingCalendarEvents: makeTool(),
+    getCalendarEventsForDate: makeTool(),
+    getProjectStatus: makeTool(),
+    getMyTasks: makeTool(),
     getTaskCreationContext: makeTool(),
     prepareCreateTask: makeTool(),
     prepareBulkCreateTasks: makeTool(),
@@ -89,6 +95,8 @@ describe('ChatService smart routing', () => {
     confirmAction: makeTool(),
     getOverdueTasks: makeTool(),
     getBacklogRiskTasks: makeTool(),
+    searchTasks: makeTool(),
+    getRecentActivity: makeTool(),
     listVercelProjects: makeTool(),
     listVercelDeployments: makeTool(),
     getVercelDeployment: makeTool(),
@@ -590,6 +598,72 @@ describe('ChatService smart routing', () => {
       integrationName: 'Jira',
       toolName: 'task_preview',
     });
+  });
+
+  it('routes broad org overview questions across meeting, calendar, and task tools', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage("whats going on at my org", {}, allTools);
+
+    expect(plan.primaryIntent).toBe('general');
+    expect(plan.routeReason).toContain('org_overview');
+    expect(plan.candidateIntents).toEqual(
+      expect.arrayContaining(['meeting', 'calendar', 'task']),
+    );
+    expect(plan.eligibleToolNames).toEqual(
+      expect.arrayContaining([
+        'fetchWorkspaceContext',
+        'getRecentMeetings',
+        'getUpcomingCalendarEvents',
+        'getProjectStatus',
+      ]),
+    );
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('uses native Collabute tasks for project status without a Linear/Jira connect prompt', async () => {
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'COLLABUTE' });
+    const previousTaskServiceUrl = process.env.TASK_SERVICE_URL;
+    process.env.TASK_SERVICE_URL = 'http://task-service.test';
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        total: 2,
+        byStatus: { TODO: 1, IN_PROGRESS: 1 },
+        byPriority: { HIGH: 1, MEDIUM: 1 },
+        overdue: 0,
+      }),
+    });
+    const previousFetch = global.fetch;
+    global.fetch = fetchMock as typeof fetch;
+
+    try {
+      const result = await (
+        service as unknown as { executeProjectStatusTool: Function }
+      ).executeProjectStatusTool(userContext);
+
+      expect(result).toEqual({
+        type: 'project_status',
+        stats: {
+          total: 2,
+          byStatus: { TODO: 1, IN_PROGRESS: 1 },
+          byPriority: { HIGH: 1, MEDIUM: 1 },
+          overdue: 0,
+        },
+      });
+      expect(result.type).not.toBe('connect_prompt');
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://task-service.test/external-tasks/stats',
+        expect.objectContaining({ headers: expect.any(Object) }),
+      );
+    } finally {
+      global.fetch = previousFetch;
+      if (previousTaskServiceUrl === undefined) {
+        delete process.env.TASK_SERVICE_URL;
+      } else {
+        process.env.TASK_SERVICE_URL = previousTaskServiceUrl;
+      }
+    }
   });
 
   it('publishes provider-compatible built-in tool schemas without regex lookaround', () => {

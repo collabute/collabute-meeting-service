@@ -139,6 +139,21 @@ export const ROUTING_EVAL_CASES: EvalCase[] = [
     ['task'],
   ),
   routingCase(
+    'routing-org-overview',
+    'Org-wide catch-up overview',
+    "whats going on at my org",
+    {
+      intent: 'general',
+      tools: [
+        'fetchWorkspaceContext',
+        'getRecentMeetings',
+        'getUpcomingCalendarEvents',
+        'getProjectStatus',
+      ],
+    },
+    ['general', 'org-overview'],
+  ),
+  routingCase(
     'routing-task-search',
     'Task search by status',
     'Show me tasks that are in progress',

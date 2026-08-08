@@ -7,7 +7,7 @@ export interface ToolAuthorizationUserContext {
 }
 
 export interface OrganizationToolSettings {
-  activeTaskProvider: 'LINEAR' | 'JIRA' | null;
+  activeTaskProvider: 'LINEAR' | 'JIRA' | 'COLLABUTE' | null;
   hasSlackConnected: boolean;
   hasTeamsConnected: boolean;
   hasVercelConnected: boolean;

@@ -236,7 +236,7 @@ export interface PendingUpdateJiraIssue {
   };
 }
 
-export type TaskProviderType = 'LINEAR' | 'JIRA';
+export type TaskProviderType = 'LINEAR' | 'JIRA' | 'COLLABUTE';
 
 export interface PendingCreateTask {
   action: 'create';
