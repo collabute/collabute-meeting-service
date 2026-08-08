@@ -20,6 +20,7 @@ import {
   VercelMcpClient,
   WebSearchClient,
 } from '../common';
+import { TaskDestinationService } from '../task-destination';
 
 @Module({
   imports: [
@@ -43,6 +44,7 @@ import {
     TaskServiceClient,
     VercelMcpClient,
     WebSearchClient,
+    TaskDestinationService,
   ],
   exports: [ChatService, HomeChatHistoryService, EvalFailureService, RunService],
 })

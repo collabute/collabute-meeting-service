@@ -95,6 +95,7 @@ import {
 } from './tool-registry';
 import { checkToolRateLimit } from './tool-ratelimit';
 import { RunService } from './run.service';
+import { TaskDestinationService } from '../task-destination';
 import {
   buildHomeChatResumeHistory,
   HomeChatHistoryService,
@@ -357,6 +358,7 @@ export class ChatService {
     private readonly webSearchClient: WebSearchClient,
     private readonly runService: RunService,
     private readonly homeChatHistory: HomeChatHistoryService,
+    private readonly taskDestination: TaskDestinationService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -14087,8 +14089,8 @@ You can:
 
   /**
    * Resolve the task provider for an organization.
-   * Prefers an explicitly mentioned external provider when connected;
-   * otherwise Jira → Linear → native Collabute (always available).
+   * Honors org defaultTaskDestination; falls back to native Collabute when
+   * the preferred external provider is disconnected.
    * Returns null only when a preferred external provider is required but missing.
    */
   private async getActiveTaskProvider(
@@ -14107,13 +14109,17 @@ You can:
       return { provider: null, error: 'Linear is not connected' };
     }
 
-    const jira = await this.checkJiraConnection(organizationId);
-    if (jira.isConnected) return { provider: 'JIRA' };
+    const [linear, jira] = await Promise.all([
+      this.checkLinearConnection(organizationId),
+      this.checkJiraConnection(organizationId),
+    ]);
 
-    const linear = await this.checkLinearConnection(organizationId);
-    if (linear.isConnected) return { provider: 'LINEAR' };
+    const provider = await this.taskDestination.resolveExecutionProvider(organizationId, {
+      isLinearConnected: linear.isConnected,
+      isJiraConnected: jira.isConnected,
+    });
 
-    return { provider: 'COLLABUTE' };
+    return { provider };
   }
 
   /**
