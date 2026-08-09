@@ -41,7 +41,7 @@ const taskNotConnectedToolCall: ToolCallData = {
     reason: 'setup_required',
     requiredAction: 'open_settings',
     toolName: 'getMyTasks',
-    message: 'Connect Linear or Jira to continue.',
+    message: 'I can help with that, but Linear or Jira isn\'t connected yet. Connect it and I\'ll continue.',
   },
 };
 
@@ -110,7 +110,7 @@ describe('buildToolSummary', () => {
   it('surfaces task provider not-connected results', () => {
     const result = buildToolSummary([taskNotConnectedToolCall]);
 
-    expect(result).toBe('Connect Linear or Jira to continue.');
+    expect(result).toBe('I can help with that, but Linear or Jira isn\'t connected yet. Connect it and I\'ll continue.');
   });
 });
 
@@ -132,7 +132,7 @@ describe('buildFallbackResponse', () => {
   it('prefers task provider connection guidance over generic fallback', () => {
     const result = buildFallbackResponse([taskNotConnectedToolCall], false);
 
-    expect(result).toBe('Connect Linear or Jira to continue.');
+    expect(result).toBe('I can help with that, but Linear or Jira isn\'t connected yet. Connect it and I\'ll continue.');
   });
 
   it('asks for a retry without blaming the user when results cannot be summarized', () => {

@@ -533,12 +533,15 @@ export class McpToolBridgeClient {
         if (status.isConnected) {
           return this.accessPrompt(
             provider,
-            'PostHog is connected, but your role does not have access. Ask an admin to enable it for your role.',
+            'I can help with that, but you don\'t have access to PostHog yet. Ask an admin to enable it for your role.',
             toolName,
           );
         }
       }
-      return this.connectPrompt(provider, `Connect ${provider.integrationName} to continue.`);
+      return this.connectPrompt(
+        provider,
+        `I can help with that, but ${provider.integrationName} isn't connected yet. Connect it and I'll continue.`,
+      );
     }
 
     const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
@@ -780,7 +783,9 @@ export class McpToolBridgeClient {
       toolName,
       message:
         this.safeString(data.message ?? record.message) ??
-        `Connect ${provider.integrationName} to continue.`,
+        (accessDenied
+          ? `I can help with that, but you don't have access to ${provider.integrationName} yet. Ask an admin to enable it for this workspace.`
+          : `I can help with that, but ${provider.integrationName} isn't connected yet. Connect it and I'll continue.`),
     };
   }
 

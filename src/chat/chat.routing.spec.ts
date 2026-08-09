@@ -1213,7 +1213,7 @@ describe('ChatService smart routing', () => {
               reason: 'setup_required',
               requiredAction: 'open_settings',
               toolName: 'my_tasks',
-              message: 'Connect Linear or Jira to continue.',
+              message: 'I can help with that, but Linear or Jira isn\'t connected yet. Connect it and I\'ll continue.',
             },
           },
         },
@@ -1246,7 +1246,7 @@ describe('ChatService smart routing', () => {
         { type: 'tool_result', content: undefined, error: undefined, toolResultName: 'getMyTasks' },
         {
           type: 'chunk',
-          content: 'Connect Linear or Jira to continue.',
+          content: 'I can help with that, but Linear or Jira isn\'t connected yet. Connect it and I\'ll continue.',
           error: undefined,
           toolResultName: undefined,
         },
@@ -1265,7 +1265,7 @@ describe('ChatService smart routing', () => {
     );
     expect(service.saveConversationHistory).toHaveBeenCalledWith('conv_existing', [
       { role: 'user', content: 'what tasks do I have this week?' },
-      { role: 'assistant', content: 'Connect Linear or Jira to continue.' },
+      { role: 'assistant', content: 'I can help with that, but Linear or Jira isn\'t connected yet. Connect it and I\'ll continue.' },
     ]);
   });
 
