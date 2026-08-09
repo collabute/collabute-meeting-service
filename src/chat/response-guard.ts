@@ -145,7 +145,7 @@ const extractLatestNotConnectedMessage = (toolCalls: ToolCallData[]): string | n
     const integrationName =
       typeof record.integrationName === 'string' ? record.integrationName.trim() : '';
     if (integrationName) {
-      return `You don't have ${integrationName} connected yet.`;
+      return `I can help with that, but ${integrationName} isn't connected yet. Connect it and I'll continue.`;
     }
   }
 
