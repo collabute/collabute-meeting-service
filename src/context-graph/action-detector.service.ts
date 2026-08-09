@@ -9,8 +9,23 @@ import { meetingDetectedActions } from '../database/schema/meeting-detected-acti
 import { toWireDetectedAction } from '../meetings/lib/detected-action.mapper';
 import type { DetectedAction } from '../meetings/lib/detected-action.types';
 
-const INTENT = ['COMMITMENT', 'DECISION', 'OPEN_QUESTION', 'FOLLOW_UP', 'REFERENCE'] as const;
-const KIND = ['CREATE_TASK', 'LOG_DECISION', 'SAVE_NOTE', 'SEND_MESSAGE', 'ASK_AI'] as const;
+const INTENT = [
+  'COMMITMENT',
+  'DECISION',
+  'OPEN_QUESTION',
+  'FOLLOW_UP',
+  'REFERENCE',
+  'SCHEDULE',
+] as const;
+const KIND = [
+  'CREATE_TASK',
+  'LOG_DECISION',
+  'SAVE_NOTE',
+  'SEND_MESSAGE',
+  'ASK_AI',
+  'CREATE_CALENDAR_EVENT',
+  'CREATE_SCHEDULE',
+] as const;
 const ROUTING = ['DIRECT', 'CHAT'] as const;
 
 const DetectedItemSchema = z.object({
@@ -25,6 +40,12 @@ const DetectedItemSchema = z.object({
   dueDate: z.string().nullable(),
   channel: z.string().nullable(),
   recipientName: z.string().nullable(),
+  runAt: z.string().nullable().optional(),
+  endTime: z.string().nullable().optional(),
+  rrule: z.string().nullable().optional(),
+  scheduleKind: z.enum(['ONE_SHOT', 'RECURRING']).nullable().optional(),
+  attendees: z.array(z.string()).nullable().optional(),
+  prompt: z.string().nullable().optional(),
 });
 const DetectionResponseSchema = z.object({ actions: z.array(DetectedItemSchema) });
 type DetectedItem = z.infer<typeof DetectedItemSchema>;
@@ -57,13 +78,20 @@ INTENT -> KIND -> ROUTING:
 - OPEN_QUESTION (unresolved/blocker: "we still don't know the budget") -> ASK_AI -> CHAT
 - FOLLOW_UP (loop someone in: "let's tell Priya") -> SEND_MESSAGE -> DIRECT
 - REFERENCE (a fact worth keeping: "the cap is 100 req/s") -> SAVE_NOTE -> DIRECT
+- SCHEDULE (timed calendar or recurring automation: "let's set up a call Friday", "follow up every Monday") -> CREATE_CALENDAR_EVENT or CREATE_SCHEDULE -> DIRECT
+
+SCHEDULE rules:
+- Explicit meeting/call invite with a day/time -> CREATE_CALENDAR_EVENT. Fill runAt (ISO if possible) and endTime (+30m default when missing). attendees when named.
+- Timed personal reminder / "I'll check Thursday" / follow-up without inviting others -> CREATE_SCHEDULE with scheduleKind=ONE_SHOT and runAt.
+- Recurring ritual ("every Monday morning status") -> CREATE_SCHEDULE with scheduleKind=RECURRING and rrule (e.g. FREQ=WEEKLY;BYDAY=MO;BYHOUR=9) or leave rrule null and put cadence in prompt.
+- For CREATE_SCHEDULE, prompt should be the agent instruction to run later.
 
 Rules:
 - Only emit high-signal moments. Skip hypotheticals ("we could"), questions without a blocker, and idle chatter.
 - "quote" MUST be copied verbatim from the transcript (used to anchor the action).
 - confidence: 0.9+ explicit, 0.7-0.9 strong, 0.5-0.7 soft. Below 0.5: skip.
 - title: action-oriented, 2-10 words.
-- Fill sourceSpeakerLabel / assigneeName / dueDate / recipientName / channel ONLY when explicitly stated; otherwise use null.
+- Fill sourceSpeakerLabel / assigneeName / dueDate / recipientName / channel / runAt / rrule ONLY when explicitly stated; otherwise use null.
 - Return an empty array if nothing qualifies.`;
 
 @Injectable()
@@ -129,11 +157,17 @@ export class ActionDetectorService {
         proposal: {
           kind: item.kind,
           title: item.title,
+          body: item.prompt ?? null,
           assigneeName: item.assigneeName ?? null,
           dueDate: item.dueDate ?? null,
           channel: item.channel ?? null,
           recipientName: item.recipientName ?? null,
           providerType: item.kind === 'CREATE_TASK' ? ('LINEAR' as const) : null,
+          runAt: item.runAt ?? null,
+          endTime: item.endTime ?? null,
+          rrule: item.rrule ?? null,
+          scheduleKind: item.scheduleKind ?? null,
+          attendees: item.attendees ?? null,
         },
         fromLivePass: input.fromLivePass ?? false,
         aiModel: this.model,
@@ -223,11 +257,17 @@ export class ActionDetectorService {
         proposal: {
           kind: item.kind,
           title: item.title,
+          body: item.prompt ?? null,
           assigneeName: item.assigneeName ?? null,
           dueDate: item.dueDate ?? null,
           channel: item.channel ?? null,
           recipientName: item.recipientName ?? null,
           providerType: item.kind === 'CREATE_TASK' ? ('LINEAR' as const) : null,
+          runAt: item.runAt ?? null,
+          endTime: item.endTime ?? null,
+          rrule: item.rrule ?? null,
+          scheduleKind: item.scheduleKind ?? null,
+          attendees: item.attendees ?? null,
         },
         fromLivePass: false,
         aiModel: this.model,

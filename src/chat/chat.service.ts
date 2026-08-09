@@ -19,6 +19,7 @@ import { TranscriptStoreService } from '../transcript-store';
 import {
   CommunicationServiceClient,
   GatewayMemoryClient,
+  GatewayScheduleClient,
   McpToolBridgeClient,
   type AutonomyDecision,
   type MemoryInjectionResponse,
@@ -110,6 +111,7 @@ import {
   type PendingCreateTask,
   type PendingBulkCreateTasks,
   type PendingCreateCalendarEvent,
+  type PendingCreateSchedule,
   type PendingUpdateCalendarEvent,
   type PendingCreateEmail,
   type PendingSendSlackMessage,
@@ -251,6 +253,8 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareCreateSchedule',
+  'prepareCreateCalendarEvent',
   'prepareSendSlackMessage',
   'prepareCreateLinearSubIssue',
   'prepareUpdateLinearIssue',
@@ -305,6 +309,7 @@ const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
   'task_preview',
   'bulk_task_preview',
   'calendar_event_preview',
+  'schedule_preview',
   'email_preview',
   'slack_message_preview',
   'linear_issue_preview',
@@ -318,6 +323,7 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareCreateSchedule',
   'prepareCreateCalendarEvent',
   'prepareUpdateCalendarEvent',
   'prepareCreateEmail',
@@ -352,6 +358,7 @@ export class ChatService {
     private readonly communicationService: CommunicationServiceClient,
     private readonly contextGraph: ContextGraphPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly scheduleClient: GatewayScheduleClient,
     private readonly taskService: TaskServiceClient,
     private readonly vercelMcp: VercelMcpClient,
     private readonly mcpToolBridge: McpToolBridgeClient,
@@ -493,6 +500,8 @@ export class ChatService {
         return 'prepareUpdateJiraIssue';
       case 'create_calendar_event':
         return 'prepareCreateCalendarEvent';
+      case 'create_schedule':
+        return 'prepareCreateSchedule';
       case 'update_calendar_event':
         return 'prepareUpdateCalendarEvent';
       case 'create_email':
@@ -536,6 +545,8 @@ export class ChatService {
         return 'updateJiraIssue';
       case 'create_calendar_event':
         return 'createCalendarEvent';
+      case 'create_schedule':
+        return 'createSchedule';
       case 'update_calendar_event':
         return 'updateCalendarEvent';
       case 'create_email':
@@ -3111,6 +3122,72 @@ export class ChatService {
         ),
       },
 
+      prepareCreateSchedule: {
+        description:
+          'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead.',
+        inputSchema: z.object({
+          kind: z.enum(['ONE_SHOT', 'RECURRING']).describe('ONE_SHOT timed run or RECURRING cadence'),
+          name: z.string().min(1).max(200).describe('Short schedule name'),
+          prompt: z
+            .string()
+            .min(1)
+            .max(8000)
+            .describe('Instructions the agent should execute when the schedule fires'),
+          timezone: z.string().optional().describe('IANA timezone, defaults to UTC'),
+          scheduleSpec: z.discriminatedUnion('type', [
+            z.object({
+              type: z.literal('once'),
+              runAt: z.string().describe('ISO timestamp for one-shot run'),
+            }),
+            z.object({
+              type: z.literal('cron'),
+              expression: z.string().describe('5-field cron expression'),
+            }),
+            z.object({
+              type: z.literal('rrule'),
+              rrule: z.string().describe('RRULE string e.g. FREQ=WEEKLY;BYDAY=MO;BYHOUR=9'),
+            }),
+          ]),
+          deadlineSpec: z
+            .object({
+              type: z.enum(['absolute', 'offset_hours']),
+              value: z.union([z.string(), z.number()]),
+            })
+            .nullable()
+            .optional(),
+          trustMode: z
+            .enum(['ask_first', 'confirm_preview', 'auto_execute'])
+            .optional()
+            .describe('Defaults to auto_execute for read-only reports'),
+          delivery: z
+            .object({
+              inbox: z.boolean().optional(),
+              email: z.boolean().optional(),
+              slack: z.boolean().optional(),
+            })
+            .optional(),
+        }),
+        execute: wrapWithSpan('prepareCreateSchedule', (args: unknown) =>
+          this.executePrepareCreateSchedule(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareCreateCalendarEvent: {
+        description:
+          'Prepare an Outlook calendar event for confirmation. Use for one-off meetings/calls with a concrete start and end time (e.g. "set up a call Friday at 2pm"). For recurring agent automations or reminders, use prepareCreateSchedule instead.',
+        inputSchema: z.object({
+          title: z.string().min(1).max(200).describe('Event title'),
+          startTime: z.string().describe('Start time in ISO 8601'),
+          endTime: z.string().describe('End time in ISO 8601'),
+          attendees: z.array(z.string().email()).optional().describe('Attendee emails'),
+          description: z.string().optional(),
+          location: z.string().optional(),
+        }),
+        execute: wrapWithSpan('prepareCreateCalendarEvent', (args: unknown) =>
+          this.executePrepareCreateCalendarEvent(userContext, args as Record<string, unknown>),
+        ),
+      },
+
       prepareBulkCreateTasks: {
         description:
           'Prepare multiple Linear tasks for creation. Returns previews for user confirmation. Use when user asks to create multiple tasks at once (max 10). Still use this when task titles or descriptions mention Vercel, Slack, meetings, billing, deployments, logs, APIs, or other domains.',
@@ -5491,6 +5568,83 @@ export class ChatService {
     };
   }
 
+  private async executePrepareCreateSchedule(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!this.scheduleClient.isAvailable()) {
+      return {
+        type: 'schedule_preview',
+        error: 'Schedule service is unavailable',
+      };
+    }
+
+    const kind = args.kind === 'ONE_SHOT' || args.kind === 'RECURRING' ? args.kind : null;
+    const name = String(args.name ?? '').trim();
+    const prompt = String(args.prompt ?? '').trim();
+    if (!kind || !name || !prompt) {
+      return {
+        type: 'schedule_preview',
+        error: 'kind, name, and prompt are required',
+      };
+    }
+
+    const scheduleSpec = args.scheduleSpec as PendingCreateSchedule['payload']['scheduleSpec'] | undefined;
+    if (!scheduleSpec || typeof scheduleSpec !== 'object' || !('type' in scheduleSpec)) {
+      return {
+        type: 'schedule_preview',
+        error: 'scheduleSpec is required',
+      };
+    }
+
+    const timezone = String(args.timezone ?? 'UTC').trim() || 'UTC';
+    const trustMode =
+      args.trustMode === 'ask_first' ||
+      args.trustMode === 'confirm_preview' ||
+      args.trustMode === 'auto_execute'
+        ? args.trustMode
+        : 'auto_execute';
+
+    const pendingId = createId();
+    const payload: PendingCreateSchedule['payload'] = {
+      kind,
+      name,
+      prompt,
+      timezone,
+      scheduleSpec,
+      deadlineSpec: (args.deadlineSpec as PendingCreateSchedule['payload']['deadlineSpec']) ?? null,
+      trustMode,
+      delivery: (args.delivery as PendingCreateSchedule['payload']['delivery']) ?? { inbox: true },
+      context: (args.context as Record<string, unknown> | null) ?? null,
+      source: 'chat',
+      sourceMeetingId: null,
+    };
+
+    const pending: PendingCreateSchedule = {
+      action: 'create_schedule',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'schedule_preview',
+      action: 'create',
+      pendingId,
+      schedule: payload,
+      requiresConfirmation: true,
+    };
+  }
+
   private async executePrepareUpdateCalendarEvent(
     userContext: UserContext,
     args: Record<string, unknown>,
@@ -7549,6 +7703,24 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         Boolean(created),
       );
     }
+    if (pending.action === 'create_schedule') {
+      await onBeforeMutation?.();
+      const created = await this.scheduleClient.createSchedule({
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        ...pending.payload,
+      });
+      return this.withOptionalAutonomyMetadata(
+        {
+          type: 'schedule_executed',
+          action: 'create',
+          schedule: created,
+          error: created ? undefined : 'Failed to create schedule.',
+        },
+        autonomyDecision,
+        Boolean(created),
+      );
+    }
     if (pending.action === 'update_calendar_event') {
       if (pending.payload.provider !== 'outlook') {
         return {
@@ -8280,6 +8452,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return `task.${pending.action}`;
       case 'create_calendar_event':
         return 'calendar.create_event';
+      case 'create_schedule':
+        return 'schedule.create';
       case 'update_calendar_event':
         return 'calendar.update_event';
       case 'create_email':
@@ -8322,6 +8496,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return pending.providerType;
       case 'create_calendar_event':
         return 'outlook_calendar';
+      case 'create_schedule':
+        return 'collabute';
       case 'update_calendar_event':
         return pending.payload.provider === 'outlook' ? 'outlook_calendar' : 'google_calendar';
       case 'create_email':
@@ -8354,6 +8530,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'bulk_create':
       case 'update':
       case 'assign':
+      case 'create_schedule':
       case 'ingest_company_brain':
       case 'correct_company_brain':
         return 'mutate_internal';
@@ -8372,6 +8549,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'task';
       case 'bulk_create':
         return 'task_batch';
+      case 'create_schedule':
+        return 'schedule';
       case 'create_calendar_event':
       case 'update_calendar_event':
         return 'calendar_event';

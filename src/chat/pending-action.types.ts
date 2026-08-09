@@ -19,6 +19,29 @@ export interface PendingCreateCalendarEvent {
   };
 }
 
+export interface PendingCreateSchedule {
+  action: 'create_schedule';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    kind: 'ONE_SHOT' | 'RECURRING';
+    name: string;
+    prompt: string;
+    timezone: string;
+    scheduleSpec:
+      | { type: 'once'; runAt: string }
+      | { type: 'cron'; expression: string }
+      | { type: 'rrule'; rrule: string };
+    deadlineSpec?: { type: 'absolute' | 'offset_hours'; value: string | number } | null;
+    trustMode: 'ask_first' | 'confirm_preview' | 'auto_execute';
+    delivery?: { inbox?: boolean; email?: boolean; slack?: boolean };
+    context?: Record<string, unknown> | null;
+    source?: 'chat' | 'meeting' | 'manual';
+    sourceMeetingId?: string | null;
+  };
+}
+
 export interface PendingUpdateCalendarEvent {
   action: 'update_calendar_event';
   userId: string;
@@ -58,6 +81,7 @@ export type PendingAction =
   | PendingCorrectCompanyBrain
   | PendingRemoveCompanyBrain
   | PendingCreateCalendarEvent
+  | PendingCreateSchedule
   | PendingUpdateCalendarEvent
   | PendingCreateEmail
   | PendingSendSlackMessage

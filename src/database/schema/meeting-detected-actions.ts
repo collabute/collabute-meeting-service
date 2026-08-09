@@ -2,7 +2,14 @@ import { pgTable, text, real, boolean, jsonb, timestamp, index } from 'drizzle-o
 import { createId } from './utils';
 
 export interface DetectedActionProposalJson {
-  kind: 'CREATE_TASK' | 'LOG_DECISION' | 'SAVE_NOTE' | 'SEND_MESSAGE' | 'ASK_AI';
+  kind:
+    | 'CREATE_TASK'
+    | 'LOG_DECISION'
+    | 'SAVE_NOTE'
+    | 'SEND_MESSAGE'
+    | 'ASK_AI'
+    | 'CREATE_CALENDAR_EVENT'
+    | 'CREATE_SCHEDULE';
   title: string;
   body?: string | null;
   destination?: string | null;
@@ -12,6 +19,11 @@ export interface DetectedActionProposalJson {
   dueDate?: string | null;
   channel?: string | null;
   recipientName?: string | null;
+  runAt?: string | null;
+  endTime?: string | null;
+  rrule?: string | null;
+  scheduleKind?: 'ONE_SHOT' | 'RECURRING' | null;
+  attendees?: string[] | null;
 }
 
 export const meetingDetectedActions = pgTable(

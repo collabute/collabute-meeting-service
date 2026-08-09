@@ -247,7 +247,13 @@ export type ChatIntent =
 
 // Tool groups mapped by intent - only relevant tools are passed to LLM
 export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
-  calendar: ['getUpcomingCalendarEvents', 'getCalendarEventsForDate'],
+  calendar: [
+    'getUpcomingCalendarEvents',
+    'getCalendarEventsForDate',
+    'prepareCreateCalendarEvent',
+    'prepareCreateSchedule',
+    'confirmAction',
+  ],
   meeting: [
     'getRecentMeetings',
     'getMeetingSummary',
@@ -275,6 +281,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareBulkCreateTasks',
     'prepareUpdateTask',
     'prepareAssignTask',
+    'prepareCreateSchedule',
     'confirmAction',
   ],
   slack: [

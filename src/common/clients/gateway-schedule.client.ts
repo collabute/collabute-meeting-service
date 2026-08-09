@@ -1,0 +1,175 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+export type ScheduleKind = 'ONE_SHOT' | 'RECURRING';
+export type ScheduleTrustMode = 'ask_first' | 'confirm_preview' | 'auto_execute';
+
+export interface CreateScheduleInput {
+  userId: string;
+  organizationId: string;
+  kind: ScheduleKind;
+  name: string;
+  prompt: string;
+  timezone?: string;
+  scheduleSpec:
+    | { type: 'once'; runAt: string }
+    | { type: 'cron'; expression: string }
+    | { type: 'rrule'; rrule: string };
+  deadlineSpec?: { type: 'absolute' | 'offset_hours'; value: string | number } | null;
+  trustMode?: ScheduleTrustMode;
+  delivery?: { inbox?: boolean; email?: boolean; slack?: boolean };
+  context?: Record<string, unknown> | null;
+  source?: 'chat' | 'meeting' | 'manual';
+  sourceMeetingId?: string | null;
+}
+
+export interface ScheduleRecord {
+  id: string;
+  organizationId: string;
+  userId: string;
+  kind: string;
+  name: string;
+  prompt: string;
+  status: string;
+  timezone: string;
+  scheduleSpec: unknown;
+  deadlineSpec: unknown;
+  trustMode: string;
+  delivery: unknown;
+  context: unknown;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  source: string;
+  sourceMeetingId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleRunRecord {
+  id: string;
+  scheduleId: string;
+  organizationId: string;
+  userId: string;
+  scheduledFor: string;
+  status: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  deadlineAt: string | null;
+  output: unknown;
+  steps: unknown[];
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const TIMEOUT = 30_000;
+
+@Injectable()
+export class GatewayScheduleClient {
+  private readonly logger = new Logger(GatewayScheduleClient.name);
+  private readonly gatewayUrl: string | undefined;
+  private readonly internalKey: string | undefined;
+
+  constructor(private readonly config: ConfigService) {
+    this.gatewayUrl = this.config.get<string>('API_GATEWAY_URL');
+    this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY');
+  }
+
+  isAvailable(): boolean {
+    return Boolean(this.gatewayUrl && this.internalKey);
+  }
+
+  async createSchedule(input: CreateScheduleInput): Promise<ScheduleRecord | null> {
+    return this.postJson<ScheduleRecord>('/api/schedules/internal/create', input);
+  }
+
+  async getRun(
+    runId: string,
+  ): Promise<{ run: ScheduleRunRecord; schedule: ScheduleRecord } | null> {
+    return this.getJson<{ run: ScheduleRunRecord; schedule: ScheduleRecord }>(
+      `/api/schedules/internal/runs/${runId}`,
+    );
+  }
+
+  async startRun(runId: string): Promise<ScheduleRunRecord | null> {
+    return this.postJson<ScheduleRunRecord>(`/api/schedules/internal/runs/${runId}/start`, {});
+  }
+
+  async completeRun(
+    runId: string,
+    body: {
+      status: 'completed' | 'failed' | 'partial';
+      output?: Record<string, unknown> | null;
+      steps?: unknown[];
+      error?: string | null;
+    },
+  ): Promise<ScheduleRunRecord | null> {
+    return this.postJson<ScheduleRunRecord>(
+      `/api/schedules/internal/runs/${runId}/complete`,
+      body,
+    );
+  }
+
+  private async getJson<T>(path: string): Promise<T | null> {
+    if (!this.gatewayUrl || !this.internalKey) {
+      this.logger.warn('Gateway schedule client not configured');
+      return null;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT);
+    try {
+      const response = await fetch(`${this.gatewayUrl}${path}`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': this.internalKey,
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => 'Unknown error');
+        this.logger.error(`Gateway GET ${path} failed: ${response.status} - ${errorBody}`);
+        return null;
+      }
+      return (await response.json()) as T;
+    } catch (error) {
+      clearTimeout(timeoutId);
+      this.logger.error(`Gateway GET ${path} error: ${String(error)}`);
+      return null;
+    }
+  }
+
+  private async postJson<T>(path: string, body: unknown): Promise<T | null> {
+    if (!this.gatewayUrl || !this.internalKey) {
+      this.logger.warn('Gateway schedule client not configured');
+      return null;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT);
+    try {
+      const response = await fetch(`${this.gatewayUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': this.internalKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => 'Unknown error');
+        this.logger.error(`Gateway POST ${path} failed: ${response.status} - ${errorBody}`);
+        return null;
+      }
+      return (await response.json()) as T;
+    } catch (error) {
+      clearTimeout(timeoutId);
+      this.logger.error(`Gateway POST ${path} error: ${String(error)}`);
+      return null;
+    }
+  }
+}

@@ -38,6 +38,8 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   prepareBulkCreateTasks: 'mutate_internal',
   prepareUpdateTask: 'mutate_internal',
   prepareAssignTask: 'mutate_internal',
+  prepareCreateSchedule: 'mutate_internal',
+  prepareCreateCalendarEvent: 'mutate_external',
   confirmAction: 'mutate_internal',
 
   // Slack (read)
