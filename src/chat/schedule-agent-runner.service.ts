@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { ChatService } from '../../chat/chat.service';
-import type { UserContext } from '../../chat/chat.types';
+import { ChatService } from './chat.service';
+import type { UserContext } from './chat.types';
 
 export interface HeadlessAgentRunInput {
   userContext: UserContext;
