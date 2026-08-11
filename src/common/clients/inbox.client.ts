@@ -132,8 +132,12 @@ export class InboxClient {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorBody = await response.text().catch(() => 'Unknown error');
-        this.logger.error(`Gateway inbox create failed: ${response.status} - ${errorBody}`);
+        this.logger.error({
+          code: 'INBOX_CREATE_UPSTREAM_ERROR',
+          status: response.status,
+          requestId: response.headers.get('x-request-id') ?? null,
+          route: '/api/inbox',
+        });
         return null;
       }
 

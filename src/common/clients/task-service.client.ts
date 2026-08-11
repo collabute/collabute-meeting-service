@@ -343,8 +343,12 @@ export class TaskServiceClient {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorBody = await response.text().catch(() => 'Unknown error');
-        this.logger.error(`Task service error: ${response.status} - ${errorBody}`);
+        this.logger.error({
+          code: 'TASK_SERVICE_UPSTREAM_ERROR',
+          status: response.status,
+          requestId: response.headers.get('x-request-id') ?? null,
+          route: '/external-tasks/{taskId}',
+        });
 
         return {
           success: false,

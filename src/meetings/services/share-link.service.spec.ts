@@ -1,4 +1,5 @@
 import { ShareLinkService } from './share-link.service';
+import { CreateShareLinkSchema } from '../share-link.types';
 
 jest.mock('nanoid', () => ({ nanoid: () => 'share-test-token' }));
 
@@ -30,7 +31,7 @@ describe('ShareLinkService', () => {
 
   it('returns overview-only content for a public share without loading the transcript', async () => {
     const share = {
-      token: 'public-token',
+      token: 'abcdefghijklmnopqrstu',
       meetingId: 'meeting-1',
       organizationId: 'org-owner',
       accessMode: 'public',
@@ -59,7 +60,7 @@ describe('ShareLinkService', () => {
       transcriptionService as never,
     );
 
-    const result = await service.getSharedContent('public-token');
+    const result = await service.getPublicSharedContent('abcdefghijklmnopqrstu');
 
     expect(result).toMatchObject({
       title: 'Cross-org planning',
@@ -69,5 +70,30 @@ describe('ShareLinkService', () => {
     });
     expect(result).not.toHaveProperty('organizationId');
     expect(transcriptionService.getTranscription).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed tokens before querying storage', async () => {
+    const select = jest.fn();
+    const service = new ShareLinkService(
+      { db: { select } } as never,
+      { getTranscription: jest.fn() } as never,
+    );
+
+    await expect(service.getPublicSharedContent('../private')).rejects.toThrow(
+      'Share link not found',
+    );
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('defaults private links to 30 days and caps public links at 7 days', () => {
+    expect(CreateShareLinkSchema.parse({})).toEqual({
+      accessMode: 'private',
+      expiresInDays: 30,
+    });
+    expect(CreateShareLinkSchema.parse({ accessMode: 'public' })).toEqual({
+      accessMode: 'public',
+      expiresInDays: 7,
+    });
+    expect(() => CreateShareLinkSchema.parse({ accessMode: 'public', expiresInDays: 8 })).toThrow();
   });
 });

@@ -18,7 +18,11 @@ describe('MeetingInternalSharesService', () => {
       },
     } as unknown as DrizzleService;
     const accessService = {
-      assertViewerIsParticipant: jest.fn().mockResolvedValue(undefined),
+      assertViewerCanManageMeetingSharing: jest.fn().mockResolvedValue({
+        id: 'meeting-1',
+        organizationId: 'owner-org',
+        createdBy: 'owner-user',
+      }),
       listEligibleOrganizationRecipients: jest.fn().mockResolvedValue([]),
       findExplicitRecipientsByEmail: jest.fn().mockResolvedValue([
         {

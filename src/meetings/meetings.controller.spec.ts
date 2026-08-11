@@ -56,6 +56,7 @@ describe('MeetingsController', () => {
   };
   let accessService: {
     isAdminOrOwner: jest.Mock;
+    assertMeetingBelongsToViewerOrganization: jest.Mock;
     assertViewerCanAccessMeeting: jest.Mock;
   };
   let controller: MeetingsControllerType;
@@ -71,6 +72,11 @@ describe('MeetingsController', () => {
     };
     accessService = {
       isAdminOrOwner: jest.fn().mockReturnValue(false),
+      assertMeetingBelongsToViewerOrganization: jest.fn().mockResolvedValue({
+        id: 'meeting-1',
+        organizationId: 'org-1',
+        createdBy: 'user-1',
+      }),
       assertViewerCanAccessMeeting: jest.fn().mockResolvedValue({
         kind: 'participant',
         sharedBy: null,
@@ -179,6 +185,24 @@ describe('MeetingsController', () => {
 
     await expect(controller.delete(adminUser, 'meeting-1')).resolves.toBeUndefined();
     expect(meetingsService.delete).toHaveBeenCalledWith('meeting-1', 'org-1');
+  });
+
+  it('does not perform side effects when a foreign-organization admin targets a meeting', async () => {
+    const adminUser: RequestUser = {
+      ...memberUser,
+      role: 'admin',
+      permissions: [Permission.MEETING_CREATE],
+    };
+    accessService.isAdminOrOwner.mockReturnValue(true);
+    accessService.assertMeetingBelongsToViewerOrganization.mockRejectedValue(
+      new Error('Meeting not found'),
+    );
+
+    await expect(controller.endMeeting(adminUser, 'foreign-meeting')).rejects.toThrow(
+      'Meeting not found',
+    );
+    expect(realtimeTranscription.closeAllSessions).not.toHaveBeenCalled();
+    expect(meetingsService.endMeeting).not.toHaveBeenCalled();
   });
 
   it('waits for the provider tail flush before starting final processing', async () => {

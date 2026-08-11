@@ -1,11 +1,10 @@
-import { Controller, Get, Post, Delete, Body, Param, Req } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Body, Param } from '@nestjs/common';
 import { ShareLinkService } from './services/share-link.service';
 import { MeetingAccessService } from './services/meeting-access.service';
 import { CreateShareLinkSchema, type CreateShareLinkInput } from './share-link.types';
 import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
 import { RequirePermissions, Permission } from '../common/guards/permissions.guard';
 import { Public } from '../common/decorators/public.decorator';
-import type { Request } from 'express';
 
 @Controller()
 export class ShareLinkController {
@@ -22,7 +21,7 @@ export class ShareLinkController {
     @Body(new ZodValidationPipe(CreateShareLinkSchema))
     input: CreateShareLinkInput,
   ) {
-    await this.accessService.assertViewerIsParticipant(meetingId, {
+    await this.accessService.assertViewerCanManageMeetingSharing(meetingId, {
       userId: user.id,
       organizationId: user.organizationId,
       email: user.email,
@@ -34,7 +33,7 @@ export class ShareLinkController {
   @Get('meetings/:id/share-link')
   @RequirePermissions(Permission.MEETING_VIEW)
   async getShareLink(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
-    await this.accessService.assertViewerIsParticipant(meetingId, {
+    await this.accessService.assertViewerCanManageMeetingSharing(meetingId, {
       userId: user.id,
       organizationId: user.organizationId,
       email: user.email,
@@ -46,7 +45,7 @@ export class ShareLinkController {
   @Delete('meetings/:id/share-link')
   @RequirePermissions(Permission.MEETING_VIEW)
   async revokeShareLink(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
-    await this.accessService.assertViewerIsParticipant(meetingId, {
+    await this.accessService.assertViewerCanManageMeetingSharing(meetingId, {
       userId: user.id,
       organizationId: user.organizationId,
       email: user.email,
@@ -58,9 +57,16 @@ export class ShareLinkController {
 
   @Get('share/:token')
   @Public()
-  async getSharedContent(@Param('token') token: string, @Req() req: Request) {
-    // Optional auth: gateway may still pass org context for private links
-    const organizationId = req.headers['x-organization-id'] as string | undefined;
-    return this.shareLinkService.getSharedContent(token, organizationId);
+  async getPublicSharedContent(@Param('token') token: string) {
+    return this.shareLinkService.getPublicSharedContent(token);
+  }
+
+  @Get('shared-meetings/:token')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async getAuthenticatedSharedContent(
+    @CurrentUser() user: RequestUser,
+    @Param('token') token: string,
+  ) {
+    return this.shareLinkService.getAuthenticatedSharedContent(token, user.organizationId);
   }
 }

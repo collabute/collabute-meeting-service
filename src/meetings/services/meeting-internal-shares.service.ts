@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { DrizzleService, meetingInternalShares, users } from '../../database';
@@ -22,7 +22,7 @@ export class MeetingInternalSharesService {
   async listShares(meetingId: string, viewer: RequestUser): Promise<MeetingInternalShareEntry[]> {
     const recipients = alias(users, 'meeting_internal_share_recipients');
 
-    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+    const ownership = await this.accessService.assertViewerCanManageMeetingSharing(meetingId, {
       userId: viewer.id,
       organizationId: viewer.organizationId,
       email: viewer.email,
@@ -49,13 +49,12 @@ export class MeetingInternalSharesService {
       .where(
         and(
           eq(meetingInternalShares.meetingId, meetingId),
-          eq(meetingInternalShares.organizationId, viewer.organizationId),
+          eq(meetingInternalShares.organizationId, ownership.organizationId),
           isNull(meetingInternalShares.revokedAt),
         ),
       )
       .orderBy(asc(meetingInternalShares.scope), asc(meetingInternalShares.createdAt));
 
-    const canAdminRevoke = this.accessService.isAdminOrOwner(viewer.role);
     const entries: MeetingInternalShareEntry[] = [];
     const orgGroups = new Map<
       string,
@@ -75,8 +74,6 @@ export class MeetingInternalSharesService {
         email: this.toNullableString(row.sharedByEmail),
         image: this.toNullableString(row.sharedByImage),
       });
-      const canRevoke = canAdminRevoke || String(row.sharedByUserId) === viewer.id;
-
       if (row.scope === 'organization') {
         const key = String(row.sharedByUserId);
         const existing = orgGroups.get(key);
@@ -89,7 +86,7 @@ export class MeetingInternalSharesService {
           createdAt: (row.createdAt as Date).toISOString(),
           sharedBy,
           recipientCount: 1,
-          canRevoke,
+          canRevoke: true,
         });
         continue;
       }
@@ -105,7 +102,7 @@ export class MeetingInternalSharesService {
         }),
         sharedBy,
         createdAt: (row.createdAt as Date).toISOString(),
-        canRevoke,
+        canRevoke: true,
       });
     }
 
@@ -134,7 +131,10 @@ export class MeetingInternalSharesService {
       email: viewer.email,
       role: viewer.role,
     };
-    await this.accessService.assertViewerIsParticipant(meetingId, viewerContext);
+    const ownership = await this.accessService.assertViewerCanManageMeetingSharing(
+      meetingId,
+      viewerContext,
+    );
 
     const eligibleMembers = await this.accessService.listEligibleOrganizationRecipients(
       meetingId,
@@ -179,7 +179,7 @@ export class MeetingInternalSharesService {
       .where(
         and(
           eq(meetingInternalShares.meetingId, meetingId),
-          eq(meetingInternalShares.organizationId, viewer.organizationId),
+          eq(meetingInternalShares.organizationId, ownership.organizationId),
           eq(meetingInternalShares.sharedByUserId, viewer.id),
           eq(meetingInternalShares.scope, input.scope),
           inArray(meetingInternalShares.recipientUserId, targetRecipientIds),
@@ -198,7 +198,7 @@ export class MeetingInternalSharesService {
       await this.drizzle.db.insert(meetingInternalShares).values(
         recipientsToInsert.map((recipientUserId) => ({
           meetingId,
-          organizationId: viewer.organizationId,
+          organizationId: ownership.organizationId,
           recipientUserId,
           sharedByUserId: viewer.id,
           scope: input.scope,
@@ -218,14 +218,12 @@ export class MeetingInternalSharesService {
     viewer: RequestUser,
     input: RevokeMeetingInternalShareInput,
   ): Promise<{ success: boolean }> {
-    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+    const ownership = await this.accessService.assertViewerCanManageMeetingSharing(meetingId, {
       userId: viewer.id,
       organizationId: viewer.organizationId,
       email: viewer.email,
       role: viewer.role,
     });
-
-    const canAdminRevoke = this.accessService.isAdminOrOwner(viewer.role);
 
     if (input.kind === 'direct') {
       const [share] = await this.drizzle.db
@@ -238,7 +236,7 @@ export class MeetingInternalSharesService {
           and(
             eq(meetingInternalShares.id, input.shareId),
             eq(meetingInternalShares.meetingId, meetingId),
-            eq(meetingInternalShares.organizationId, viewer.organizationId),
+            eq(meetingInternalShares.organizationId, ownership.organizationId),
             eq(meetingInternalShares.scope, 'direct'),
             isNull(meetingInternalShares.revokedAt),
           ),
@@ -248,10 +246,6 @@ export class MeetingInternalSharesService {
       if (!share) {
         throw new BadRequestException('Share not found');
       }
-      if (!canAdminRevoke && share.sharedByUserId !== viewer.id) {
-        throw new ForbiddenException('You cannot revoke this share');
-      }
-
       await this.drizzle.db
         .update(meetingInternalShares)
         .set({
@@ -263,10 +257,6 @@ export class MeetingInternalSharesService {
       return { success: true };
     }
 
-    if (!canAdminRevoke && input.sharedByUserId !== viewer.id) {
-      throw new ForbiddenException('You cannot revoke this share');
-    }
-
     await this.drizzle.db
       .update(meetingInternalShares)
       .set({
@@ -276,7 +266,7 @@ export class MeetingInternalSharesService {
       .where(
         and(
           eq(meetingInternalShares.meetingId, meetingId),
-          eq(meetingInternalShares.organizationId, viewer.organizationId),
+          eq(meetingInternalShares.organizationId, ownership.organizationId),
           eq(meetingInternalShares.scope, 'organization'),
           eq(meetingInternalShares.sharedByUserId, input.sharedByUserId),
           isNull(meetingInternalShares.revokedAt),

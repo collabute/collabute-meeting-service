@@ -119,6 +119,26 @@ describe('InternalAuthGuard', () => {
     expect(() => guard.canActivate(context)).toThrow('Invalid signed internal context binding');
   });
 
+  it('rejects legacy unbound signed contexts in production', () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    const now = Date.now();
+    const { context } = createContext({
+      'x-collabute-internal-context': signContext({
+        userId: 'user-1',
+        organizationId: 'org-1',
+        iat: now,
+        exp: now + 60_000,
+      }),
+    });
+
+    try {
+      expect(() => guard.canActivate(context)).toThrow('Request-bound internal context required');
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+  });
+
   it('rejects expired signed contexts', () => {
     const now = Date.now();
     const { context } = createContext({

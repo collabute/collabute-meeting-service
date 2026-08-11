@@ -8,7 +8,6 @@ import type { ContextGraphPublisherService, DecisionExtractorService } from '../
 import type { ActionDetectorService } from '../context-graph/action-detector.service';
 import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
 import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
-import type { ShareLinkService } from '../meetings/services/share-link.service';
 import type { MeetingSearchService } from '../meetings/services/meeting-search.service';
 import type { InboxClient } from '../common/clients/inbox.client';
 import type { GatewayScheduleClient } from '../common/clients/gateway-schedule.client';
@@ -30,7 +29,6 @@ export interface InngestDependencies {
   decisionExtractor?: DecisionExtractorService;
   qualityAnalyzer?: QualityAnalyzerService;
   shareGenerator?: ShareGeneratorService;
-  shareLink?: ShareLinkService;
   meetingSearch?: MeetingSearchService;
   inboxClient?: InboxClient;
   actionDetector?: ActionDetectorService;

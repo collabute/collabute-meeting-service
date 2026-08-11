@@ -374,8 +374,9 @@ export class GatewayMemoryClient {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorBody = await response.text().catch(() => 'Unknown error');
-        throw new Error(`Gateway ${path} failed: ${response.status} - ${errorBody}`);
+        throw new Error(
+          `Gateway memory request failed code=MEMORY_UPSTREAM_ERROR status=${response.status}`,
+        );
       }
 
       return response.json() as Promise<T>;

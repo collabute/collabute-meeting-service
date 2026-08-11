@@ -332,6 +332,12 @@ export class MeetingsController {
     meetingId: string,
     action: string,
   ): Promise<void> {
+    await this.accessService.assertMeetingBelongsToViewerOrganization(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
     if (this.accessService.isAdminOrOwner(user.role)) return;
     const access = await this.accessService.assertViewerCanAccessMeeting(meetingId, {
       userId: user.id,

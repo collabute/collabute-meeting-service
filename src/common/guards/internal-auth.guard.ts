@@ -178,9 +178,14 @@ export class InternalAuthGuard implements CanActivate {
   private validateRequestBinding(payload: SignedInternalContext, request: Request): void {
     // Gateway v2 contexts are bound to one service endpoint so a valid signed
     // header cannot be replayed against a different method, path, or service.
-    // Legacy service-to-service callers remain accepted until their clients are
-    // migrated to v2; any declared version must satisfy the complete contract.
-    if (payload.version === undefined) return;
+    // Production rejects legacy unbound envelopes. Development retains them only
+    // so local services can be upgraded without weakening the deployed boundary.
+    if (payload.version === undefined) {
+      if (process.env.NODE_ENV === 'production') {
+        throw new UnauthorizedException('Request-bound internal context required');
+      }
+      return;
+    }
 
     const normalizedPath = ((request.originalUrl || request.url || '/').split('?')[0] || '/')
       .replace(/^\/api/, '')
