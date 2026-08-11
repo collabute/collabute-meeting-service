@@ -109,6 +109,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
               description: message.slice(0, 2000),
               sourceType: 'SYSTEM',
               sourceId: schedule.id,
+              actionUrl: `/schedules/${schedule.id}`,
               metadata: {
                 kind: 'schedule_run_failed',
                 scheduleId: schedule.id,
