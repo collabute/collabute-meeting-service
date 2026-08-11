@@ -254,6 +254,77 @@ describe('ChatService smart routing', () => {
     );
   });
 
+  it('returns a reconnect connect_prompt when PostHog status is error', async () => {
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: false,
+      status: 'error',
+      error: 'Reconnect PostHog to finish setup',
+    });
+
+    const result = await service.maybeBuildPosthogIntegrationPreflight(
+      'daily posthog conversion report',
+      userContext,
+      'conversation-1',
+      {
+        primaryIntent: 'posthog',
+        selectedTools: ['posthogAskAnalytics', 'prepareCreateSchedule'],
+      },
+      { lastIntent: 'posthog' },
+      {
+        activeTaskProvider: 'LINEAR',
+        hasSlackConnected: true,
+        hasTeamsConnected: true,
+        hasVercelConnected: true,
+        hasPosthogConnected: false,
+        hasNotionConnected: true,
+        hasInsightsFeature: true,
+        hasVercelBillingAccess: true,
+      },
+    );
+
+    expect(result).toMatchObject({
+      type: 'connect_prompt',
+      reason: 'reconnect_required',
+      requiredAction: 'reconnect',
+      integrationType: 'posthog',
+    });
+  });
+
+  it('returns a connect_prompt when PostHog is disconnected for schedule analytics', async () => {
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: false,
+      status: 'disconnected',
+    });
+
+    const result = await service.maybeBuildPosthogIntegrationPreflight(
+      'create a daily posthog report for conversion rate and page visits',
+      userContext,
+      'conversation-1',
+      {
+        primaryIntent: 'general',
+        selectedTools: ['prepareCreateSchedule'],
+      },
+      {},
+      {
+        activeTaskProvider: 'LINEAR',
+        hasSlackConnected: true,
+        hasTeamsConnected: true,
+        hasVercelConnected: true,
+        hasPosthogConnected: false,
+        hasNotionConnected: true,
+        hasInsightsFeature: true,
+        hasVercelBillingAccess: true,
+      },
+    );
+
+    expect(result).toMatchObject({
+      type: 'connect_prompt',
+      reason: 'not_connected',
+      requiredAction: 'connect',
+      integrationType: 'posthog',
+    });
+  });
+
   it('routes Linear task creation with "message" in task content to task tools', async () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }

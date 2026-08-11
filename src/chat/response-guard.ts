@@ -135,7 +135,15 @@ const extractLatestNotConnectedMessage = (toolCalls: ToolCallData[]): string | n
     if (!result || typeof result !== 'object') continue;
 
     const record = result as Record<string, unknown>;
-    if (record.notConnected !== true) continue;
+    const type = typeof record.type === 'string' ? record.type : '';
+    const reason = typeof record.reason === 'string' ? record.reason : '';
+    const isConnectPrompt =
+      type === 'connect_prompt' ||
+      type === 'access_prompt' ||
+      record.notConnected === true ||
+      reason === 'reconnect_required' ||
+      reason === 'permission_denied';
+    if (!isConnectPrompt) continue;
 
     const message = typeof record.message === 'string' ? record.message.trim() : '';
     if (message) {

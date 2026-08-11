@@ -442,12 +442,16 @@ export class McpToolBridgeClient {
         projectId?: string | null;
         projectName?: string | null;
         error?: string;
+        lastValidationError?: string | null;
       };
       if (!response.ok) {
         return {
           isConnected: false,
           status: payload.status,
-          error: payload.error ?? `PostHog status failed with ${response.status}`,
+          error:
+            payload.lastValidationError ??
+            payload.error ??
+            `PostHog status failed with ${response.status}`,
         };
       }
       return {
@@ -457,6 +461,7 @@ export class McpToolBridgeClient {
         organizationName: payload.organizationName,
         projectId: payload.projectId,
         projectName: payload.projectName,
+        error: payload.lastValidationError ?? payload.error,
       };
     } catch (error) {
       this.logger.warn(`Failed to check PostHog status: ${String(error)}`);
@@ -466,6 +471,20 @@ export class McpToolBridgeClient {
 
   async listPosthogProjects(ctx: McpBridgeContext): Promise<PosthogBridgeProject[]> {
     const result = await this.callTool(ctx, 'posthog.list_projects', {});
+    if (result && typeof result === 'object') {
+      const record = result as Record<string, unknown>;
+      if (
+        record.type === 'connect_prompt' ||
+        record.type === 'access_prompt' ||
+        record.type === 'tool_error'
+      ) {
+        const message =
+          typeof record.message === 'string' && record.message.trim()
+            ? record.message
+            : 'PostHog project discovery failed';
+        throw new Error(message);
+      }
+    }
     const projects = this.extractProjects(result);
     return projects.sort((a, b) => {
       const left = `${a.organizationName ?? ''}/${a.name}`.toLowerCase();
@@ -712,14 +731,19 @@ export class McpToolBridgeClient {
     provider: McpProviderConfig,
     message: string,
     toolName?: McpToolName,
+    options?: {
+      reason?: string;
+      requiredAction?: string;
+      notConnected?: boolean;
+    },
   ): Record<string, unknown> {
     return {
       type: 'connect_prompt',
-      notConnected: true,
+      notConnected: options?.notConnected ?? true,
       integrationType: provider.integrationType,
       integrationName: provider.integrationName,
-      reason: 'not_connected',
-      requiredAction: 'connect',
+      reason: options?.reason ?? 'not_connected',
+      requiredAction: options?.requiredAction ?? 'connect',
       scope: provider.scope,
       toolName,
       message,
@@ -750,7 +774,13 @@ export class McpToolBridgeClient {
     provider: McpProviderConfig,
   ): Record<string, unknown> | null {
     const unwrapped = this.unwrapMcpResult(payload);
-    if (!unwrapped || typeof unwrapped !== 'object') return null;
+    if (!unwrapped || typeof unwrapped !== 'object') {
+      return this.connectPromptFromErrorMessage(
+        this.providerErrorMessage(payload, provider),
+        toolName,
+        provider,
+      );
+    }
 
     const record = unwrapped as Record<string, unknown>;
     const data =
@@ -760,33 +790,115 @@ export class McpToolBridgeClient {
     const code = this.safeString(data.code ?? record.code);
     const type = this.safeString(data.type ?? record.type);
     const reason = this.safeString(data.reason ?? record.reason);
+    const requiredAction = this.safeString(data.requiredAction ?? record.requiredAction);
     const notConnected = data.notConnected === true || record.notConnected === true;
     const accessDenied = type === 'access_prompt' || reason === 'permission_denied';
+    const reconnectRequired =
+      code === 'MCP_RECONNECT_REQUIRED' ||
+      reason === 'reconnect_required' ||
+      requiredAction === 'reconnect';
+    const projectRequired =
+      code === 'MCP_PROJECT_REQUIRED' ||
+      requiredAction === 'select_project' ||
+      requiredAction === 'select_default_project' ||
+      reason === 'default_project_required';
     if (
       code !== 'MCP_NOT_CONNECTED' &&
+      code !== 'MCP_RECONNECT_REQUIRED' &&
+      code !== 'MCP_PROJECT_REQUIRED' &&
       type !== 'connect_prompt' &&
       !notConnected &&
-      !accessDenied
+      !accessDenied &&
+      !reconnectRequired &&
+      !projectRequired
     ) {
-      return null;
+      return this.connectPromptFromErrorMessage(
+        this.safeString(data.message ?? record.message) ??
+          this.providerErrorMessage(payload, provider),
+        toolName,
+        provider,
+      );
     }
 
+    if (accessDenied) {
+      return {
+        type: 'access_prompt',
+        notConnected: false,
+        integrationType: this.safeString(data.integrationType) ?? provider.integrationType,
+        integrationName: this.safeString(data.integrationName) ?? provider.integrationName,
+        reason: 'permission_denied',
+        requiredAction: 'ask_admin',
+        scope: this.safeString(data.scope) ?? provider.scope,
+        toolName,
+        message:
+          this.safeString(data.message ?? record.message) ??
+          `I can help with that, but you don't have access to ${provider.integrationName} yet. Ask an admin to enable it for this workspace.`,
+      };
+    }
+
+    const resolvedReason = reconnectRequired
+      ? 'reconnect_required'
+      : projectRequired
+        ? 'setup_required'
+        : (reason ?? 'not_connected');
+    const resolvedAction = reconnectRequired
+      ? 'reconnect'
+      : projectRequired
+        ? 'select_project'
+        : (requiredAction ?? 'connect');
+
     return {
-      type: accessDenied ? 'access_prompt' : 'connect_prompt',
-      notConnected: accessDenied ? false : true,
+      type: 'connect_prompt',
+      notConnected: true,
       integrationType: this.safeString(data.integrationType) ?? provider.integrationType,
       integrationName: this.safeString(data.integrationName) ?? provider.integrationName,
-      reason: reason ?? (accessDenied ? 'permission_denied' : 'not_connected'),
-      requiredAction:
-        this.safeString(data.requiredAction) ?? (accessDenied ? 'ask_admin' : 'connect'),
+      reason: resolvedReason,
+      requiredAction: resolvedAction,
       scope: this.safeString(data.scope) ?? provider.scope,
       toolName,
       message:
         this.safeString(data.message ?? record.message) ??
-        (accessDenied
-          ? `I can help with that, but you don't have access to ${provider.integrationName} yet. Ask an admin to enable it for this workspace.`
-          : `I can help with that, but ${provider.integrationName} isn't connected yet. Connect it and I'll continue.`),
+        (reconnectRequired
+          ? `I can help with that, but ${provider.integrationName} needs to be reconnected. Reconnect it and I'll continue.`
+          : projectRequired
+            ? `I can help with that, but I need a ${provider.integrationName} project selected first. Pick one and I'll continue.`
+            : `I can help with that, but ${provider.integrationName} isn't connected yet. Connect it and I'll continue.`),
     };
+  }
+
+  private connectPromptFromErrorMessage(
+    message: string | undefined,
+    toolName: McpToolName,
+    provider: McpProviderConfig,
+  ): Record<string, unknown> | null {
+    if (!message) return null;
+    if (
+      /access denied|do not have access|don't have access|permission_denied/i.test(message)
+    ) {
+      return this.accessPrompt(provider, message, toolName);
+    }
+    if (
+      /reconnect posthog/i.test(message) ||
+      (provider.integrationType === 'posthog' && /reconnect .* to finish setup/i.test(message))
+    ) {
+      return this.connectPrompt(provider, message, toolName, {
+        reason: 'reconnect_required',
+        requiredAction: 'reconnect',
+      });
+    }
+    if (
+      /select (a )?posthog project/i.test(message) ||
+      /select a project from your connected posthog account/i.test(message)
+    ) {
+      return this.connectPrompt(provider, message, toolName, {
+        reason: 'setup_required',
+        requiredAction: 'select_project',
+      });
+    }
+    if (/not connected|isn't connected|is not connected/i.test(message)) {
+      return this.connectPrompt(provider, message, toolName);
+    }
+    return null;
   }
 
   private toolError(
@@ -795,12 +907,16 @@ export class McpToolBridgeClient {
     provider: McpProviderConfig,
     httpStatus?: number,
   ): Record<string, unknown> {
+    const message = this.providerErrorMessage(error, provider);
+    const connectPrompt = this.connectPromptFromErrorMessage(message, toolName, provider);
+    if (connectPrompt) return connectPrompt;
+
     return buildToolErrorEnvelope({
       integrationType: provider.integrationType,
       integrationName: provider.integrationName,
       toolName,
       httpStatus,
-      message: this.providerErrorMessage(error, provider),
+      message,
     });
   }
 
@@ -816,7 +932,12 @@ export class McpToolBridgeClient {
         return (nested as { message: string }).message;
       }
       if (typeof record.message === 'string') return record.message;
+      if (typeof record.data === 'object' && record.data) {
+        const dataMessage = (record.data as { message?: unknown }).message;
+        if (typeof dataMessage === 'string') return dataMessage;
+      }
     }
+    if (typeof error === 'string' && error.trim()) return error.trim();
     return `${provider.integrationName} returned an error while running this tool.`;
   }
 }

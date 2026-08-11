@@ -1776,7 +1776,7 @@ export class ChatService {
         effectiveRoutedPlan.selectedTools,
       ),
     );
-    const posthogProjectPrompt = await this.maybeBuildPosthogProjectDisambiguationPrompt(
+    const posthogPreflight = await this.maybeBuildPosthogIntegrationPreflight(
       routingText,
       userContext,
       conversationId,
@@ -1785,7 +1785,7 @@ export class ChatService {
       authorizationSettings,
     );
     conversationScope = await this.getConversationScopeMemory(conversationId);
-    if (posthogProjectPrompt) {
+    if (posthogPreflight) {
       yield this.createProgressStep(
         'classify_or_route',
         'classify_or_route',
@@ -1795,26 +1795,52 @@ export class ChatService {
         effectiveRoutedPlan.detail,
       );
       const toolId = createId();
-      yield {
-        type: 'tool_call',
-        toolCall: {
-          id: toolId,
-          name: 'requestDisambiguation',
-          arguments: { scope: posthogProjectPrompt.scope },
-        },
-      };
-      yield {
-        type: 'tool_result',
-        toolResult: {
-          id: toolId,
-          name: 'requestDisambiguation',
-          result: posthogProjectPrompt,
-        },
-      };
-      yield {
-        type: 'chunk',
-        content: 'Choose a PostHog project to continue.',
-      };
+      if (posthogPreflight.type === 'connect_prompt') {
+        yield {
+          type: 'tool_call',
+          toolCall: {
+            id: toolId,
+            name: 'posthogProjectStatus',
+            arguments: { reason: posthogPreflight.reason },
+          },
+        };
+        yield {
+          type: 'tool_result',
+          toolResult: {
+            id: toolId,
+            name: 'posthogProjectStatus',
+            result: posthogPreflight,
+          },
+        };
+        yield {
+          type: 'chunk',
+          content:
+            typeof posthogPreflight.message === 'string'
+              ? posthogPreflight.message
+              : 'Connect PostHog to continue.',
+        };
+      } else {
+        yield {
+          type: 'tool_call',
+          toolCall: {
+            id: toolId,
+            name: 'requestDisambiguation',
+            arguments: { scope: posthogPreflight.scope },
+          },
+        };
+        yield {
+          type: 'tool_result',
+          toolResult: {
+            id: toolId,
+            name: 'requestDisambiguation',
+            result: posthogPreflight,
+          },
+        };
+        yield {
+          type: 'chunk',
+          content: 'Choose a PostHog project to continue.',
+        };
+      }
       yield { type: 'done', content: conversationId };
       return;
     }
@@ -5587,6 +5613,51 @@ export class ChatService {
         type: 'schedule_preview',
         error: 'kind, name, and prompt are required',
       };
+    }
+
+    // Block schedule preview when the automation clearly needs PostHog but
+    // the integration is missing / needs reconnect / has no project.
+    if (this.messageNeedsPosthog(prompt) || this.messageNeedsPosthog(name)) {
+      const status = await this.mcpToolBridge
+        .getPosthogStatus(userContext.organizationId)
+        .catch(() => ({
+          isConnected: false,
+          status: 'disconnected',
+          error: undefined as string | undefined,
+          projectId: null as string | null,
+        }));
+      const needsReconnect = this.isPosthogReconnectStatus(status);
+      if (!status.isConnected || needsReconnect) {
+        return {
+          type: 'connect_prompt',
+          notConnected: true,
+          integrationType: 'posthog',
+          integrationName: 'PostHog',
+          reason: needsReconnect ? 'reconnect_required' : 'not_connected',
+          requiredAction: needsReconnect ? 'reconnect' : 'connect',
+          scope: 'posthog:read',
+          toolName: 'prepareCreateSchedule',
+          message: needsReconnect
+            ? "I can help with that, but PostHog needs to be reconnected before I can create this automation. Reconnect it and I'll continue."
+            : "I can help with that, but PostHog isn't connected yet. Connect it and I'll continue.",
+          resume: { message: `Create schedule: ${name}` },
+        };
+      }
+      if (!status.projectId) {
+        return {
+          type: 'connect_prompt',
+          notConnected: true,
+          integrationType: 'posthog',
+          integrationName: 'PostHog',
+          reason: 'setup_required',
+          requiredAction: 'select_project',
+          scope: 'posthog:read',
+          toolName: 'prepareCreateSchedule',
+          message:
+            "I can help with that, but I need a PostHog project selected before creating this automation. Pick one and I'll continue.",
+          resume: { message: `Create schedule: ${name}` },
+        };
+      }
     }
 
     const scheduleSpec = args.scheduleSpec as PendingCreateSchedule['payload']['scheduleSpec'] | undefined;
@@ -9409,6 +9480,17 @@ When the user asks to check, read, summarize, or observe Microsoft Teams directl
       capabilities.push('- Workspace context and collaboration tools');
     }
 
+    if (toolNames.includes('prepareCreateSchedule')) {
+      capabilities.push('- Scheduled automations and recurring reports');
+      toolGuidance.push(
+        '- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, Slack delivery, etc.) are connected and scoped.',
+      );
+      conditionalSections.push(`## Schedule / Automation Rules
+- Before prepareCreateSchedule for analytics reports, ensure PostHog (or other required integrations) is connected and a project is selected.
+- If a connect_prompt, reconnect, or project disambiguation card is shown, stop. Do not invent a blocked-setup essay or send the user to Settings.
+- Keep confirmation copy short; the UI card carries the action.`);
+    }
+
     if (this.hasAnyTool(toolNames, VERCEL_TOOL_NAMES)) {
       conditionalSections.push(`## Vercel Interaction Rules
 When the user asks about Vercel, choose tools intentionally and avoid exploratory calls.
@@ -9445,9 +9527,12 @@ PostHog tools are read-only and require a PostHog projectId for project data.
 	- For dashboards and saved insights, use list tools before fetching a specific dashboard or insight.
 - For HogQL, validate with 'posthogValidateQuery' before 'posthogRunQuery' when the query is model-generated.
 - For errors, use 'posthogListErrors' before 'posthogGetError' unless the user provides a specific issue id.
-- If PostHog is not connected, use the connect card from the tool result. Your text should explain what you needed and what happens after they connect. Do not ask the user for API keys.
+- If PostHog is not connected, use the connect card from the tool result. Your text should briefly explain what you needed and what happens after they connect. Do not ask the user for API keys. Do NOT tell the user to open Settings or Integrations — the connect card starts browser authentication.
+- If a PostHog tool returns reconnect_required / select_project / connect_prompt, keep your reply to one short sentence that points at the card. Do not write long "setup blocked" essays or list next steps that send the user to Settings.
 - If a PostHog tool returns an access_prompt or permission_denied, explain that PostHog is connected but restricted for the user's role and ask them to contact an admin. Do not tell them to reconnect.
-- If a PostHog tool returns a tool_error, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.
+- If a PostHog tool returns a tool_error whose message mentions reconnect, finish setup, or select a project, treat it like a connect/reconnect/select card — do not claim PostHog is permanently broken.
+- If a PostHog tool returns a tool_error for other reasons, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.
+- For automation/schedule requests that need PostHog metrics (daily reports, conversion scorecards), verify PostHog is connected and a project is selected before calling prepareCreateSchedule. If a connect or project-selection card is shown, stop and wait — do not create the schedule yet.
 - Do not claim PostHog mutations were made; this integration is read-only.`);
     }
 
@@ -10789,6 +10874,162 @@ You can:
     };
   }
 
+  private messageNeedsPosthog(message: string): boolean {
+    return /posthog|product analytics|web analytics|conversion rate|page\s*visits?|pageviews?|marketing metrics|funnel|unique users?/i.test(
+      message,
+    );
+  }
+
+  private needsPosthogIntegrationPreflight(
+    message: string,
+    routedPlan: RoutedMessagePlan,
+  ): boolean {
+    if (routedPlan.primaryIntent === 'posthog') return true;
+    if (
+      routedPlan.selectedTools.some(
+        (toolName) =>
+          POSTHOG_TOOL_NAMES.has(toolName) || POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName),
+      )
+    ) {
+      return true;
+    }
+    if (
+      routedPlan.selectedTools.includes('prepareCreateSchedule') &&
+      this.messageNeedsPosthog(message)
+    ) {
+      return true;
+    }
+    return (
+      /posthog/i.test(message) &&
+      /daily|report|automat|schedule|recurring|every\s+day|scorecard/i.test(message)
+    );
+  }
+
+  private isPosthogReconnectStatus(status: {
+    status?: string;
+    error?: string;
+  }): boolean {
+    if (status.status === 'error') return true;
+    return (
+      typeof status.error === 'string' &&
+      /reconnect posthog|finish setup/i.test(status.error)
+    );
+  }
+
+  private isPosthogAuthListFailure(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return (
+      /reconnect posthog|finish setup|not connected|isn't connected|is not connected|select (a )?posthog project|permission_denied|don't have access|do not have access/i.test(
+        message,
+      )
+    );
+  }
+
+  /**
+   * Preflight PostHog before the agent loop: connect/reconnect cards first,
+   * then project disambiguation. Also covers schedule/automation asks that
+   * clearly need PostHog analytics.
+   */
+  private async maybeBuildPosthogIntegrationPreflight(
+    message: string,
+    userContext: UserContext,
+    conversationId: string,
+    routedPlan: RoutedMessagePlan,
+    scopeMemory: ConversationScopeMemory,
+    orgSettings: OrganizationToolSettings,
+  ): Promise<
+    | DisambiguationPromptResult
+    | {
+        type: 'connect_prompt';
+        notConnected: true;
+        integrationType: 'posthog';
+        integrationName: 'PostHog';
+        reason: string;
+        requiredAction: string;
+        scope: string;
+        toolName: string;
+        message: string;
+        resume: { message: string };
+      }
+    | null
+  > {
+    if (!this.needsPosthogIntegrationPreflight(message, routedPlan)) {
+      return null;
+    }
+
+    const status = await this.mcpToolBridge
+      .getPosthogStatus(userContext.organizationId)
+      .catch((error) => {
+        this.logger.warn(`Failed to check PostHog status for preflight: ${String(error)}`);
+        return {
+          isConnected: orgSettings.hasPosthogConnected,
+          status: orgSettings.hasPosthogConnected ? 'connected' : 'disconnected',
+          error: undefined as string | undefined,
+          projectId: orgSettings.posthogProjectId,
+          projectName: orgSettings.posthogProjectName,
+          organizationId: orgSettings.posthogOrganizationId,
+          organizationName: orgSettings.posthogOrganizationName,
+        };
+      });
+
+    const needsReconnect = this.isPosthogReconnectStatus(status);
+
+    if (!status.isConnected || needsReconnect) {
+      return {
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationType: 'posthog',
+        integrationName: 'PostHog',
+        reason: needsReconnect ? 'reconnect_required' : 'not_connected',
+        requiredAction: needsReconnect ? 'reconnect' : 'connect',
+        scope: 'posthog:read',
+        toolName: 'posthogProjectStatus',
+        message: needsReconnect
+          ? "I can help with that, but PostHog needs to be reconnected. Reconnect it and I'll continue."
+          : "I can help with that, but PostHog isn't connected yet. Connect it and I'll continue.",
+        resume: { message },
+      };
+    }
+
+    // Project selection only when project-scoped tools or analytics schedules need a project.
+    const needsProject =
+      routedPlan.primaryIntent === 'posthog' ||
+      routedPlan.selectedTools.some((toolName) =>
+        POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName),
+      ) ||
+      (routedPlan.selectedTools.includes('prepareCreateSchedule') &&
+        this.messageNeedsPosthog(message));
+
+    if (!needsProject) {
+      return null;
+    }
+
+    return this.maybeBuildPosthogProjectDisambiguationPrompt(
+      message,
+      userContext,
+      conversationId,
+      {
+        ...routedPlan,
+        // Force project disambiguation path even for schedule intents.
+        primaryIntent: 'posthog',
+        selectedTools: routedPlan.selectedTools.some((toolName) =>
+          POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName),
+        )
+          ? routedPlan.selectedTools
+          : [...routedPlan.selectedTools, 'posthogAskAnalytics'],
+      },
+      scopeMemory,
+      {
+        ...orgSettings,
+        hasPosthogConnected: true,
+        posthogProjectId: status.projectId ?? orgSettings.posthogProjectId,
+        posthogProjectName: status.projectName ?? orgSettings.posthogProjectName,
+        posthogOrganizationId: status.organizationId ?? orgSettings.posthogOrganizationId,
+        posthogOrganizationName: status.organizationName ?? orgSettings.posthogOrganizationName,
+      },
+    );
+  }
+
   private async maybeBuildPosthogProjectDisambiguationPrompt(
     message: string,
     userContext: UserContext,
@@ -10796,7 +11037,22 @@ You can:
     routedPlan: RoutedMessagePlan,
     scopeMemory: ConversationScopeMemory,
     orgSettings: OrganizationToolSettings,
-  ): Promise<DisambiguationPromptResult | null> {
+  ): Promise<
+    | DisambiguationPromptResult
+    | {
+        type: 'connect_prompt';
+        notConnected: true;
+        integrationType: 'posthog';
+        integrationName: 'PostHog';
+        reason: string;
+        requiredAction: string;
+        scope: string;
+        toolName: string;
+        message: string;
+        resume: { message: string };
+      }
+    | null
+  > {
     if (routedPlan.primaryIntent !== 'posthog') {
       return null;
     }
@@ -10821,15 +11077,37 @@ You can:
       return null;
     }
 
-    const projects: Array<{
-      id: string;
-      name: string;
-      organizationId?: string | null;
-      organizationName?: string | null;
-    }> = await this.mcpToolBridge.listPosthogProjects(userContext).catch((error) => {
-      this.logger.warn(`Failed to list PostHog projects for disambiguation: ${String(error)}`);
-      return [];
-    });
+    const listResult = await this.mcpToolBridge
+      .listPosthogProjects(userContext)
+      .then((projects) => ({ ok: true as const, projects }))
+      .catch((error) => {
+        this.logger.warn(`Failed to list PostHog projects for disambiguation: ${String(error)}`);
+        return { ok: false as const, error };
+      });
+
+    if (!listResult.ok) {
+      if (!this.isPosthogAuthListFailure(listResult.error)) {
+        this.logger.warn(
+          `PostHog project listing failed without auth signal; skipping disambiguation: ${String(listResult.error)}`,
+        );
+        return null;
+      }
+      return {
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationType: 'posthog',
+        integrationName: 'PostHog',
+        reason: 'reconnect_required',
+        requiredAction: 'reconnect',
+        scope: 'posthog:read',
+        toolName: 'posthogListProjects',
+        message:
+          "I can help with that, but PostHog needs to be reconnected. Reconnect it and I'll continue.",
+        resume: { message },
+      };
+    }
+
+    const projects = listResult.projects;
     if (projects.length <= 1) {
       if (projects.length === 1) {
         const only = projects[0];
