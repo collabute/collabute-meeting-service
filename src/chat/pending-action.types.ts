@@ -35,7 +35,7 @@ export interface PendingCreateSchedule {
       | { type: 'rrule'; rrule: string };
     deadlineSpec?: { type: 'absolute' | 'offset_hours'; value: string | number } | null;
     trustMode: 'ask_first' | 'confirm_preview' | 'auto_execute';
-    delivery?: { inbox?: boolean; email?: boolean; slack?: boolean };
+    delivery?: { inbox?: boolean; email?: boolean; slack?: boolean; imessage?: boolean };
     context?: Record<string, unknown> | null;
     source?: 'chat' | 'meeting' | 'manual';
     sourceMeetingId?: string | null;

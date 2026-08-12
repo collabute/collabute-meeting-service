@@ -3150,7 +3150,7 @@ export class ChatService {
 
       prepareCreateSchedule: {
         description:
-          'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead.',
+          'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead. Ask where to deliver results (inbox and/or iMessage). Set delivery.imessage=true only when the user wants iMessage and has Sidekick iMessage connected. A custom icon is generated asynchronously after confirm.',
         inputSchema: z.object({
           kind: z.enum(['ONE_SHOT', 'RECURRING']).describe('ONE_SHOT timed run or RECURRING cadence'),
           name: z.string().min(1).max(200).describe('Short schedule name'),
@@ -3190,8 +3190,17 @@ export class ChatService {
               inbox: z.boolean().optional(),
               email: z.boolean().optional(),
               slack: z.boolean().optional(),
+              imessage: z
+                .boolean()
+                .optional()
+                .describe(
+                  'Deliver run results via Sidekick iMessage when the user is connected',
+                ),
             })
-            .optional(),
+            .optional()
+            .describe(
+              'Delivery channels. Default { inbox: true }. Set imessage:true when user wants iMessage delivery.',
+            ),
         }),
         execute: wrapWithSpan('prepareCreateSchedule', (args: unknown) =>
           this.executePrepareCreateSchedule(userContext, args as Record<string, unknown>),

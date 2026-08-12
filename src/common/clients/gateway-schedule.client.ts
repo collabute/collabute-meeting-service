@@ -17,7 +17,7 @@ export interface CreateScheduleInput {
     | { type: 'rrule'; rrule: string };
   deadlineSpec?: { type: 'absolute' | 'offset_hours'; value: string | number } | null;
   trustMode?: ScheduleTrustMode;
-  delivery?: { inbox?: boolean; email?: boolean; slack?: boolean };
+  delivery?: { inbox?: boolean; email?: boolean; slack?: boolean; imessage?: boolean };
   context?: Record<string, unknown> | null;
   source?: 'chat' | 'meeting' | 'manual';
   sourceMeetingId?: string | null;
@@ -30,6 +30,7 @@ export interface ScheduleRecord {
   kind: string;
   name: string;
   prompt: string;
+  iconUrl?: string | null;
   status: string;
   timezone: string;
   scheduleSpec: unknown;
