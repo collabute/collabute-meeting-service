@@ -112,6 +112,26 @@ describe('buildToolSummary', () => {
 
     expect(result).toBe('I can help with that, but Linear or Jira isn\'t connected yet. Connect it and I\'ll continue.');
   });
+
+  it('prefers available meeting data over a missing-integration prompt', () => {
+    const meetingsCall: ToolCallData = {
+      id: 'tool-5',
+      toolName: 'getRecentMeetings',
+      arguments: { limit: 5 },
+      success: true,
+      result: {
+        type: 'meetings',
+        meetings: [{ title: 'Sprint review' }, { title: 'Billing sync' }],
+      },
+    };
+
+    const result = buildToolSummary([meetingsCall, taskNotConnectedToolCall]);
+
+    expect(result).toContain('Sprint review');
+    expect(result).not.toBe(
+      "I can help with that, but Linear or Jira isn't connected yet. Connect it and I'll continue.",
+    );
+  });
 });
 
 describe('buildFallbackResponse', () => {

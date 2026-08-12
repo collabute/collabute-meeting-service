@@ -2088,6 +2088,7 @@ export class ChatService {
       // this offset is what the model wrote AFTER its final tool call — the
       // actual answer. Empty means the model stopped without answering.
       let responseLengthAtLastToolResult = 0;
+      let sawConnectPrompt = false;
       const toolCalls: ToolCallData[] = [];
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
@@ -2276,9 +2277,31 @@ export class ChatService {
               yield { type: 'done', content: conversationId };
               return;
             }
-            if (result.type === 'connect_prompt' && result.notConnected === true) {
-              const fallback = this.sanitizePublicOutput(buildFallbackResponse(toolCalls, false));
-              if (fallback && !fullResponse) {
+            if (result.type === 'connect_prompt' || result.notConnected === true) {
+              // Keep going so other tools can still fulfill the ask. The
+              // connect card stays visible; it must not replace the answer.
+              sawConnectPrompt = true;
+            }
+            break;
+          }
+
+          case 'chunk':
+            if (event.content) {
+              if (timeToFirstChunkMs === null) {
+                timeToFirstChunkMs = Date.now() - requestStartedAt;
+              }
+              const publicContent = this.sanitizePublicOutput(event.content);
+              fullResponse += publicContent;
+              yield { type: 'chunk', content: publicContent };
+            }
+            break;
+
+          case 'error':
+            if (sawConnectPrompt) {
+              if (!fullResponse) {
+                const fallback = this.sanitizePublicOutput(
+                  buildFallbackResponse(toolCalls, false),
+                );
                 fullResponse = fallback;
                 yield { type: 'chunk', content: fallback };
               }
@@ -2296,21 +2319,6 @@ export class ChatService {
               yield { type: 'done', content: conversationId };
               return;
             }
-            break;
-          }
-
-          case 'chunk':
-            if (event.content) {
-              if (timeToFirstChunkMs === null) {
-                timeToFirstChunkMs = Date.now() - requestStartedAt;
-              }
-              const publicContent = this.sanitizePublicOutput(event.content);
-              fullResponse += publicContent;
-              yield { type: 'chunk', content: publicContent };
-            }
-            break;
-
-          case 'error':
             generation?.end({ output: null, statusMessage: event.error });
             yield this.createProgressStep(
               'generate_answer',
@@ -2844,7 +2852,7 @@ export class ChatService {
 
       getRecentMeetings: {
         description:
-          'Get recent Collabute-recorded meetings (titles, dates, participants). Use when the user wants a recap or list of recent meetings.',
+          'Get recent Collabute-recorded meetings (titles, dates, participants) as evidence. Use for recaps, wraps, and status reports — always write the requested answer from the results; never treat the meeting list as the reply.',
         inputSchema: z.object({
           limit: z.number().min(1).max(10).default(5).describe('Number of meetings to return'),
         }),
@@ -3150,7 +3158,7 @@ export class ChatService {
 
       prepareCreateSchedule: {
         description:
-          'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead. Ask where to deliver results (inbox and/or iMessage). Set delivery.imessage=true only when the user wants iMessage and has Sidekick iMessage connected. A custom icon is generated asynchronously after confirm.',
+          'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead. Ask where to deliver results (inbox, email, and/or iMessage). Set delivery.email=true when the user wants email, delivery.imessage=true only when the user wants iMessage and has Sidekick iMessage connected. A custom icon is generated asynchronously after confirm.',
         inputSchema: z.object({
           kind: z.enum(['ONE_SHOT', 'RECURRING']).describe('ONE_SHOT timed run or RECURRING cadence'),
           name: z.string().min(1).max(200).describe('Short schedule name'),
@@ -3199,7 +3207,7 @@ export class ChatService {
             })
             .optional()
             .describe(
-              'Delivery channels. Default { inbox: true }. Set imessage:true when user wants iMessage delivery.',
+              'Delivery channels. Default { inbox: true }. Set email:true and/or imessage:true when the user wants those channels.',
             ),
         }),
         execute: wrapWithSpan('prepareCreateSchedule', (args: unknown) =>
@@ -9050,6 +9058,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       });
 
       let fullResponse = '';
+      let sawConnectPrompt = false;
       const toolCalls: ToolCallData[] = [];
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
@@ -9218,18 +9227,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
               yield { type: 'done', content: conversationId };
               return;
             }
-            if (result.type === 'connect_prompt' && result.notConnected === true) {
-              const fallback = this.sanitizePublicOutput(buildFallbackResponse(toolCalls, false));
-              if (fallback && !fullResponse) {
-                fullResponse = fallback;
-                yield { type: 'chunk', content: fallback };
-              }
-              this.schedulePostStreamFinalization(
-                'agent integration fallback response',
-                finalizeSuccessfulAgentResponse,
-              );
-              yield { type: 'done', content: conversationId };
-              return;
+            if (result.type === 'connect_prompt' || result.notConnected === true) {
+              sawConnectPrompt = true;
             }
             break;
           }
@@ -9243,6 +9242,21 @@ Return a concise ticket title, markdown description with one quoted meeting snip
             break;
 
           case 'error':
+            if (sawConnectPrompt) {
+              if (!fullResponse) {
+                const fallback = this.sanitizePublicOutput(
+                  buildFallbackResponse(toolCalls, false),
+                );
+                fullResponse = fallback;
+                yield { type: 'chunk', content: fallback };
+              }
+              this.schedulePostStreamFinalization(
+                'agent integration fallback response',
+                finalizeSuccessfulAgentResponse,
+              );
+              yield { type: 'done', content: conversationId };
+              return;
+            }
             generation?.end({ output: null, statusMessage: event.error });
             trace?.update({
               output: { error: event.error, retryCount, unavailableToolName },
@@ -9258,14 +9272,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           case 'done':
             // Fallback: if tools ran but model returned no text, yield a fallback message
             if (!fullResponse && toolCalls.length > 0) {
-              // Check if all tools failed (have error in result)
               const failedTools = toolCalls.filter((t) => t.result && 'error' in t.result);
               const allToolsFailed = failedTools.length === toolCalls.length;
-
               const fallback = this.sanitizePublicOutput(
-                allToolsFailed
-                  ? "I'm having trouble connecting to some services right now. Please try again in a moment."
-                  : "I found some information but need more context. Could you be more specific about what you'd like to know?",
+                buildFallbackResponse(toolCalls, allToolsFailed),
               );
               fullResponse = fallback;
               yield { type: 'chunk', content: fallback };
@@ -9403,7 +9413,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     const toolGuidance = [
       '- When you need tools, call them immediately. Never write a lead-in like "Let me check..." or "One moment" first — the UI already shows tool progress, and any text you emit becomes a permanent message in the conversation.',
       '- When you already have the answer, start with the answer or recommendation.',
-      '- After tool results arrive, write a complete sentence that acknowledges the user\'s ask, then the answer. Never reply with only a CTA fragment like "Connect X to continue."',
+      '- After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.',
+      '- If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.',
       '- Do not restart from scratch or narrate what you just did after tools return.',
     ];
 
@@ -9497,7 +9508,7 @@ When the user asks to check, read, summarize, or observe Microsoft Teams directl
       );
       conditionalSections.push(`## Schedule / Automation Rules
 - Before prepareCreateSchedule for analytics reports, ensure PostHog (or other required integrations) is connected and a project is selected.
-- If a connect_prompt, reconnect, or project disambiguation card is shown, stop. Do not invent a blocked-setup essay or send the user to Settings.
+- If a connect_prompt appears while creating a schedule, do not call prepareCreateSchedule yet. If the user asked for a report or wrap now, still write it from available data and note the missing integration.
 - Keep confirmation copy short; the UI card carries the action.`);
     }
 
@@ -9538,7 +9549,7 @@ PostHog tools are read-only and require a PostHog projectId for project data.
 - For HogQL, validate with 'posthogValidateQuery' before 'posthogRunQuery' when the query is model-generated.
 - For errors, use 'posthogListErrors' before 'posthogGetError' unless the user provides a specific issue id.
 - If PostHog is not connected, use the connect card from the tool result. Your text should briefly explain what you needed and what happens after they connect. Do not ask the user for API keys. Do NOT tell the user to open Settings or Integrations — the connect card starts browser authentication.
-- If a PostHog tool returns reconnect_required / select_project / connect_prompt, keep your reply to one short sentence that points at the card. Do not write long "setup blocked" essays or list next steps that send the user to Settings.
+- If a PostHog tool returns reconnect_required / select_project / connect_prompt and the user asked only for PostHog data, keep your reply to one short sentence that points at the card. If they asked for a broader report, write that report from other tools and note PostHog is missing. Do not write long "setup blocked" essays or list next steps that send the user to Settings.
 - If a PostHog tool returns an access_prompt or permission_denied, explain that PostHog is connected but restricted for the user's role and ask them to contact an admin. Do not tell them to reconnect.
 - If a PostHog tool returns a tool_error whose message mentions reconnect, finish setup, or select a project, treat it like a connect/reconnect/select card — do not claim PostHog is permanently broken.
 - If a PostHog tool returns a tool_error for other reasons, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.
