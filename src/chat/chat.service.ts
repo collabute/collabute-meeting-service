@@ -3205,7 +3205,7 @@ export class ChatService {
           title: z.string().min(1).max(200).describe('Event title'),
           startTime: z.string().describe('Start time in ISO 8601'),
           endTime: z.string().describe('End time in ISO 8601'),
-          attendees: z.array(z.string().email()).optional().describe('Attendee emails'),
+          attendees: z.array(LLM_EMAIL_SCHEMA).optional().describe('Attendee emails'),
           description: z.string().optional(),
           location: z.string().optional(),
         }),
@@ -5545,9 +5545,10 @@ export class ChatService {
 
     const rawAttendees = args.attendees;
     const attendees = Array.isArray(rawAttendees)
-      ? (rawAttendees as string[]).filter(
-          (e): e is string => typeof e === 'string' && e.trim().length > 0,
-        )
+      ? (rawAttendees as string[])
+          .map((email) => RUNTIME_EMAIL_SCHEMA.safeParse(email))
+          .filter((result): result is { success: true; data: string } => result.success)
+          .map((result) => result.data)
       : undefined;
 
     const pendingId = createId();
