@@ -1,35 +1,78 @@
 import { z } from 'zod';
 
 export type DetectedActionIntent =
-  | 'COMMITMENT' | 'DECISION' | 'OPEN_QUESTION' | 'FOLLOW_UP' | 'REFERENCE';
+  | 'COMMITMENT'
+  | 'DECISION'
+  | 'OPEN_QUESTION'
+  | 'FOLLOW_UP'
+  | 'REFERENCE'
+  | 'SCHEDULE';
 export type DetectedActionRouting = 'DIRECT' | 'CHAT';
 export type DetectedActionKind =
-  | 'CREATE_TASK' | 'LOG_DECISION' | 'SAVE_NOTE' | 'SEND_MESSAGE' | 'ASK_AI';
+  | 'CREATE_TASK'
+  | 'LOG_DECISION'
+  | 'SAVE_NOTE'
+  | 'SEND_MESSAGE'
+  | 'ASK_AI'
+  | 'CREATE_CALENDAR_EVENT'
+  | 'CREATE_SCHEDULE';
 export type DetectedActionStatus = 'PENDING' | 'APPROVED' | 'DISMISSED' | 'EXECUTED';
 
 export interface DetectedActionSpan {
-  segmentId: string | null; startTime: number | null; endTime: number | null; quote: string;
+  segmentId: string | null;
+  startTime: number | null;
+  endTime: number | null;
+  quote: string;
 }
 export interface DetectedActionProposal {
-  kind: DetectedActionKind; title: string; body?: string | null;
+  kind: DetectedActionKind;
+  title: string;
+  body?: string | null;
   destination?: string | null;
   providerType?: 'LINEAR' | 'JIRA' | 'ASANA' | 'MONDAY' | null;
-  assigneeName?: string | null; assigneeExternalId?: string | null; dueDate?: string | null;
-  channel?: string | null; recipientName?: string | null;
+  assigneeName?: string | null;
+  assigneeExternalId?: string | null;
+  dueDate?: string | null;
+  channel?: string | null;
+  recipientName?: string | null;
+  runAt?: string | null;
+  endTime?: string | null;
+  rrule?: string | null;
+  scheduleKind?: 'ONE_SHOT' | 'RECURRING' | null;
+  attendees?: string[] | null;
 }
 export interface DetectedAction {
-  id: string; meetingId: string; intent: DetectedActionIntent; confidence: number;
-  routing: DetectedActionRouting; status: DetectedActionStatus; span: DetectedActionSpan;
-  overviewRef?: string | null; proposal: DetectedActionProposal;
-  suggestionId?: string | null; fromLivePass?: boolean; createdAt: string;
+  id: string;
+  meetingId: string;
+  intent: DetectedActionIntent;
+  confidence: number;
+  routing: DetectedActionRouting;
+  status: DetectedActionStatus;
+  span: DetectedActionSpan;
+  overviewRef?: string | null;
+  proposal: DetectedActionProposal;
+  suggestionId?: string | null;
+  fromLivePass?: boolean;
+  createdAt: string;
 }
 export interface MeetingActionsResponse {
-  meetingId: string; actions: DetectedAction[]; detectedAt: string | null; model: string | null;
+  meetingId: string;
+  actions: DetectedAction[];
+  detectedAt: string | null;
+  model: string | null;
 }
 export interface DetectedActionDispatchResponse {
-  success: boolean; status: DetectedActionStatus;
-  externalTaskId?: string; externalTaskKey?: string; externalTaskUrl?: string;
-  messageUrl?: string; noteId?: string; chatPrompt?: string; error?: string;
+  success: boolean;
+  status: DetectedActionStatus;
+  externalTaskId?: string;
+  externalTaskKey?: string;
+  externalTaskUrl?: string;
+  messageUrl?: string;
+  noteId?: string;
+  chatPrompt?: string;
+  scheduleId?: string;
+  calendarEventId?: string;
+  error?: string;
 }
 
 export const DetectActionSelectionSchema = z.object({

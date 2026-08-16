@@ -32,6 +32,7 @@ import type {
  * is something to share"; this set only ensures the meeting has actually ended.
  */
 const SHAREABLE_MEETING_STATUSES = new Set<MeetingStatus>(['TRANSCRIPT_READY', 'COMPLETED']);
+const SHARE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{21}$/;
 
 @Injectable()
 export class ShareLinkService {
@@ -133,74 +134,6 @@ export class ShareLinkService {
     return `${baseUrl}/${token}`;
   }
 
-  /**
-   * Idempotently ensure the meeting has a cached public share token (meetings.share_token),
-   * so the shareable link travels with meeting data and copy is instant. Called from the
-   * processing pipeline as soon as the meeting is summarized (TRANSCRIPT_READY), without
-   * waiting for background enrichment to reach COMPLETED. Never throws — on any
-   * failure it logs and returns null so the pipeline is unaffected.
-   */
-  async ensureShareTokenForMeeting(meetingId: string): Promise<string | null> {
-    try {
-      const [meeting] = await this.drizzle.db
-        .select({
-          id: meetings.id,
-          organizationId: meetings.organizationId,
-          status: meetings.status,
-          createdBy: meetings.createdBy,
-          shareToken: meetings.shareToken,
-        })
-        .from(meetings)
-        .where(eq(meetings.id, meetingId))
-        .limit(1);
-
-      if (!meeting) return null;
-
-      // Already cached and still live — reuse it.
-      if (meeting.shareToken) {
-        const [active] = await this.drizzle.db
-          .select({ token: meetingShares.token })
-          .from(meetingShares)
-          .where(
-            and(
-              eq(meetingShares.token, meeting.shareToken),
-              isNull(meetingShares.revokedAt),
-              gt(meetingShares.expiresAt, new Date()),
-            ),
-          )
-          .limit(1);
-        if (active) return meeting.shareToken;
-      }
-
-      // Can only snapshot once the meeting has ended (transcript + summary ready)
-      // and has a creator (created_by is NOT NULL).
-      if (!SHAREABLE_MEETING_STATUSES.has(meeting.status) || !meeting.createdBy) {
-        return null;
-      }
-
-      const result = await this.createShareLink(
-        meetingId,
-        meeting.organizationId,
-        meeting.createdBy,
-        { accessMode: 'public', expiresInDays: 365 },
-      );
-
-      await this.drizzle.db
-        .update(meetings)
-        .set({ shareToken: result.token })
-        .where(eq(meetings.id, meetingId));
-
-      return result.token;
-    } catch (error) {
-      this.logger.warn(
-        `ensureShareTokenForMeeting failed for ${meetingId}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      return null;
-    }
-  }
-
   async getShareLink(meetingId: string, organizationId: string): Promise<ShareLinkResponse | null> {
     const [share] = await this.drizzle.db
       .select()
@@ -240,7 +173,25 @@ export class ShareLinkService {
     this.logger.log(`Revoked share link for meeting ${meetingId}`);
   }
 
-  async getSharedContent(token: string, organizationId?: string): Promise<SharedMeetingContent> {
+  async getPublicSharedContent(token: string): Promise<SharedMeetingContent> {
+    return this.getSharedContent(token);
+  }
+
+  async getAuthenticatedSharedContent(
+    token: string,
+    organizationId: string,
+  ): Promise<SharedMeetingContent> {
+    return this.getSharedContent(token, organizationId);
+  }
+
+  private async getSharedContent(
+    token: string,
+    organizationId?: string,
+  ): Promise<SharedMeetingContent> {
+    if (!SHARE_TOKEN_PATTERN.test(token)) {
+      throw new NotFoundException('Share link not found');
+    }
+
     const [share] = await this.drizzle.db
       .select()
       .from(meetingShares)
@@ -252,16 +203,16 @@ export class ShareLinkService {
     }
 
     if (share.revokedAt) {
-      throw new NotFoundException('Share link has been revoked');
+      throw new NotFoundException('Share link not found');
     }
 
     if (share.expiresAt < new Date()) {
-      throw new NotFoundException('Share link has expired');
+      throw new NotFoundException('Share link not found');
     }
 
     if (share.accessMode === 'private') {
       if (!organizationId) {
-        throw new ForbiddenException('AUTH_REQUIRED');
+        throw new NotFoundException('Share link not found');
       }
       if (organizationId !== share.organizationId) {
         throw new ForbiddenException('ORG_MISMATCH');

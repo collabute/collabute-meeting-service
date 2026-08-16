@@ -987,9 +987,9 @@ export class MeetingsService {
       participants: participantsWithAvatars,
       brief: summaryRecord?.summary ?? null,
       topics: summaryRecord?.topics ?? [],
-      shareUrl: meeting.shareToken
-        ? `${process.env.SHARE_BASE_URL ?? 'https://collabute.com/share'}/${meeting.shareToken}`
-        : null,
+      // Share links are created only after an explicit authorized action.
+      // Never surface the legacy cached automatic token on meeting reads.
+      shareUrl: null,
     };
   }
 

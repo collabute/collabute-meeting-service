@@ -1,9 +1,27 @@
 import { z } from 'zod';
 
-export const CreateShareLinkSchema = z.object({
-  accessMode: z.enum(['public', 'private']).default('public'),
-  expiresInDays: z.coerce.number().min(1).max(365).default(30),
-});
+export const CreateShareLinkSchema = z
+  .object({
+    accessMode: z.enum(['public', 'private']).default('private'),
+    expiresInDays: z.coerce.number().int().min(1).optional(),
+  })
+  .superRefine((input, context) => {
+    const maximum = input.accessMode === 'public' ? 7 : 30;
+    if (input.expiresInDays !== undefined && input.expiresInDays > maximum) {
+      context.addIssue({
+        code: 'too_big',
+        maximum,
+        origin: 'number',
+        inclusive: true,
+        path: ['expiresInDays'],
+        message: `${input.accessMode} share links may not exceed ${maximum} days`,
+      });
+    }
+  })
+  .transform((input) => ({
+    accessMode: input.accessMode,
+    expiresInDays: input.expiresInDays ?? (input.accessMode === 'public' ? 7 : 30),
+  }));
 
 export type CreateShareLinkInput = z.infer<typeof CreateShareLinkSchema>;
 

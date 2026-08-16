@@ -5,6 +5,8 @@ import { meetingDetectedActions } from '../../database/schema/meeting-detected-a
 import { TaskServiceClient } from '../../common/clients/task-service.client';
 import { CommunicationServiceClient } from '../../common/clients/communication-service.client';
 import { InboxClient } from '../../common/clients/inbox.client';
+import { GatewayScheduleClient } from '../../common/clients/gateway-schedule.client';
+import { CalendarSyncService } from '../../calendar/calendar-sync.service';
 import { toWireDetectedAction } from '../lib/detected-action.mapper';
 import type { RequestUser } from '../../common';
 import type { DetectedActionDispatchResponse } from '../lib/detected-action.types';
@@ -18,6 +20,8 @@ export class ActionDispatcherService {
     private readonly taskClient: TaskServiceClient,
     private readonly commClient: CommunicationServiceClient,
     private readonly inboxClient: InboxClient,
+    private readonly scheduleClient: GatewayScheduleClient,
+    private readonly calendarService: CalendarSyncService,
   ) {}
 
   async dispatch(
@@ -104,6 +108,105 @@ export class ActionDispatcherService {
             status: 'EXECUTED',
             chatPrompt: `About this meeting moment — "${action.span.quote}". ${action.proposal.title}`,
           };
+          break;
+        }
+
+        case 'CREATE_CALENDAR_EVENT': {
+          const startTime = action.proposal.runAt;
+          if (!startTime) {
+            result = {
+              success: false,
+              status: 'PENDING',
+              error: 'Calendar event needs a start time (runAt)',
+            };
+            break;
+          }
+          const endTime =
+            action.proposal.endTime ??
+            new Date(new Date(startTime).getTime() + 30 * 60 * 1000).toISOString();
+          const created = await this.calendarService.createEvent(user.id, {
+            provider: 'outlook',
+            title: action.proposal.title,
+            startTime,
+            endTime,
+            attendees: action.proposal.attendees ?? undefined,
+            description: action.span.quote,
+          });
+          if (!created) {
+            result = {
+              success: false,
+              status: 'PENDING',
+              error: 'Failed to create calendar event',
+            };
+          } else {
+            result = {
+              success: true,
+              status: 'EXECUTED',
+              calendarEventId:
+                typeof created === 'object' && created && 'id' in created
+                  ? String((created as { id: string }).id)
+                  : undefined,
+            };
+          }
+          break;
+        }
+
+        case 'CREATE_SCHEDULE': {
+          if (!this.scheduleClient.isAvailable()) {
+            result = {
+              success: false,
+              status: 'PENDING',
+              error: 'Schedule service unavailable',
+            };
+            break;
+          }
+
+          const scheduleKind = action.proposal.scheduleKind ?? 'ONE_SHOT';
+          const scheduleSpec = action.proposal.rrule
+            ? ({ type: 'rrule' as const, rrule: action.proposal.rrule })
+            : action.proposal.runAt
+              ? ({ type: 'once' as const, runAt: action.proposal.runAt })
+              : null;
+
+          if (!scheduleSpec) {
+            result = {
+              success: false,
+              status: 'PENDING',
+              error: 'Schedule needs runAt or rrule',
+            };
+            break;
+          }
+
+          const created = await this.scheduleClient.createSchedule({
+            userId: user.id,
+            organizationId: user.organizationId,
+            kind: scheduleKind,
+            name: action.proposal.title,
+            prompt:
+              action.proposal.body ||
+              `Follow up on: ${action.proposal.title}\n\nContext from meeting: "${action.span.quote}"`,
+            timezone: 'UTC',
+            scheduleSpec,
+            trustMode: 'auto_execute',
+            delivery: { inbox: true },
+            source: 'meeting',
+            sourceMeetingId: meetingId,
+            context: { meetingId },
+          });
+
+          if (!created) {
+            result = {
+              success: false,
+              status: 'PENDING',
+              error: 'Failed to create schedule',
+            };
+          } else {
+            result = {
+              success: true,
+              status: 'EXECUTED',
+              scheduleId: created.id,
+            };
+          }
           break;
         }
 

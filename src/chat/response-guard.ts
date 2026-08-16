@@ -135,7 +135,15 @@ const extractLatestNotConnectedMessage = (toolCalls: ToolCallData[]): string | n
     if (!result || typeof result !== 'object') continue;
 
     const record = result as Record<string, unknown>;
-    if (record.notConnected !== true) continue;
+    const type = typeof record.type === 'string' ? record.type : '';
+    const reason = typeof record.reason === 'string' ? record.reason : '';
+    const isConnectPrompt =
+      type === 'connect_prompt' ||
+      type === 'access_prompt' ||
+      record.notConnected === true ||
+      reason === 'reconnect_required' ||
+      reason === 'permission_denied';
+    if (!isConnectPrompt) continue;
 
     const message = typeof record.message === 'string' ? record.message.trim() : '';
     if (message) {
@@ -280,11 +288,6 @@ export const buildToolSummary = (toolCalls: ToolCallData[]): string | null => {
     return buildVercelBillingSummary(vercelBillingResult);
   }
 
-  const notConnectedMessage = extractLatestNotConnectedMessage(toolCalls);
-  if (notConnectedMessage) {
-    return notConnectedMessage;
-  }
-
   const taskSummary = extractTaskSummary(toolCalls);
   if (taskSummary) {
     return taskSummary;
@@ -310,6 +313,11 @@ export const buildToolSummary = (toolCalls: ToolCallData[]): string | null => {
   const webPageSummary = extractLatestWebPageSummary(toolCalls);
   if (webPageSummary) {
     return webPageSummary;
+  }
+
+  const notConnectedMessage = extractLatestNotConnectedMessage(toolCalls);
+  if (notConnectedMessage) {
+    return notConnectedMessage;
   }
 
   return null;

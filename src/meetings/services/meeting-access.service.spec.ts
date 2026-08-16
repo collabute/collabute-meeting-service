@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { DrizzleService } from '../../database';
 import { MeetingAccessService } from './meeting-access.service';
 
@@ -151,10 +153,10 @@ describe('MeetingAccessService sharing isolation', () => {
     });
   });
 
-  it('grants a matched meeting participant access across organization boundaries', async () => {
+  it('does not grant participant-derived access across organization boundaries', async () => {
     const select = jest
       .fn()
-      .mockReturnValueOnce(participantQuery([{ id: 'other-org-meeting' }]))
+      .mockReturnValueOnce(participantQuery([]))
       .mockReturnValueOnce(sharesQuery([]))
       .mockReturnValueOnce(policyQuery([{ mode: 'off', userIds: [] }]));
     const service = new MeetingAccessService({ db: { select } } as unknown as DrizzleService);
@@ -165,9 +167,19 @@ describe('MeetingAccessService sharing isolation', () => {
         organizationId: 'org-external',
         email: 'participant@external.example',
       }),
-    ).resolves.toMatchObject({
-      kind: 'participant',
-      canShare: true,
+    ).resolves.toBeNull();
+  });
+
+  it('tenant-scopes participant and explicit-share predicates', () => {
+    const service = new MeetingAccessService({} as DrizzleService);
+    const predicate = service.buildAccessibleMeetingWhere({
+      userId: 'viewer-1',
+      organizationId: 'org-1',
+      email: 'viewer@example.com',
     });
+    const query = new PgDialect().sqlToQuery(predicate as SQL).sql;
+
+    expect(query).toContain('"meetings"."organization_id" = $');
+    expect(query).toContain('mis.organization_id = "meetings"."organization_id"');
   });
 });

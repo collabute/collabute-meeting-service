@@ -60,6 +60,22 @@ type Events = {
       dryRun?: boolean;
     };
   };
+
+  'schedule.trigger': {
+    data: {
+      scheduleId: string;
+      runId: string;
+      organizationId: string;
+      userId: string;
+      kind: string;
+      prompt: string;
+      trustMode: string;
+      delivery: unknown;
+      context: unknown;
+      deadlineAt: string | null;
+      scheduledFor: string;
+    };
+  };
 };
 
 const isDev = process.env.INNGEST_DEV === '1';

@@ -278,4 +278,111 @@ describe('McpToolBridgeClient transport', () => {
       projectName: 'Landing Page',
     });
   });
+
+  it('maps PostHog reconnect MCP errors to connect_prompt instead of tool_error', async () => {
+    const config = {
+      get: jest.fn((key: string) => {
+        if (key === 'API_GATEWAY_URL') return 'https://gateway.example';
+        if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: 'mcp-token' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ result: { tools: [{ name: 'posthog.run_query' }] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            result: {
+              isError: true,
+              data: {
+                code: 'MCP_RECONNECT_REQUIRED',
+                type: 'connect_prompt',
+                notConnected: true,
+                integrationType: 'posthog',
+                integrationName: 'PostHog',
+                reason: 'reconnect_required',
+                requiredAction: 'reconnect',
+                message:
+                  "I can help with that, but PostHog needs to be reconnected. Reconnect it and I'll continue.",
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+    const client = new McpToolBridgeClient(config);
+    const tool = client.buildPosthogTools({
+      userId: 'user-1',
+      organizationId: 'org-1',
+      posthogProjectId: 'project-1',
+    }).posthogRunQuery;
+
+    await expect(tool.execute?.({ query: { kind: 'TrendsQuery' } })).resolves.toMatchObject({
+      type: 'connect_prompt',
+      reason: 'reconnect_required',
+      requiredAction: 'reconnect',
+      integrationType: 'posthog',
+    });
+  });
+
+  it('maps bare PostHog project-required error messages to select_project connect prompts', async () => {
+    const config = {
+      get: jest.fn((key: string) => {
+        if (key === 'API_GATEWAY_URL') return 'https://gateway.example';
+        if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ accessToken: 'mcp-token' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ result: { tools: [{ name: 'posthog.ask_analytics' }] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: -32000,
+              message: 'Select a PostHog project for this query',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+    const client = new McpToolBridgeClient(config);
+    const tool = client.buildPosthogTools({
+      userId: 'user-1',
+      organizationId: 'org-1',
+    }).posthogAskAnalytics;
+
+    await expect(tool.execute?.({ question: 'conversion rate' })).resolves.toMatchObject({
+      type: 'connect_prompt',
+      reason: 'setup_required',
+      requiredAction: 'select_project',
+      integrationType: 'posthog',
+    });
+  });
 });

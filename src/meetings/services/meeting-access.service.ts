@@ -28,6 +28,12 @@ interface ShareRow {
   createdAt: Date;
 }
 
+export interface MeetingOwnership {
+  id: string;
+  organizationId: string;
+  createdBy: string | null;
+}
+
 @Injectable()
 export class MeetingAccessService {
   constructor(private readonly drizzle: DrizzleService) {}
@@ -58,6 +64,7 @@ export class MeetingAccessService {
       from meeting_internal_shares mis
       where mis.meeting_id = ${meetings.id}
         and mis.recipient_user_id = ${viewer.userId}
+        and mis.organization_id = ${meetings.organizationId}
         and mis.revoked_at is null
     )`;
     const policyAccess = sql<boolean>`exists (
@@ -79,10 +86,10 @@ export class MeetingAccessService {
         and (
           ${meetings.createdBy} = ${viewer.userId}
           or ${policyAccess}
+          or ${participantByUser}
+          or ${participantByEmail}
         )
       )
-      or ${participantByUser}
-      or ${participantByEmail}
       or ${sharedAccess}
     )`;
   }
@@ -95,12 +102,12 @@ export class MeetingAccessService {
     if (meetingIds.length === 0) return accessMap;
     const canDelete = this.isAdminOrOwner(viewer.role);
 
-    const participantMeetingIds = await this.getParticipantMeetingIds(meetingIds, viewer);
-    for (const meetingId of participantMeetingIds) {
-      accessMap.set(meetingId, {
+    const participantMeetings = await this.getParticipantMeetings(meetingIds, viewer);
+    for (const meeting of participantMeetings.values()) {
+      accessMap.set(meeting.id, {
         kind: 'participant',
         sharedBy: null,
-        canShare: true,
+        canShare: meeting.createdBy === viewer.userId || this.isAdminOrOwner(viewer.role),
         canRegenerateSummary: true,
         canDelete,
       });
@@ -174,10 +181,44 @@ export class MeetingAccessService {
   }
 
   async assertViewerIsParticipant(meetingId: string, viewer: MeetingViewerContext): Promise<void> {
-    const participantMeetingIds = await this.getParticipantMeetingIds([meetingId], viewer);
-    if (!participantMeetingIds.has(meetingId)) {
+    const participantMeetings = await this.getParticipantMeetings([meetingId], viewer);
+    if (!participantMeetings.has(meetingId)) {
       throw new ForbiddenException('Only meeting participants can share this meeting');
     }
+  }
+
+  async assertMeetingBelongsToViewerOrganization(
+    meetingId: string,
+    viewer: MeetingViewerContext,
+  ): Promise<MeetingOwnership> {
+    const [meeting] = await this.drizzle.db
+      .select({
+        id: meetings.id,
+        organizationId: meetings.organizationId,
+        createdBy: meetings.createdBy,
+      })
+      .from(meetings)
+      .where(and(eq(meetings.id, meetingId), eq(meetings.organizationId, viewer.organizationId)))
+      .limit(1);
+
+    if (!meeting) {
+      throw new NotFoundException('Meeting not found');
+    }
+
+    return meeting;
+  }
+
+  async assertViewerCanManageMeetingSharing(
+    meetingId: string,
+    viewer: MeetingViewerContext,
+  ): Promise<MeetingOwnership> {
+    const meeting = await this.assertMeetingBelongsToViewerOrganization(meetingId, viewer);
+    if (meeting.createdBy !== viewer.userId && !this.isAdminOrOwner(viewer.role)) {
+      throw new ForbiddenException(
+        'Only the meeting creator or an organization admin can manage sharing',
+      );
+    }
+    return meeting;
   }
 
   isAdminOrOwner(role?: string | null): boolean {
@@ -282,17 +323,18 @@ export class MeetingAccessService {
     });
   }
 
-  private async getParticipantMeetingIds(
+  private async getParticipantMeetings(
     meetingIds: string[],
     viewer: MeetingViewerContext,
-  ): Promise<Set<string>> {
+  ): Promise<Map<string, { id: string; createdBy: string | null }>> {
     const normalizedEmail = this.normalizeEmail(viewer.email);
     const participantRows = await this.drizzle.db
-      .select({ id: meetings.id })
+      .select({ id: meetings.id, createdBy: meetings.createdBy })
       .from(meetings)
       .where(
         and(
           inArray(meetings.id, meetingIds),
+          eq(meetings.organizationId, viewer.organizationId),
           sql<boolean>`(
             ${meetings.createdBy} = ${viewer.userId}
             or exists (
@@ -308,7 +350,7 @@ export class MeetingAccessService {
         ),
       );
 
-    return new Set(participantRows.map((row) => row.id));
+    return new Map(participantRows.map((row) => [row.id, row]));
   }
 
   private async getOrganizationMeetingIds(
@@ -338,11 +380,13 @@ export class MeetingAccessService {
         createdAt: meetingInternalShares.createdAt,
       })
       .from(meetingInternalShares)
+      .innerJoin(meetings, eq(meetings.id, meetingInternalShares.meetingId))
       .innerJoin(users, eq(users.id, meetingInternalShares.sharedByUserId))
       .where(
         and(
           inArray(meetingInternalShares.meetingId, meetingIds),
           eq(meetingInternalShares.recipientUserId, viewer.userId),
+          eq(meetingInternalShares.organizationId, meetings.organizationId),
           isNull(meetingInternalShares.revokedAt),
         ),
       )

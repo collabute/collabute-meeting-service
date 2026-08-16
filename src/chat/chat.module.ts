@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ChatController } from './chat.controller';
 import { BlockerEscalationInternalController } from './blocker-escalation.internal.controller';
 import { ChatService } from './chat.service';
+import { ScheduleAgentRunner } from './schedule-agent-runner.service';
 import { HomeChatHistoryService } from './home-chat-history.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { RunService } from './run.service';
@@ -15,6 +16,7 @@ import { FileProcessingModule } from '../file-processing/file-processing.module'
 import {
   CommunicationServiceClient,
   GatewayMemoryClient,
+  GatewayScheduleClient,
   McpToolBridgeClient,
   TaskServiceClient,
   VercelMcpClient,
@@ -35,17 +37,26 @@ import { TaskDestinationService } from '../task-destination';
   controllers: [ChatController, BlockerEscalationInternalController],
   providers: [
     ChatService,
+    ScheduleAgentRunner,
     HomeChatHistoryService,
     EvalFailureService,
     RunService,
     CommunicationServiceClient,
     GatewayMemoryClient,
+    GatewayScheduleClient,
     McpToolBridgeClient,
     TaskServiceClient,
     VercelMcpClient,
     WebSearchClient,
     TaskDestinationService,
   ],
-  exports: [ChatService, HomeChatHistoryService, EvalFailureService, RunService],
+  exports: [
+    ChatService,
+    ScheduleAgentRunner,
+    GatewayScheduleClient,
+    HomeChatHistoryService,
+    EvalFailureService,
+    RunService,
+  ],
 })
 export class ChatModule {}

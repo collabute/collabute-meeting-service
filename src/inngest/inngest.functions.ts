@@ -8,12 +8,15 @@ import type { ContextGraphPublisherService, DecisionExtractorService } from '../
 import type { ActionDetectorService } from '../context-graph/action-detector.service';
 import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
 import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
-import type { ShareLinkService } from '../meetings/services/share-link.service';
 import type { MeetingSearchService } from '../meetings/services/meeting-search.service';
 import type { InboxClient } from '../common/clients/inbox.client';
+import type { GatewayScheduleClient } from '../common/clients/gateway-schedule.client';
+import type { CommunicationServiceClient } from '../common/clients/communication-service.client';
+import type { ScheduleAgentRunner } from '../chat/schedule-agent-runner.service';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
 import { createCalendarSyncWorkflow } from './workflows/calendar.workflow';
 import { createSuggestionNotificationWorkflow } from './workflows/suggestion-notification.workflow';
+import { createScheduleRunWorkflow } from './workflows/schedule.workflow';
 
 export interface InngestDependencies {
   transcription: TranscriptionService;
@@ -27,10 +30,12 @@ export interface InngestDependencies {
   decisionExtractor?: DecisionExtractorService;
   qualityAnalyzer?: QualityAnalyzerService;
   shareGenerator?: ShareGeneratorService;
-  shareLink?: ShareLinkService;
   meetingSearch?: MeetingSearchService;
   inboxClient?: InboxClient;
   actionDetector?: ActionDetectorService;
+  scheduleClient?: GatewayScheduleClient;
+  scheduleAgentRunner?: ScheduleAgentRunner;
+  commsClient?: CommunicationServiceClient;
 }
 
 export function createInngestFunctions(deps: InngestDependencies) {
@@ -38,6 +43,7 @@ export function createInngestFunctions(deps: InngestDependencies) {
     | typeof createMeetingProcessorWorkflow
     | typeof createCalendarSyncWorkflow
     | typeof createSuggestionNotificationWorkflow
+    | typeof createScheduleRunWorkflow
   >[] = [createMeetingProcessorWorkflow(deps)];
 
   // Add calendar workflows if dependencies are provided
@@ -55,6 +61,18 @@ export function createInngestFunctions(deps: InngestDependencies) {
     functions.push(
       createSuggestionNotificationWorkflow({
         websocket: deps.websocket,
+      }),
+    );
+  }
+
+  if (deps.scheduleClient && deps.scheduleAgentRunner) {
+    functions.push(
+      createScheduleRunWorkflow({
+        scheduleClient: deps.scheduleClient,
+        agentRunner: deps.scheduleAgentRunner,
+        inboxClient: deps.inboxClient,
+        websocket: deps.websocket,
+        commsClient: deps.commsClient,
       }),
     );
   }

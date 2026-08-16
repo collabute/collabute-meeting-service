@@ -18,6 +18,11 @@ import { buildActionItemNotification } from './action-item-notification';
 
 const INTERNAL_CONTEXT_TTL_MS = 60_000;
 
+function meetingDashboardUrl(meetingId: string): string {
+  const baseUrl = process.env.FRONTEND_URL ?? 'https://collabute.ai';
+  return new URL(`/app/meetings/${encodeURIComponent(meetingId)}`, baseUrl).toString();
+}
+
 function signInternalContext(payload: Record<string, unknown>, secret: string): string {
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const signature = createHmac('sha256', secret).update(encodedPayload).digest('base64url');
@@ -222,9 +227,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               });
 
               if (deps.inboxClient?.isAvailable() && transcription.wordCount !== 0) {
-                const shareToken = await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
-                const shareUrl = shareToken ? deps.shareLink!.buildShareUrl(shareToken) : undefined;
-
                 const notification = await deps.inboxClient.createNotification({
                   userId,
                   organizationId,
@@ -234,7 +236,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                   description: 'Your meeting overview and transcript are ready to view.',
                   sourceType: 'MEETING',
                   sourceId: meetingId,
-                  actionUrl: shareUrl,
+                  actionUrl: meetingDashboardUrl(meetingId),
                 });
                 if (notification) {
                   deps.websocket.emitInboxNotification(userId, notification);
@@ -268,16 +270,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             }
           },
         );
-
-        // Cache the public share link as soon as the summary exists
-        // (status is TRANSCRIPT_READY here) so the shareable link is available
-        // within ~1 min of the meeting ending, instead of waiting for the
-        // background enrichment below to reach COMPLETED. Idempotent: the late
-        // ensure-share-token step reuses this token. ensureShareTokenForMeeting
-        // no-ops safely if the brief failed and no summary was produced.
-        await step.run('ensure-share-token-early', async () => {
-          await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
-        });
 
         // ============================================================
         // PHASE 2: Background enrichment - must complete before COMPLETED status
@@ -365,12 +357,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               );
 
               if (notificationPayload) {
-                const actionShareToken =
-                  await deps.shareLink?.ensureShareTokenForMeeting(meetingId);
-                const actionShareUrl = actionShareToken
-                  ? deps.shareLink!.buildShareUrl(actionShareToken)
-                  : undefined;
-
                 const notification = await deps.inboxClient.createNotification({
                   userId: currentMeeting.createdBy,
                   organizationId,
@@ -379,7 +365,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                   title: notificationPayload.title,
                   sourceType: 'MEETING',
                   sourceId: meetingId,
-                  actionUrl: actionShareUrl,
+                  actionUrl: meetingDashboardUrl(meetingId),
                   metadata: notificationPayload.metadata,
                 });
                 if (notification && deps.websocket) {
@@ -552,7 +538,12 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
             });
 
             if (!response.ok) {
-              console.error('Failed to generate suggestions:', await response.text());
+              console.error('Suggestion generation upstream failure', {
+                code: 'SUGGESTION_GENERATION_UPSTREAM_ERROR',
+                status: response.status,
+                requestId: response.headers.get('x-request-id') ?? null,
+                route: '/api/suggestions/generate',
+              });
             } else {
               const result = await response.json();
               console.log(
@@ -900,15 +891,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           return updated || backgroundMeetingInfo;
         });
 
-        // Safety net: ensure the cached public share link exists by COMPLETED.
-        // Normally created earlier (ensure-share-token-early); this idempotently
-        // reuses the existing token, or creates it if the early attempt no-oped
-        // (e.g. the brief lagged). Self-contained (never throws), so it can't
-        // fail the workflow.
-        const completionShareToken = await step.run('ensure-share-token', async () => {
-          return (await deps.shareLink?.ensureShareTokenForMeeting(meetingId)) ?? null;
-        });
-
         await step.run('notify-user-completed', async () => {
           if (!finalMeetingInfo?.createdBy) {
             return;
@@ -925,9 +907,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
 
           if (deps.inboxClient?.isAvailable()) {
-            const shareUrl = completionShareToken
-              ? deps.shareLink!.buildShareUrl(completionShareToken)
-              : undefined;
             const notification = await deps.inboxClient.createNotification({
               userId: finalMeetingInfo.createdBy,
               organizationId,
@@ -937,7 +916,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               description: 'Your meeting has wrapped up.',
               sourceType: 'MEETING',
               sourceId: meetingId,
-              actionUrl: shareUrl,
+              actionUrl: meetingDashboardUrl(meetingId),
             });
             if (notification && deps.websocket) {
               deps.websocket.emitInboxNotification(finalMeetingInfo.createdBy, notification);

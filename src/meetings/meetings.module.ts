@@ -17,9 +17,11 @@ import { WebSocketModule } from '../websocket/websocket.module';
 import { TaskServiceClient } from '../common/clients/task-service.client';
 import { CommunicationServiceClient } from '../common/clients/communication-service.client';
 import { InboxClient } from '../common/clients/inbox.client';
+import { GatewayScheduleClient } from '../common/clients/gateway-schedule.client';
 import { AudioModule } from '../audio/audio.module';
 import { MeetingAccessModule } from './meeting-access.module';
 import { CaptureModule } from '../capture/capture.module';
+import { CalendarModule } from '../calendar';
 
 @Module({
   imports: [
@@ -30,6 +32,7 @@ import { CaptureModule } from '../capture/capture.module';
     forwardRef(() => AudioModule),
     MeetingAccessModule,
     forwardRef(() => CaptureModule),
+    CalendarModule,
   ],
   controllers: [MeetingsController, ShareLinkController],
   providers: [
@@ -45,6 +48,7 @@ import { CaptureModule } from '../capture/capture.module';
     TaskServiceClient,
     CommunicationServiceClient,
     InboxClient,
+    GatewayScheduleClient,
   ],
   exports: [
     MeetingsService,

@@ -114,10 +114,7 @@ export class ParticipantContextClient {
         linkedToUsers: response.linkedToUsers ?? 0,
       };
     } catch (error) {
-      this.logger.warn(
-        `Participant upsert failed for org=${request.organizationId}`,
-        error,
-      );
+      this.logger.warn(`Participant upsert failed for org=${request.organizationId}`, error);
       return null;
     }
   }
@@ -140,10 +137,7 @@ export class ParticipantContextClient {
         thin: response.thin ?? true,
       };
     } catch (error) {
-      this.logger.warn(
-        `Relationship context fetch failed for user=${request.userId}`,
-        error,
-      );
+      this.logger.warn(`Relationship context fetch failed for user=${request.userId}`, error);
       return null;
     }
   }
@@ -167,8 +161,9 @@ export class ParticipantContextClient {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        const errorBody = await response.text().catch(() => 'Unknown error');
-        throw new Error(`Gateway ${path} failed: ${response.status} - ${errorBody}`);
+        throw new Error(
+          `Gateway request failed code=PARTICIPANT_CONTEXT_UPSTREAM_ERROR status=${response.status}`,
+        );
       }
 
       return response.json() as Promise<T>;

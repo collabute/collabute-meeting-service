@@ -23,9 +23,11 @@ import { ContextGraphPublisherService, DecisionExtractorService } from './contex
 import { ActionDetectorService } from './context-graph/action-detector.service';
 import { QualityAnalyzerService } from './meetings/services/quality-analyzer.service';
 import { ShareGeneratorService } from './meetings/services/share-generator.service';
-import { ShareLinkService } from './meetings/services/share-link.service';
 import { MeetingSearchService } from './meetings/services/meeting-search.service';
 import { InboxClient } from './common/clients/inbox.client';
+import { GatewayScheduleClient } from './common/clients/gateway-schedule.client';
+import { CommunicationServiceClient } from './common/clients/communication-service.client';
+import { ScheduleAgentRunner } from './chat/schedule-agent-runner.service';
 import { PinoLoggerService } from './common/services/pino-logger.service';
 
 async function bootstrap() {
@@ -82,10 +84,12 @@ async function bootstrap() {
     decisionExtractor: app.get(DecisionExtractorService),
     qualityAnalyzer: app.get(QualityAnalyzerService),
     shareGenerator: app.get(ShareGeneratorService),
-    shareLink: app.get(ShareLinkService),
     meetingSearch: app.get(MeetingSearchService),
     inboxClient: app.get(InboxClient),
     actionDetector: app.get(ActionDetectorService),
+    scheduleClient: app.get(GatewayScheduleClient),
+    scheduleAgentRunner: app.get(ScheduleAgentRunner),
+    commsClient: app.get(CommunicationServiceClient),
   });
 
   // Only the methods Inngest's serve API actually handles (GET/POST/PUT) may

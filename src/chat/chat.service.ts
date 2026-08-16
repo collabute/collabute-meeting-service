@@ -19,6 +19,7 @@ import { TranscriptStoreService } from '../transcript-store';
 import {
   CommunicationServiceClient,
   GatewayMemoryClient,
+  GatewayScheduleClient,
   McpToolBridgeClient,
   type AutonomyDecision,
   type MemoryInjectionResponse,
@@ -110,6 +111,7 @@ import {
   type PendingCreateTask,
   type PendingBulkCreateTasks,
   type PendingCreateCalendarEvent,
+  type PendingCreateSchedule,
   type PendingUpdateCalendarEvent,
   type PendingCreateEmail,
   type PendingSendSlackMessage,
@@ -251,6 +253,8 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareCreateSchedule',
+  'prepareCreateCalendarEvent',
   'prepareSendSlackMessage',
   'prepareCreateLinearSubIssue',
   'prepareUpdateLinearIssue',
@@ -305,6 +309,7 @@ const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
   'task_preview',
   'bulk_task_preview',
   'calendar_event_preview',
+  'schedule_preview',
   'email_preview',
   'slack_message_preview',
   'linear_issue_preview',
@@ -318,6 +323,7 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareCreateSchedule',
   'prepareCreateCalendarEvent',
   'prepareUpdateCalendarEvent',
   'prepareCreateEmail',
@@ -352,6 +358,7 @@ export class ChatService {
     private readonly communicationService: CommunicationServiceClient,
     private readonly contextGraph: ContextGraphPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
+    private readonly scheduleClient: GatewayScheduleClient,
     private readonly taskService: TaskServiceClient,
     private readonly vercelMcp: VercelMcpClient,
     private readonly mcpToolBridge: McpToolBridgeClient,
@@ -493,6 +500,8 @@ export class ChatService {
         return 'prepareUpdateJiraIssue';
       case 'create_calendar_event':
         return 'prepareCreateCalendarEvent';
+      case 'create_schedule':
+        return 'prepareCreateSchedule';
       case 'update_calendar_event':
         return 'prepareUpdateCalendarEvent';
       case 'create_email':
@@ -536,6 +545,8 @@ export class ChatService {
         return 'updateJiraIssue';
       case 'create_calendar_event':
         return 'createCalendarEvent';
+      case 'create_schedule':
+        return 'createSchedule';
       case 'update_calendar_event':
         return 'updateCalendarEvent';
       case 'create_email':
@@ -1765,7 +1776,7 @@ export class ChatService {
         effectiveRoutedPlan.selectedTools,
       ),
     );
-    const posthogProjectPrompt = await this.maybeBuildPosthogProjectDisambiguationPrompt(
+    const posthogPreflight = await this.maybeBuildPosthogIntegrationPreflight(
       routingText,
       userContext,
       conversationId,
@@ -1774,7 +1785,7 @@ export class ChatService {
       authorizationSettings,
     );
     conversationScope = await this.getConversationScopeMemory(conversationId);
-    if (posthogProjectPrompt) {
+    if (posthogPreflight) {
       yield this.createProgressStep(
         'classify_or_route',
         'classify_or_route',
@@ -1784,26 +1795,52 @@ export class ChatService {
         effectiveRoutedPlan.detail,
       );
       const toolId = createId();
-      yield {
-        type: 'tool_call',
-        toolCall: {
-          id: toolId,
-          name: 'requestDisambiguation',
-          arguments: { scope: posthogProjectPrompt.scope },
-        },
-      };
-      yield {
-        type: 'tool_result',
-        toolResult: {
-          id: toolId,
-          name: 'requestDisambiguation',
-          result: posthogProjectPrompt,
-        },
-      };
-      yield {
-        type: 'chunk',
-        content: 'Choose a PostHog project to continue.',
-      };
+      if (posthogPreflight.type === 'connect_prompt') {
+        yield {
+          type: 'tool_call',
+          toolCall: {
+            id: toolId,
+            name: 'posthogProjectStatus',
+            arguments: { reason: posthogPreflight.reason },
+          },
+        };
+        yield {
+          type: 'tool_result',
+          toolResult: {
+            id: toolId,
+            name: 'posthogProjectStatus',
+            result: posthogPreflight,
+          },
+        };
+        yield {
+          type: 'chunk',
+          content:
+            typeof posthogPreflight.message === 'string'
+              ? posthogPreflight.message
+              : 'Connect PostHog to continue.',
+        };
+      } else {
+        yield {
+          type: 'tool_call',
+          toolCall: {
+            id: toolId,
+            name: 'requestDisambiguation',
+            arguments: { scope: posthogPreflight.scope },
+          },
+        };
+        yield {
+          type: 'tool_result',
+          toolResult: {
+            id: toolId,
+            name: 'requestDisambiguation',
+            result: posthogPreflight,
+          },
+        };
+        yield {
+          type: 'chunk',
+          content: 'Choose a PostHog project to continue.',
+        };
+      }
       yield { type: 'done', content: conversationId };
       return;
     }
@@ -2051,6 +2088,7 @@ export class ChatService {
       // this offset is what the model wrote AFTER its final tool call — the
       // actual answer. Empty means the model stopped without answering.
       let responseLengthAtLastToolResult = 0;
+      let sawConnectPrompt = false;
       const toolCalls: ToolCallData[] = [];
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
@@ -2239,9 +2277,31 @@ export class ChatService {
               yield { type: 'done', content: conversationId };
               return;
             }
-            if (result.type === 'connect_prompt' && result.notConnected === true) {
-              const fallback = this.sanitizePublicOutput(buildFallbackResponse(toolCalls, false));
-              if (fallback && !fullResponse) {
+            if (result.type === 'connect_prompt' || result.notConnected === true) {
+              // Keep going so other tools can still fulfill the ask. The
+              // connect card stays visible; it must not replace the answer.
+              sawConnectPrompt = true;
+            }
+            break;
+          }
+
+          case 'chunk':
+            if (event.content) {
+              if (timeToFirstChunkMs === null) {
+                timeToFirstChunkMs = Date.now() - requestStartedAt;
+              }
+              const publicContent = this.sanitizePublicOutput(event.content);
+              fullResponse += publicContent;
+              yield { type: 'chunk', content: publicContent };
+            }
+            break;
+
+          case 'error':
+            if (sawConnectPrompt) {
+              if (!fullResponse) {
+                const fallback = this.sanitizePublicOutput(
+                  buildFallbackResponse(toolCalls, false),
+                );
                 fullResponse = fallback;
                 yield { type: 'chunk', content: fallback };
               }
@@ -2259,21 +2319,6 @@ export class ChatService {
               yield { type: 'done', content: conversationId };
               return;
             }
-            break;
-          }
-
-          case 'chunk':
-            if (event.content) {
-              if (timeToFirstChunkMs === null) {
-                timeToFirstChunkMs = Date.now() - requestStartedAt;
-              }
-              const publicContent = this.sanitizePublicOutput(event.content);
-              fullResponse += publicContent;
-              yield { type: 'chunk', content: publicContent };
-            }
-            break;
-
-          case 'error':
             generation?.end({ output: null, statusMessage: event.error });
             yield this.createProgressStep(
               'generate_answer',
@@ -2807,7 +2852,7 @@ export class ChatService {
 
       getRecentMeetings: {
         description:
-          'Get recent Collabute-recorded meetings (titles, dates, participants). Use when the user wants a recap or list of recent meetings.',
+          'Get recent Collabute-recorded meetings (titles, dates, participants) as evidence. Use for recaps, wraps, and status reports — always write the requested answer from the results; never treat the meeting list as the reply.',
         inputSchema: z.object({
           limit: z.number().min(1).max(10).default(5).describe('Number of meetings to return'),
         }),
@@ -3108,6 +3153,81 @@ export class ChatService {
             args as Record<string, unknown>,
             sessionContext?.preferredTaskProvider,
           ),
+        ),
+      },
+
+      prepareCreateSchedule: {
+        description:
+          'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead. Ask where to deliver results (inbox, email, and/or iMessage). Set delivery.email=true when the user wants email, delivery.imessage=true only when the user wants iMessage and has Sidekick iMessage connected. A custom icon is generated asynchronously after confirm.',
+        inputSchema: z.object({
+          kind: z.enum(['ONE_SHOT', 'RECURRING']).describe('ONE_SHOT timed run or RECURRING cadence'),
+          name: z.string().min(1).max(200).describe('Short schedule name'),
+          prompt: z
+            .string()
+            .min(1)
+            .max(8000)
+            .describe('Instructions the agent should execute when the schedule fires'),
+          timezone: z.string().optional().describe('IANA timezone, defaults to UTC'),
+          scheduleSpec: z.discriminatedUnion('type', [
+            z.object({
+              type: z.literal('once'),
+              runAt: z.string().describe('ISO timestamp for one-shot run'),
+            }),
+            z.object({
+              type: z.literal('cron'),
+              expression: z.string().describe('5-field cron expression'),
+            }),
+            z.object({
+              type: z.literal('rrule'),
+              rrule: z.string().describe('RRULE string e.g. FREQ=WEEKLY;BYDAY=MO;BYHOUR=9'),
+            }),
+          ]),
+          deadlineSpec: z
+            .object({
+              type: z.enum(['absolute', 'offset_hours']),
+              value: z.union([z.string(), z.number()]),
+            })
+            .nullable()
+            .optional(),
+          trustMode: z
+            .enum(['ask_first', 'confirm_preview', 'auto_execute'])
+            .optional()
+            .describe('Defaults to auto_execute for read-only reports'),
+          delivery: z
+            .object({
+              inbox: z.boolean().optional(),
+              email: z.boolean().optional(),
+              slack: z.boolean().optional(),
+              imessage: z
+                .boolean()
+                .optional()
+                .describe(
+                  'Deliver run results via Sidekick iMessage when the user is connected',
+                ),
+            })
+            .optional()
+            .describe(
+              'Delivery channels. Default { inbox: true }. Set email:true and/or imessage:true when the user wants those channels.',
+            ),
+        }),
+        execute: wrapWithSpan('prepareCreateSchedule', (args: unknown) =>
+          this.executePrepareCreateSchedule(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareCreateCalendarEvent: {
+        description:
+          'Prepare an Outlook calendar event for confirmation. Use for one-off meetings/calls with a concrete start and end time (e.g. "set up a call Friday at 2pm"). For recurring agent automations or reminders, use prepareCreateSchedule instead.',
+        inputSchema: z.object({
+          title: z.string().min(1).max(200).describe('Event title'),
+          startTime: z.string().describe('Start time in ISO 8601'),
+          endTime: z.string().describe('End time in ISO 8601'),
+          attendees: z.array(LLM_EMAIL_SCHEMA).optional().describe('Attendee emails'),
+          description: z.string().optional(),
+          location: z.string().optional(),
+        }),
+        execute: wrapWithSpan('prepareCreateCalendarEvent', (args: unknown) =>
+          this.executePrepareCreateCalendarEvent(userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -5442,9 +5562,10 @@ export class ChatService {
 
     const rawAttendees = args.attendees;
     const attendees = Array.isArray(rawAttendees)
-      ? (rawAttendees as string[]).filter(
-          (e): e is string => typeof e === 'string' && e.trim().length > 0,
-        )
+      ? (rawAttendees as string[])
+          .map((email) => RUNTIME_EMAIL_SCHEMA.safeParse(email))
+          .filter((result): result is { success: true; data: string } => result.success)
+          .map((result) => result.data)
       : undefined;
 
     const pendingId = createId();
@@ -5487,6 +5608,128 @@ export class ChatService {
         description: payload.description,
         location: payload.location,
       },
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareCreateSchedule(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!this.scheduleClient.isAvailable()) {
+      return {
+        type: 'schedule_preview',
+        error: 'Schedule service is unavailable',
+      };
+    }
+
+    const kind = args.kind === 'ONE_SHOT' || args.kind === 'RECURRING' ? args.kind : null;
+    const name = String(args.name ?? '').trim();
+    const prompt = String(args.prompt ?? '').trim();
+    if (!kind || !name || !prompt) {
+      return {
+        type: 'schedule_preview',
+        error: 'kind, name, and prompt are required',
+      };
+    }
+
+    // Block schedule preview when the automation clearly needs PostHog but
+    // the integration is missing / needs reconnect / has no project.
+    if (this.messageNeedsPosthog(prompt) || this.messageNeedsPosthog(name)) {
+      const status = await this.mcpToolBridge
+        .getPosthogStatus(userContext.organizationId)
+        .catch(() => ({
+          isConnected: false,
+          status: 'disconnected',
+          error: undefined as string | undefined,
+          projectId: null as string | null,
+        }));
+      const needsReconnect = this.isPosthogReconnectStatus(status);
+      if (!status.isConnected || needsReconnect) {
+        return {
+          type: 'connect_prompt',
+          notConnected: true,
+          integrationType: 'posthog',
+          integrationName: 'PostHog',
+          reason: needsReconnect ? 'reconnect_required' : 'not_connected',
+          requiredAction: needsReconnect ? 'reconnect' : 'connect',
+          scope: 'posthog:read',
+          toolName: 'prepareCreateSchedule',
+          message: needsReconnect
+            ? "I can help with that, but PostHog needs to be reconnected before I can create this automation. Reconnect it and I'll continue."
+            : "I can help with that, but PostHog isn't connected yet. Connect it and I'll continue.",
+          resume: { message: `Create schedule: ${name}` },
+        };
+      }
+      if (!status.projectId) {
+        return {
+          type: 'connect_prompt',
+          notConnected: true,
+          integrationType: 'posthog',
+          integrationName: 'PostHog',
+          reason: 'setup_required',
+          requiredAction: 'select_project',
+          scope: 'posthog:read',
+          toolName: 'prepareCreateSchedule',
+          message:
+            "I can help with that, but I need a PostHog project selected before creating this automation. Pick one and I'll continue.",
+          resume: { message: `Create schedule: ${name}` },
+        };
+      }
+    }
+
+    const scheduleSpec = args.scheduleSpec as PendingCreateSchedule['payload']['scheduleSpec'] | undefined;
+    if (!scheduleSpec || typeof scheduleSpec !== 'object' || !('type' in scheduleSpec)) {
+      return {
+        type: 'schedule_preview',
+        error: 'scheduleSpec is required',
+      };
+    }
+
+    const timezone = String(args.timezone ?? 'UTC').trim() || 'UTC';
+    const trustMode =
+      args.trustMode === 'ask_first' ||
+      args.trustMode === 'confirm_preview' ||
+      args.trustMode === 'auto_execute'
+        ? args.trustMode
+        : 'auto_execute';
+
+    const pendingId = createId();
+    const payload: PendingCreateSchedule['payload'] = {
+      kind,
+      name,
+      prompt,
+      timezone,
+      scheduleSpec,
+      deadlineSpec: (args.deadlineSpec as PendingCreateSchedule['payload']['deadlineSpec']) ?? null,
+      trustMode,
+      delivery: (args.delivery as PendingCreateSchedule['payload']['delivery']) ?? { inbox: true },
+      context: (args.context as Record<string, unknown> | null) ?? null,
+      source: 'chat',
+      sourceMeetingId: null,
+    };
+
+    const pending: PendingCreateSchedule = {
+      action: 'create_schedule',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    return {
+      type: 'schedule_preview',
+      action: 'create',
+      pendingId,
+      schedule: payload,
       requiresConfirmation: true,
     };
   }
@@ -7549,6 +7792,24 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         Boolean(created),
       );
     }
+    if (pending.action === 'create_schedule') {
+      await onBeforeMutation?.();
+      const created = await this.scheduleClient.createSchedule({
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        ...pending.payload,
+      });
+      return this.withOptionalAutonomyMetadata(
+        {
+          type: 'schedule_executed',
+          action: 'create',
+          schedule: created,
+          error: created ? undefined : 'Failed to create schedule.',
+        },
+        autonomyDecision,
+        Boolean(created),
+      );
+    }
     if (pending.action === 'update_calendar_event') {
       if (pending.payload.provider !== 'outlook') {
         return {
@@ -8280,6 +8541,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return `task.${pending.action}`;
       case 'create_calendar_event':
         return 'calendar.create_event';
+      case 'create_schedule':
+        return 'schedule.create';
       case 'update_calendar_event':
         return 'calendar.update_event';
       case 'create_email':
@@ -8322,6 +8585,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return pending.providerType;
       case 'create_calendar_event':
         return 'outlook_calendar';
+      case 'create_schedule':
+        return 'collabute';
       case 'update_calendar_event':
         return pending.payload.provider === 'outlook' ? 'outlook_calendar' : 'google_calendar';
       case 'create_email':
@@ -8354,6 +8619,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'bulk_create':
       case 'update':
       case 'assign':
+      case 'create_schedule':
       case 'ingest_company_brain':
       case 'correct_company_brain':
         return 'mutate_internal';
@@ -8372,6 +8638,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'task';
       case 'bulk_create':
         return 'task_batch';
+      case 'create_schedule':
+        return 'schedule';
       case 'create_calendar_event':
       case 'update_calendar_event':
         return 'calendar_event';
@@ -8790,6 +9058,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       });
 
       let fullResponse = '';
+      let sawConnectPrompt = false;
       const toolCalls: ToolCallData[] = [];
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
@@ -8958,18 +9227,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
               yield { type: 'done', content: conversationId };
               return;
             }
-            if (result.type === 'connect_prompt' && result.notConnected === true) {
-              const fallback = this.sanitizePublicOutput(buildFallbackResponse(toolCalls, false));
-              if (fallback && !fullResponse) {
-                fullResponse = fallback;
-                yield { type: 'chunk', content: fallback };
-              }
-              this.schedulePostStreamFinalization(
-                'agent integration fallback response',
-                finalizeSuccessfulAgentResponse,
-              );
-              yield { type: 'done', content: conversationId };
-              return;
+            if (result.type === 'connect_prompt' || result.notConnected === true) {
+              sawConnectPrompt = true;
             }
             break;
           }
@@ -8983,6 +9242,21 @@ Return a concise ticket title, markdown description with one quoted meeting snip
             break;
 
           case 'error':
+            if (sawConnectPrompt) {
+              if (!fullResponse) {
+                const fallback = this.sanitizePublicOutput(
+                  buildFallbackResponse(toolCalls, false),
+                );
+                fullResponse = fallback;
+                yield { type: 'chunk', content: fallback };
+              }
+              this.schedulePostStreamFinalization(
+                'agent integration fallback response',
+                finalizeSuccessfulAgentResponse,
+              );
+              yield { type: 'done', content: conversationId };
+              return;
+            }
             generation?.end({ output: null, statusMessage: event.error });
             trace?.update({
               output: { error: event.error, retryCount, unavailableToolName },
@@ -8998,14 +9272,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           case 'done':
             // Fallback: if tools ran but model returned no text, yield a fallback message
             if (!fullResponse && toolCalls.length > 0) {
-              // Check if all tools failed (have error in result)
               const failedTools = toolCalls.filter((t) => t.result && 'error' in t.result);
               const allToolsFailed = failedTools.length === toolCalls.length;
-
               const fallback = this.sanitizePublicOutput(
-                allToolsFailed
-                  ? "I'm having trouble connecting to some services right now. Please try again in a moment."
-                  : "I found some information but need more context. Could you be more specific about what you'd like to know?",
+                buildFallbackResponse(toolCalls, allToolsFailed),
               );
               fullResponse = fallback;
               yield { type: 'chunk', content: fallback };
@@ -9143,7 +9413,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     const toolGuidance = [
       '- When you need tools, call them immediately. Never write a lead-in like "Let me check..." or "One moment" first — the UI already shows tool progress, and any text you emit becomes a permanent message in the conversation.',
       '- When you already have the answer, start with the answer or recommendation.',
-      '- After tool results arrive, write a complete sentence that acknowledges the user\'s ask, then the answer. Never reply with only a CTA fragment like "Connect X to continue."',
+      '- After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.',
+      '- If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.',
       '- Do not restart from scratch or narrate what you just did after tools return.',
     ];
 
@@ -9230,6 +9501,17 @@ When the user asks to check, read, summarize, or observe Microsoft Teams directl
       capabilities.push('- Workspace context and collaboration tools');
     }
 
+    if (toolNames.includes('prepareCreateSchedule')) {
+      capabilities.push('- Scheduled automations and recurring reports');
+      toolGuidance.push(
+        '- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, Slack delivery, etc.) are connected and scoped.',
+      );
+      conditionalSections.push(`## Schedule / Automation Rules
+- Before prepareCreateSchedule for analytics reports, ensure PostHog (or other required integrations) is connected and a project is selected.
+- If a connect_prompt appears while creating a schedule, do not call prepareCreateSchedule yet. If the user asked for a report or wrap now, still write it from available data and note the missing integration.
+- Keep confirmation copy short; the UI card carries the action.`);
+    }
+
     if (this.hasAnyTool(toolNames, VERCEL_TOOL_NAMES)) {
       conditionalSections.push(`## Vercel Interaction Rules
 When the user asks about Vercel, choose tools intentionally and avoid exploratory calls.
@@ -9266,9 +9548,12 @@ PostHog tools are read-only and require a PostHog projectId for project data.
 	- For dashboards and saved insights, use list tools before fetching a specific dashboard or insight.
 - For HogQL, validate with 'posthogValidateQuery' before 'posthogRunQuery' when the query is model-generated.
 - For errors, use 'posthogListErrors' before 'posthogGetError' unless the user provides a specific issue id.
-- If PostHog is not connected, use the connect card from the tool result. Your text should explain what you needed and what happens after they connect. Do not ask the user for API keys.
+- If PostHog is not connected, use the connect card from the tool result. Your text should briefly explain what you needed and what happens after they connect. Do not ask the user for API keys. Do NOT tell the user to open Settings or Integrations — the connect card starts browser authentication.
+- If a PostHog tool returns reconnect_required / select_project / connect_prompt and the user asked only for PostHog data, keep your reply to one short sentence that points at the card. If they asked for a broader report, write that report from other tools and note PostHog is missing. Do not write long "setup blocked" essays or list next steps that send the user to Settings.
 - If a PostHog tool returns an access_prompt or permission_denied, explain that PostHog is connected but restricted for the user's role and ask them to contact an admin. Do not tell them to reconnect.
-- If a PostHog tool returns a tool_error, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.
+- If a PostHog tool returns a tool_error whose message mentions reconnect, finish setup, or select a project, treat it like a connect/reconnect/select card — do not claim PostHog is permanently broken.
+- If a PostHog tool returns a tool_error for other reasons, say the specific query/tool failed and try one simpler PostHog tool if available; do not say PostHog is disconnected unless the tool returned a connect prompt.
+- For automation/schedule requests that need PostHog metrics (daily reports, conversion scorecards), verify PostHog is connected and a project is selected before calling prepareCreateSchedule. If a connect or project-selection card is shown, stop and wait — do not create the schedule yet.
 - Do not claim PostHog mutations were made; this integration is read-only.`);
     }
 
@@ -10610,6 +10895,162 @@ You can:
     };
   }
 
+  private messageNeedsPosthog(message: string): boolean {
+    return /posthog|product analytics|web analytics|conversion rate|page\s*visits?|pageviews?|marketing metrics|funnel|unique users?/i.test(
+      message,
+    );
+  }
+
+  private needsPosthogIntegrationPreflight(
+    message: string,
+    routedPlan: RoutedMessagePlan,
+  ): boolean {
+    if (routedPlan.primaryIntent === 'posthog') return true;
+    if (
+      routedPlan.selectedTools.some(
+        (toolName) =>
+          POSTHOG_TOOL_NAMES.has(toolName) || POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName),
+      )
+    ) {
+      return true;
+    }
+    if (
+      routedPlan.selectedTools.includes('prepareCreateSchedule') &&
+      this.messageNeedsPosthog(message)
+    ) {
+      return true;
+    }
+    return (
+      /posthog/i.test(message) &&
+      /daily|report|automat|schedule|recurring|every\s+day|scorecard/i.test(message)
+    );
+  }
+
+  private isPosthogReconnectStatus(status: {
+    status?: string;
+    error?: string;
+  }): boolean {
+    if (status.status === 'error') return true;
+    return (
+      typeof status.error === 'string' &&
+      /reconnect posthog|finish setup/i.test(status.error)
+    );
+  }
+
+  private isPosthogAuthListFailure(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return (
+      /reconnect posthog|finish setup|not connected|isn't connected|is not connected|select (a )?posthog project|permission_denied|don't have access|do not have access/i.test(
+        message,
+      )
+    );
+  }
+
+  /**
+   * Preflight PostHog before the agent loop: connect/reconnect cards first,
+   * then project disambiguation. Also covers schedule/automation asks that
+   * clearly need PostHog analytics.
+   */
+  private async maybeBuildPosthogIntegrationPreflight(
+    message: string,
+    userContext: UserContext,
+    conversationId: string,
+    routedPlan: RoutedMessagePlan,
+    scopeMemory: ConversationScopeMemory,
+    orgSettings: OrganizationToolSettings,
+  ): Promise<
+    | DisambiguationPromptResult
+    | {
+        type: 'connect_prompt';
+        notConnected: true;
+        integrationType: 'posthog';
+        integrationName: 'PostHog';
+        reason: string;
+        requiredAction: string;
+        scope: string;
+        toolName: string;
+        message: string;
+        resume: { message: string };
+      }
+    | null
+  > {
+    if (!this.needsPosthogIntegrationPreflight(message, routedPlan)) {
+      return null;
+    }
+
+    const status = await this.mcpToolBridge
+      .getPosthogStatus(userContext.organizationId)
+      .catch((error) => {
+        this.logger.warn(`Failed to check PostHog status for preflight: ${String(error)}`);
+        return {
+          isConnected: orgSettings.hasPosthogConnected,
+          status: orgSettings.hasPosthogConnected ? 'connected' : 'disconnected',
+          error: undefined as string | undefined,
+          projectId: orgSettings.posthogProjectId,
+          projectName: orgSettings.posthogProjectName,
+          organizationId: orgSettings.posthogOrganizationId,
+          organizationName: orgSettings.posthogOrganizationName,
+        };
+      });
+
+    const needsReconnect = this.isPosthogReconnectStatus(status);
+
+    if (!status.isConnected || needsReconnect) {
+      return {
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationType: 'posthog',
+        integrationName: 'PostHog',
+        reason: needsReconnect ? 'reconnect_required' : 'not_connected',
+        requiredAction: needsReconnect ? 'reconnect' : 'connect',
+        scope: 'posthog:read',
+        toolName: 'posthogProjectStatus',
+        message: needsReconnect
+          ? "I can help with that, but PostHog needs to be reconnected. Reconnect it and I'll continue."
+          : "I can help with that, but PostHog isn't connected yet. Connect it and I'll continue.",
+        resume: { message },
+      };
+    }
+
+    // Project selection only when project-scoped tools or analytics schedules need a project.
+    const needsProject =
+      routedPlan.primaryIntent === 'posthog' ||
+      routedPlan.selectedTools.some((toolName) =>
+        POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName),
+      ) ||
+      (routedPlan.selectedTools.includes('prepareCreateSchedule') &&
+        this.messageNeedsPosthog(message));
+
+    if (!needsProject) {
+      return null;
+    }
+
+    return this.maybeBuildPosthogProjectDisambiguationPrompt(
+      message,
+      userContext,
+      conversationId,
+      {
+        ...routedPlan,
+        // Force project disambiguation path even for schedule intents.
+        primaryIntent: 'posthog',
+        selectedTools: routedPlan.selectedTools.some((toolName) =>
+          POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName),
+        )
+          ? routedPlan.selectedTools
+          : [...routedPlan.selectedTools, 'posthogAskAnalytics'],
+      },
+      scopeMemory,
+      {
+        ...orgSettings,
+        hasPosthogConnected: true,
+        posthogProjectId: status.projectId ?? orgSettings.posthogProjectId,
+        posthogProjectName: status.projectName ?? orgSettings.posthogProjectName,
+        posthogOrganizationId: status.organizationId ?? orgSettings.posthogOrganizationId,
+        posthogOrganizationName: status.organizationName ?? orgSettings.posthogOrganizationName,
+      },
+    );
+  }
+
   private async maybeBuildPosthogProjectDisambiguationPrompt(
     message: string,
     userContext: UserContext,
@@ -10617,7 +11058,22 @@ You can:
     routedPlan: RoutedMessagePlan,
     scopeMemory: ConversationScopeMemory,
     orgSettings: OrganizationToolSettings,
-  ): Promise<DisambiguationPromptResult | null> {
+  ): Promise<
+    | DisambiguationPromptResult
+    | {
+        type: 'connect_prompt';
+        notConnected: true;
+        integrationType: 'posthog';
+        integrationName: 'PostHog';
+        reason: string;
+        requiredAction: string;
+        scope: string;
+        toolName: string;
+        message: string;
+        resume: { message: string };
+      }
+    | null
+  > {
     if (routedPlan.primaryIntent !== 'posthog') {
       return null;
     }
@@ -10642,15 +11098,37 @@ You can:
       return null;
     }
 
-    const projects: Array<{
-      id: string;
-      name: string;
-      organizationId?: string | null;
-      organizationName?: string | null;
-    }> = await this.mcpToolBridge.listPosthogProjects(userContext).catch((error) => {
-      this.logger.warn(`Failed to list PostHog projects for disambiguation: ${String(error)}`);
-      return [];
-    });
+    const listResult = await this.mcpToolBridge
+      .listPosthogProjects(userContext)
+      .then((projects) => ({ ok: true as const, projects }))
+      .catch((error) => {
+        this.logger.warn(`Failed to list PostHog projects for disambiguation: ${String(error)}`);
+        return { ok: false as const, error };
+      });
+
+    if (!listResult.ok) {
+      if (!this.isPosthogAuthListFailure(listResult.error)) {
+        this.logger.warn(
+          `PostHog project listing failed without auth signal; skipping disambiguation: ${String(listResult.error)}`,
+        );
+        return null;
+      }
+      return {
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationType: 'posthog',
+        integrationName: 'PostHog',
+        reason: 'reconnect_required',
+        requiredAction: 'reconnect',
+        scope: 'posthog:read',
+        toolName: 'posthogListProjects',
+        message:
+          "I can help with that, but PostHog needs to be reconnected. Reconnect it and I'll continue.",
+        resume: { message },
+      };
+    }
+
+    const projects = listResult.projects;
     if (projects.length <= 1) {
       if (projects.length === 1) {
         const only = projects[0];
