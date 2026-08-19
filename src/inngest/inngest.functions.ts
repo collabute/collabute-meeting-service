@@ -11,6 +11,7 @@ import type { ShareGeneratorService } from '../meetings/services/share-generator
 import type { MeetingSearchService } from '../meetings/services/meeting-search.service';
 import type { InboxClient } from '../common/clients/inbox.client';
 import type { GatewayScheduleClient } from '../common/clients/gateway-schedule.client';
+import type { CommunicationServiceClient } from '../common/clients/communication-service.client';
 import type { ScheduleAgentRunner } from '../chat/schedule-agent-runner.service';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
 import { createCalendarSyncWorkflow } from './workflows/calendar.workflow';
@@ -34,6 +35,7 @@ export interface InngestDependencies {
   actionDetector?: ActionDetectorService;
   scheduleClient?: GatewayScheduleClient;
   scheduleAgentRunner?: ScheduleAgentRunner;
+  commsClient?: CommunicationServiceClient;
 }
 
 export function createInngestFunctions(deps: InngestDependencies) {
@@ -70,6 +72,7 @@ export function createInngestFunctions(deps: InngestDependencies) {
         agentRunner: deps.scheduleAgentRunner,
         inboxClient: deps.inboxClient,
         websocket: deps.websocket,
+        commsClient: deps.commsClient,
       }),
     );
   }

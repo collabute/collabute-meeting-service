@@ -1342,6 +1342,112 @@ describe('ChatService smart routing', () => {
     ]);
   });
 
+  it('keeps generating after a missing integration so other tools can still answer', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([
+        {
+          type: 'tool_call',
+          toolCall: {
+            id: 'tool-1',
+            name: 'getMyTasks',
+            arguments: { limit: 10 },
+          },
+        },
+        {
+          type: 'tool_result',
+          toolResult: {
+            id: 'tool-1',
+            name: 'getMyTasks',
+            result: {
+              type: 'connect_prompt',
+              notConnected: true,
+              integrationType: 'linear',
+              integrationName: 'Linear or Jira',
+              reason: 'setup_required',
+              requiredAction: 'open_settings',
+              toolName: 'my_tasks',
+              message: 'I can help with that, but Linear or Jira isn\'t connected yet. Connect it and I\'ll continue.',
+            },
+          },
+        },
+        {
+          type: 'tool_call',
+          toolCall: {
+            id: 'tool-2',
+            name: 'getRecentMeetings',
+            arguments: { limit: 5 },
+          },
+        },
+        {
+          type: 'tool_result',
+          toolResult: {
+            id: 'tool-2',
+            name: 'getRecentMeetings',
+            result: {
+              type: 'meetings',
+              meetings: [{ title: 'Sprint review' }],
+            },
+          },
+        },
+        {
+          type: 'chunk',
+          content:
+            'What moved: Sprint review landed. Tasks are unavailable until Linear is connected.',
+        },
+        { type: 'done' },
+      ]),
+    );
+
+    const events: Array<{
+      type: string;
+      content?: string;
+      error?: string;
+      toolResultName?: string;
+    }> = [];
+    for await (const event of service.streamAgentChat(
+      'Write a Friday wrap from my meetings and tasks',
+      [],
+      userContext,
+      'conv_existing',
+    )) {
+      events.push({
+        type: event.type,
+        content: event.content,
+        error: event.error,
+        toolResultName: event.toolResult?.name,
+      });
+    }
+
+    expect(events).toEqual(
+      expect.arrayContaining([
+        { type: 'tool_result', content: undefined, error: undefined, toolResultName: 'getMyTasks' },
+        {
+          type: 'tool_result',
+          content: undefined,
+          error: undefined,
+          toolResultName: 'getRecentMeetings',
+        },
+        {
+          type: 'chunk',
+          content:
+            'What moved: Sprint review landed. Tasks are unavailable until Linear is connected.',
+          error: undefined,
+          toolResultName: undefined,
+        },
+        { type: 'done', content: 'conv_existing', error: undefined, toolResultName: undefined },
+      ]),
+    );
+    expect(events.some((event) => event.type === 'error')).toBe(false);
+    expect(service.saveConversationHistory).toHaveBeenCalledWith('conv_existing', [
+      { role: 'user', content: 'Write a Friday wrap from my meetings and tasks' },
+      {
+        role: 'assistant',
+        content:
+          'What moved: Sprint review landed. Tasks are unavailable until Linear is connected.',
+      },
+    ]);
+  });
+
   it('streams mixed-intent requests with the eligible mixed pool without buffering retry', async () => {
     service.aiService.generateChatText
       .mockResolvedValueOnce(JSON.stringify({ isCasual: false, intent: 'task' }))

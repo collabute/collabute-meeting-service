@@ -238,7 +238,13 @@ export interface DirectMessagePayload {
   text: string;
   blocks?: unknown[];
   card?: unknown;
-  reason?: 'after_meeting_announcement' | 'follow_up' | 'manual' | 'meeting_prep';
+  reason?:
+    | 'after_meeting_announcement'
+    | 'follow_up'
+    | 'manual'
+    | 'meeting_prep'
+    | 'schedule_run'
+    | 'schedule_run_failed';
 }
 
 /**

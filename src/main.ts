@@ -26,6 +26,7 @@ import { ShareGeneratorService } from './meetings/services/share-generator.servi
 import { MeetingSearchService } from './meetings/services/meeting-search.service';
 import { InboxClient } from './common/clients/inbox.client';
 import { GatewayScheduleClient } from './common/clients/gateway-schedule.client';
+import { CommunicationServiceClient } from './common/clients/communication-service.client';
 import { ScheduleAgentRunner } from './chat/schedule-agent-runner.service';
 import { PinoLoggerService } from './common/services/pino-logger.service';
 
@@ -88,6 +89,7 @@ async function bootstrap() {
     actionDetector: app.get(ActionDetectorService),
     scheduleClient: app.get(GatewayScheduleClient),
     scheduleAgentRunner: app.get(ScheduleAgentRunner),
+    commsClient: app.get(CommunicationServiceClient),
   });
 
   // Only the methods Inngest's serve API actually handles (GET/POST/PUT) may

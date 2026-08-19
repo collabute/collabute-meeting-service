@@ -288,11 +288,6 @@ export const buildToolSummary = (toolCalls: ToolCallData[]): string | null => {
     return buildVercelBillingSummary(vercelBillingResult);
   }
 
-  const notConnectedMessage = extractLatestNotConnectedMessage(toolCalls);
-  if (notConnectedMessage) {
-    return notConnectedMessage;
-  }
-
   const taskSummary = extractTaskSummary(toolCalls);
   if (taskSummary) {
     return taskSummary;
@@ -318,6 +313,11 @@ export const buildToolSummary = (toolCalls: ToolCallData[]): string | null => {
   const webPageSummary = extractLatestWebPageSummary(toolCalls);
   if (webPageSummary) {
     return webPageSummary;
+  }
+
+  const notConnectedMessage = extractLatestNotConnectedMessage(toolCalls);
+  if (notConnectedMessage) {
+    return notConnectedMessage;
   }
 
   return null;
