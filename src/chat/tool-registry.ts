@@ -20,6 +20,7 @@ export interface ToolRegistryEntry {
     | 'slack'
     | 'teams'
     | 'vercel'
+    | 'github'
     | 'linear'
     | 'jira'
     | 'posthog'

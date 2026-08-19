@@ -16,7 +16,7 @@ const ACK_PATTERNS = [/^(ok|okay|cool|nice|got it|sounds good|perfect|great)[!.?
 
 const WORK_INTENT_PATTERNS = [
   /\b(meeting|meetings|calendar|schedule|event|events|task|tasks|todo|todos|linear|jira|slack|feedback|project|projects|build|deploy|deployment|vercel|notion|issue|issues|ticket|tickets|summary|transcript|action items?|decision|upcoming|recent|today|tomorrow|free time)\b/,
-  /\b(show|check|get|find|list|summarize|create|update|assign|search|what(?:'s| is) my)\b/,
+  /\b(show|check|get|find|list|summarize|create|update|assign|implement|search|what(?:'s| is) my)\b/,
 ];
 
 function normalizeCasualMessage(message: string): string {

@@ -204,6 +204,7 @@ interface RoutedMessagePlan {
 
 interface IntentSignalSet {
   hasVercel: boolean;
+  hasGithub: boolean;
   hasPosthog: boolean;
   hasNotion: boolean;
   hasCalendar: boolean;
@@ -253,6 +254,7 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareImplementTask',
   'prepareCreateSchedule',
   'prepareCreateCalendarEvent',
   'prepareSendSlackMessage',
@@ -278,6 +280,7 @@ const DYNAMIC_TOOLING_STEP_HEADROOM = 2;
 const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
 const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
 const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
+const GITHUB_TOOL_NAMES = new Set<string>(TOOL_GROUPS.github);
 const POSTHOG_TOOL_NAMES = new Set<string>(TOOL_GROUPS.posthog);
 const NOTION_TOOL_NAMES = new Set<string>(TOOL_GROUPS.notion);
 const POSTHOG_PROJECT_SCOPED_TOOL_NAMES = new Set<string>([
@@ -307,6 +310,7 @@ const COMPANY_BRAIN_TOOL_NAMES = new Set<string>([
 
 const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
   'task_preview',
+  'implementation_preview',
   'bulk_task_preview',
   'calendar_event_preview',
   'schedule_preview',
@@ -323,6 +327,7 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareImplementTask',
   'prepareCreateSchedule',
   'prepareCreateCalendarEvent',
   'prepareUpdateCalendarEvent',
@@ -641,6 +646,15 @@ export class ChatService {
       posthogWebAnalyticsDigest: 'Loading PostHog web analytics',
       posthogLlmCostSummary: 'Loading PostHog LLM costs',
       posthogSearchDocs: 'Searching PostHog docs',
+      githubListRepositories: 'Listing GitHub repositories',
+      githubSearchIssues: 'Searching GitHub issues',
+      githubGetIssue: 'Loading GitHub issue',
+      githubSearchPullRequests: 'Searching GitHub pull requests',
+      githubGetPullRequest: 'Loading GitHub pull request',
+      githubGetFile: 'Reading GitHub file',
+      githubListWorkflowRuns: 'Listing GitHub Actions runs',
+      githubProposeAction: 'Drafting a GitHub proposal',
+      prepareImplementTask: 'Preparing implementation',
       searchNotion: 'Searching Notion',
       getNotionPage: 'Reading Notion page',
       getNotionDataSource: 'Loading Notion database schema',
@@ -699,6 +713,10 @@ export class ChatService {
         has(
           /\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/,
         ),
+      hasGithub:
+        has(
+          /\bgithub\b|\bgh\b|\bpull request\b|\bpull requests\b|\bprs?\b|\brepo(?:sitory|sitories)?\b|\bworkflow runs?\b|\bgithub actions\b/,
+        ),
       hasPosthog:
         scopedHints.hasPosthog ||
         has(
@@ -718,7 +736,7 @@ export class ChatService {
           /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\bjira\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
         ),
       hasTaskMutation: has(
-        /\b(create|add|update|assign|reassign|make|set up|build|mark|close|complete|done|finish|move|rename|edit|change|status)\b/,
+        /\b(create|add|update|assign|reassign|make|set up|build|implement|mark|close|complete|done|finish|move|rename|edit|change|status)\b/,
       ),
       hasSlack: hasSlackContext || scopedHints.hasSlack,
       hasTeams: hasTeamsContext,
@@ -758,6 +776,7 @@ export class ChatService {
     };
 
     if (signals.hasVercel) addCandidate('vercel');
+    if (signals.hasGithub) addCandidate('github');
     if (signals.hasPosthog) addCandidate('posthog');
     if (signals.hasNotion) addCandidate('notion');
     if (signals.hasCalendar) addCandidate('calendar');
@@ -809,6 +828,7 @@ export class ChatService {
             intent === 'teams' ||
             intent === 'general' ||
             intent === 'vercel' ||
+            intent === 'github' ||
             intent === 'posthog' ||
             intent === 'notion' ||
             intent === 'web' ||
@@ -1165,6 +1185,7 @@ export class ChatService {
       slack: 'Slack',
       teams: 'Microsoft Teams',
       vercel: 'Vercel deployments & billing',
+      github: 'GitHub repos, issues, PRs, and Actions',
       posthog: 'PostHog product analytics',
       notion: 'Notion pages & databases',
       web: 'public web search',
@@ -1214,6 +1235,7 @@ export class ChatService {
           add('notion');
           break;
         case 'github':
+          add('github');
           break;
       }
     }
@@ -2430,6 +2452,7 @@ export class ChatService {
       'prepareBulkCreateTasks',
       'prepareUpdateTask',
       'prepareAssignTask',
+      'prepareImplementTask',
       'confirmAction',
       'getTaskSuggestions',
       'posthogListProjects',
@@ -2558,6 +2581,15 @@ export class ChatService {
     const posthogTools: Record<string, ToolDefinition> = {};
     for (const [toolName, tool] of Object.entries(rawPosthogTools)) {
       posthogTools[toolName] = {
+        ...tool,
+        execute: wrapWithSpan(toolName, tool.execute),
+      };
+    }
+
+    const rawGithubTools = this.mcpToolBridge.buildGithubTools(userContext);
+    const githubTools: Record<string, ToolDefinition> = {};
+    for (const [toolName, tool] of Object.entries(rawGithubTools)) {
+      githubTools[toolName] = {
         ...tool,
         execute: wrapWithSpan(toolName, tool.execute),
       };
@@ -3277,6 +3309,27 @@ export class ChatService {
             args as Record<string, unknown>,
             sessionContext?.preferredTaskProvider,
           ),
+        ),
+      },
+
+      prepareImplementTask: {
+        description:
+          'Prepare a Cursor or Tembo implementation for a Linear or Jira task. Returns a confirmation strip only — it does not start the agent. The user Approves on the strip in the app. Do NOT call confirmAction after this tool. Never guess a GitHub repository; only pass repo if the user named owner/name.',
+        inputSchema: z.object({
+          taskIdentifier: z
+            .string()
+            .describe('Task ID or key (e.g., ENG-123 or internal task ID)'),
+          provider: z.enum(['cursor', 'tembo']).optional(),
+          repo: z
+            .string()
+            .optional()
+            .describe(
+              'GitHub repo as owner/name only if the user named it. Never invent one.',
+            ),
+          branch: z.string().optional(),
+        }),
+        execute: wrapWithSpan('prepareImplementTask', (args: unknown) =>
+          this.executePrepareImplementTask(userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -4021,6 +4074,8 @@ export class ChatService {
       },
 
       ...posthogTools,
+
+      ...githubTools,
 
       ...webSearchTools,
 
@@ -6213,6 +6268,74 @@ export class ChatService {
     };
 
     return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
+  }
+
+  private async executePrepareImplementTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const taskIdentifier = String(args.taskIdentifier ?? args.taskId ?? '').trim();
+    if (!taskIdentifier) {
+      return {
+        type: 'implementation_preview',
+        error: 'Task identifier is required',
+        requiresConfirmation: true,
+      };
+    }
+
+    const resolved = await this.resolveTaskId(userContext, taskIdentifier);
+    if (!resolved) {
+      return {
+        type: 'implementation_preview',
+        error: `Task "${taskIdentifier}" not found`,
+        requiresConfirmation: true,
+      };
+    }
+
+    let title: string | undefined;
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    if (taskServiceUrl) {
+      try {
+        const taskRes = await fetch(
+          `${taskServiceUrl}/external-tasks/${encodeURIComponent(resolved.taskId)}`,
+          { headers: this.buildTaskServiceHeaders(userContext) },
+        );
+        if (taskRes.ok) {
+          const taskData = (await taskRes.json()) as {
+            task?: { title?: string; providerType?: string };
+          };
+          const providerType = taskData.task?.providerType?.toUpperCase();
+          if (providerType && providerType !== 'LINEAR' && providerType !== 'JIRA') {
+            return {
+              type: 'implementation_preview',
+              error: 'Implement is only available for Linear and Jira tasks',
+              requiresConfirmation: true,
+            };
+          }
+          title = taskData.task?.title;
+        }
+      } catch {
+        // Title is optional; the strip still works with taskId/key.
+      }
+    }
+
+    const rawRepo = typeof args.repo === 'string' ? args.repo.trim() : '';
+    const suggestedRepo = /^[^/\s]+\/[^/\s]+$/.test(rawRepo) ? rawRepo : undefined;
+    const suggestedProvider =
+      args.provider === 'cursor' || args.provider === 'tembo' ? args.provider : undefined;
+    const suggestedBranch =
+      typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : undefined;
+
+    return {
+      type: 'implementation_preview',
+      taskId: resolved.taskId,
+      taskKey: resolved.taskKey,
+      title,
+      suggestedRepo,
+      suggestedProvider,
+      suggestedBranch,
+      requiresConfirmation: true,
+    };
   }
 
   private async maybeAutoExecutePreparedTaskAction(
@@ -9511,6 +9634,23 @@ When the user asks about Vercel, choose tools intentionally and avoid explorator
 - These tools are for querying Vercel state, deployments, logs, billing, and project metadata. Do not use them to create or update Linear tasks just because task content mentions Vercel.`);
     }
 
+    if (this.hasAnyTool(toolNames, GITHUB_TOOL_NAMES)) {
+      capabilities.push('- GitHub repositories, issues, pull requests, files, and Actions runs');
+      toolGuidance.push(
+        '- For GitHub evidence: use list/search tools first, then fetch a specific issue, PR, file, or workflow run.',
+      );
+      conditionalSections.push(`## GitHub Interaction Rules
+GitHub tools are read-only except githubProposeAction, which only creates a pending proposal.
+- Prefer owner/repo when the user names a repository. If they do not, use 'githubListRepositories' first.
+- Issues: 'githubSearchIssues' then 'githubGetIssue' when a number is known.
+- Pull requests: 'githubSearchPullRequests' then 'githubGetPullRequest'.
+- Files: 'githubGetFile' with repository + path. Pass ref only when the user names a branch or SHA.
+- Actions: 'githubListWorkflowRuns' for recent CI status.
+- Do not create, merge, or comment on pull requests from Collabute. There is no create-PR tool.
+- If GitHub is not connected, use the connect card from the tool result. Do not ask for a personal access token or send the user to Settings.
+- githubProposeAction drafts a coding-agent proposal only. Never claim Cursor or Tembo started until a later confirmation flow exists.`);
+    }
+
     if (this.hasAnyTool(toolNames, POSTHOG_TOOL_NAMES)) {
       capabilities.push(
         '- PostHog product analytics, dashboards, errors, web analytics, and LLM cost evidence',
@@ -9568,6 +9708,11 @@ PostHog tools are read-only and require a PostHog projectId for project data.
       ) {
         mutationGuidelines.push(
           `- Tasks: use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask first.`,
+        );
+      }
+      if (toolNames.includes('prepareImplementTask')) {
+        mutationGuidelines.push(
+          `- Implementations: use prepareImplementTask to open a confirmation strip. Do NOT call confirmAction — the user Approves on the strip. Never guess a repository.`,
         );
       }
       if (toolNames.includes('prepareSendSlackMessage')) {
@@ -15076,7 +15221,7 @@ Rules:
 - intent: Only classify if NOT casual. Categories:
   - calendar: Schedule, meetings today, upcoming events, free time
   - meeting: Meeting notes, transcripts, summaries, what was discussed, company-brain imports/search
-  - task: Explicit tasks, todos, Linear/Jira issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign tasks. Do NOT use task for broad org/workplace catch-up questions.
+  - task: Explicit tasks, todos, Linear/Jira issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign/implement tasks. Do NOT use task for broad org/workplace catch-up questions.
   - slack: Slack messages, channels, conversations
   - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
   - posthog: Product analytics, funnels, dashboards, insights, HogQL, web analytics, error tracking, LLM costs in PostHog
@@ -15119,6 +15264,7 @@ Respond with ONLY valid JSON:`;
         'slack',
         'teams',
         'vercel',
+        'github',
         'posthog',
         'notion',
         'web',
@@ -15132,6 +15278,7 @@ Respond with ONLY valid JSON:`;
           ? 5
           : intent === 'general' ||
               intent === 'vercel' ||
+              intent === 'github' ||
               intent === 'posthog' ||
               intent === 'notion' ||
               intent === 'web'

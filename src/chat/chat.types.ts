@@ -237,6 +237,7 @@ export type ChatIntent =
   | 'slack' // Slack messages, channels
   | 'teams' // Microsoft Teams messages, channels
   | 'vercel' // Vercel deployments and runtime logs
+  | 'github' // GitHub repos, issues, PRs, files, and Actions
   | 'posthog' // PostHog analytics, dashboards, errors, and LLM costs
   | 'notion' // Notion pages, databases, and workspace docs
   | 'web' // Public web search and page reading
@@ -281,6 +282,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareBulkCreateTasks',
     'prepareUpdateTask',
     'prepareAssignTask',
+    'prepareImplementTask',
     'prepareCreateSchedule',
     'confirmAction',
   ],
@@ -319,6 +321,17 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'findVercelBillingOptimizationGaps',
     'getVercelAccessLink',
     'fetchVercelUrl',
+  ],
+  github: [
+    'githubListRepositories',
+    'githubSearchIssues',
+    'githubGetIssue',
+    'githubSearchPullRequests',
+    'githubGetPullRequest',
+    'githubGetFile',
+    'githubListWorkflowRuns',
+    'githubProposeAction',
+    'prepareImplementTask',
   ],
   posthog: [
     'posthogListProjects',

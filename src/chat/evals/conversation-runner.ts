@@ -52,6 +52,7 @@ const PREVIEW_ARTIFACT_BY_TOOL: Record<string, string> = {
   prepareBulkCreateTasks: 'bulk_task_preview',
   prepareUpdateTask: 'task_preview',
   prepareAssignTask: 'task_preview',
+  prepareImplementTask: 'implementation_preview',
   prepareSendSlackMessage: 'slack_message_preview',
   prepareCreateLinearSubIssue: 'linear_issue_preview',
   prepareUpdateLinearIssue: 'linear_issue_preview',

@@ -43,6 +43,7 @@ const TASK_WRITE_TOOLS = new Set([
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareImplementTask',
 ]);
 
 const SLACK_READ_TOOLS = new Set([
@@ -92,6 +93,18 @@ const VERCEL_BILLING_TOOLS = new Set([
   'summarizeVercelBilling',
   'findVercelBillingOptimizationGaps',
 ]);
+
+const GITHUB_READ_TOOLS = new Set([
+  'githubListRepositories',
+  'githubSearchIssues',
+  'githubGetIssue',
+  'githubSearchPullRequests',
+  'githubGetPullRequest',
+  'githubGetFile',
+  'githubListWorkflowRuns',
+]);
+
+const GITHUB_PROPOSE_TOOLS = new Set(['githubProposeAction']);
 
 const POSTHOG_READ_TOOLS = new Set([
   'posthogListProjects',
@@ -178,6 +191,7 @@ export function getToolIntegrationMeta(toolName: string): {
     | 'slack'
     | 'teams'
     | 'vercel'
+    | 'github'
     | 'linear'
     | 'jira'
     | 'posthog'
@@ -196,6 +210,9 @@ export function getToolIntegrationMeta(toolName: string): {
   }
   if (VERCEL_READ_TOOLS.has(toolName)) {
     return { requiredIntegration: 'vercel' };
+  }
+  if (GITHUB_READ_TOOLS.has(toolName) || GITHUB_PROPOSE_TOOLS.has(toolName)) {
+    return { requiredIntegration: 'github' };
   }
   if (POSTHOG_READ_TOOLS.has(toolName)) {
     return { requiredIntegration: 'posthog' };
@@ -456,6 +473,13 @@ export function authorizeToolAccess(
         allowed: false,
         reason: 'You do not have permission to access Vercel billing tools.',
       };
+    }
+    return { allowed: true };
+  }
+
+  if (GITHUB_READ_TOOLS.has(toolName) || GITHUB_PROPOSE_TOOLS.has(toolName)) {
+    if (!canReadIntegrations(userContext)) {
+      return { allowed: false, reason: 'You do not have permission to access GitHub tools.' };
     }
     return { allowed: true };
   }

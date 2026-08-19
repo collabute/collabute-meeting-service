@@ -35,6 +35,7 @@ const INTENT_KEYWORDS: Record<ChatIntent, RegExp[]> = {
   slack: [/\bslack|channel|thread|reply|message|dm\b/i],
   teams: [/\bteams|microsoft teams|channel|thread|reply|message|chat\b/i],
   vercel: [/\bvercel|deploy(?:ment)?|runtime|build|billing|logs?\b/i],
+  github: [/\bgithub|gh\b|pull request|repo(?:sitory|sitories)?|workflow run|github actions\b/i],
   posthog: [/\bposthog|analytics|funnel|dashboard|hogql|conversion|error tracking|llm cost\b/i],
   notion: [/\bnotion\b|\bwiki\b/i],
   web: [/\bweb search\b|\bsearch the web\b|\bgoogle\b|\bnews\b/i],

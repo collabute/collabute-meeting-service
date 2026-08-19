@@ -89,6 +89,7 @@ describe('ChatService smart routing', () => {
     prepareBulkCreateTasks: makeTool(),
     prepareUpdateTask: makeTool(),
     prepareAssignTask: makeTool(),
+    prepareImplementTask: makeTool(),
     prepareCompanyBrainIngestion: makeTool(),
     searchCompanyBrain: makeTool(),
     getCompanyBrainIngestionStatus: makeTool(),
@@ -181,6 +182,7 @@ describe('ChatService smart routing', () => {
       getPosthogStatus: jest.fn().mockResolvedValue({ isConnected: true, status: 'connected' }),
       listPosthogProjects: jest.fn().mockResolvedValue([]),
       buildPosthogTools: jest.fn().mockReturnValue({}),
+      buildGithubTools: jest.fn().mockReturnValue({}),
       buildNotionTools: jest.fn().mockReturnValue({}),
       buildGmailTools: jest.fn().mockReturnValue({}),
     };
