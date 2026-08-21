@@ -64,7 +64,7 @@ import {
   implementationWorkTitle,
   PREPARE_IMPLEMENT_TASK_DESCRIPTION,
 } from './implementation-prepare';
-import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
+import { getInstantCasualResponse } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
 import type { EvidenceItem } from './evidence.types';
@@ -1556,10 +1556,10 @@ export class ChatService {
 
   /**
    * Stream chat response with AI-driven tool calling
-   * Flow matches the diagram:
+   * Flow:
    * 1. User Message → Extract Text
-   * 2. Casual Check (Fast LLM) → If casual: Fast Response
-   * 3. If not casual: Classify Intent → Filter Tools by Intent
+   * 2. Instant regex or fast triage → If direct: Fast Response (no tools)
+   * 3. If tools needed: Classify Intent → Filter Tools by Intent
    * 4. Check Cache → Execute with maxSteps → Cache Results → Stream Response
    */
   async *streamChat(
@@ -1699,55 +1699,66 @@ export class ChatService {
       return;
     }
 
-    const instantCasualResponse =
-      pastedTexts.length === 0 ? getInstantCasualResponse(routingText, userContext.userName) : null;
-    const shouldUseInstantCasualResponse =
-      instantCasualResponse !== null &&
-      (history.length === 0 || isShortAcknowledgmentMessage(routingText));
-    if (shouldUseInstantCasualResponse && instantCasualResponse) {
-      const trace = this.analytics.createTrace({
-        name: 'chat-casual-instant',
-        userId: userContext.userId,
-        sessionId: conversationId,
-        input: { message: durableUserContent },
-        metadata: {
-          organizationId: userContext.organizationId,
-          userName: userContext.userName,
-          fastPath: true,
-          instantResponse: true,
-        },
-      });
+    const hasFileAttachments = input.parts?.some((part) => part.type === 'file') ?? false;
+    const canAnswerDirectly =
+      pastedTexts.length === 0 && !hasFileAttachments && input.selection === undefined;
+    if (canAnswerDirectly) {
+      const instantCasualResponse = getInstantCasualResponse(
+        routingText,
+        userContext.userName,
+      );
+      if (instantCasualResponse) {
+        const trace = this.analytics.createTrace({
+          name: 'chat-casual-instant',
+          userId: userContext.userId,
+          sessionId: conversationId,
+          input: { message: durableUserContent },
+          metadata: {
+            organizationId: userContext.organizationId,
+            userName: userContext.userName,
+            fastPath: true,
+            instantResponse: true,
+          },
+        });
 
-      history.push({ role: 'user', content: durableUserContent });
-      history.push({ role: 'assistant', content: instantCasualResponse });
+        history.push({ role: 'user', content: durableUserContent });
+        history.push({ role: 'assistant', content: instantCasualResponse });
 
-      trace?.update({
-        output: {
-          response: instantCasualResponse,
-          fastPath: true,
-          instantResponse: true,
-          totalDurationMs: Date.now() - requestStartedAt,
-          llmStartDelayMs: 0,
-          timeToFirstChunkMs: 0,
-        },
-      });
-      trace?.end();
-      this.analytics.flush().catch(() => {});
+        trace?.update({
+          output: {
+            response: instantCasualResponse,
+            fastPath: true,
+            instantResponse: true,
+            totalDurationMs: Date.now() - requestStartedAt,
+            llmStartDelayMs: 0,
+            timeToFirstChunkMs: 0,
+          },
+        });
+        trace?.end();
+        this.analytics.flush().catch(() => {});
 
-      this.schedulePostStreamFinalization('instant casual response', async () => {
+        this.schedulePostStreamFinalization('instant casual response', async () => {
+          await this.saveConversationHistory(conversationId, history);
+          await this.persistHomeChatTurnIfNeeded(
+            input,
+            conversationId,
+            userContext,
+            durableUserContent,
+            instantCasualResponse,
+          );
+        });
+
+        yield { type: 'chunk', content: this.sanitizePublicOutput(instantCasualResponse) };
+        yield { type: 'done', content: conversationId };
+        return;
+      }
+
+      const triage = await this.triageMessage(routingText, history.length);
+      if (triage.direct) {
         await this.saveConversationHistory(conversationId, history);
-        await this.persistHomeChatTurnIfNeeded(
-          input,
-          conversationId,
-          userContext,
-          durableUserContent,
-          instantCasualResponse,
-        );
-      });
-
-      yield { type: 'chunk', content: this.sanitizePublicOutput(instantCasualResponse) };
-      yield { type: 'done', content: conversationId };
-      return;
+        yield* this.streamCasualResponse({ ...input, conversationId }, userContext);
+        return;
+      }
     }
 
     yield this.createProgressStep(
@@ -1820,6 +1831,7 @@ export class ChatService {
       effectiveRoutedPlan,
       conversationScope,
       authorizationSettings,
+      mentionedIntegrations,
     );
     conversationScope = await this.getConversationScopeMemory(conversationId);
     if (posthogPreflight) {
@@ -11129,25 +11141,13 @@ You can:
   private needsPosthogIntegrationPreflight(
     message: string,
     routedPlan: RoutedMessagePlan,
+    mentionedIntegrations: IntegrationMentionProvider[] = [],
   ): boolean {
     if (routedPlan.primaryIntent === 'posthog') return true;
-    if (
-      routedPlan.selectedTools.some(
-        (toolName) =>
-          POSTHOG_TOOL_NAMES.has(toolName) || POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName),
-      )
-    ) {
-      return true;
-    }
-    if (
-      routedPlan.selectedTools.includes('prepareCreateSchedule') &&
-      this.messageNeedsPosthog(message)
-    ) {
-      return true;
-    }
+    if (mentionedIntegrations.includes('posthog')) return true;
+    if (this.messageNeedsPosthog(message)) return true;
     return (
-      /posthog/i.test(message) &&
-      /daily|report|automat|schedule|recurring|every\s+day|scorecard/i.test(message)
+      routedPlan.selectedTools.includes('prepareCreateSchedule') && this.messageNeedsPosthog(message)
     );
   }
 
@@ -11183,6 +11183,7 @@ You can:
     routedPlan: RoutedMessagePlan,
     scopeMemory: ConversationScopeMemory,
     orgSettings: OrganizationToolSettings,
+    mentionedIntegrations: IntegrationMentionProvider[] = [],
   ): Promise<
     | DisambiguationPromptResult
     | {
@@ -11199,7 +11200,7 @@ You can:
       }
     | null
   > {
-    if (!this.needsPosthogIntegrationPreflight(message, routedPlan)) {
+    if (!this.needsPosthogIntegrationPreflight(message, routedPlan, mentionedIntegrations)) {
       return null;
     }
 
@@ -15180,11 +15181,7 @@ You can:
   }
 
   /**
-   * Step 2a: Fast Response Path (Casual Messages)
-   * Used when casual check returns true
-   * - Uses fast model for quick response
-   * - No tool calls
-   * - Streams response chunks
+   * Direct-answer stream after triage. Fast model, no tools, no integration preflights.
    */
   private async *streamCasualResponse(
     input: ChatMessageInput,
@@ -15219,8 +15216,10 @@ You can:
       },
     });
 
-    const casualPrompt = `You are Collabute, a polished enterprise AI assistant. The user sent a casual greeting or acknowledgment.
-Respond naturally and briefly (1-2 sentences). Be warm, calm, and professional without sounding stiff.
+    const casualPrompt = `You are Collabute, a polished enterprise AI assistant. Answer directly with no tools.
+Greetings and thanks: 1-2 warm, calm sentences.
+Chitchat or general knowledge: a brief factual reply.
+Do not ask to connect integrations or claim you looked up workspace data.
 User name: ${userContext.userName || 'User'}`;
 
     try {
@@ -15228,13 +15227,9 @@ User name: ${userContext.userName || 'User'}`;
       history.push({ role: 'user', content: textContent });
       await this.saveConversationHistory(conversationId, history);
 
-      // Use fast model for casual responses to reduce latency
       const stream = this.aiService.streamChatText({
         model: FAST_CLASSIFY_MODEL,
-        messages: [
-          { role: 'system', content: casualPrompt },
-          { role: 'user', content: textContent },
-        ],
+        messages: [{ role: 'system', content: casualPrompt }, ...history],
         analytics: this.buildHomepageAnalyticsContext(userContext, {
           traceId: conversationId,
           surface: 'homepage-chat-casual',
@@ -15296,6 +15291,43 @@ User name: ${userContext.userName || 'User'}`;
       this.analytics.flush().catch(() => {});
       this.aiService.flushLlmAnalytics().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
+    }
+  }
+
+  /**
+   * Fast gate before tool routing. Direct replies skip scope, tools, and integration preflights.
+   */
+  private async triageMessage(
+    message: string,
+    historyLength: number,
+  ): Promise<{ direct: boolean }> {
+    const triagePrompt = `Decide if this user message can be answered directly, with no workspace tools or data.
+
+Return JSON only: {"direct": true} or {"direct": false}
+
+direct=true: greetings, thanks, acknowledgments, chitchat, or general knowledge that does not need this user's meetings, tasks, calendar, Slack, PostHog, Vercel, Notion, or other workspace data. Any language.
+
+direct=false: anything that needs workspace tools, live/org data, integrations, creating or updating records, or continuing a prior work request.
+
+This conversation already has ${historyLength} messages. If history is non-empty, treat follow-ups that could continue prior work as direct=false.
+
+Message: "${message}"`;
+
+    try {
+      const response = await this.aiService.generateChatText({
+        model: FAST_CLASSIFY_MODEL,
+        messages: [{ role: 'user', content: triagePrompt }],
+      });
+
+      const trimmed = response.trim();
+      const jsonMatch =
+        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) || trimmed.match(/(\{[\s\S]*\})/);
+      const jsonStr = jsonMatch ? jsonMatch[1] : trimmed;
+      const parsed = JSON.parse(jsonStr) as { direct?: boolean };
+      return { direct: parsed.direct === true };
+    } catch (error) {
+      this.logger.warn(`Message triage failed: ${error}, falling through to tool routing`);
+      return { direct: false };
     }
   }
 
