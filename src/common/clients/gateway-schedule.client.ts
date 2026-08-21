@@ -111,6 +111,51 @@ export class GatewayScheduleClient {
     );
   }
 
+  async deliverRunEmail(input: {
+    userId: string;
+    organizationId: string;
+    scheduleId: string;
+    runId: string;
+    status: 'completed' | 'failed';
+    title: string;
+    description?: string;
+  }): Promise<void> {
+    if (!this.gatewayUrl || !this.internalKey) {
+      this.logger.warn('Gateway schedule client not configured');
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT);
+
+    try {
+      const response = await fetch(`${this.gatewayUrl}/api/schedules/internal/deliver-email`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-internal-key': this.internalKey,
+        },
+        body: JSON.stringify(input),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        this.logger.warn(
+          `Schedule email delivery request failed for run ${input.runId}: ${response.status}`,
+        );
+      }
+    } catch (error) {
+      // Soft-fail: email delivery must never fail the schedule run itself.
+      this.logger.warn(
+        `Schedule email delivery error for run ${input.runId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
   private async getJson<T>(path: string): Promise<T | null> {
     if (!this.gatewayUrl || !this.internalKey) {
       this.logger.warn('Gateway schedule client not configured');
