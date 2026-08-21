@@ -20,7 +20,7 @@ describe('ShareLinkService', () => {
 
     it('builds a URL from the default base when SHARE_BASE_URL is unset', () => {
       delete process.env.SHARE_BASE_URL;
-      expect(service.buildShareUrl('abc123')).toBe('https://collabute.com/share/abc123');
+      expect(service.buildShareUrl('abc123')).toBe('https://collabute.ai/share/abc123');
     });
 
     it('builds a URL from SHARE_BASE_URL when set', () => {
