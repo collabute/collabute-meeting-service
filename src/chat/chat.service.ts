@@ -60,6 +60,10 @@ import {
 import { buildFallbackResponse, buildToolSummary } from './response-guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { buildSignedInternalHeaders } from '../common/utils/internal-context';
+import {
+  implementationWorkTitle,
+  PREPARE_IMPLEMENT_TASK_DESCRIPTION,
+} from './implementation-prepare';
 import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
@@ -210,6 +214,8 @@ interface IntentSignalSet {
   hasCalendar: boolean;
   hasTask: boolean;
   hasTaskMutation: boolean;
+  hasCodeWork: boolean;
+  hasTicketWrite: boolean;
   hasSlack: boolean;
   hasTeams: boolean;
   hasInsights: boolean;
@@ -736,8 +742,14 @@ export class ChatService {
           /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\bjira\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
         ),
       hasTaskMutation: has(
-        /\b(create|add|update|assign|reassign|make|set up|build|implement|mark|close|complete|done|finish|move|rename|edit|change|status)\b/,
+        /\b(create|add|update|assign|reassign|make|set up|build|implement|mark|close|complete|done|finish|move|rename|edit|change|status|fix|refactor|ship|typecheck|type-check)\b/,
       ),
+      hasCodeWork: has(
+        /\b(?:implement|refactor|typecheck|type-check|type check|open a pr|submit a pr|pull request|ship (?:it|this)|fix the|fix a|add (?:a |the )?(?:typecheck|ci|test)|write (?:the |a )?(?:pr|patch|fix))\b/,
+      ),
+      hasTicketWrite:
+        has(/\b(?:create|update|assign|reassign|mark|close|bulk create)\b/) &&
+        has(/\b(?:task|tasks|ticket|issue|todo|todos)\b/),
       hasSlack: hasSlackContext || scopedHints.hasSlack,
       hasTeams: hasTeamsContext,
       hasInsights:
@@ -780,7 +792,7 @@ export class ChatService {
     if (signals.hasPosthog) addCandidate('posthog');
     if (signals.hasNotion) addCandidate('notion');
     if (signals.hasCalendar) addCandidate('calendar');
-    if (signals.hasTask) addCandidate('task');
+    if (signals.hasTask || signals.hasCodeWork) addCandidate('task');
     if (signals.hasSlack) addCandidate('slack');
     if (signals.hasTeams) addCandidate('teams');
     if (signals.hasInsights) addCandidate('insights');
@@ -800,6 +812,9 @@ export class ChatService {
     if (signals.hasOrgOverview && candidates.length > 0) {
       primaryIntent = 'general';
       routeReason = 'rule:org_overview';
+    } else if (signals.hasCodeWork && !signals.hasTicketWrite && candidates.includes('task')) {
+      primaryIntent = 'task';
+      routeReason = 'rule:code_work';
     } else if (candidates.length === 0) {
       const classified = await this.classifyMessage(message);
       primaryIntent = classified.intent;
@@ -3330,12 +3345,17 @@ export class ChatService {
       },
 
       prepareImplementTask: {
-        description:
-          'Prepare a Cursor or Tembo implementation for a Linear or Jira task. Returns a confirmation strip only — it does not start the agent. The user Approves on the strip in the app. Do NOT call confirmAction after this tool. Never guess a GitHub repository; only pass repo if the user named owner/name.',
+        description: PREPARE_IMPLEMENT_TASK_DESCRIPTION,
         inputSchema: z.object({
           taskIdentifier: z
             .string()
-            .describe('Task ID or key (e.g., ENG-123 or internal task ID)'),
+            .optional()
+            .describe('Task ID or key only if the user named one (e.g. ENG-123)'),
+          title: z.string().optional().describe('Short title when creating a task for this work'),
+          prompt: z
+            .string()
+            .optional()
+            .describe('What to implement. Required when taskIdentifier is omitted.'),
           provider: z.enum(['cursor', 'tembo']).optional(),
           repo: z
             .string()
@@ -6290,28 +6310,51 @@ export class ChatService {
   private async executePrepareImplementTask(
     userContext: UserContext,
     args: Record<string, unknown>,
+    defaultTaskIdentifier?: string,
   ): Promise<Record<string, unknown>> {
-    const taskIdentifier = String(args.taskIdentifier ?? args.taskId ?? '').trim();
-    if (!taskIdentifier) {
-      return {
-        type: 'implementation_preview',
-        error: 'Task identifier is required',
-        requiresConfirmation: true,
-      };
-    }
+    const taskIdentifier = String(
+      args.taskIdentifier ?? args.taskId ?? defaultTaskIdentifier ?? '',
+    ).trim();
 
-    const resolved = await this.resolveTaskId(userContext, taskIdentifier);
-    if (!resolved) {
-      return {
-        type: 'implementation_preview',
-        error: `Task "${taskIdentifier}" not found`,
-        requiresConfirmation: true,
-      };
-    }
-
+    let resolved: { taskId: string; taskKey?: string } | null = null;
     let title: string | undefined;
+
+    if (taskIdentifier) {
+      resolved = await this.resolveTaskId(userContext, taskIdentifier);
+      if (!resolved) {
+        return {
+          type: 'implementation_preview',
+          error: `Task "${taskIdentifier}" not found`,
+          requiresConfirmation: true,
+        };
+      }
+    } else {
+      const workTitle = implementationWorkTitle(args);
+      if (!workTitle) {
+        return {
+          type: 'implementation_preview',
+          error: 'Describe the work to implement.',
+          requiresConfirmation: true,
+        };
+      }
+      const created = await this.createTaskForImplementation(
+        userContext,
+        workTitle,
+        typeof args.prompt === 'string' ? args.prompt.trim() : undefined,
+      );
+      if ('error' in created) {
+        return {
+          type: 'implementation_preview',
+          error: created.error,
+          requiresConfirmation: true,
+        };
+      }
+      resolved = created;
+      title = workTitle;
+    }
+
     const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    if (taskServiceUrl) {
+    if (taskServiceUrl && !title) {
       try {
         const taskRes = await fetch(
           `${taskServiceUrl}/external-tasks/${encodeURIComponent(resolved.taskId)}`,
@@ -6319,16 +6362,8 @@ export class ChatService {
         );
         if (taskRes.ok) {
           const taskData = (await taskRes.json()) as {
-            task?: { title?: string; providerType?: string };
+            task?: { title?: string };
           };
-          const providerType = taskData.task?.providerType?.toUpperCase();
-          if (providerType && providerType !== 'LINEAR' && providerType !== 'JIRA') {
-            return {
-              type: 'implementation_preview',
-              error: 'Implement is only available for Linear and Jira tasks',
-              requiresConfirmation: true,
-            };
-          }
           title = taskData.task?.title;
         }
       } catch {
@@ -6353,6 +6388,50 @@ export class ChatService {
       suggestedBranch,
       requiresConfirmation: true,
     };
+  }
+
+  private async createTaskForImplementation(
+    userContext: UserContext,
+    title: string,
+    description?: string,
+  ): Promise<{ taskId: string; taskKey?: string } | { error: string }> {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    if (!taskServiceUrl) {
+      return { error: 'Task service not available' };
+    }
+
+    const { provider, error } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return { error: error ?? 'No task destination is available' };
+    }
+
+    try {
+      const res = await fetch(`${taskServiceUrl}/external-tasks`, {
+        method: 'POST',
+        headers: this.buildTaskServiceHeaders(userContext),
+        body: JSON.stringify({
+          providerType: provider,
+          title,
+          description: description || undefined,
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        this.logger.error(`Implement task create error: ${res.status} ${errText}`);
+        return { error: 'Failed to create a task for this implementation' };
+      }
+      const data = (await res.json()) as {
+        task?: { id?: string; externalKey?: string };
+      };
+      const taskId = data.task?.id;
+      if (!taskId) {
+        return { error: 'Failed to create a task for this implementation' };
+      }
+      return { taskId, taskKey: data.task?.externalKey };
+    } catch (createError) {
+      this.logger.error(`Implement task create failed: ${createError}`);
+      return { error: 'Failed to create a task for this implementation' };
+    }
   }
 
   private async maybeAutoExecutePreparedTaskAction(
@@ -9667,8 +9746,9 @@ GitHub tools are read-only except githubProposeAction, which only creates a pend
 - Files: 'githubGetFile' with repository + path. Pass ref only when the user names a branch or SHA.
 - Actions: 'githubListWorkflowRuns' for recent CI status.
 - Do not create, merge, or comment on pull requests from Collabute. There is no create-PR tool.
+- To change code or open a PR, call prepareImplementTask. Cursor or Tembo opens the PR after the user Approves the strip.
 - If GitHub is not connected, use the connect card from the tool result. Do not ask for a personal access token or send the user to Settings.
-- githubProposeAction drafts a coding-agent proposal only. Never claim Cursor or Tembo started until a later confirmation flow exists.`);
+- githubProposeAction drafts a coding-agent proposal only. Never claim Cursor or Tembo started until the user Approves the implementation strip.`);
     }
 
     if (this.hasAnyTool(toolNames, POSTHOG_TOOL_NAMES)) {
@@ -9732,7 +9812,7 @@ PostHog tools are read-only and require a PostHog projectId for project data.
       }
       if (toolNames.includes('prepareImplementTask')) {
         mutationGuidelines.push(
-          `- Implementations: use prepareImplementTask to open a confirmation strip. Do NOT call confirmAction — the user Approves on the strip. Never guess a repository.`,
+          `- Implementations: if the user wants code changed or a PR (fix, add, implement, refactor, typecheck, ship), call prepareImplementTask. Do not write a setup-blocked card. Do not ask them to create a ticket. Pass taskIdentifier only when they named a key. Do NOT call confirmAction — the user Approves on the strip. Never guess a repository.`,
         );
       }
       if (toolNames.includes('prepareSendSlackMessage')) {
@@ -15241,7 +15321,7 @@ Rules:
 - intent: Only classify if NOT casual. Categories:
   - calendar: Schedule, meetings today, upcoming events, free time
   - meeting: Meeting notes, transcripts, summaries, what was discussed, company-brain imports/search
-  - task: Explicit tasks, todos, Linear/Jira issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign/implement tasks. Do NOT use task for broad org/workplace catch-up questions.
+  - task: Explicit tasks, todos, Linear/Jira issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign/implement tasks, fix code, add CI/typecheck, refactor, ship a change, or open a PR. Do NOT use task for broad org/workplace catch-up questions.
   - slack: Slack messages, channels, conversations
   - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
   - posthog: Product analytics, funnels, dashboards, insights, HogQL, web analytics, error tracking, LLM costs in PostHog

@@ -1540,3 +1540,174 @@ describe('ChatService smart routing', () => {
     expect(result).not.toEqual(expect.arrayContaining([expect.objectContaining({ type: 'file' })]));
   });
 });
+
+describe('ChatService code-work routing', () => {
+  let service: any;
+  const userContext: UserContext = {
+    userId: 'user_1',
+    userName: 'User',
+    userEmail: 'user@example.com',
+    organizationId: 'org_1',
+    organizationName: 'Org',
+  };
+  const allTools: Record<string, ToolDefinition> = {
+    fetchWorkspaceContext: makeTool(),
+    prepareCreateTask: makeTool(),
+    prepareImplementTask: makeTool(),
+    prepareUpdateTask: makeTool(),
+    confirmAction: makeTool(),
+    githubListRepositories: makeTool(),
+    githubProposeAction: makeTool(),
+  };
+
+  beforeEach(() => {
+    service = Object.create(ChatService.prototype) as any;
+    service.logger = { error: jest.fn(), warn: jest.fn(), debug: jest.fn(), log: jest.fn() };
+    service.aiService = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      generateChatText: jest
+        .fn()
+        .mockResolvedValue(JSON.stringify({ isCasual: false, intent: 'general' })),
+    };
+  });
+
+  it.each([
+    'add a typecheck command',
+    'fix the login bug',
+    'open a PR for the typecheck command',
+  ])('routes "%s" to prepareImplementTask', async (message) => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(message, {}, allTools);
+
+    expect(plan.intent).toBe('task');
+    expect(plan.routeReason).toBe('rule:code_work');
+    expect(plan.selectedTools).toEqual(expect.arrayContaining(['prepareImplementTask']));
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatService.executePrepareImplementTask', () => {
+  const userContext: UserContext = {
+    userId: 'user_1',
+    userName: 'User',
+    userEmail: 'user@example.com',
+    organizationId: 'org_1',
+    organizationName: 'Org',
+  };
+
+  const originalFetch = global.fetch;
+  const originalTaskUrl = process.env.TASK_SERVICE_URL;
+
+  let service: {
+    logger: { error: jest.Mock };
+    getActiveTaskProvider: jest.Mock;
+    resolveTaskId: jest.Mock;
+    buildTaskServiceHeaders: jest.Mock;
+    executePrepareImplementTask: (
+      context: UserContext,
+      args: Record<string, unknown>,
+      defaultTaskIdentifier?: string,
+    ) => Promise<Record<string, unknown>>;
+  };
+
+  beforeEach(() => {
+    process.env.TASK_SERVICE_URL = 'http://task.test';
+    service = Object.create(ChatService.prototype) as typeof service;
+    service.logger = { error: jest.fn() };
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'COLLABUTE' });
+    service.resolveTaskId = jest.fn();
+    service.buildTaskServiceHeaders = jest.fn().mockReturnValue({ Authorization: 'internal' });
+    global.fetch = jest.fn() as typeof fetch;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    process.env.TASK_SERVICE_URL = originalTaskUrl;
+  });
+
+  it('errors when title and prompt are empty', async () => {
+    await expect(service.executePrepareImplementTask(userContext, {})).resolves.toEqual({
+      type: 'implementation_preview',
+      error: 'Describe the work to implement.',
+      requiresConfirmation: true,
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('creates a task when no identifier is given', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { id: 'task_new', externalKey: 'COL-12' } }),
+    });
+
+    await expect(
+      service.executePrepareImplementTask(userContext, {
+        title: 'Add typecheck',
+        prompt: 'Add a typecheck command',
+      }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        taskId: 'task_new',
+        taskKey: 'COL-12',
+        title: 'Add typecheck',
+        requiresConfirmation: true,
+      }),
+    );
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://task.test/external-tasks',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          providerType: 'COLLABUTE',
+          title: 'Add typecheck',
+          description: 'Add a typecheck command',
+        }),
+      }),
+    );
+  });
+
+  it('resolves a named key without creating', async () => {
+    service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { title: 'Existing issue' } }),
+    });
+
+    await expect(
+      service.executePrepareImplementTask(userContext, { taskIdentifier: 'ENG-123' }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        taskId: 'task_1',
+        taskKey: 'ENG-123',
+        title: 'Existing issue',
+      }),
+    );
+    expect(service.getActiveTaskProvider).not.toHaveBeenCalled();
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://task.test/external-tasks/task_1',
+      expect.anything(),
+    );
+  });
+
+  it('allows Collabute tasks', async () => {
+    service.resolveTaskId.mockResolvedValue({ taskId: 'task_col', taskKey: 'COL-9' });
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { title: 'Native work', providerType: 'COLLABUTE' } }),
+    });
+
+    await expect(
+      service.executePrepareImplementTask(userContext, { taskIdentifier: 'COL-9' }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        taskId: 'task_col',
+        taskKey: 'COL-9',
+        title: 'Native work',
+      }),
+    );
+  });
+});

@@ -62,7 +62,9 @@ const extractCandidateIntents = (prompt: string): ChatIntent[] => {
 };
 
 const detectTaskMutation = (message: string): boolean => {
-  return /\b(create|add|make|assign|update|edit|change|mark|move|confirm|approve)\b/.test(message);
+  return /\b(create|add|make|assign|update|edit|change|mark|move|confirm|approve|implement|fix|refactor|ship|typecheck|pr)\b/.test(
+    message,
+  );
 };
 
 const classifyIntent = (message: string): ChatIntent => {
@@ -76,6 +78,13 @@ const classifyIntent = (message: string): ChatIntent => {
   }
 
   if (detectTaskMutation(normalized) && /\b(task|tasks|todo|todos|issue|issues|linear|jira|sah-\d+)\b/.test(normalized)) {
+    return 'task';
+  }
+  if (
+    /\b(implement|refactor|typecheck|type check|open a pr|submit a pr|pull request|fix the|fix a)\b/.test(
+      normalized,
+    )
+  ) {
     return 'task';
   }
   if (/\b(overdue tasks?|my tasks?|project status|linear|mark [a-z]+-\d+ as done|assign [a-z]+-\d+)\b/.test(normalized)) {
@@ -171,6 +180,13 @@ const pickToolsForMessage = (
   }
   if (/\bassign\b/.test(normalized)) {
     add('prepareAssignTask');
+  }
+  if (
+    /\b(implement|typecheck|type check|open a pr|submit a pr|pull request|fix the|fix a|refactor|ship)\b/.test(
+      normalized,
+    )
+  ) {
+    add('prepareImplementTask');
   }
 
   if (/\b(send|post|reply)\b/.test(normalized) && /\b(slack|#\w+)\b/.test(normalized)) {
