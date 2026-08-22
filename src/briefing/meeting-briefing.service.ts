@@ -76,7 +76,7 @@ export class MeetingBriefingService {
 
         const result = await generateText({
           model: this.aiService.getLanguageModel(MEETING_BRIEFING_MODEL, analytics),
-          system: BRIEFING_SYSTEM_PROMPT,
+          instructions: BRIEFING_SYSTEM_PROMPT,
           prompt: contextBlock,
           providerOptions: mergeBedrockGatewayProviderOptions(),
         });

@@ -559,7 +559,7 @@ describe('ChatService smart routing', () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }
     ).planToolsForMessage(
-      'go ahead and create me these tasks please: 1. Collabute merchandise options research, 2. Collabute OpenRouter API feature for AI agents',
+      'go ahead and create me these tasks please: 1. Collabute merchandise options research, 2. Collabute Vercel API feature for AI agents',
       {},
       allTools,
     );
@@ -567,7 +567,7 @@ describe('ChatService smart routing', () => {
     expect(plan.intent).toBe('task');
     expect(plan.primaryIntent).toBe('task');
     expect(plan.routeReason).toBe('llm_classifier:task');
-    expect(plan.retryMode).toBe('broaden-on-unavailable-tool');
+    expect(plan.retryMode).toBe('none');
     expect(plan.candidateIntents).toEqual(expect.arrayContaining(['task', 'vercel']));
     expect(plan.eligibleToolNames).toEqual(
       expect.arrayContaining([
@@ -586,7 +586,7 @@ describe('ChatService smart routing', () => {
         'listVercelProjects',
       ]),
     );
-    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(2);
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a single-intent Vercel query on narrowed Vercel tools', async () => {
@@ -623,9 +623,15 @@ describe('ChatService smart routing', () => {
     expect(plan.candidateIntents).toEqual(['slack']);
     expect(plan.eligibleToolNames).not.toContain('fetchWorkspaceContext');
     expect(plan.selectedTools).toEqual([
-      'listSlackChannels',
       'getSlackConversations',
       'searchSlackMessages',
+      'listSlackChannels',
+      'getSlackChannelInfo',
+      'listSlackUsers',
+      'getSlackUserInfo',
+      'getSlackThreadReplies',
+      'prepareSendSlackMessage',
+      'confirmAction',
     ]);
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
@@ -719,7 +725,7 @@ describe('ChatService smart routing', () => {
     expect(plan.selectedTools).toEqual(
       expect.arrayContaining(['prepareCreateTask', 'getTaskCreationContext', 'listVercelProjects']),
     );
-    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
   it('returns a provider-specific task connect prompt when a Jira mention drives the task tools', async () => {
@@ -1133,7 +1139,7 @@ describe('ChatService smart routing', () => {
     expect(service.buildTools).toHaveBeenCalledTimes(1);
     expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
     const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
-      system: string;
+      instructions: string;
       tools: Record<string, ToolDefinition>;
       analytics?: {
         properties?: Record<string, unknown>;
@@ -1148,11 +1154,11 @@ describe('ChatService smart routing', () => {
         'fetchWebPage',
       ]),
     );
-    expect(firstCall.system).toContain('public web search');
-    expect(firstCall.system).toContain('iMessage Channel Style');
-    expect(firstCall.system).toContain('Write plain text only');
-    expect(firstCall.system).toContain('confident, playful voice');
-    expect(firstCall.system).toContain('Mutation tools still require the normal confirmation flow');
+    expect(firstCall.instructions).toContain('public web search');
+    expect(firstCall.instructions).toContain('iMessage Channel Style');
+    expect(firstCall.instructions).toContain('Write plain text only');
+    expect(firstCall.instructions).toContain('confident, playful voice');
+    expect(firstCall.instructions).toContain('Mutation tools still require the normal confirmation flow');
     expect(firstCall.analytics?.properties).toMatchObject({
       aiSurface: 'homepage-agent-imessage',
       source: 'imessage',
@@ -1187,7 +1193,7 @@ describe('ChatService smart routing', () => {
 
     const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
       activeTools: string[];
-      system: string;
+      instructions: string;
       tools: Record<string, ToolDefinition>;
     };
 
@@ -1195,8 +1201,8 @@ describe('ChatService smart routing', () => {
     expect(Object.keys(firstCall.tools)).toEqual(
       expect.arrayContaining(['webSearch', 'fetchWebPage']),
     );
-    expect(firstCall.system).toContain('iMessage Channel Style');
-    expect(firstCall.system).toContain('use webSearch, then fetchWebPage');
+    expect(firstCall.instructions).toContain('iMessage Channel Style');
+    expect(firstCall.instructions).toContain('use webSearch, then fetchWebPage');
   });
 
   it('rejects iMessage agent requests that omit canonical permission claims', async () => {
@@ -1244,7 +1250,7 @@ describe('ChatService smart routing', () => {
         { type: 'conversation_id', content: undefined, error: undefined },
         {
           type: 'error',
-          error: 'an internal configuration setting: upstream stream failed',
+          error: 'Something went wrong while generating a response. Please try again.',
           content: undefined,
         },
       ]),

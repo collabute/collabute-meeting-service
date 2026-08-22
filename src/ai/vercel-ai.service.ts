@@ -5,7 +5,7 @@ import {
   streamText,
   generateText,
   embed,
-  stepCountIs,
+  isStepCount,
   type ModelMessage,
   type PrepareStepFunction,
 } from 'ai';
@@ -43,7 +43,7 @@ export interface ChatCompletionRequest {
     content: MessageContent;
   }>;
   maxOutputTokens?: number;
-  system?: string;
+  instructions?: string;
   analytics?: LlmAnalyticsContext;
   providerOptions?: Record<string, JsonObject>;
   abortSignal?: AbortSignal;
@@ -65,6 +65,10 @@ export interface LlmAnalyticsContext {
 
 type PosthogTracedModel = Parameters<typeof withTracing>[0];
 
+// AI SDK 7 requires an explicit tool-set argument; our tools are built dynamically.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type AiPrepareStepFunction = PrepareStepFunction<Record<string, any>>;
+
 export interface ChatWithToolsRequest extends ChatCompletionRequest {
   tools: Record<string, ToolDefinition>;
   maxSteps?: number;
@@ -76,7 +80,7 @@ export interface ChatWithToolsRequest extends ChatCompletionRequest {
    * model can activate more tools on demand (via the load_tools meta-tool).
    */
   activeTools?: string[];
-  prepareStep?: PrepareStepFunction;
+  prepareStep?: AiPrepareStepFunction;
 }
 
 export interface StreamEvent {
@@ -270,6 +274,8 @@ export class VercelAiService implements OnModuleDestroy {
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
+      // Callers embed their system prompt as the first message rather than passing `instructions`.
+      allowSystemInMessages: true,
       providerOptions: mergeBedrockGatewayProviderOptions(request.providerOptions),
       abortSignal: request.abortSignal,
       timeout: AI_GATEWAY_STREAM_TIMEOUT,
@@ -298,6 +304,7 @@ export class VercelAiService implements OnModuleDestroy {
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
+      allowSystemInMessages: true,
       providerOptions: mergeBedrockGatewayProviderOptions(request.providerOptions),
       abortSignal: request.abortSignal,
       timeout: AI_GATEWAY_STREAM_TIMEOUT,
@@ -342,11 +349,12 @@ export class VercelAiService implements OnModuleDestroy {
         model,
         // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
         messages: sanitizedMessages as ModelMessage[],
-        system: request.system,
+        instructions: request.instructions,
+        allowSystemInMessages: true,
         tools: aiTools,
         toolChoice: request.toolChoice,
         providerOptions: mergeBedrockGatewayProviderOptions(request.providerOptions),
-        stopWhen: stepCountIs(request.maxSteps ?? 3),
+        stopWhen: isStepCount(request.maxSteps ?? 3),
         // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
         // re-expands the visible set on later steps (e.g. after load_tools runs).
         ...(request.activeTools ? { activeTools: request.activeTools } : {}),
@@ -361,7 +369,7 @@ export class VercelAiService implements OnModuleDestroy {
       let eventCount = 0;
       let textSinceLastToolResult = '';
       const toolCompletionRecords: ToolCompletionRecord[] = [];
-      for await (const part of result.fullStream) {
+      for await (const part of result.stream) {
         eventCount++;
         this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
 
@@ -503,7 +511,7 @@ export class VercelAiService implements OnModuleDestroy {
       });
       const { text } = await generateText({
         model,
-        system:
+        instructions:
           'Write the final user-facing answer using only the supplied tool results. ' +
           'Lead with the answer, be specific and actionable, and do not mention tools, traces, ' +
           'step limits, hidden context, or this recovery instruction. If a write action was ' +
