@@ -6,6 +6,7 @@ import {
   type ToolDefinition,
   type LlmAnalyticsContext,
   type StreamEvent,
+  type AiPrepareStepFunction,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
 import type { UpdateCalendarEventPayload } from '../calendar/calendar.types';
@@ -140,7 +141,7 @@ import {
   PENDING_ACTION_KEY_PREFIX,
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
-import { generateText, Output, type PrepareStepFunction } from 'ai';
+import { generateText, Output } from 'ai';
 import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 
 interface ConversationMessage {
@@ -951,23 +952,18 @@ export class ChatService {
 
   private isCompanyBrainMutationQuery(message: string): boolean {
     const normalized = message.toLowerCase();
-    return (
-      /\b(company brain|company memory|workspace brain|organizational memory|my memory|our memory)\b/.test(
-        normalized,
-      ) &&
-      /\b(add|attach|remember|store|save|ingest|import|correct|replace|remove|delete|forget)\b/.test(
-        normalized,
-      )
-    );
+    return (/\b(company brain|company memory|workspace brain|organizational memory|my memory|our memory)\b/.test(
+      normalized,
+    ) && /\b(add|attach|remember|store|save|ingest|import|correct|replace|remove|delete|forget)\b/.test(
+      normalized,
+    ));
   }
 
   private isCompanyBrainIngestionQuery(message: string): boolean {
     const normalized = message.toLowerCase();
-    return (
-      /\b(company brain|company memory|workspace brain|organizational memory|my memory|our memory)\b/.test(
-        normalized,
-      ) && /\b(add|attach|remember|store|save|ingest|import)\b/.test(normalized)
-    );
+    return (/\b(company brain|company memory|workspace brain|organizational memory|my memory|our memory)\b/.test(
+      normalized,
+    ) && /\b(add|attach|remember|store|save|ingest|import)\b/.test(normalized));
   }
 
   private isScopedBacklogRiskQuery(message: string): boolean {
@@ -1074,7 +1070,7 @@ export class ChatService {
   ): {
     tools: Record<string, ToolDefinition>;
     activeTools: string[];
-    prepareStep: PrepareStepFunction;
+    prepareStep: AiPrepareStepFunction;
     warmStartTools: Record<string, ToolDefinition>;
     capabilityIndex: string;
   } {
@@ -1175,7 +1171,7 @@ export class ChatService {
     for (const name of warmStart) warmStartTools[name] = allTools[name];
 
     const activeTools = [...new Set([...warmStart, ...META])];
-    const prepareStep: PrepareStepFunction = ({ stepNumber }) => ({
+    const prepareStep: AiPrepareStepFunction = ({ stepNumber }) => ({
       activeTools: [...new Set([...warmStart, ...activatedSet, ...META])],
       ...(restrictToWarmStart
         ? { toolChoice: stepNumber === 0 ? ('required' as const) : ('auto' as const) }
@@ -9302,7 +9298,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return this.aiService.streamChatWithTools({
           model: DEFAULT_CHAT_MODEL,
           messages,
-          system:
+          instructions:
             currentRetryCount > 0 && currentUnavailableToolName
               ? `${currentSystemPrompt}${this.buildRetrySystemNote(currentUnavailableToolName)}`
               : currentSystemPrompt,
@@ -11158,19 +11154,12 @@ You can:
     error?: string;
   }): boolean {
     if (status.status === 'error') return true;
-    return (
-      typeof status.error === 'string' &&
-      /reconnect posthog|finish setup/i.test(status.error)
-    );
+    return (typeof status.error === 'string' && /reconnect posthog|finish setup/i.test(status.error));
   }
 
   private isPosthogAuthListFailure(error: unknown): boolean {
     const message = error instanceof Error ? error.message : String(error);
-    return (
-      /reconnect posthog|finish setup|not connected|isn't connected|is not connected|select (a )?posthog project|permission_denied|don't have access|do not have access/i.test(
-        message,
-      )
-    );
+    return (/reconnect posthog|finish setup|not connected|isn't connected|is not connected|select (a )?posthog project|permission_denied|don't have access|do not have access/i.test(message));
   }
 
   /**
@@ -11769,7 +11758,11 @@ You can:
         contentParts.push({ type: 'text', text: this.sanitizeUntrustedText(part.text) });
       } else if (part.type === 'file') {
         if (part.mediaType.startsWith('image/')) {
-          contentParts.push({ type: 'image', image: part.url });
+          contentParts.push({
+            type: 'file',
+            data: part.url,
+            mediaType: 'image'
+          });
         } else {
           const extractedFileText = await this.buildTextPartFromFile(part);
           if (extractedFileText) {

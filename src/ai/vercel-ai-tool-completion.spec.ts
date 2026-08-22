@@ -5,7 +5,7 @@ import { VercelAiService, type StreamEvent } from './vercel-ai.service';
 jest.mock('ai', () => ({
   generateText: jest.fn(),
   streamText: jest.fn(),
-  stepCountIs: jest.fn(() => ({ type: 'step-count' })),
+  isStepCount: jest.fn(() => ({ type: 'step-count' })),
 }));
 
 jest.mock('@posthog/ai', () => ({
@@ -32,7 +32,7 @@ describe('VercelAiService tool completion contract', () => {
 
   it('synthesizes a final answer when tools succeed but the model emits no text', async () => {
     mockedStreamText.mockReturnValue({
-      fullStream: streamParts([
+      stream: streamParts([
         {
           type: 'tool-call',
           toolCallId: 'tool-1',
@@ -100,7 +100,7 @@ describe('VercelAiService tool completion contract', () => {
 
   it('returns a deterministic task answer when completion synthesis also returns no text', async () => {
     mockedStreamText.mockReturnValue({
-      fullStream: streamParts([
+      stream: streamParts([
         {
           type: 'tool-result',
           toolCallId: 'tool-1',
@@ -157,7 +157,7 @@ describe('VercelAiService tool completion contract', () => {
 
   it('bounds every tool stream and emits exactly one terminal timeout error', async () => {
     mockedStreamText.mockReturnValue({
-      fullStream: streamParts([{ type: 'abort' }]),
+      stream: streamParts([{ type: 'abort' }]),
     } as never);
     const abortController = new AbortController();
     const service = new VercelAiService({
@@ -195,7 +195,7 @@ describe('VercelAiService tool completion contract', () => {
 
   it('ends silently when the downstream caller cancels the stream', async () => {
     mockedStreamText.mockReturnValue({
-      fullStream: streamParts([{ type: 'abort' }]),
+      stream: streamParts([{ type: 'abort' }]),
     } as never);
     const abortController = new AbortController();
     abortController.abort();

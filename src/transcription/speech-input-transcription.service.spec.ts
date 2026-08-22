@@ -15,8 +15,11 @@ function createConfigService(overrides: Record<string, string | undefined> = {})
 }
 
 async function flushAsyncWork(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+  // The transcription queue chains several promises (fetch → json → callback),
+  // so a couple of microtask turns are not enough under fake timers.
+  for (let i = 0; i < 10; i++) {
+    await Promise.resolve();
+  }
 }
 
 function createChunk(
@@ -110,7 +113,8 @@ describe('SpeechInputTranscriptionService', () => {
     expect(formData.get('model')).toBe('whisper-v3');
     expect(formData.get('temperature')).toBe('0');
     expect(formData.get('vad_model')).toBe('silero');
-    expect(formData.get('language')).toBe('en');
+    // Language hint is intentionally omitted so Whisper auto-detects the language.
+    expect(formData.get('language')).toBeNull();
     expect(formData.get('file')).toBeInstanceOf(File);
   });
 

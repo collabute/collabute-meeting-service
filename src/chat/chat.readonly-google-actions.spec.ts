@@ -21,6 +21,10 @@ type ReadonlyGoogleActionsTestService = Pick<ChatService, 'confirmAction'> & {
   };
   mcpToolBridge: {
     getPosthogStatus: jest.Mock;
+    getNotionStatus: jest.Mock;
+  };
+  taskDestination: {
+    resolveExecutionProvider: jest.Mock;
   };
   logger: {
     debug: jest.Mock;
@@ -32,6 +36,9 @@ type ReadonlyGoogleActionsTestService = Pick<ChatService, 'confirmAction'> & {
     del: jest.Mock;
     getJSON: jest.Mock;
     isAvailable: jest.Mock;
+    setIfNotExists: jest.Mock;
+    setJSON: jest.Mock;
+    deleteIfValue: jest.Mock;
   };
 };
 
@@ -46,12 +53,23 @@ describe('ChatService calendar write actions', () => {
     organizationName: 'Org',
   };
 
+  // The confirm flow reads several redis keys; only the pending-action key should
+  // return the fixture, the retained-result/execution keys must stay empty.
+  const mockPendingAction = (pendingId: string, action: Record<string, unknown>) => {
+    service.redis.getJSON.mockImplementation((key: string) =>
+      Promise.resolve(key === `pending:action:${pendingId}` ? action : null),
+    );
+  };
+
   beforeEach(() => {
     service = Object.create(ChatService.prototype) as ReadonlyGoogleActionsTestService;
     service.redis = {
       isAvailable: jest.fn().mockReturnValue(true),
       getJSON: jest.fn(),
       del: jest.fn().mockResolvedValue(undefined),
+      setIfNotExists: jest.fn().mockResolvedValue(true),
+      setJSON: jest.fn().mockResolvedValue(undefined),
+      deleteIfValue: jest.fn().mockResolvedValue(undefined),
     };
     service.calendarService = {
       createEvent: jest.fn(),
@@ -63,6 +81,10 @@ describe('ChatService calendar write actions', () => {
     };
     service.mcpToolBridge = {
       getPosthogStatus: jest.fn().mockResolvedValue({ isConnected: false, status: 'not_connected' }),
+      getNotionStatus: jest.fn().mockResolvedValue({ isConnected: false, status: 'not_connected' }),
+    };
+    service.taskDestination = {
+      resolveExecutionProvider: jest.fn().mockResolvedValue('LINEAR'),
     };
     service.logger = {
       error: jest.fn(),
@@ -75,7 +97,7 @@ describe('ChatService calendar write actions', () => {
   it('executes confirmAction for Outlook create_calendar_event', async () => {
     const createdEvent = { id: 'evt_1', subject: 'Kickoff' };
     service.calendarService.createEvent.mockResolvedValue(createdEvent);
-    service.redis.getJSON.mockResolvedValue({
+    mockPendingAction('pending-1', {
       action: 'create_calendar_event',
       userId: 'user_1',
       organizationId: 'org_1',
@@ -100,7 +122,7 @@ describe('ChatService calendar write actions', () => {
   });
 
   it('blocks confirmAction for Google update_calendar_event without calling calendar APIs', async () => {
-    service.redis.getJSON.mockResolvedValue({
+    mockPendingAction('pending-2', {
       action: 'update_calendar_event',
       userId: 'user_1',
       organizationId: 'org_1',
@@ -124,7 +146,7 @@ describe('ChatService calendar write actions', () => {
   });
 
   it('blocks confirmAction for create_email without calling gmail APIs', async () => {
-    service.redis.getJSON.mockResolvedValue({
+    mockPendingAction('pending-3', {
       action: 'create_email',
       userId: 'user_1',
       organizationId: 'org_1',

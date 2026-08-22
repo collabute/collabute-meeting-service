@@ -9,5 +9,6 @@ export type {
   ChatWithToolsRequest,
   StreamEvent,
   LlmAnalyticsContext,
+  AiPrepareStepFunction,
 } from './vercel-ai.service';
 export type { AiProcessingResult, BriefResult, EnrichmentResult } from './meeting-ai.service';

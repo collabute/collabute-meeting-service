@@ -288,7 +288,7 @@ export class QaService {
         const generator = this.aiService.streamChatWithTools({
           model: DEFAULT_CHAT_MODEL,
           messages: messages.slice(1), // Skip system - passed separately
-          system: messages[0].content,
+          instructions: messages[0].content,
           tools,
           maxOutputTokens: 2048,
           maxSteps: 3,

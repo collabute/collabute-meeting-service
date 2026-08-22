@@ -88,6 +88,7 @@ describe('CommunicationServiceClient DM delivery', () => {
     expect(JSON.parse(String(init.body))).toEqual({
       userId: 'user-1',
       text: 'Meeting prep is ready.',
+      reason: 'manual',
     });
   });
 });
