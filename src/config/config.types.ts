@@ -104,8 +104,8 @@ export const EnvSchema = z
         }
       }),
 
-    // OpenRouter (all text-generation and embedding access)
-    OPENROUTER_API_KEY: z.string().min(1).optional(),
+    // Vercel AI Gateway (all text-generation and embedding access)
+    AI_GATEWAY_API_KEY: z.string().min(1).optional(),
     POSTHOG_PROJECT_API_KEY: z.string().optional(),
     POSTHOG_HOST: optionalUrlString,
 

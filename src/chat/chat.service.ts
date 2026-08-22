@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import {
-  OpenRouterService,
+  VercelAiService,
   PosthogAnalyticsService,
   type ToolDefinition,
   type LlmAnalyticsContext,
@@ -141,6 +141,7 @@ import {
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
 import { generateText, Output, type PrepareStepFunction } from 'ai';
+import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -358,7 +359,7 @@ export class ChatService {
   private readonly logger = new Logger(ChatService.name);
 
   constructor(
-    private readonly aiService: OpenRouterService,
+    private readonly aiService: VercelAiService,
     private readonly analytics: PosthogAnalyticsService,
     private readonly calendarService: CalendarSyncService,
     private readonly gmailService: GmailService,
@@ -7268,6 +7269,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           },
         ],
         output: Output.object({ schema: BlockerTicketDraftSchema }),
+        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       if (!output?.title?.trim()) {

@@ -4,7 +4,7 @@ import type { UserContext } from './chat.types';
 import type { ToolDefinition, StreamEvent } from '../ai';
 
 jest.mock('../ai', () => ({
-  OpenRouterService: class {},
+  VercelAiService: class {},
   PosthogAnalyticsService: class {},
 }));
 

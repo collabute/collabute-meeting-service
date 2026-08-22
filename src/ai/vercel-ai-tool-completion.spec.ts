@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { generateText, streamText } from 'ai';
-import { OpenRouterService, type StreamEvent } from './openrouter.service';
+import { VercelAiService, type StreamEvent } from './vercel-ai.service';
 
 jest.mock('ai', () => ({
   generateText: jest.fn(),
@@ -25,7 +25,7 @@ async function* streamParts(parts: unknown[]): AsyncGenerator<unknown> {
   }
 }
 
-describe('OpenRouterService tool completion contract', () => {
+describe('VercelAiService tool completion contract', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -62,9 +62,9 @@ describe('OpenRouterService tool completion contract', () => {
       text: 'Start with COL-419 because it carries compliance risk.',
     } as never);
 
-    const service = new OpenRouterService({
+    const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'OPENROUTER_API_KEY') return 'test-openrouter-key';
+        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-gateway-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
@@ -122,9 +122,9 @@ describe('OpenRouterService tool completion contract', () => {
     } as never);
     mockedGenerateText.mockResolvedValue({ text: '' } as never);
 
-    const service = new OpenRouterService({
+    const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'OPENROUTER_API_KEY') return 'test-openrouter-key';
+        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-gateway-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
@@ -160,9 +160,9 @@ describe('OpenRouterService tool completion contract', () => {
       fullStream: streamParts([{ type: 'abort' }]),
     } as never);
     const abortController = new AbortController();
-    const service = new OpenRouterService({
+    const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'OPENROUTER_API_KEY') return 'test-openrouter-key';
+        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-gateway-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
@@ -199,9 +199,9 @@ describe('OpenRouterService tool completion contract', () => {
     } as never);
     const abortController = new AbortController();
     abortController.abort();
-    const service = new OpenRouterService({
+    const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'OPENROUTER_API_KEY') return 'test-openrouter-key';
+        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-gateway-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),

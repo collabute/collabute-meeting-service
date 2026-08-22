@@ -2,7 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
 import { embed, generateText, Output } from 'ai';
 import { z } from 'zod';
-import { OpenRouterService, type LlmAnalyticsContext } from '../ai/openrouter.service';
+import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
+import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import { ContextGraphPublisherService } from './context-graph-publisher.service';
 import {
   DEFAULT_CHAT_MODEL,
@@ -76,7 +77,7 @@ export class DecisionExtractorService {
   private readonly embeddingModel = DEFAULT_EMBEDDING_MODEL;
 
   constructor(
-    private readonly openRouter: OpenRouterService,
+    private readonly aiService: VercelAiService,
     private readonly contextGraphPublisher: ContextGraphPublisherService,
     private readonly gatewayMemory: GatewayMemoryClient,
   ) {}
@@ -101,7 +102,7 @@ export class DecisionExtractorService {
   }
 
   isAvailable(): boolean {
-    return this.openRouter.isAvailable();
+    return this.aiService.isAvailable();
   }
 
   async extractDecisions(
@@ -111,7 +112,7 @@ export class DecisionExtractorService {
     participantMapping?: ParticipantMapping[],
     userId?: string,
   ): Promise<DecisionExtractionResult> {
-    if (!this.openRouter.isAvailable()) {
+    if (!this.aiService.isAvailable()) {
       this.logger.warn('Decision extraction unavailable - AI not configured');
       return { decisions: [], processingTime: 0 };
     }
@@ -175,8 +176,8 @@ Use this context to:
 `;
       }
 
-      if (!this.openRouter.getProvider()) {
-        this.logger.warn('OpenRouter not available for decision extraction');
+      if (!this.aiService.getGateway()) {
+        this.logger.warn('AI Gateway not available for decision extraction');
         return { decisions: [], processingTime: Date.now() - startTime };
       }
 
@@ -207,7 +208,7 @@ Meeting transcript:
 ${transcriptText.slice(0, 15000)}`;
 
       const { output } = await generateText({
-        model: this.openRouter.getLanguageModel(
+        model: this.aiService.getLanguageModel(
           this.model,
           this.buildDecisionAnalyticsContext(meetingId, organizationId, userId, {
             phase: 'extract_decisions',
@@ -215,6 +216,7 @@ ${transcriptText.slice(0, 15000)}`;
         ),
         messages: [{ role: 'user', content: prompt }],
         output: Output.object({ schema: DecisionsResponseSchema }),
+        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       if (!output || !output.decisions) {
@@ -364,7 +366,7 @@ ${transcriptText.slice(0, 15000)}`;
       const truncatedText = text.slice(0, 8000);
 
       const { embedding } = await embed({
-        model: this.openRouter.getEmbeddingModel(this.embeddingModel, analytics),
+        model: this.aiService.getEmbeddingModel(this.embeddingModel, analytics),
         value: truncatedText,
         providerOptions: { openai: { dimensions: EMBEDDING_DIMENSIONS } },
       });

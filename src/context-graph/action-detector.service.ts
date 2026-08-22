@@ -2,7 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { OpenRouterService, type LlmAnalyticsContext } from '../ai/openrouter.service';
+import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
+import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import { ACTION_DETECTION_MODEL } from '../common/constants';
 import { DrizzleService } from '../database/drizzle.service';
 import { meetingDetectedActions } from '../database/schema/meeting-detected-actions';
@@ -100,12 +101,12 @@ export class ActionDetectorService {
   private readonly model = ACTION_DETECTION_MODEL;
 
   constructor(
-    private readonly openRouter: OpenRouterService,
+    private readonly aiService: VercelAiService,
     private readonly drizzle: DrizzleService,
   ) {}
 
   isAvailable(): boolean {
-    return this.openRouter.isAvailable();
+    return this.aiService.isAvailable();
   }
 
   private analyticsContext(
@@ -178,8 +179,8 @@ export class ActionDetectorService {
   }
 
   async detectActions(input: DetectActionsInput): Promise<DetectedAction[]> {
-    if (!this.openRouter.isAvailable()) {
-      this.logger.warn('OpenRouter unavailable; skipping action detection');
+    if (!this.aiService.isAvailable()) {
+      this.logger.warn('AI Gateway unavailable; skipping action detection');
       return [];
     }
     const transcript = input.segments
@@ -196,19 +197,20 @@ export class ActionDetectorService {
       input.summary ? `Meeting summary:\n${input.summary}\n\n` : ''
     }${doNotRepeatBlock}Transcript:\n${transcript.slice(0, 15000)}`;
 
-    if (!this.openRouter.getProvider()) {
-      this.logger.warn('OpenRouter not available for action detection');
+    if (!this.aiService.getGateway()) {
+      this.logger.warn('AI Gateway not available for action detection');
       return [];
     }
 
     const { output } = await generateText({
-      model: this.openRouter.getLanguageModel(
+      model: this.aiService.getLanguageModel(
         this.model,
         this.analyticsContext(input.meetingId, input.organizationId, input.userId),
       ),
       system: SYSTEM_PROMPT,
       prompt: userPrompt,
       output: Output.object({ schema: DetectionResponseSchema }),
+      providerOptions: mergeBedrockGatewayProviderOptions(),
     });
     const items = (output?.actions ?? []).filter((a) => a.confidence >= 0.5);
     return this.persist(items, input);
@@ -223,15 +225,16 @@ export class ActionDetectorService {
     startTime?: number | null;
     userId?: string;
   }): Promise<DetectedAction> {
-    if (!this.openRouter.isAvailable()) throw new Error('OpenRouter unavailable');
+    if (!this.aiService.isAvailable()) throw new Error('AI Gateway unavailable');
     const { output } = await generateText({
-      model: this.openRouter.getLanguageModel(
+      model: this.aiService.getLanguageModel(
         this.model,
         this.analyticsContext(input.meetingId, input.organizationId, input.userId),
       ),
       system: SYSTEM_PROMPT,
       prompt: `Classify this single selected passage into exactly one action.\nPassage:\n${input.text}`,
       output: Output.object({ schema: DetectedItemSchema }),
+      providerOptions: mergeBedrockGatewayProviderOptions(),
     });
     if (!output) {
       throw new Error('Unable to classify the selected text');

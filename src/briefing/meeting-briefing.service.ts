@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText } from 'ai';
-import { OpenRouterService, type LlmAnalyticsContext } from '../ai';
+import { VercelAiService, type LlmAnalyticsContext } from '../ai';
+import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import { MEETING_BRIEFING_MODEL } from '../common/constants';
 import type { CalendarEvent } from '../database';
 import type {
@@ -46,7 +47,7 @@ Never exceed ~120 words. Never include a bullet you cannot support from the cont
 export class MeetingBriefingService {
   private readonly logger = new Logger(MeetingBriefingService.name);
 
-  constructor(private readonly aiService: OpenRouterService) {}
+  constructor(private readonly aiService: VercelAiService) {}
 
   /**
    * Generate a pre-meeting briefing (plain text + Slack blocks + Teams card).
@@ -77,6 +78,7 @@ export class MeetingBriefingService {
           model: this.aiService.getLanguageModel(MEETING_BRIEFING_MODEL, analytics),
           system: BRIEFING_SYSTEM_PROMPT,
           prompt: contextBlock,
+          providerOptions: mergeBedrockGatewayProviderOptions(),
         });
 
         text = result.text?.trim() || this.fallbackText(event);
