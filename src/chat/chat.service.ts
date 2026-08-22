@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import {
-  OpenRouterService,
+  VercelAiService,
   PosthogAnalyticsService,
   type ToolDefinition,
   type LlmAnalyticsContext,
@@ -60,7 +60,11 @@ import {
 import { buildFallbackResponse, buildToolSummary } from './response-guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { buildSignedInternalHeaders } from '../common/utils/internal-context';
-import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
+import {
+  implementationWorkTitle,
+  PREPARE_IMPLEMENT_TASK_DESCRIPTION,
+} from './implementation-prepare';
+import { getInstantCasualResponse } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
 import type { EvidenceItem } from './evidence.types';
@@ -137,6 +141,7 @@ import {
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
 import { generateText, Output, type PrepareStepFunction } from 'ai';
+import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -204,11 +209,14 @@ interface RoutedMessagePlan {
 
 interface IntentSignalSet {
   hasVercel: boolean;
+  hasGithub: boolean;
   hasPosthog: boolean;
   hasNotion: boolean;
   hasCalendar: boolean;
   hasTask: boolean;
   hasTaskMutation: boolean;
+  hasCodeWork: boolean;
+  hasTicketWrite: boolean;
   hasSlack: boolean;
   hasTeams: boolean;
   hasInsights: boolean;
@@ -253,6 +261,7 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareImplementTask',
   'prepareCreateSchedule',
   'prepareCreateCalendarEvent',
   'prepareSendSlackMessage',
@@ -278,6 +287,7 @@ const DYNAMIC_TOOLING_STEP_HEADROOM = 2;
 const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
 const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
 const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
+const GITHUB_TOOL_NAMES = new Set<string>(TOOL_GROUPS.github);
 const POSTHOG_TOOL_NAMES = new Set<string>(TOOL_GROUPS.posthog);
 const NOTION_TOOL_NAMES = new Set<string>(TOOL_GROUPS.notion);
 const POSTHOG_PROJECT_SCOPED_TOOL_NAMES = new Set<string>([
@@ -307,6 +317,7 @@ const COMPANY_BRAIN_TOOL_NAMES = new Set<string>([
 
 const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
   'task_preview',
+  'implementation_preview',
   'bulk_task_preview',
   'calendar_event_preview',
   'schedule_preview',
@@ -323,6 +334,7 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
   'prepareAssignTask',
+  'prepareImplementTask',
   'prepareCreateSchedule',
   'prepareCreateCalendarEvent',
   'prepareUpdateCalendarEvent',
@@ -347,7 +359,7 @@ export class ChatService {
   private readonly logger = new Logger(ChatService.name);
 
   constructor(
-    private readonly aiService: OpenRouterService,
+    private readonly aiService: VercelAiService,
     private readonly analytics: PosthogAnalyticsService,
     private readonly calendarService: CalendarSyncService,
     private readonly gmailService: GmailService,
@@ -641,6 +653,15 @@ export class ChatService {
       posthogWebAnalyticsDigest: 'Loading PostHog web analytics',
       posthogLlmCostSummary: 'Loading PostHog LLM costs',
       posthogSearchDocs: 'Searching PostHog docs',
+      githubListRepositories: 'Listing GitHub repositories',
+      githubSearchIssues: 'Searching GitHub issues',
+      githubGetIssue: 'Loading GitHub issue',
+      githubSearchPullRequests: 'Searching GitHub pull requests',
+      githubGetPullRequest: 'Loading GitHub pull request',
+      githubGetFile: 'Reading GitHub file',
+      githubListWorkflowRuns: 'Listing GitHub Actions runs',
+      githubProposeAction: 'Drafting a GitHub proposal',
+      prepareImplementTask: 'Preparing implementation',
       searchNotion: 'Searching Notion',
       getNotionPage: 'Reading Notion page',
       getNotionDataSource: 'Loading Notion database schema',
@@ -699,6 +720,10 @@ export class ChatService {
         has(
           /\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/,
         ),
+      hasGithub:
+        has(
+          /\bgithub\b|\bgh\b|\bpull request\b|\bpull requests\b|\bprs?\b|\brepo(?:sitory|sitories)?\b|\bworkflow runs?\b|\bgithub actions\b/,
+        ),
       hasPosthog:
         scopedHints.hasPosthog ||
         has(
@@ -718,8 +743,14 @@ export class ChatService {
           /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\bjira\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
         ),
       hasTaskMutation: has(
-        /\b(create|add|update|assign|reassign|make|set up|build|mark|close|complete|done|finish|move|rename|edit|change|status)\b/,
+        /\b(create|add|update|assign|reassign|make|set up|build|implement|mark|close|complete|done|finish|move|rename|edit|change|status|fix|refactor|ship|typecheck|type-check)\b/,
       ),
+      hasCodeWork: has(
+        /\b(?:implement|refactor|typecheck|type-check|type check|open a pr|submit a pr|pull request|ship (?:it|this)|fix the|fix a|add (?:a |the )?(?:typecheck|ci|test)|write (?:the |a )?(?:pr|patch|fix))\b/,
+      ),
+      hasTicketWrite:
+        has(/\b(?:create|update|assign|reassign|mark|close|bulk create)\b/) &&
+        has(/\b(?:task|tasks|ticket|issue|todo|todos)\b/),
       hasSlack: hasSlackContext || scopedHints.hasSlack,
       hasTeams: hasTeamsContext,
       hasInsights:
@@ -758,10 +789,11 @@ export class ChatService {
     };
 
     if (signals.hasVercel) addCandidate('vercel');
+    if (signals.hasGithub) addCandidate('github');
     if (signals.hasPosthog) addCandidate('posthog');
     if (signals.hasNotion) addCandidate('notion');
     if (signals.hasCalendar) addCandidate('calendar');
-    if (signals.hasTask) addCandidate('task');
+    if (signals.hasTask || signals.hasCodeWork) addCandidate('task');
     if (signals.hasSlack) addCandidate('slack');
     if (signals.hasTeams) addCandidate('teams');
     if (signals.hasInsights) addCandidate('insights');
@@ -781,6 +813,9 @@ export class ChatService {
     if (signals.hasOrgOverview && candidates.length > 0) {
       primaryIntent = 'general';
       routeReason = 'rule:org_overview';
+    } else if (signals.hasCodeWork && !signals.hasTicketWrite && candidates.includes('task')) {
+      primaryIntent = 'task';
+      routeReason = 'rule:code_work';
     } else if (candidates.length === 0) {
       const classified = await this.classifyMessage(message);
       primaryIntent = classified.intent;
@@ -809,6 +844,7 @@ export class ChatService {
             intent === 'teams' ||
             intent === 'general' ||
             intent === 'vercel' ||
+            intent === 'github' ||
             intent === 'posthog' ||
             intent === 'notion' ||
             intent === 'web' ||
@@ -1165,6 +1201,7 @@ export class ChatService {
       slack: 'Slack',
       teams: 'Microsoft Teams',
       vercel: 'Vercel deployments & billing',
+      github: 'GitHub repos, issues, PRs, and Actions',
       posthog: 'PostHog product analytics',
       notion: 'Notion pages & databases',
       web: 'public web search',
@@ -1214,6 +1251,7 @@ export class ChatService {
           add('notion');
           break;
         case 'github':
+          add('github');
           break;
       }
     }
@@ -1519,10 +1557,10 @@ export class ChatService {
 
   /**
    * Stream chat response with AI-driven tool calling
-   * Flow matches the diagram:
+   * Flow:
    * 1. User Message → Extract Text
-   * 2. Casual Check (Fast LLM) → If casual: Fast Response
-   * 3. If not casual: Classify Intent → Filter Tools by Intent
+   * 2. Instant regex or fast triage → If direct: Fast Response (no tools)
+   * 3. If tools needed: Classify Intent → Filter Tools by Intent
    * 4. Check Cache → Execute with maxSteps → Cache Results → Stream Response
    */
   async *streamChat(
@@ -1662,55 +1700,66 @@ export class ChatService {
       return;
     }
 
-    const instantCasualResponse =
-      pastedTexts.length === 0 ? getInstantCasualResponse(routingText, userContext.userName) : null;
-    const shouldUseInstantCasualResponse =
-      instantCasualResponse !== null &&
-      (history.length === 0 || isShortAcknowledgmentMessage(routingText));
-    if (shouldUseInstantCasualResponse && instantCasualResponse) {
-      const trace = this.analytics.createTrace({
-        name: 'chat-casual-instant',
-        userId: userContext.userId,
-        sessionId: conversationId,
-        input: { message: durableUserContent },
-        metadata: {
-          organizationId: userContext.organizationId,
-          userName: userContext.userName,
-          fastPath: true,
-          instantResponse: true,
-        },
-      });
+    const hasFileAttachments = input.parts?.some((part) => part.type === 'file') ?? false;
+    const canAnswerDirectly =
+      pastedTexts.length === 0 && !hasFileAttachments && input.selection === undefined;
+    if (canAnswerDirectly) {
+      const instantCasualResponse = getInstantCasualResponse(
+        routingText,
+        userContext.userName,
+      );
+      if (instantCasualResponse) {
+        const trace = this.analytics.createTrace({
+          name: 'chat-casual-instant',
+          userId: userContext.userId,
+          sessionId: conversationId,
+          input: { message: durableUserContent },
+          metadata: {
+            organizationId: userContext.organizationId,
+            userName: userContext.userName,
+            fastPath: true,
+            instantResponse: true,
+          },
+        });
 
-      history.push({ role: 'user', content: durableUserContent });
-      history.push({ role: 'assistant', content: instantCasualResponse });
+        history.push({ role: 'user', content: durableUserContent });
+        history.push({ role: 'assistant', content: instantCasualResponse });
 
-      trace?.update({
-        output: {
-          response: instantCasualResponse,
-          fastPath: true,
-          instantResponse: true,
-          totalDurationMs: Date.now() - requestStartedAt,
-          llmStartDelayMs: 0,
-          timeToFirstChunkMs: 0,
-        },
-      });
-      trace?.end();
-      this.analytics.flush().catch(() => {});
+        trace?.update({
+          output: {
+            response: instantCasualResponse,
+            fastPath: true,
+            instantResponse: true,
+            totalDurationMs: Date.now() - requestStartedAt,
+            llmStartDelayMs: 0,
+            timeToFirstChunkMs: 0,
+          },
+        });
+        trace?.end();
+        this.analytics.flush().catch(() => {});
 
-      this.schedulePostStreamFinalization('instant casual response', async () => {
+        this.schedulePostStreamFinalization('instant casual response', async () => {
+          await this.saveConversationHistory(conversationId, history);
+          await this.persistHomeChatTurnIfNeeded(
+            input,
+            conversationId,
+            userContext,
+            durableUserContent,
+            instantCasualResponse,
+          );
+        });
+
+        yield { type: 'chunk', content: this.sanitizePublicOutput(instantCasualResponse) };
+        yield { type: 'done', content: conversationId };
+        return;
+      }
+
+      const triage = await this.triageMessage(routingText, history.length);
+      if (triage.direct) {
         await this.saveConversationHistory(conversationId, history);
-        await this.persistHomeChatTurnIfNeeded(
-          input,
-          conversationId,
-          userContext,
-          durableUserContent,
-          instantCasualResponse,
-        );
-      });
-
-      yield { type: 'chunk', content: this.sanitizePublicOutput(instantCasualResponse) };
-      yield { type: 'done', content: conversationId };
-      return;
+        yield* this.streamCasualResponse({ ...input, conversationId }, userContext);
+        return;
+      }
     }
 
     yield this.createProgressStep(
@@ -1783,6 +1832,7 @@ export class ChatService {
       effectiveRoutedPlan,
       conversationScope,
       authorizationSettings,
+      mentionedIntegrations,
     );
     conversationScope = await this.getConversationScopeMemory(conversationId);
     if (posthogPreflight) {
@@ -2438,6 +2488,7 @@ export class ChatService {
       'prepareBulkCreateTasks',
       'prepareUpdateTask',
       'prepareAssignTask',
+      'prepareImplementTask',
       'confirmAction',
       'getTaskSuggestions',
       'posthogListProjects',
@@ -2566,6 +2617,15 @@ export class ChatService {
     const posthogTools: Record<string, ToolDefinition> = {};
     for (const [toolName, tool] of Object.entries(rawPosthogTools)) {
       posthogTools[toolName] = {
+        ...tool,
+        execute: wrapWithSpan(toolName, tool.execute),
+      };
+    }
+
+    const rawGithubTools = this.mcpToolBridge.buildGithubTools(userContext);
+    const githubTools: Record<string, ToolDefinition> = {};
+    for (const [toolName, tool] of Object.entries(rawGithubTools)) {
+      githubTools[toolName] = {
         ...tool,
         execute: wrapWithSpan(toolName, tool.execute),
       };
@@ -3294,6 +3354,32 @@ export class ChatService {
             args as Record<string, unknown>,
             sessionContext?.preferredTaskProvider,
           ),
+        ),
+      },
+
+      prepareImplementTask: {
+        description: PREPARE_IMPLEMENT_TASK_DESCRIPTION,
+        inputSchema: z.object({
+          taskIdentifier: z
+            .string()
+            .optional()
+            .describe('Task ID or key only if the user named one (e.g. ENG-123)'),
+          title: z.string().optional().describe('Short title when creating a task for this work'),
+          prompt: z
+            .string()
+            .optional()
+            .describe('What to implement. Required when taskIdentifier is omitted.'),
+          provider: z.enum(['cursor', 'tembo']).optional(),
+          repo: z
+            .string()
+            .optional()
+            .describe(
+              'GitHub repo as owner/name only if the user named it. Never invent one.',
+            ),
+          branch: z.string().optional(),
+        }),
+        execute: wrapWithSpan('prepareImplementTask', (args: unknown) =>
+          this.executePrepareImplementTask(userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -4038,6 +4124,8 @@ export class ChatService {
       },
 
       ...posthogTools,
+
+      ...githubTools,
 
       ...webSearchTools,
 
@@ -6232,6 +6320,133 @@ export class ChatService {
     return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
+  private async executePrepareImplementTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    defaultTaskIdentifier?: string,
+  ): Promise<Record<string, unknown>> {
+    const taskIdentifier = String(
+      args.taskIdentifier ?? args.taskId ?? defaultTaskIdentifier ?? '',
+    ).trim();
+
+    let resolved: { taskId: string; taskKey?: string } | null = null;
+    let title: string | undefined;
+
+    if (taskIdentifier) {
+      resolved = await this.resolveTaskId(userContext, taskIdentifier);
+      if (!resolved) {
+        return {
+          type: 'implementation_preview',
+          error: `Task "${taskIdentifier}" not found`,
+          requiresConfirmation: true,
+        };
+      }
+    } else {
+      const workTitle = implementationWorkTitle(args);
+      if (!workTitle) {
+        return {
+          type: 'implementation_preview',
+          error: 'Describe the work to implement.',
+          requiresConfirmation: true,
+        };
+      }
+      const created = await this.createTaskForImplementation(
+        userContext,
+        workTitle,
+        typeof args.prompt === 'string' ? args.prompt.trim() : undefined,
+      );
+      if ('error' in created) {
+        return {
+          type: 'implementation_preview',
+          error: created.error,
+          requiresConfirmation: true,
+        };
+      }
+      resolved = created;
+      title = workTitle;
+    }
+
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    if (taskServiceUrl && !title) {
+      try {
+        const taskRes = await fetch(
+          `${taskServiceUrl}/external-tasks/${encodeURIComponent(resolved.taskId)}`,
+          { headers: this.buildTaskServiceHeaders(userContext) },
+        );
+        if (taskRes.ok) {
+          const taskData = (await taskRes.json()) as {
+            task?: { title?: string };
+          };
+          title = taskData.task?.title;
+        }
+      } catch {
+        // Title is optional; the strip still works with taskId/key.
+      }
+    }
+
+    const rawRepo = typeof args.repo === 'string' ? args.repo.trim() : '';
+    const suggestedRepo = /^[^/\s]+\/[^/\s]+$/.test(rawRepo) ? rawRepo : undefined;
+    const suggestedProvider =
+      args.provider === 'cursor' || args.provider === 'tembo' ? args.provider : undefined;
+    const suggestedBranch =
+      typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : undefined;
+
+    return {
+      type: 'implementation_preview',
+      taskId: resolved.taskId,
+      taskKey: resolved.taskKey,
+      title,
+      suggestedRepo,
+      suggestedProvider,
+      suggestedBranch,
+      requiresConfirmation: true,
+    };
+  }
+
+  private async createTaskForImplementation(
+    userContext: UserContext,
+    title: string,
+    description?: string,
+  ): Promise<{ taskId: string; taskKey?: string } | { error: string }> {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    if (!taskServiceUrl) {
+      return { error: 'Task service not available' };
+    }
+
+    const { provider, error } = await this.getActiveTaskProvider(userContext.organizationId);
+    if (!provider) {
+      return { error: error ?? 'No task destination is available' };
+    }
+
+    try {
+      const res = await fetch(`${taskServiceUrl}/external-tasks`, {
+        method: 'POST',
+        headers: this.buildTaskServiceHeaders(userContext),
+        body: JSON.stringify({
+          providerType: provider,
+          title,
+          description: description || undefined,
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        this.logger.error(`Implement task create error: ${res.status} ${errText}`);
+        return { error: 'Failed to create a task for this implementation' };
+      }
+      const data = (await res.json()) as {
+        task?: { id?: string; externalKey?: string };
+      };
+      const taskId = data.task?.id;
+      if (!taskId) {
+        return { error: 'Failed to create a task for this implementation' };
+      }
+      return { taskId, taskKey: data.task?.externalKey };
+    } catch (createError) {
+      this.logger.error(`Implement task create failed: ${createError}`);
+      return { error: 'Failed to create a task for this implementation' };
+    }
+  }
+
   private async maybeAutoExecutePreparedTaskAction(
     userContext: UserContext,
     pendingId: string,
@@ -7054,6 +7269,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           },
         ],
         output: Output.object({ schema: BlockerTicketDraftSchema }),
+        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       if (!output?.title?.trim()) {
@@ -9531,6 +9747,24 @@ When the user asks about Vercel, choose tools intentionally and avoid explorator
 - These tools are for querying Vercel state, deployments, logs, billing, and project metadata. Do not use them to create or update Linear tasks just because task content mentions Vercel.`);
     }
 
+    if (this.hasAnyTool(toolNames, GITHUB_TOOL_NAMES)) {
+      capabilities.push('- GitHub repositories, issues, pull requests, files, and Actions runs');
+      toolGuidance.push(
+        '- For GitHub evidence: use list/search tools first, then fetch a specific issue, PR, file, or workflow run.',
+      );
+      conditionalSections.push(`## GitHub Interaction Rules
+GitHub tools are read-only except githubProposeAction, which only creates a pending proposal.
+- Prefer owner/repo when the user names a repository. If they do not, use 'githubListRepositories' first.
+- Issues: 'githubSearchIssues' then 'githubGetIssue' when a number is known.
+- Pull requests: 'githubSearchPullRequests' then 'githubGetPullRequest'.
+- Files: 'githubGetFile' with repository + path. Pass ref only when the user names a branch or SHA.
+- Actions: 'githubListWorkflowRuns' for recent CI status.
+- Do not create, merge, or comment on pull requests from Collabute. There is no create-PR tool.
+- To change code or open a PR, call prepareImplementTask. Cursor or Tembo opens the PR after the user Approves the strip.
+- If GitHub is not connected, use the connect card from the tool result. Do not ask for a personal access token or send the user to Settings.
+- githubProposeAction drafts a coding-agent proposal only. Never claim Cursor or Tembo started until the user Approves the implementation strip.`);
+    }
+
     if (this.hasAnyTool(toolNames, POSTHOG_TOOL_NAMES)) {
       capabilities.push(
         '- PostHog product analytics, dashboards, errors, web analytics, and LLM cost evidence',
@@ -9588,6 +9822,11 @@ PostHog tools are read-only and require a PostHog projectId for project data.
       ) {
         mutationGuidelines.push(
           `- Tasks: use prepareCreateTask, prepareBulkCreateTasks, prepareUpdateTask, or prepareAssignTask first.`,
+        );
+      }
+      if (toolNames.includes('prepareImplementTask')) {
+        mutationGuidelines.push(
+          `- Implementations: if the user wants code changed or a PR (fix, add, implement, refactor, typecheck, ship), call prepareImplementTask. Do not write a setup-blocked card. Do not ask them to create a ticket. Pass taskIdentifier only when they named a key. Do NOT call confirmAction — the user Approves on the strip. Never guess a repository.`,
         );
       }
       if (toolNames.includes('prepareSendSlackMessage')) {
@@ -10904,25 +11143,13 @@ You can:
   private needsPosthogIntegrationPreflight(
     message: string,
     routedPlan: RoutedMessagePlan,
+    mentionedIntegrations: IntegrationMentionProvider[] = [],
   ): boolean {
     if (routedPlan.primaryIntent === 'posthog') return true;
-    if (
-      routedPlan.selectedTools.some(
-        (toolName) =>
-          POSTHOG_TOOL_NAMES.has(toolName) || POSTHOG_PROJECT_SCOPED_TOOL_NAMES.has(toolName),
-      )
-    ) {
-      return true;
-    }
-    if (
-      routedPlan.selectedTools.includes('prepareCreateSchedule') &&
-      this.messageNeedsPosthog(message)
-    ) {
-      return true;
-    }
+    if (mentionedIntegrations.includes('posthog')) return true;
+    if (this.messageNeedsPosthog(message)) return true;
     return (
-      /posthog/i.test(message) &&
-      /daily|report|automat|schedule|recurring|every\s+day|scorecard/i.test(message)
+      routedPlan.selectedTools.includes('prepareCreateSchedule') && this.messageNeedsPosthog(message)
     );
   }
 
@@ -10958,6 +11185,7 @@ You can:
     routedPlan: RoutedMessagePlan,
     scopeMemory: ConversationScopeMemory,
     orgSettings: OrganizationToolSettings,
+    mentionedIntegrations: IntegrationMentionProvider[] = [],
   ): Promise<
     | DisambiguationPromptResult
     | {
@@ -10974,7 +11202,7 @@ You can:
       }
     | null
   > {
-    if (!this.needsPosthogIntegrationPreflight(message, routedPlan)) {
+    if (!this.needsPosthogIntegrationPreflight(message, routedPlan, mentionedIntegrations)) {
       return null;
     }
 
@@ -14955,11 +15183,7 @@ You can:
   }
 
   /**
-   * Step 2a: Fast Response Path (Casual Messages)
-   * Used when casual check returns true
-   * - Uses fast model for quick response
-   * - No tool calls
-   * - Streams response chunks
+   * Direct-answer stream after triage. Fast model, no tools, no integration preflights.
    */
   private async *streamCasualResponse(
     input: ChatMessageInput,
@@ -14994,8 +15218,10 @@ You can:
       },
     });
 
-    const casualPrompt = `You are Collabute, a polished enterprise AI assistant. The user sent a casual greeting or acknowledgment.
-Respond naturally and briefly (1-2 sentences). Be warm, calm, and professional without sounding stiff.
+    const casualPrompt = `You are Collabute, a polished enterprise AI assistant. Answer directly with no tools.
+Greetings and thanks: 1-2 warm, calm sentences.
+Chitchat or general knowledge: a brief factual reply.
+Do not ask to connect integrations or claim you looked up workspace data.
 User name: ${userContext.userName || 'User'}`;
 
     try {
@@ -15003,13 +15229,9 @@ User name: ${userContext.userName || 'User'}`;
       history.push({ role: 'user', content: textContent });
       await this.saveConversationHistory(conversationId, history);
 
-      // Use fast model for casual responses to reduce latency
       const stream = this.aiService.streamChatText({
         model: FAST_CLASSIFY_MODEL,
-        messages: [
-          { role: 'system', content: casualPrompt },
-          { role: 'user', content: textContent },
-        ],
+        messages: [{ role: 'system', content: casualPrompt }, ...history],
         analytics: this.buildHomepageAnalyticsContext(userContext, {
           traceId: conversationId,
           surface: 'homepage-chat-casual',
@@ -15075,6 +15297,43 @@ User name: ${userContext.userName || 'User'}`;
   }
 
   /**
+   * Fast gate before tool routing. Direct replies skip scope, tools, and integration preflights.
+   */
+  private async triageMessage(
+    message: string,
+    historyLength: number,
+  ): Promise<{ direct: boolean }> {
+    const triagePrompt = `Decide if this user message can be answered directly, with no workspace tools or data.
+
+Return JSON only: {"direct": true} or {"direct": false}
+
+direct=true: greetings, thanks, acknowledgments, chitchat, or general knowledge that does not need this user's meetings, tasks, calendar, Slack, PostHog, Vercel, Notion, or other workspace data. Any language.
+
+direct=false: anything that needs workspace tools, live/org data, integrations, creating or updating records, or continuing a prior work request.
+
+This conversation already has ${historyLength} messages. If history is non-empty, treat follow-ups that could continue prior work as direct=false.
+
+Message: "${message}"`;
+
+    try {
+      const response = await this.aiService.generateChatText({
+        model: FAST_CLASSIFY_MODEL,
+        messages: [{ role: 'user', content: triagePrompt }],
+      });
+
+      const trimmed = response.trim();
+      const jsonMatch =
+        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) || trimmed.match(/(\{[\s\S]*\})/);
+      const jsonStr = jsonMatch ? jsonMatch[1] : trimmed;
+      const parsed = JSON.parse(jsonStr) as { direct?: boolean };
+      return { direct: parsed.direct === true };
+    } catch (error) {
+      this.logger.warn(`Message triage failed: ${error}, falling through to tool routing`);
+      return { direct: false };
+    }
+  }
+
+  /**
    * Step 2: Casual Check + Intent Classification
    * Uses Fast LLM (GPT-5.4 Mini) to:
    * - Detect if message is casual (greetings, thanks, etc.)
@@ -15096,7 +15355,7 @@ Rules:
 - intent: Only classify if NOT casual. Categories:
   - calendar: Schedule, meetings today, upcoming events, free time
   - meeting: Meeting notes, transcripts, summaries, what was discussed, company-brain imports/search
-  - task: Explicit tasks, todos, Linear/Jira issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign tasks. Do NOT use task for broad org/workplace catch-up questions.
+  - task: Explicit tasks, todos, Linear/Jira issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign/implement tasks, fix code, add CI/typecheck, refactor, ship a change, or open a PR. Do NOT use task for broad org/workplace catch-up questions.
   - slack: Slack messages, channels, conversations
   - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
   - posthog: Product analytics, funnels, dashboards, insights, HogQL, web analytics, error tracking, LLM costs in PostHog
@@ -15139,6 +15398,7 @@ Respond with ONLY valid JSON:`;
         'slack',
         'teams',
         'vercel',
+        'github',
         'posthog',
         'notion',
         'web',
@@ -15152,6 +15412,7 @@ Respond with ONLY valid JSON:`;
           ? 5
           : intent === 'general' ||
               intent === 'vercel' ||
+              intent === 'github' ||
               intent === 'posthog' ||
               intent === 'notion' ||
               intent === 'web'

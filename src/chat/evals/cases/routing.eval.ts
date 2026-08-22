@@ -185,6 +185,36 @@ export const ROUTING_EVAL_CASES: EvalCase[] = [
     ['task', 'mutation', 'legacy'],
   ),
   routingCase(
+    'routing-task-implement-typecheck',
+    'Implement typecheck command',
+    'add a typecheck command',
+    {
+      intent: 'task',
+      tools: ['prepareImplementTask'],
+    },
+    ['task', 'mutation', 'implement'],
+  ),
+  routingCase(
+    'routing-task-implement-fix',
+    'Implement login bug fix',
+    'fix the login bug',
+    {
+      intent: 'task',
+      tools: ['prepareImplementTask'],
+    },
+    ['task', 'mutation', 'implement'],
+  ),
+  routingCase(
+    'routing-task-implement-pr',
+    'Open a PR for existing work',
+    'open a PR for the typecheck command',
+    {
+      intent: 'task',
+      tools: ['prepareImplementTask'],
+    },
+    ['task', 'mutation', 'implement'],
+  ),
+  routingCase(
     'routing-task-create-simple',
     'Simple task creation',
     'Create a task called fix the login redirect bug',

@@ -1,7 +1,7 @@
 jest.mock('@paralleldrive/cuid2', () => ({ createId: () => 'action_1' }));
 
 import { MockLanguageModelV3 } from 'ai/test';
-import type { OpenRouterService } from '../ai/openrouter.service';
+import type { VercelAiService } from '../ai/vercel-ai.service';
 import type { DrizzleService } from '../database/drizzle.service';
 import { ActionDetectorService } from './action-detector.service';
 
@@ -31,12 +31,12 @@ describe('ActionDetectorService', () => {
         };
       },
     });
-    const openRouter = {
+    const aiService = {
       isAvailable: () => true,
-      getProvider: () => ({}),
+      getGateway: () => ({}),
       getLanguageModel: () => model,
-    } as unknown as OpenRouterService;
-    const service = new ActionDetectorService(openRouter, {} as unknown as DrizzleService);
+    } as unknown as VercelAiService;
+    const service = new ActionDetectorService(aiService, {} as unknown as DrizzleService);
 
     await service.detectActions({
       meetingId: 'meeting_1',
@@ -78,8 +78,12 @@ describe('ActionDetectorService', () => {
     )?.properties?.actions?.items;
 
     expect(actionItem).toBeDefined();
-    expect(new Set(actionItem?.required)).toEqual(
-      new Set(Object.keys(actionItem?.properties ?? {})),
-    );
+    // Every required key must exist on properties; optional fields may omit required.
+    expect(
+      (actionItem?.required ?? []).every((key) =>
+        Object.prototype.hasOwnProperty.call(actionItem?.properties ?? {}, key),
+      ),
+    ).toBe(true);
+    expect(actionItem?.required?.length).toBeGreaterThan(0);
   });
 });

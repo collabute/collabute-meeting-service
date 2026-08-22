@@ -4,19 +4,21 @@ import { formatStreamErrorMessage } from '../common/utils/stream-error';
 import {
   streamText,
   generateText,
+  embed,
   stepCountIs,
   type ModelMessage,
   type PrepareStepFunction,
 } from 'ai';
+import { createGateway } from '@ai-sdk/gateway';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import { z } from 'zod';
 import { redactPiiInUnknown } from '../chat/pii-redact';
 import {
-  createOpenRouterProvider,
-  OPENROUTER_CHAT_MODEL,
-  OPENROUTER_EMBEDDING_MODEL,
-} from './openrouter-provider';
+  AI_GATEWAY_CHAT_MODEL,
+  AI_GATEWAY_EMBEDDING_MODEL,
+  mergeBedrockGatewayProviderOptions,
+} from './ai-gateway-provider';
 import {
   buildDeterministicToolCompletion,
   serializeToolCompletionContext,
@@ -93,29 +95,31 @@ export interface StreamEvent {
   error?: string;
 }
 
-const OPENROUTER_STREAM_TIMEOUT = {
+const AI_GATEWAY_STREAM_TIMEOUT = {
   totalMs: 4 * 60 * 1000,
   stepMs: 2 * 60 * 1000,
   chunkMs: 45 * 1000,
 } as const;
 
 @Injectable()
-export class OpenRouterService implements OnModuleDestroy {
-  private readonly logger = new Logger(OpenRouterService.name);
+export class VercelAiService implements OnModuleDestroy {
+  private readonly logger = new Logger(VercelAiService.name);
   private readonly apiKey: string;
-  private readonly provider: ReturnType<typeof createOpenRouterProvider> | null;
+  private readonly gateway: ReturnType<typeof createGateway> | null;
   private readonly posthogClient: PostHog | null;
 
   constructor(private readonly configService: ConfigService) {
-    this.apiKey = this.configService.get<string>('OPENROUTER_API_KEY', '');
+    this.apiKey = this.configService.get<string>('AI_GATEWAY_API_KEY', '');
     const posthogApiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
     const posthogHost = this.configService.get<string>('POSTHOG_HOST', 'https://us.i.posthog.com');
 
     if (!this.apiKey) {
-      this.logger.warn('OPENROUTER_API_KEY not configured - AI features disabled');
-      this.provider = null;
+      this.logger.warn('AI_GATEWAY_API_KEY not configured - AI features disabled');
+      this.gateway = null;
     } else {
-      this.provider = createOpenRouterProvider(this.apiKey);
+      this.gateway = createGateway({
+        apiKey: this.apiKey,
+      });
     }
 
     if (!posthogApiKey) {
@@ -179,32 +183,37 @@ export class OpenRouterService implements OnModuleDestroy {
   getLanguageModel(
     modelId: string,
     analytics?: LlmAnalyticsContext,
-  ): ReturnType<ReturnType<typeof createOpenRouterProvider>['chat']> {
-    if (!this.provider) {
-      throw new Error('OpenRouter not configured');
+  ): Parameters<typeof generateText>[0]['model'] {
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
     }
-    if (modelId !== OPENROUTER_CHAT_MODEL) {
-      this.logger.warn(`Ignoring non-compliant model "${modelId}"; using ${OPENROUTER_CHAT_MODEL}`);
+    if (modelId !== AI_GATEWAY_CHAT_MODEL) {
+      this.logger.warn(
+        `Ignoring non-compliant model "${modelId}"; using ${AI_GATEWAY_CHAT_MODEL} via Bedrock`,
+      );
     }
-    return this.withPosthogTracing(this.provider.chat(OPENROUTER_CHAT_MODEL), analytics);
+    return this.withPosthogTracing(
+      this.gateway.languageModel(AI_GATEWAY_CHAT_MODEL),
+      analytics,
+    ) as unknown as Parameters<typeof generateText>[0]['model'];
   }
 
   getEmbeddingModel(
     modelId: string,
     analytics?: LlmAnalyticsContext,
-  ): ReturnType<ReturnType<typeof createOpenRouterProvider>['embeddingModel']> {
-    if (!this.provider) {
-      throw new Error('OpenRouter not configured');
+  ): Parameters<typeof embed>[0]['model'] {
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
     }
-    if (modelId !== OPENROUTER_EMBEDDING_MODEL) {
+    if (modelId !== AI_GATEWAY_EMBEDDING_MODEL) {
       this.logger.warn(
-        `Ignoring unsupported embedding model "${modelId}"; using ${OPENROUTER_EMBEDDING_MODEL}`,
+        `Ignoring unsupported embedding model "${modelId}"; using ${AI_GATEWAY_EMBEDDING_MODEL}`,
       );
     }
     return this.withPosthogTracing(
-      this.provider.embeddingModel(OPENROUTER_EMBEDDING_MODEL),
+      this.gateway.embeddingModel(AI_GATEWAY_EMBEDDING_MODEL),
       analytics,
-    );
+    ) as unknown as Parameters<typeof embed>[0]['model'];
   }
 
   private isContentPartEmpty(part: ContentPart): boolean {
@@ -236,23 +245,23 @@ export class OpenRouterService implements OnModuleDestroy {
   }
 
   isAvailable(): boolean {
-    return this.provider !== null;
+    return this.gateway !== null;
   }
 
-  getProvider(): ReturnType<typeof createOpenRouterProvider> | null {
-    return this.provider;
+  getGateway(): ReturnType<typeof createGateway> | null {
+    return this.gateway;
   }
 
   /**
    * Stream chat completion using AI SDK streamText
-   * The requested model is centrally pinned to openai/gpt-5.6-terra.
+   * The requested model is centrally pinned to openai/gpt-5.6-luna.
    */
   async *streamChatText(request: ChatCompletionRequest): AsyncGenerator<string> {
-    if (!this.provider) {
-      throw new Error('OpenRouter not configured');
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
     }
 
-    this.logger.debug(`Streaming chat request: model=${OPENROUTER_CHAT_MODEL}`);
+    this.logger.debug(`Streaming chat request: model=${AI_GATEWAY_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
@@ -261,9 +270,9 @@ export class OpenRouterService implements OnModuleDestroy {
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
-      providerOptions: request.providerOptions,
+      providerOptions: mergeBedrockGatewayProviderOptions(request.providerOptions),
       abortSignal: request.abortSignal,
-      timeout: OPENROUTER_STREAM_TIMEOUT,
+      timeout: AI_GATEWAY_STREAM_TIMEOUT,
     });
 
     for await (const chunk of textStream) {
@@ -273,14 +282,14 @@ export class OpenRouterService implements OnModuleDestroy {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * The requested model is centrally pinned to openai/gpt-5.6-terra.
+   * The requested model is centrally pinned to openai/gpt-5.6-luna.
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
-    if (!this.provider) {
-      throw new Error('OpenRouter not configured');
+    if (!this.gateway) {
+      throw new Error('AI Gateway not configured');
     }
 
-    this.logger.debug(`Generating chat response: model=${OPENROUTER_CHAT_MODEL}`);
+    this.logger.debug(`Generating chat response: model=${AI_GATEWAY_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
@@ -289,9 +298,9 @@ export class OpenRouterService implements OnModuleDestroy {
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
-      providerOptions: request.providerOptions,
+      providerOptions: mergeBedrockGatewayProviderOptions(request.providerOptions),
       abortSignal: request.abortSignal,
-      timeout: OPENROUTER_STREAM_TIMEOUT,
+      timeout: AI_GATEWAY_STREAM_TIMEOUT,
     });
 
     return text;
@@ -301,13 +310,13 @@ export class OpenRouterService implements OnModuleDestroy {
    * Stream chat with tool support - AI decides when to use tools
    */
   async *streamChatWithTools(request: ChatWithToolsRequest): AsyncGenerator<StreamEvent> {
-    if (!this.provider) {
-      yield { type: 'error', error: 'OpenRouter not configured' };
+    if (!this.gateway) {
+      yield { type: 'error', error: 'AI Gateway not configured' };
       return;
     }
 
     this.logger.debug(
-      `Streaming chat with tools: model=${OPENROUTER_CHAT_MODEL}, tools=${Object.keys(request.tools).join(', ')}`,
+      `Streaming chat with tools: model=${AI_GATEWAY_CHAT_MODEL}, tools=${Object.keys(request.tools).join(', ')}`,
     );
 
     const model = this.getLanguageModel(request.model, request.analytics);
@@ -336,7 +345,7 @@ export class OpenRouterService implements OnModuleDestroy {
         system: request.system,
         tools: aiTools,
         toolChoice: request.toolChoice,
-        providerOptions: request.providerOptions,
+        providerOptions: mergeBedrockGatewayProviderOptions(request.providerOptions),
         stopWhen: stepCountIs(request.maxSteps ?? 3),
         // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
         // re-expands the visible set on later steps (e.g. after load_tools runs).
@@ -345,7 +354,7 @@ export class OpenRouterService implements OnModuleDestroy {
           ? { prepareStep: request.prepareStep as PrepareStepFunction<typeof aiTools> }
           : {}),
         abortSignal: request.abortSignal,
-        timeout: OPENROUTER_STREAM_TIMEOUT,
+        timeout: AI_GATEWAY_STREAM_TIMEOUT,
       });
 
       // Stream fullStream events using AI SDK v6 TextStreamPart types
@@ -507,8 +516,9 @@ export class OpenRouterService implements OnModuleDestroy {
               `Retrieved results:\n${serializeToolCompletionContext(records)}`,
           },
         ],
+        providerOptions: mergeBedrockGatewayProviderOptions(),
         abortSignal: request.abortSignal,
-        timeout: OPENROUTER_STREAM_TIMEOUT,
+        timeout: AI_GATEWAY_STREAM_TIMEOUT,
       });
       const normalized = text.trim();
       if (normalized) return normalized;

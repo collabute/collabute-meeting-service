@@ -4,7 +4,7 @@ import type { UserContext } from './chat.types';
 import type { ToolDefinition, StreamEvent } from '../ai';
 
 jest.mock('../ai', () => ({
-  OpenRouterService: class {},
+  VercelAiService: class {},
   PosthogAnalyticsService: class {},
 }));
 
@@ -60,6 +60,12 @@ const makeAsyncGenerator = async function* (
   }
 };
 
+const makeTextStream = async function* (chunks: string[]): AsyncGenerator<string, void, unknown> {
+  for (const chunk of chunks) {
+    yield chunk;
+  }
+};
+
 describe('ChatService smart routing', () => {
   let service: any;
 
@@ -89,6 +95,7 @@ describe('ChatService smart routing', () => {
     prepareBulkCreateTasks: makeTool(),
     prepareUpdateTask: makeTool(),
     prepareAssignTask: makeTool(),
+    prepareImplementTask: makeTool(),
     prepareCompanyBrainIngestion: makeTool(),
     searchCompanyBrain: makeTool(),
     getCompanyBrainIngestionStatus: makeTool(),
@@ -143,6 +150,7 @@ describe('ChatService smart routing', () => {
         .fn()
         .mockResolvedValue(JSON.stringify({ isCasual: false, intent: 'general' })),
       streamChatWithTools: jest.fn(),
+      streamChatText: jest.fn().mockReturnValue(makeTextStream([])),
       flushLlmAnalytics: jest.fn().mockResolvedValue(undefined),
     };
     service.analytics = {
@@ -181,6 +189,7 @@ describe('ChatService smart routing', () => {
       getPosthogStatus: jest.fn().mockResolvedValue({ isConnected: true, status: 'connected' }),
       listPosthogProjects: jest.fn().mockResolvedValue([]),
       buildPosthogTools: jest.fn().mockReturnValue({}),
+      buildGithubTools: jest.fn().mockReturnValue({}),
       buildNotionTools: jest.fn().mockReturnValue({}),
       buildGmailTools: jest.fn().mockReturnValue({}),
     };
@@ -321,6 +330,67 @@ describe('ChatService smart routing', () => {
       type: 'connect_prompt',
       reason: 'not_connected',
       requiredAction: 'connect',
+      integrationType: 'posthog',
+    });
+  });
+
+  it('does not preflight PostHog for a greeting just because general intent selected PostHog tools', async () => {
+    const result = await service.maybeBuildPosthogIntegrationPreflight(
+      'سلامممم',
+      userContext,
+      'conversation-1',
+      {
+        primaryIntent: 'general',
+        selectedTools: ['posthogAskAnalytics', 'posthogListProjects', 'getMyTasks'],
+      },
+      {},
+      {
+        activeTaskProvider: 'LINEAR',
+        hasSlackConnected: true,
+        hasTeamsConnected: true,
+        hasVercelConnected: true,
+        hasPosthogConnected: false,
+        hasNotionConnected: true,
+        hasInsightsFeature: true,
+        hasVercelBillingAccess: true,
+      },
+    );
+
+    expect(result).toBeNull();
+    expect(service.mcpToolBridge.getPosthogStatus).not.toHaveBeenCalled();
+  });
+
+  it('preflights PostHog when the client mentioned the PostHog integration', async () => {
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: false,
+      status: 'disconnected',
+    });
+
+    const result = await service.maybeBuildPosthogIntegrationPreflight(
+      'show me the latest numbers',
+      userContext,
+      'conversation-1',
+      {
+        primaryIntent: 'general',
+        selectedTools: ['getMyTasks'],
+      },
+      {},
+      {
+        activeTaskProvider: 'LINEAR',
+        hasSlackConnected: true,
+        hasTeamsConnected: true,
+        hasVercelConnected: true,
+        hasPosthogConnected: false,
+        hasNotionConnected: true,
+        hasInsightsFeature: true,
+        hasVercelBillingAccess: true,
+      },
+      ['posthog'],
+    );
+
+    expect(result).toMatchObject({
+      type: 'connect_prompt',
+      reason: 'not_connected',
       integrationType: 'posthog',
     });
   });
@@ -1536,5 +1606,370 @@ describe('ChatService smart routing', () => {
       ]),
     );
     expect(result).not.toEqual(expect.arrayContaining([expect.objectContaining({ type: 'file' })]));
+  });
+
+  const disconnectedPosthogSettings = {
+    activeTaskProvider: 'LINEAR' as const,
+    hasSlackConnected: true,
+    hasTeamsConnected: true,
+    hasVercelConnected: true,
+    hasPosthogConnected: false,
+    hasNotionConnected: true,
+    hasInsightsFeature: true,
+    hasVercelBillingAccess: true,
+  };
+
+  const collectChatEvents = async (
+    input: { message: string; conversationId?: string; history?: Array<{ role: 'user' | 'assistant'; content: string }> },
+  ) => {
+    const events: Array<{ type: string; content?: string; error?: string; toolResultName?: string }> =
+      [];
+    for await (const event of service.streamChat(input, userContext)) {
+      events.push({
+        type: event.type,
+        content: event.content,
+        error: event.error,
+        toolResultName: event.toolResult?.name,
+      });
+    }
+    return events;
+  };
+
+  it('answers a Persian greeting on an empty chat without a PostHog connect prompt', async () => {
+    service.aiService.generateChatText.mockResolvedValueOnce(JSON.stringify({ direct: true }));
+    service.aiService.streamChatText.mockReturnValueOnce(makeTextStream(['سلام! خوش اومدی.']));
+    service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: false,
+      status: 'disconnected',
+    });
+
+    const events = await collectChatEvents({ message: 'سلامممم' });
+
+    expect(events).toEqual(
+      expect.arrayContaining([
+        { type: 'chunk', content: 'سلام! خوش اومدی.', error: undefined, toolResultName: undefined },
+        { type: 'done', content: expect.any(String), error: undefined, toolResultName: undefined },
+      ]),
+    );
+    expect(events.some((event) => event.toolResultName === 'posthogProjectStatus')).toBe(false);
+    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
+    expect(service.aiService.streamChatText).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a Persian greeting in an ongoing chat without a PostHog connect prompt', async () => {
+    service.aiService.generateChatText.mockResolvedValueOnce(JSON.stringify({ direct: true }));
+    service.aiService.streamChatText.mockReturnValueOnce(makeTextStream(['سلام!']));
+    service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: false,
+      status: 'disconnected',
+    });
+
+    const events = await collectChatEvents({
+      message: 'سلامممم',
+      conversationId: 'conv_existing',
+      history: [
+        { role: 'user', content: 'Summarize my last meeting' },
+        { role: 'assistant', content: 'Here is the summary.' },
+      ],
+    });
+
+    expect(events).toEqual(
+      expect.arrayContaining([
+        { type: 'chunk', content: 'سلام!', error: undefined, toolResultName: undefined },
+        { type: 'done', content: 'conv_existing', error: undefined, toolResultName: undefined },
+      ]),
+    );
+    expect(events.some((event) => event.toolResultName === 'posthogProjectStatus')).toBe(false);
+    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
+  });
+
+  it('answers hello in an ongoing chat without a PostHog connect prompt', async () => {
+    service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: false,
+      status: 'disconnected',
+    });
+
+    const events = await collectChatEvents({
+      message: 'hello',
+      conversationId: 'conv_existing',
+      history: [
+        { role: 'user', content: 'Summarize my last meeting' },
+        { role: 'assistant', content: 'Here is the summary.' },
+      ],
+    });
+
+    expect(events).toEqual(
+      expect.arrayContaining([
+        {
+          type: 'chunk',
+          content: "Hey User! I'm here and ready to help. What's on your mind?",
+          error: undefined,
+          toolResultName: undefined,
+        },
+        { type: 'done', content: 'conv_existing', error: undefined, toolResultName: undefined },
+      ]),
+    );
+    expect(events.some((event) => event.toolResultName === 'posthogProjectStatus')).toBe(false);
+    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('still yields a PostHog connect prompt for analytics when PostHog is disconnected', async () => {
+    service.aiService.generateChatText.mockResolvedValue(JSON.stringify({ direct: false }));
+    service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: false,
+      status: 'disconnected',
+    });
+
+    const events = await collectChatEvents({ message: 'show me posthog analytics' });
+
+    expect(events).toEqual(
+      expect.arrayContaining([
+        {
+          type: 'tool_result',
+          content: undefined,
+          error: undefined,
+          toolResultName: 'posthogProjectStatus',
+        },
+        {
+          type: 'chunk',
+          content:
+            "I can help with that, but PostHog isn't connected yet. Connect it and I'll continue.",
+          error: undefined,
+          toolResultName: undefined,
+        },
+      ]),
+    );
+    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
+  });
+
+  it('still yields a PostHog connect prompt for a daily PostHog report when disconnected', async () => {
+    service.aiService.generateChatText.mockResolvedValue(JSON.stringify({ direct: false }));
+    service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: false,
+      status: 'disconnected',
+    });
+
+    const events = await collectChatEvents({
+      message: 'create a daily posthog report',
+    });
+
+    expect(events).toEqual(
+      expect.arrayContaining([
+        {
+          type: 'tool_result',
+          content: undefined,
+          error: undefined,
+          toolResultName: 'posthogProjectStatus',
+        },
+        {
+          type: 'chunk',
+          content:
+            "I can help with that, but PostHog isn't connected yet. Connect it and I'll continue.",
+          error: undefined,
+          toolResultName: undefined,
+        },
+      ]),
+    );
+    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
+  });
+
+  it('falls through to the normal pipeline when message triage fails', async () => {
+    service.aiService.generateChatText.mockRejectedValueOnce(new Error('triage unavailable'));
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Hello back.' }, { type: 'done' }]),
+    );
+    service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
+    service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+      isConnected: false,
+      status: 'disconnected',
+    });
+
+    const events = await collectChatEvents({ message: 'سلامممم' });
+
+    expect(events.some((event) => event.toolResultName === 'posthogProjectStatus')).toBe(false);
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        { type: 'chunk', content: 'Hello back.', error: undefined, toolResultName: undefined },
+        { type: 'done', content: expect.any(String), error: undefined, toolResultName: undefined },
+      ]),
+    );
+  });
+});
+
+describe('ChatService code-work routing', () => {
+  let service: any;
+  const userContext: UserContext = {
+    userId: 'user_1',
+    userName: 'User',
+    userEmail: 'user@example.com',
+    organizationId: 'org_1',
+    organizationName: 'Org',
+  };
+  const allTools: Record<string, ToolDefinition> = {
+    fetchWorkspaceContext: makeTool(),
+    prepareCreateTask: makeTool(),
+    prepareImplementTask: makeTool(),
+    prepareUpdateTask: makeTool(),
+    confirmAction: makeTool(),
+    githubListRepositories: makeTool(),
+    githubProposeAction: makeTool(),
+  };
+
+  beforeEach(() => {
+    service = Object.create(ChatService.prototype) as any;
+    service.logger = { error: jest.fn(), warn: jest.fn(), debug: jest.fn(), log: jest.fn() };
+    service.aiService = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      generateChatText: jest
+        .fn()
+        .mockResolvedValue(JSON.stringify({ isCasual: false, intent: 'general' })),
+    };
+  });
+
+  it.each([
+    'add a typecheck command',
+    'fix the login bug',
+    'open a PR for the typecheck command',
+  ])('routes "%s" to prepareImplementTask', async (message) => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(message, {}, allTools);
+
+    expect(plan.intent).toBe('task');
+    expect(plan.routeReason).toBe('rule:code_work');
+    expect(plan.selectedTools).toEqual(expect.arrayContaining(['prepareImplementTask']));
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatService.executePrepareImplementTask', () => {
+  const userContext: UserContext = {
+    userId: 'user_1',
+    userName: 'User',
+    userEmail: 'user@example.com',
+    organizationId: 'org_1',
+    organizationName: 'Org',
+  };
+
+  const originalFetch = global.fetch;
+  const originalTaskUrl = process.env.TASK_SERVICE_URL;
+
+  let service: {
+    logger: { error: jest.Mock };
+    getActiveTaskProvider: jest.Mock;
+    resolveTaskId: jest.Mock;
+    buildTaskServiceHeaders: jest.Mock;
+    executePrepareImplementTask: (
+      context: UserContext,
+      args: Record<string, unknown>,
+      defaultTaskIdentifier?: string,
+    ) => Promise<Record<string, unknown>>;
+  };
+
+  beforeEach(() => {
+    process.env.TASK_SERVICE_URL = 'http://task.test';
+    service = Object.create(ChatService.prototype) as typeof service;
+    service.logger = { error: jest.fn() };
+    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'COLLABUTE' });
+    service.resolveTaskId = jest.fn();
+    service.buildTaskServiceHeaders = jest.fn().mockReturnValue({ Authorization: 'internal' });
+    global.fetch = jest.fn() as typeof fetch;
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    process.env.TASK_SERVICE_URL = originalTaskUrl;
+  });
+
+  it('errors when title and prompt are empty', async () => {
+    await expect(service.executePrepareImplementTask(userContext, {})).resolves.toEqual({
+      type: 'implementation_preview',
+      error: 'Describe the work to implement.',
+      requiresConfirmation: true,
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('creates a task when no identifier is given', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { id: 'task_new', externalKey: 'COL-12' } }),
+    });
+
+    await expect(
+      service.executePrepareImplementTask(userContext, {
+        title: 'Add typecheck',
+        prompt: 'Add a typecheck command',
+      }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        taskId: 'task_new',
+        taskKey: 'COL-12',
+        title: 'Add typecheck',
+        requiresConfirmation: true,
+      }),
+    );
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://task.test/external-tasks',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          providerType: 'COLLABUTE',
+          title: 'Add typecheck',
+          description: 'Add a typecheck command',
+        }),
+      }),
+    );
+  });
+
+  it('resolves a named key without creating', async () => {
+    service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { title: 'Existing issue' } }),
+    });
+
+    await expect(
+      service.executePrepareImplementTask(userContext, { taskIdentifier: 'ENG-123' }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        taskId: 'task_1',
+        taskKey: 'ENG-123',
+        title: 'Existing issue',
+      }),
+    );
+    expect(service.getActiveTaskProvider).not.toHaveBeenCalled();
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://task.test/external-tasks/task_1',
+      expect.anything(),
+    );
+  });
+
+  it('allows Collabute tasks', async () => {
+    service.resolveTaskId.mockResolvedValue({ taskId: 'task_col', taskKey: 'COL-9' });
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { title: 'Native work', providerType: 'COLLABUTE' } }),
+    });
+
+    await expect(
+      service.executePrepareImplementTask(userContext, { taskIdentifier: 'COL-9' }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        taskId: 'task_col',
+        taskKey: 'COL-9',
+        title: 'Native work',
+      }),
+    );
   });
 });

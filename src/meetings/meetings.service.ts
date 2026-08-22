@@ -8,7 +8,7 @@ import {
   NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { DrizzleService } from '../database/drizzle.service';
 import {
@@ -17,6 +17,7 @@ import {
   meetingNotes,
   meetingParticipants,
   meetingSearchChunks,
+  meetingShares,
   meetings,
   meetingSummaries,
   members,
@@ -884,7 +885,7 @@ export class MeetingsService {
       throw new ForbiddenException('Cannot access this meeting');
     }
 
-    const [participants, [{ participantCount }], [transcription], [summaryRecord]] =
+    const [participants, [{ participantCount }], [transcription], [summaryRecord], [activeShare]] =
       await Promise.all([
         this.drizzle.db
           .select()
@@ -908,6 +909,20 @@ export class MeetingsService {
           .innerJoin(transcriptions, eq(meetingSummaries.transcriptionId, transcriptions.id))
           .where(eq(transcriptions.meetingId, meetingId))
           .limit(1),
+        viewerAccess.canShare
+          ? this.drizzle.db
+              .select({ token: meetingShares.token })
+              .from(meetingShares)
+              .where(
+                and(
+                  eq(meetingShares.meetingId, meetingId),
+                  eq(meetingShares.organizationId, meeting.organizationId),
+                  isNull(meetingShares.revokedAt),
+                  gt(meetingShares.expiresAt, new Date()),
+                ),
+              )
+              .limit(1)
+          : Promise.resolve([]),
       ]);
 
     let attendeeProfiles: MeetingParticipantPreview[] = [];
@@ -987,9 +1002,12 @@ export class MeetingsService {
       participants: participantsWithAvatars,
       brief: summaryRecord?.summary ?? null,
       topics: summaryRecord?.topics ?? [],
-      // Share links are created only after an explicit authorized action.
-      // Never surface the legacy cached automatic token on meeting reads.
-      shareUrl: null,
+      // Surface only an active, manually created share. Legacy automatic
+      // tokens stay off meeting reads.
+      shareUrl:
+        viewerAccess.canShare && activeShare?.token
+          ? `${process.env.SHARE_BASE_URL ?? 'https://collabute.ai/share'}/${activeShare.token}`
+          : null,
     };
   }
 

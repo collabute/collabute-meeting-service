@@ -42,6 +42,14 @@ type McpToolName =
   | 'posthog.web_analytics_digest'
   | 'posthog.llm_cost_summary'
   | 'posthog.search_docs'
+  | 'github.list_repositories'
+  | 'github.search_issues'
+  | 'github.get_issue'
+  | 'github.search_pull_requests'
+  | 'github.get_pull_request'
+  | 'github.get_file'
+  | 'github.list_workflow_runs'
+  | 'github.propose_action'
   | 'notion.search'
   | 'notion.get_page'
   | 'notion.get_data_source'
@@ -61,7 +69,7 @@ export type NotionWriteToolName =
   | 'notion.append_to_page'
   | 'notion.update_page_properties';
 
-type McpBridgeProvider = 'posthog' | 'notion' | 'gmail';
+type McpBridgeProvider = 'posthog' | 'notion' | 'gmail' | 'github';
 
 interface McpProviderConfig {
   prefix: string;
@@ -93,6 +101,13 @@ const PROVIDER_CONFIGS: Record<McpBridgeProvider, McpProviderConfig> = {
     scope: 'gmail:read',
     mintScopes: ['gmail:read'],
   },
+  github: {
+    prefix: 'github.',
+    integrationType: 'github',
+    integrationName: 'GitHub',
+    scope: 'github:read',
+    mintScopes: ['github:read'],
+  },
 };
 
 const NOTION_WRITE_MCP_TOOLS = new Set<McpToolName>([
@@ -110,14 +125,19 @@ const MCP_ACCEPT_HEADER = 'application/json, text/event-stream';
 function providerForTool(toolName: McpToolName): McpProviderConfig {
   if (toolName.startsWith('notion.')) return PROVIDER_CONFIGS.notion;
   if (toolName.startsWith('gmail.')) return PROVIDER_CONFIGS.gmail;
+  if (toolName.startsWith('github.')) return PROVIDER_CONFIGS.github;
   return PROVIDER_CONFIGS.posthog;
 }
 
 /** Least privilege: only confirmed write executions mint the write scope. */
 function mintScopesForTool(provider: McpProviderConfig, toolName: McpToolName): string[] {
-  return NOTION_WRITE_MCP_TOOLS.has(toolName)
-    ? ['notion:read', 'notion:write']
-    : provider.mintScopes;
+  if (NOTION_WRITE_MCP_TOOLS.has(toolName)) {
+    return ['notion:read', 'notion:write'];
+  }
+  if (toolName === 'github.propose_action') {
+    return ['github:read', 'write:propose'];
+  }
+  return provider.mintScopes;
 }
 
 const PROJECT_SCOPED_POSTHOG_TOOLS = new Set<McpToolName>([
@@ -257,6 +277,86 @@ export class McpToolBridgeClient {
         z.object({ query: z.string().min(1) }),
         ctx,
         'posthog.search_docs',
+      ),
+    };
+  }
+
+  buildGithubTools(ctx: McpBridgeContext): Record<string, ToolDefinition> {
+    const repository = z.string().min(1).describe('Repository in owner/repo format');
+    return {
+      githubListRepositories: this.tool(
+        'List repositories available to the connected GitHub App installation.',
+        z.object({ limit: z.number().int().min(1).max(100).default(20).optional() }),
+        ctx,
+        'github.list_repositories',
+      ),
+      githubSearchIssues: this.tool(
+        'Search GitHub issues in connected repositories.',
+        z.object({
+          query: z.string().min(1),
+          repository: repository.optional(),
+          state: z.enum(['open', 'closed', 'all']).optional(),
+          limit: z.number().int().min(1).max(100).default(20).optional(),
+        }),
+        ctx,
+        'github.search_issues',
+      ),
+      githubGetIssue: this.tool(
+        'Get one GitHub issue by repository and issue number.',
+        z.object({
+          repository,
+          issueNumber: z.number().int().positive(),
+        }),
+        ctx,
+        'github.get_issue',
+      ),
+      githubSearchPullRequests: this.tool(
+        'Search GitHub pull requests in connected repositories.',
+        z.object({
+          query: z.string().min(1),
+          repository: repository.optional(),
+          state: z.enum(['open', 'closed', 'all']).optional(),
+          limit: z.number().int().min(1).max(100).default(20).optional(),
+        }),
+        ctx,
+        'github.search_pull_requests',
+      ),
+      githubGetPullRequest: this.tool(
+        'Get one GitHub pull request by repository and pull number.',
+        z.object({
+          repository,
+          pullNumber: z.number().int().positive(),
+        }),
+        ctx,
+        'github.get_pull_request',
+      ),
+      githubGetFile: this.tool(
+        'Read a file from a connected GitHub repository.',
+        z.object({
+          repository,
+          path: z.string().min(1),
+          ref: z.string().min(1).optional(),
+        }),
+        ctx,
+        'github.get_file',
+      ),
+      githubListWorkflowRuns: this.tool(
+        'List recent GitHub Actions workflow runs for a repository.',
+        z.object({
+          repository,
+          limit: z.number().int().min(1).max(50).default(20).optional(),
+        }),
+        ctx,
+        'github.list_workflow_runs',
+      ),
+      githubProposeAction: this.tool(
+        'Create a pending coding-agent proposal. Does not launch Cursor or Tembo until approved.',
+        z.object({
+          actionType: z.string().min(1).default('launch_implementation'),
+          payload: z.record(z.string(), z.unknown()).optional(),
+        }),
+        ctx,
+        'github.propose_action',
       ),
     };
   }
@@ -418,6 +518,41 @@ export class McpToolBridgeClient {
   private projectIdSchema(ctx: McpBridgeContext): z.ZodType<string | undefined> {
     void ctx;
     return z.string().min(1).optional();
+  }
+
+  async getGithubStatus(organizationId: string): Promise<{ isConnected: boolean; error?: string }> {
+    if (!this.gatewayUrl || !this.internalKey) {
+      return { isConnected: false, error: 'GitHub bridge is not configured' };
+    }
+
+    try {
+      const response = await fetch(`${this.gatewayUrl}/internal/github/status`, {
+        method: 'GET',
+        headers: {
+          'x-internal-key': this.internalKey,
+          'x-organization-id': organizationId,
+        },
+        signal: AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        connected?: boolean;
+        isConnected?: boolean;
+        error?: string;
+      };
+      if (!response.ok) {
+        return {
+          isConnected: false,
+          error: payload.error ?? `GitHub status failed with ${response.status}`,
+        };
+      }
+      return {
+        isConnected: payload.connected === true || payload.isConnected === true,
+        error: payload.error,
+      };
+    } catch (error) {
+      this.logger.warn(`Failed to check GitHub status: ${String(error)}`);
+      return { isConnected: false, error: 'Failed to check GitHub status' };
+    }
   }
 
   async getPosthogStatus(organizationId: string): Promise<PosthogBridgeStatus> {

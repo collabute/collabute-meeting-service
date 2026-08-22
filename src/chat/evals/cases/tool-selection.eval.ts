@@ -100,6 +100,14 @@ export const TOOL_SELECTION_EVAL_CASES: EvalCase[] = [
     ['task'],
   ),
   toolSelectionCase(
+    'tool-selection-task-implement',
+    'Implementation tools',
+    'add a typecheck command',
+    'task',
+    ['prepareImplementTask'],
+    ['task', 'mutation', 'implement'],
+  ),
+  toolSelectionCase(
     'tool-selection-task-create',
     'Task creation tools',
     'Create a task called fix onboarding metrics',

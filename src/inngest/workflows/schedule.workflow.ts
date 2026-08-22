@@ -175,6 +175,18 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
               reason: 'schedule_run_failed',
             });
           }
+
+          if (delivery.email === true) {
+            await deps.scheduleClient.deliverRunEmail({
+              userId: schedule.userId,
+              organizationId: schedule.organizationId,
+              scheduleId: schedule.id,
+              runId: run.id,
+              status: 'failed',
+              title: `Schedule failed: ${schedule.name}`,
+              description: message,
+            });
+          }
         });
 
         return { ok: false, reason: 'agent_failed', error: message };
@@ -233,6 +245,18 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             name: schedule.name,
             text: formatScheduleRunImessage(schedule.name, agentResult.message),
             reason: 'schedule_run',
+          });
+        }
+
+        if (delivery.email === true) {
+          await deps.scheduleClient.deliverRunEmail({
+            userId: schedule.userId,
+            organizationId: schedule.organizationId,
+            scheduleId: schedule.id,
+            runId: run.id,
+            status: 'completed',
+            title: `Schedule: ${schedule.name}`,
+            description: agentResult.message,
           });
         }
       });

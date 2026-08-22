@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { eq, and, asc } from 'drizzle-orm';
-import { OpenRouterService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
+import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
 import { FileProcessingService } from '../file-processing/file-processing.service';
 import { TranscriptStoreService } from '../transcript-store';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
@@ -33,7 +33,7 @@ export class QaService {
   private readonly logger = new Logger(QaService.name);
 
   constructor(
-    private readonly aiService: OpenRouterService,
+    private readonly aiService: VercelAiService,
     private readonly analytics: PosthogAnalyticsService,
     private readonly transcriptStore: TranscriptStoreService,
     private readonly drizzle: DrizzleService,

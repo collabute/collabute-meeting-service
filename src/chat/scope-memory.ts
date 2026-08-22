@@ -131,7 +131,7 @@ export function getScopedIntentHints(
     /\b(it|that|this|them|those|one|ones|latest one|first one|last one)\b/.test(normalized) ||
     /\bwhat about\b|\bhow about\b|\band\b|\balso\b/.test(normalized);
   const hasMutationVerb =
-    /\b(create|add|update|assign|reassign|make|mark|close|complete|done|finish|move|rename|edit|change|status|reschedule|cancel|reply|post|send)\b/.test(
+    /\b(create|add|update|assign|reassign|make|implement|mark|close|complete|done|finish|move|rename|edit|change|status|reschedule|cancel|reply|post|send)\b/.test(
       normalized,
     );
 

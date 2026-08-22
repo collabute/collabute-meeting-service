@@ -130,7 +130,7 @@ export class ShareLinkService {
   }
 
   buildShareUrl(token: string): string {
-    const baseUrl = process.env.SHARE_BASE_URL ?? 'https://collabute.com/share';
+    const baseUrl = process.env.SHARE_BASE_URL ?? 'https://collabute.ai/share';
     return `${baseUrl}/${token}`;
   }
 

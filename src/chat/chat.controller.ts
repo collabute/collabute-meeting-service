@@ -38,6 +38,7 @@ const ChatIntentSchema = z.enum([
   'calendar',
   'slack',
   'vercel',
+  'github',
   'posthog',
   'notion',
   'web',
