@@ -59,6 +59,10 @@ import {
   type PendingDisambiguation,
 } from './pending-disambiguation.types';
 import { buildFallbackResponse, buildToolSummary } from './response-guard';
+import {
+  FOLLOW_UP_SUGGESTIONS_MODEL,
+  generateFollowUpSuggestions,
+} from './follow-up-suggestions';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { buildSignedInternalHeaders } from '../common/utils/internal-context';
 import {
@@ -2437,6 +2441,17 @@ export class ChatService {
               'model',
             );
             this.schedulePostStreamFinalization('response', finalizeSuccessfulResponse);
+
+            const followUps = await this.tryGenerateFollowUpSuggestions(
+              fullResponse,
+              textContent,
+              userContext,
+              conversationId,
+              abortSignal,
+            );
+            if (followUps.length > 0) {
+              yield { type: 'follow_up_suggestions', suggestions: followUps };
+            }
 
             yield { type: 'done', content: conversationId };
             break;
@@ -7207,6 +7222,41 @@ export class ChatService {
       snippets.push(blockerDescription.trim().slice(0, 280));
     }
     return snippets.slice(0, 3);
+  }
+
+  private async tryGenerateFollowUpSuggestions(
+    assistantReply: string,
+    userMessage: string,
+    userContext: UserContext,
+    conversationId: string,
+    abortSignal?: AbortSignal,
+  ): Promise<string[]> {
+    if (!assistantReply.trim() || abortSignal?.aborted || !this.aiService.isAvailable()) {
+      return [];
+    }
+
+    try {
+      const model = this.aiService.getLanguageModel(FOLLOW_UP_SUGGESTIONS_MODEL, {
+        distinctId: userContext.userId,
+        traceId: `follow_up_${conversationId}`,
+        groups: { organization: userContext.organizationId },
+        privacyMode: true,
+        properties: { aiSurface: 'homepage-follow-ups' },
+      });
+      return await generateFollowUpSuggestions({
+        assistantReply,
+        userMessage,
+        model,
+        abortSignal,
+        onError: (error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(`Follow-up suggestion generation failed: ${message}`);
+        },
+      });
+    } catch (error) {
+      this.logger.warn(`Follow-up suggestion generation failed: ${error}`);
+      return [];
+    }
   }
 
   private async draftBlockerTicketFields(input: {
@@ -15270,6 +15320,16 @@ User name: ${userContext.userName || 'User'}`;
         );
         this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
       });
+
+      const followUps = await this.tryGenerateFollowUpSuggestions(
+        fullResponse,
+        textContent,
+        userContext,
+        conversationId,
+      );
+      if (followUps.length > 0) {
+        yield { type: 'follow_up_suggestions', suggestions: followUps };
+      }
 
       yield { type: 'done', content: conversationId };
     } catch (error) {

@@ -39,6 +39,7 @@ export type QaStreamEvent =
   | { type: 'chunk'; content?: string }
   | { type: 'done' }
   | { type: 'error'; error?: string }
+  | { type: 'follow_up_suggestions'; suggestions: string[] }
   | { type: 'step'; step: StreamStepInfo }
   | {
       type: 'tool_call';
@@ -127,6 +128,7 @@ ANSWER GUIDELINES:
 - Sound like a polished enterprise meeting copilot: clear, grounded, and commercially professional
 - Do NOT mention confidence scores, source labels, memory systems, hidden tools, or retrieval mechanics unless explicitly asked
 - Avoid phrases like "Based on meeting evidence" or "confidence: 0.5" in user-facing answers
+- Do not end with "I can next" or suggested-action lists. The UI provides follow-up chips separately.
 
 LENGTH:
 - Simple factual questions: 1-3 sentences

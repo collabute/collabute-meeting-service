@@ -13,7 +13,7 @@ const MAX_SESSIONS_PER_USER = 3;
 const MAX_TITLE_LENGTH = 60;
 const MAX_PREVIEW_LENGTH = 120;
 const MAX_MESSAGE_LENGTH = 4000;
-const MAX_DISPLAY_PARTS = 3;
+const MAX_DISPLAY_PARTS = 4;
 const MAX_DISPLAY_LABEL_LENGTH = 160;
 const MAX_DISPLAY_TEXT_LENGTH = 100_000;
 const MAX_CONFIRMATION_PENDING_ID_LENGTH = 128;
@@ -358,6 +358,24 @@ export class HomeChatHistoryService {
             : '') || 'Pasted text';
         sanitized.push({ type: 'pasted_text', label, text });
         remainingTextLength -= text.length;
+        continue;
+      }
+
+      if (part.type === 'follow_up_suggestions') {
+        if (role !== 'assistant') {
+          continue;
+        }
+        const suggestions = Array.isArray(part.suggestions)
+          ? part.suggestions
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => item.replace(/\s+/g, ' ').trim().slice(0, 48))
+              .filter((item) => item.length > 0)
+              .slice(0, 3)
+          : [];
+        if (suggestions.length < 2) {
+          continue;
+        }
+        sanitized.push({ type: 'follow_up_suggestions', suggestions });
         continue;
       }
 

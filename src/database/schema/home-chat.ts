@@ -51,10 +51,16 @@ export interface HomeChatAssistantConfirmationReceiptDisplayPart {
   retryable: boolean;
 }
 
+export interface HomeChatFollowUpSuggestionsDisplayPart {
+  type: 'follow_up_suggestions';
+  suggestions: string[];
+}
+
 export type HomeChatDisplayPart =
   | HomeChatPastedTextDisplayPart
   | HomeChatAssistantConfirmationDisplayPart
-  | HomeChatAssistantConfirmationReceiptDisplayPart;
+  | HomeChatAssistantConfirmationReceiptDisplayPart
+  | HomeChatFollowUpSuggestionsDisplayPart;
 
 /**
  * Homepage AI chat sessions (last 3 retained per user).

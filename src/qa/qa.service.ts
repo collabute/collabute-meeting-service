@@ -15,6 +15,10 @@ import { GatewayMemoryClient } from '../common';
 import { ChatService } from '../chat/chat.service';
 import type { StreamStepInfo } from '../chat/chat.types';
 import {
+  FOLLOW_UP_SUGGESTIONS_MODEL,
+  generateFollowUpSuggestions,
+} from '../chat/follow-up-suggestions';
+import {
   QA_SYSTEM_PROMPT,
   type AskQuestionInput,
   type MeetingRetrievalEvidenceInput,
@@ -138,6 +142,11 @@ export class QaService {
           yield { type: 'chunk', content: event.content };
         } else if (event.type === 'error') {
           yield { type: 'error', error: event.error };
+        } else if (event.type === 'follow_up_suggestions') {
+          yield {
+            type: 'follow_up_suggestions',
+            suggestions: event.suggestions ?? [],
+          };
         } else if (event.type === 'done') {
           yield { type: 'done' };
         }
@@ -430,6 +439,30 @@ export class QaService {
       trace?.end();
       this.analytics.flush().catch(() => {});
       this.aiService.flushLlmAnalytics().catch(() => {});
+
+      const followUps = await generateFollowUpSuggestions({
+        assistantReply: fullResponse,
+        userMessage: questionText,
+        model: this.aiService.getLanguageModel(
+          FOLLOW_UP_SUGGESTIONS_MODEL,
+          this.buildMeetingDetailsAnalyticsContext(
+            meetingId,
+            userId,
+            organizationId,
+            userEmail,
+            { aiSurface: 'meeting-details-follow-ups' },
+          ),
+        ),
+        onError: (error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(
+            `Meeting follow-up suggestion generation failed: ${message}`,
+          );
+        },
+      });
+      if (followUps.length > 0) {
+        yield { type: 'follow_up_suggestions', suggestions: followUps };
+      }
 
       yield { type: 'done' };
     } catch (error) {
