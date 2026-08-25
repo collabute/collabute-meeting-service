@@ -300,4 +300,34 @@ describe('ChatController home chat history', () => {
       ),
     );
   });
+
+  it('writes follow-up suggestions before the terminal SSE event', async () => {
+    chatService.streamChat.mockReturnValue(
+      (async function* () {
+        yield {
+          type: 'follow_up_suggestions' as const,
+          suggestions: ['Draft a ticket', 'Check the deployment'],
+        };
+        yield { type: 'done' as const, content: 'conv_1' };
+      })(),
+    );
+    const response = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      destroyed: false,
+      setHeader: jest.fn(),
+      flushHeaders: jest.fn(),
+      socket: { setNoDelay: jest.fn() },
+      write: jest.fn(),
+      end: jest.fn(function (this: { writableEnded: boolean }) {
+        this.writableEnded = true;
+      }),
+    }) as unknown as Response;
+
+    await controller.streamChat(user, { message: 'Summarize the release' }, response);
+
+    const writes = (response.write as jest.Mock).mock.calls.map(([value]) => String(value));
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toContain('"type":"follow_up_suggestions"');
+    expect(writes[1]).toContain('"type":"done"');
+  });
 });

@@ -3,7 +3,6 @@ import { embed, generateText, Output } from 'ai';
 import { z } from 'zod';
 import { createId } from '@paralleldrive/cuid2';
 import { VercelAiService, type LlmAnalyticsContext } from './vercel-ai.service';
-import { mergeBedrockGatewayProviderOptions } from './ai-gateway-provider';
 import { PosthogAnalyticsService } from './posthog-analytics.service';
 import {
   DEFAULT_CHAT_MODEL,
@@ -714,7 +713,7 @@ ${rawTranscript.slice(0, 8000)}`;
     analytics?: LlmAnalyticsContext,
   ): Promise<ExtractedTopic[]> {
     if (!this.aiService.getGateway()) {
-      this.logger.warn('AI Gateway not available for topic extraction');
+      this.logger.warn('OpenRouter not available for topic extraction');
       return [];
     }
 
@@ -746,7 +745,6 @@ ${rawTranscript.slice(0, 15000)}`;
         model: this.aiService.getLanguageModel(this.model, analytics),
         messages: [{ role: 'user', content: prompt }],
         output: Output.object({ schema: TopicsResponseSchema }),
-        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       if (!output || !output.topics) {

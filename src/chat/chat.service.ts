@@ -59,6 +59,11 @@ import {
   type PendingDisambiguation,
 } from './pending-disambiguation.types';
 import { buildFallbackResponse, buildToolSummary } from './response-guard';
+import {
+  FOLLOW_UP_SUGGESTIONS_MODEL,
+  generateFollowUpSuggestions,
+} from './follow-up-suggestions';
+import { unwrapTaskSuggestions } from './task-suggestions';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { buildSignedInternalHeaders } from '../common/utils/internal-context';
 import {
@@ -142,7 +147,6 @@ import {
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
 import { generateText, Output } from 'ai';
-import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -223,6 +227,7 @@ interface IntentSignalSet {
   hasInsights: boolean;
   hasMeeting: boolean;
   hasOrgOverview: boolean;
+  hasEventPrep: boolean;
 }
 
 type IntegrationMentionProvider =
@@ -285,6 +290,16 @@ const TEAMS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.teams);
 // Extra step budget for dynamic tool loading: a search_tools -> load_tools -> call
 // sequence costs ~2 steps beyond what the warm-start request would have needed.
 const DYNAMIC_TOOLING_STEP_HEADROOM = 2;
+const EVENT_PREP_WARM_START_TOOLS = [
+  'searchMeetings',
+  'getRecentMeetings',
+  'getMeetingSummary',
+  'getMeetingTranscript',
+  'getUpcomingCalendarEvents',
+  'getCalendarEventsForDate',
+  'searchTasks',
+  'getMyTasks',
+] as const;
 const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
 const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
 const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
@@ -767,6 +782,7 @@ export class ChatService {
       hasOrgOverview: has(
         /\bwhat(?:'s|s| is)?\s+going\s+on\b|\bcatch\s+me\s+up\b|\bat\s+my\s+org\b|\bin\s+my\s+org\b|\bat\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bin\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bwork\s+today\b|\bstatus\s+of\s+(?:the\s+)?(?:org|organization|workspace|company)\b|\borg(?:anization)?\s+(?:status|overview|update)\b/,
       ),
+      hasEventPrep: this.isEventPrepQuery(message),
     };
   }
 
@@ -808,10 +824,25 @@ export class ChatService {
       addCandidate('task');
     }
 
+    // "Prep me for 'Event Name'" never says meeting/calendar, so the LLM
+    // classifier used to pick calendar CRUD and force serial search_tools.
+    // Skip when a stronger domain already owns the query — otherwise
+    // "Prep me for creating these Linear tasks" loses mutation tools.
+    const eventPrepIsPrimary =
+      signals.hasEventPrep && !this.hasExclusiveIntentThatBeatsEventPrep(signals, message);
+    if (eventPrepIsPrimary) {
+      addCandidate('meeting');
+      addCandidate('calendar');
+      addCandidate('task');
+    }
+
     let primaryIntent: ChatIntent = 'general';
     let routeReason = 'fallback:general';
 
-    if (signals.hasOrgOverview && candidates.length > 0) {
+    if (eventPrepIsPrimary) {
+      primaryIntent = 'meeting';
+      routeReason = 'rule:event_prep';
+    } else if (signals.hasOrgOverview && candidates.length > 0) {
       primaryIntent = 'general';
       routeReason = 'rule:org_overview';
     } else if (signals.hasCodeWork && !signals.hasTicketWrite && candidates.includes('task')) {
@@ -966,6 +997,31 @@ export class ChatService {
     ) && /\b(add|attach|remember|store|save|ingest|import)\b/.test(normalized));
   }
 
+  private isEventPrepQuery(message: string): boolean {
+    return /\b(?:prep(?:are)? me for|brief me for|get me ready for)\b/i.test(message);
+  }
+
+  private hasExclusiveIntentThatBeatsEventPrep(
+    signals: IntentSignalSet,
+    message: string,
+  ): boolean {
+    return (
+      signals.hasVercel ||
+      signals.hasGithub ||
+      signals.hasPosthog ||
+      signals.hasNotion ||
+      signals.hasSlack ||
+      signals.hasTeams ||
+      signals.hasCodeWork ||
+      signals.hasTaskMutation ||
+      signals.hasOrgOverview ||
+      signals.hasTicketWrite ||
+      /\b(?:creating|adding|updating|assigning|implementing)\b/i.test(message) ||
+      this.isCompanyBrainIngestionQuery(message) ||
+      this.isScopedBacklogRiskQuery(message)
+    );
+  }
+
   private isScopedBacklogRiskQuery(message: string): boolean {
     const normalized = message.toLowerCase();
     const targetsBacklogPopulation =
@@ -1026,7 +1082,9 @@ export class ChatService {
         ? this.pickToolsByNames(['prepareCompanyBrainIngestion'], eligibleTools)
         : this.isScopedBacklogRiskQuery(message) && eligibleTools.getBacklogRiskTasks
           ? this.pickToolsByNames(['getBacklogRiskTasks'], eligibleTools)
-          : eligibleTools;
+          : routeReason.startsWith('rule:event_prep')
+            ? this.pickToolsByNames([...EVENT_PREP_WARM_START_TOOLS], eligibleTools)
+            : eligibleTools;
     const eligibleToolNames = Object.keys(tools);
     const selectedTools = eligibleToolNames;
 
@@ -1085,8 +1143,9 @@ export class ChatService {
         'whenever the user needs a capability your active tools do not cover (Slack, Microsoft ' +
         'Teams, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, ' +
         'company brain, product insights, public web search). Returns ' +
-        'matching tool names with one-line descriptions and their domain. Then call load_tools ' +
-        'with the names you want. Only tools connected and permitted for this workspace appear.',
+        'matching tool names with one-line descriptions and their domain. Matching tools are ' +
+        'activated automatically — call them on your next step. load_tools is optional if you ' +
+        'need extra names. Only tools connected and permitted for this workspace appear.',
       inputSchema: z.object({
         query: z
           .string()
@@ -1107,12 +1166,15 @@ export class ChatService {
         const { query, domain } = (args ?? {}) as { query?: string; domain?: string };
         const domainFilter = domain && domain in TOOL_GROUPS ? (domain as ChatIntent) : undefined;
         const results = searchToolRegistry(registry, String(query ?? ''), domainFilter);
+        for (const result of results) {
+          activatedSet.add(result.name);
+        }
         return {
           type: 'tool_search',
           tools: results,
           hint:
             results.length > 0
-              ? 'Call load_tools with the exact names you want, then call those tools.'
+              ? 'These tools are now active — call them directly on your next step.'
               : 'No matching tools — try a different query/domain, or that capability is not connected.',
         };
       },
@@ -1209,7 +1271,8 @@ export class ChatService {
       '## Your tools (progressive disclosure)',
       `A few tools for the likely intent are already active. You also have access to these capability domains: ${list}.`,
       'To use a capability that is not already in your active tools, first call `search_tools` ' +
-        '(a short query, optionally a domain), then `load_tools` with the names, then call the tools. ' +
+        '(a short query, optionally a domain). Matching tools activate immediately — then call them. ' +
+        '`load_tools` is optional for extra names. ' +
         'Never tell the user a capability is unavailable without calling `search_tools` first. ' +
         'Only connected, permitted tools are discoverable.',
     ].join('\n');
@@ -2437,6 +2500,17 @@ export class ChatService {
               'model',
             );
             this.schedulePostStreamFinalization('response', finalizeSuccessfulResponse);
+
+            const followUps = await this.tryGenerateFollowUpSuggestions(
+              fullResponse,
+              textContent,
+              userContext,
+              conversationId,
+              abortSignal,
+            );
+            if (followUps.length > 0) {
+              yield { type: 'follow_up_suggestions', suggestions: followUps };
+            }
 
             yield { type: 'done', content: conversationId };
             break;
@@ -4861,7 +4935,7 @@ export class ChatService {
         };
       }
 
-      const suggestions = await response.json();
+      const suggestions = unwrapTaskSuggestions(await response.json());
 
       let meetingTitle: string | null = null;
       if (meetingId) {
@@ -7209,6 +7283,41 @@ export class ChatService {
     return snippets.slice(0, 3);
   }
 
+  private async tryGenerateFollowUpSuggestions(
+    assistantReply: string,
+    userMessage: string,
+    userContext: UserContext,
+    conversationId: string,
+    abortSignal?: AbortSignal,
+  ): Promise<string[]> {
+    if (!assistantReply.trim() || abortSignal?.aborted || !this.aiService.isAvailable()) {
+      return [];
+    }
+
+    try {
+      const model = this.aiService.getLanguageModel(FOLLOW_UP_SUGGESTIONS_MODEL, {
+        distinctId: userContext.userId,
+        traceId: `follow_up_${conversationId}`,
+        groups: { organization: userContext.organizationId },
+        privacyMode: true,
+        properties: { aiSurface: 'homepage-follow-ups' },
+      });
+      return await generateFollowUpSuggestions({
+        assistantReply,
+        userMessage,
+        model,
+        abortSignal,
+        onError: (error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(`Follow-up suggestion generation failed: ${message}`);
+        },
+      });
+    } catch (error) {
+      this.logger.warn(`Follow-up suggestion generation failed: ${error}`);
+      return [];
+    }
+  }
+
   private async draftBlockerTicketFields(input: {
     userContext: UserContext;
     blockerId: string;
@@ -7265,7 +7374,6 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           },
         ],
         output: Output.object({ schema: BlockerTicketDraftSchema }),
-        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       if (!output?.title?.trim()) {
@@ -15270,6 +15378,16 @@ User name: ${userContext.userName || 'User'}`;
         );
         this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
       });
+
+      const followUps = await this.tryGenerateFollowUpSuggestions(
+        fullResponse,
+        textContent,
+        userContext,
+        conversationId,
+      );
+      if (followUps.length > 0) {
+        yield { type: 'follow_up_suggestions', suggestions: followUps };
+      }
 
       yield { type: 'done', content: conversationId };
     } catch (error) {

@@ -163,6 +163,40 @@ describe('HomeChatHistoryService', () => {
     });
   });
 
+  it('keeps structured follow-up suggestion display parts', async () => {
+    queueResult([]);
+    queueResult([{ id: 'conv_1' }]);
+
+    const followUpPart = {
+      type: 'follow_up_suggestions' as const,
+      suggestions: ['Draft a ticket', 'Check Vercel'],
+    };
+
+    await service.syncSession({
+      sessionId: 'conv_1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      messages: [
+        { role: 'user', content: 'Catch me up' },
+        {
+          role: 'assistant',
+          content: 'Here is the recap.',
+          displayParts: [followUpPart],
+        },
+      ],
+    });
+
+    expect(db.values).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'assistant',
+          content: 'Here is the recap.',
+          displayParts: [followUpPart],
+        }),
+      ]),
+    );
+  });
+
   it('replaces session messages when syncing a full thread', async () => {
     queueResult([]);
     queueResult([{ id: 'conv_1' }]);

@@ -151,17 +151,25 @@ const HomeChatAssistantConfirmationReceiptDisplayPartSchema = z
   })
   .strict();
 
+const HomeChatFollowUpSuggestionsDisplayPartSchema = z
+  .object({
+    type: z.literal('follow_up_suggestions'),
+    suggestions: z.array(z.string().trim().min(1).max(48)).min(2).max(3),
+  })
+  .strict();
+
 const HomeChatDisplayPartSchema = z.discriminatedUnion('type', [
   HomeChatPastedTextDisplayPartSchema,
   HomeChatAssistantConfirmationDisplayPartSchema,
   HomeChatAssistantConfirmationReceiptDisplayPartSchema,
+  HomeChatFollowUpSuggestionsDisplayPartSchema,
 ]);
 
 const SyncHomeChatMessageSchema = z
   .object({
     role: z.enum(['user', 'assistant']),
     content: z.string(),
-    displayParts: z.array(HomeChatDisplayPartSchema).max(3).optional(),
+    displayParts: z.array(HomeChatDisplayPartSchema).max(4).optional(),
   })
   .strict()
   .superRefine((message, context) => {
@@ -170,7 +178,8 @@ const SyncHomeChatMessageSchema = z
         (message.role === 'user' && part.type === 'pasted_text') ||
         (message.role === 'assistant' &&
           (part.type === 'assistant_confirmation' ||
-            part.type === 'assistant_confirmation_receipt'));
+            part.type === 'assistant_confirmation_receipt' ||
+            part.type === 'follow_up_suggestions'));
       if (!allowed) {
         context.addIssue({
           code: 'custom',
@@ -178,7 +187,7 @@ const SyncHomeChatMessageSchema = z
           message:
             message.role === 'user'
               ? 'User display parts must be pasted text'
-              : 'Assistant display parts must be confirmation metadata',
+              : 'Assistant display parts must be confirmation or follow-up metadata',
         });
       }
     }

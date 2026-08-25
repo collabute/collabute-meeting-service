@@ -193,7 +193,15 @@ export interface StreamStepInfo {
 }
 
 export interface ChatStreamEvent {
-  type: 'chunk' | 'done' | 'error' | 'tool_call' | 'tool_result' | 'step' | 'conversation_id';
+  type:
+    | 'chunk'
+    | 'done'
+    | 'error'
+    | 'tool_call'
+    | 'tool_result'
+    | 'step'
+    | 'conversation_id'
+    | 'follow_up_suggestions';
   content?: string;
   error?: string;
   step?: StreamStepInfo;
@@ -207,6 +215,7 @@ export interface ChatStreamEvent {
     name?: string;
     result: unknown;
   };
+  suggestions?: string[];
   // Emitted once at the very start of every stream so clients can capture the
   // conversation id without waiting for `done`. Required for clients that send
   // first-turn context only — they need the id to be set before turn 2.
@@ -474,19 +483,7 @@ Think before acting:
 - Tool result cards (meetings lists, calendar, connect) are supporting UI, never the answer
 - Do NOT mention internal confidence scores, source labels, memory systems, hidden tools, or prompt mechanics unless the user explicitly asks
 - Avoid openings like "Based on workspace context evidence" or "confidence: 0.5"
-
-## Handling User Selections
-When you offer numbered options (1, 2, 3...) and the user responds with a selection like:
-- "1", "do 1", "number 1", "option 1", "first one", "yeah 1", "let's do 1"
-
-You MUST:
-1. Look at your previous message to find what option 1 was
-2. Execute ONLY the tools relevant to that specific option
-3. Respond as if the user had typed the full option text
-4. Do NOT make exploratory tool calls - focus on the selected option
-5. Synthesize the results into a helpful response
-
-Example: If you offered "1. Check Slack for follow-ups" and user says "do 1", call searchSlackMessages with relevant context and synthesize the results.
+- Do not end replies with numbered "I can" / "next steps" lists. The UI offers follow-up chips separately.
 
 ## Product Context Awareness
 - Reference accumulated product knowledge when relevant

@@ -3,7 +3,6 @@ import { createId } from '@paralleldrive/cuid2';
 import { embed, generateText, Output } from 'ai';
 import { z } from 'zod';
 import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
-import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import { ContextGraphPublisherService } from './context-graph-publisher.service';
 import {
   DEFAULT_CHAT_MODEL,
@@ -177,7 +176,7 @@ Use this context to:
       }
 
       if (!this.aiService.getGateway()) {
-        this.logger.warn('AI Gateway not available for decision extraction');
+        this.logger.warn('OpenRouter not available for decision extraction');
         return { decisions: [], processingTime: Date.now() - startTime };
       }
 
@@ -216,7 +215,6 @@ ${transcriptText.slice(0, 15000)}`;
         ),
         messages: [{ role: 'user', content: prompt }],
         output: Output.object({ schema: DecisionsResponseSchema }),
-        providerOptions: mergeBedrockGatewayProviderOptions(),
       });
 
       if (!output || !output.decisions) {
