@@ -1,7 +1,9 @@
-jest.mock('@ai-sdk/gateway', () => ({
-  createGateway: jest.fn(() => ({
-    languageModel: jest.fn((modelId: string) => ({ modelId, provider: 'gateway' })),
-    embeddingModel: jest.fn((modelId: string) => ({ modelId, provider: 'gateway' })),
-    imageModel: jest.fn((modelId: string) => ({ modelId, provider: 'gateway' })),
+jest.mock('@ai-sdk/openai', () => ({
+  createOpenAI: jest.fn(() => ({
+    chat: jest.fn((modelId: string) => ({ modelId, provider: 'openrouter.chat' })),
+    embeddingModel: jest.fn((modelId: string) => ({
+      modelId,
+      provider: 'openrouter.embedding',
+    })),
   })),
 }));

@@ -3,7 +3,6 @@ import { createId } from '@paralleldrive/cuid2';
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
-import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import { ACTION_DETECTION_MODEL } from '../common/constants';
 import { DrizzleService } from '../database/drizzle.service';
 import { meetingDetectedActions } from '../database/schema/meeting-detected-actions';
@@ -180,7 +179,7 @@ export class ActionDetectorService {
 
   async detectActions(input: DetectActionsInput): Promise<DetectedAction[]> {
     if (!this.aiService.isAvailable()) {
-      this.logger.warn('AI Gateway unavailable; skipping action detection');
+      this.logger.warn('OpenRouter unavailable; skipping action detection');
       return [];
     }
     const transcript = input.segments
@@ -198,7 +197,7 @@ export class ActionDetectorService {
     }${doNotRepeatBlock}Transcript:\n${transcript.slice(0, 15000)}`;
 
     if (!this.aiService.getGateway()) {
-      this.logger.warn('AI Gateway not available for action detection');
+      this.logger.warn('OpenRouter not available for action detection');
       return [];
     }
 
@@ -210,7 +209,6 @@ export class ActionDetectorService {
       instructions: SYSTEM_PROMPT,
       prompt: userPrompt,
       output: Output.object({ schema: DetectionResponseSchema }),
-      providerOptions: mergeBedrockGatewayProviderOptions(),
     });
     const items = (output?.actions ?? []).filter((a) => a.confidence >= 0.5);
     return this.persist(items, input);
@@ -225,7 +223,7 @@ export class ActionDetectorService {
     startTime?: number | null;
     userId?: string;
   }): Promise<DetectedAction> {
-    if (!this.aiService.isAvailable()) throw new Error('AI Gateway unavailable');
+    if (!this.aiService.isAvailable()) throw new Error('OpenRouter unavailable');
     const { output } = await generateText({
       model: this.aiService.getLanguageModel(
         this.model,
@@ -234,7 +232,6 @@ export class ActionDetectorService {
       instructions: SYSTEM_PROMPT,
       prompt: `Classify this single selected passage into exactly one action.\nPassage:\n${input.text}`,
       output: Output.object({ schema: DetectedItemSchema }),
-      providerOptions: mergeBedrockGatewayProviderOptions(),
     });
     if (!output) {
       throw new Error('Unable to classify the selected text');

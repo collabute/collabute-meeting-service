@@ -1,9 +1,6 @@
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import {
-  AI_GATEWAY_CHAT_MODEL,
-  mergeBedrockGatewayProviderOptions,
-} from '../ai/ai-gateway-provider';
+import { OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
 
 export const FOLLOW_UP_SUGGESTION_MAX_CHARS = 48;
 export const FOLLOW_UP_SUGGESTION_MIN = 2;
@@ -97,7 +94,6 @@ export async function generateFollowUpSuggestions(params: {
         },
       ],
       output: Output.object({ schema: FollowUpSuggestionsSchema }),
-      providerOptions: mergeBedrockGatewayProviderOptions(),
       abortSignal,
     });
 
@@ -108,4 +104,4 @@ export async function generateFollowUpSuggestions(params: {
   }
 }
 
-export const FOLLOW_UP_SUGGESTIONS_MODEL = AI_GATEWAY_CHAT_MODEL;
+export const FOLLOW_UP_SUGGESTIONS_MODEL = OPENROUTER_CHAT_MODEL;

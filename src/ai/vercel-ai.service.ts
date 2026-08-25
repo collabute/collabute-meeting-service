@@ -9,16 +9,15 @@ import {
   type ModelMessage,
   type PrepareStepFunction,
 } from 'ai';
-import { createGateway } from '@ai-sdk/gateway';
 import { withTracing } from '@posthog/ai';
 import { PostHog } from 'posthog-node';
 import { z } from 'zod';
 import { redactPiiInUnknown } from '../chat/pii-redact';
 import {
-  AI_GATEWAY_CHAT_MODEL,
-  AI_GATEWAY_EMBEDDING_MODEL,
-  mergeBedrockGatewayProviderOptions,
-} from './ai-gateway-provider';
+  createOpenRouterProvider,
+  OPENROUTER_CHAT_MODEL,
+  OPENROUTER_EMBEDDING_MODEL,
+} from './openrouter-provider';
 import {
   buildDeterministicToolCompletion,
   serializeToolCompletionContext,
@@ -99,7 +98,7 @@ export interface StreamEvent {
   error?: string;
 }
 
-const AI_GATEWAY_STREAM_TIMEOUT = {
+const OPENROUTER_STREAM_TIMEOUT = {
   totalMs: 4 * 60 * 1000,
   stepMs: 2 * 60 * 1000,
   chunkMs: 45 * 1000,
@@ -109,21 +108,19 @@ const AI_GATEWAY_STREAM_TIMEOUT = {
 export class VercelAiService implements OnModuleDestroy {
   private readonly logger = new Logger(VercelAiService.name);
   private readonly apiKey: string;
-  private readonly gateway: ReturnType<typeof createGateway> | null;
+  private readonly provider: ReturnType<typeof createOpenRouterProvider> | null;
   private readonly posthogClient: PostHog | null;
 
   constructor(private readonly configService: ConfigService) {
-    this.apiKey = this.configService.get<string>('AI_GATEWAY_API_KEY', '');
+    this.apiKey = this.configService.get<string>('OPENROUTER_API_KEY', '');
     const posthogApiKey = this.configService.get<string>('POSTHOG_PROJECT_API_KEY', '');
     const posthogHost = this.configService.get<string>('POSTHOG_HOST', 'https://us.i.posthog.com');
 
     if (!this.apiKey) {
-      this.logger.warn('AI_GATEWAY_API_KEY not configured - AI features disabled');
-      this.gateway = null;
+      this.logger.warn('OPENROUTER_API_KEY not configured - AI features disabled');
+      this.provider = null;
     } else {
-      this.gateway = createGateway({
-        apiKey: this.apiKey,
-      });
+      this.provider = createOpenRouterProvider(this.apiKey);
     }
 
     if (!posthogApiKey) {
@@ -188,16 +185,14 @@ export class VercelAiService implements OnModuleDestroy {
     modelId: string,
     analytics?: LlmAnalyticsContext,
   ): Parameters<typeof generateText>[0]['model'] {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
-    if (modelId !== AI_GATEWAY_CHAT_MODEL) {
-      this.logger.warn(
-        `Ignoring non-compliant model "${modelId}"; using ${AI_GATEWAY_CHAT_MODEL} via Bedrock`,
-      );
+    if (modelId !== OPENROUTER_CHAT_MODEL) {
+      this.logger.warn(`Ignoring non-compliant model "${modelId}"; using ${OPENROUTER_CHAT_MODEL}`);
     }
     return this.withPosthogTracing(
-      this.gateway.languageModel(AI_GATEWAY_CHAT_MODEL),
+      this.provider.chat(OPENROUTER_CHAT_MODEL),
       analytics,
     ) as unknown as Parameters<typeof generateText>[0]['model'];
   }
@@ -206,16 +201,16 @@ export class VercelAiService implements OnModuleDestroy {
     modelId: string,
     analytics?: LlmAnalyticsContext,
   ): Parameters<typeof embed>[0]['model'] {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
-    if (modelId !== AI_GATEWAY_EMBEDDING_MODEL) {
+    if (modelId !== OPENROUTER_EMBEDDING_MODEL) {
       this.logger.warn(
-        `Ignoring unsupported embedding model "${modelId}"; using ${AI_GATEWAY_EMBEDDING_MODEL}`,
+        `Ignoring unsupported embedding model "${modelId}"; using ${OPENROUTER_EMBEDDING_MODEL}`,
       );
     }
     return this.withPosthogTracing(
-      this.gateway.embeddingModel(AI_GATEWAY_EMBEDDING_MODEL),
+      this.provider.embeddingModel(OPENROUTER_EMBEDDING_MODEL),
       analytics,
     ) as unknown as Parameters<typeof embed>[0]['model'];
   }
@@ -249,11 +244,11 @@ export class VercelAiService implements OnModuleDestroy {
   }
 
   isAvailable(): boolean {
-    return this.gateway !== null;
+    return this.provider !== null;
   }
 
-  getGateway(): ReturnType<typeof createGateway> | null {
-    return this.gateway;
+  getGateway(): ReturnType<typeof createOpenRouterProvider> | null {
+    return this.provider;
   }
 
   /**
@@ -261,11 +256,11 @@ export class VercelAiService implements OnModuleDestroy {
    * The requested model is centrally pinned to openai/gpt-5.6-luna.
    */
   async *streamChatText(request: ChatCompletionRequest): AsyncGenerator<string> {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
 
-    this.logger.debug(`Streaming chat request: model=${AI_GATEWAY_CHAT_MODEL}`);
+    this.logger.debug(`Streaming chat request: model=${OPENROUTER_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
@@ -276,9 +271,9 @@ export class VercelAiService implements OnModuleDestroy {
       messages: sanitizedMessages as ModelMessage[],
       // Callers embed their system prompt as the first message rather than passing `instructions`.
       allowSystemInMessages: true,
-      providerOptions: mergeBedrockGatewayProviderOptions(request.providerOptions),
+      providerOptions: request.providerOptions,
       abortSignal: request.abortSignal,
-      timeout: AI_GATEWAY_STREAM_TIMEOUT,
+      timeout: OPENROUTER_STREAM_TIMEOUT,
     });
 
     for await (const chunk of textStream) {
@@ -291,11 +286,11 @@ export class VercelAiService implements OnModuleDestroy {
    * The requested model is centrally pinned to openai/gpt-5.6-luna.
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
-    if (!this.gateway) {
-      throw new Error('AI Gateway not configured');
+    if (!this.provider) {
+      throw new Error('OpenRouter not configured');
     }
 
-    this.logger.debug(`Generating chat response: model=${AI_GATEWAY_CHAT_MODEL}`);
+    this.logger.debug(`Generating chat response: model=${OPENROUTER_CHAT_MODEL}`);
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
@@ -305,9 +300,9 @@ export class VercelAiService implements OnModuleDestroy {
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
       allowSystemInMessages: true,
-      providerOptions: mergeBedrockGatewayProviderOptions(request.providerOptions),
+      providerOptions: request.providerOptions,
       abortSignal: request.abortSignal,
-      timeout: AI_GATEWAY_STREAM_TIMEOUT,
+      timeout: OPENROUTER_STREAM_TIMEOUT,
     });
 
     return text;
@@ -317,13 +312,13 @@ export class VercelAiService implements OnModuleDestroy {
    * Stream chat with tool support - AI decides when to use tools
    */
   async *streamChatWithTools(request: ChatWithToolsRequest): AsyncGenerator<StreamEvent> {
-    if (!this.gateway) {
-      yield { type: 'error', error: 'AI Gateway not configured' };
+    if (!this.provider) {
+      yield { type: 'error', error: 'OpenRouter not configured' };
       return;
     }
 
     this.logger.debug(
-      `Streaming chat with tools: model=${AI_GATEWAY_CHAT_MODEL}, tools=${Object.keys(request.tools).join(', ')}`,
+      `Streaming chat with tools: model=${OPENROUTER_CHAT_MODEL}, tools=${Object.keys(request.tools).join(', ')}`,
     );
 
     const model = this.getLanguageModel(request.model, request.analytics);
@@ -353,7 +348,7 @@ export class VercelAiService implements OnModuleDestroy {
         allowSystemInMessages: true,
         tools: aiTools,
         toolChoice: request.toolChoice,
-        providerOptions: mergeBedrockGatewayProviderOptions(request.providerOptions),
+        providerOptions: request.providerOptions,
         stopWhen: isStepCount(request.maxSteps ?? 3),
         // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
         // re-expands the visible set on later steps (e.g. after load_tools runs).
@@ -362,7 +357,7 @@ export class VercelAiService implements OnModuleDestroy {
           ? { prepareStep: request.prepareStep as PrepareStepFunction<typeof aiTools> }
           : {}),
         abortSignal: request.abortSignal,
-        timeout: AI_GATEWAY_STREAM_TIMEOUT,
+        timeout: OPENROUTER_STREAM_TIMEOUT,
       });
 
       // Stream fullStream events using AI SDK v6 TextStreamPart types
@@ -524,9 +519,9 @@ export class VercelAiService implements OnModuleDestroy {
               `Retrieved results:\n${serializeToolCompletionContext(records)}`,
           },
         ],
-        providerOptions: mergeBedrockGatewayProviderOptions(),
+        providerOptions: request.providerOptions,
         abortSignal: request.abortSignal,
-        timeout: AI_GATEWAY_STREAM_TIMEOUT,
+        timeout: OPENROUTER_STREAM_TIMEOUT,
       });
       const normalized = text.trim();
       if (normalized) return normalized;

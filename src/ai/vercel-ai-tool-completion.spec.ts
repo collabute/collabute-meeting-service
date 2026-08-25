@@ -64,7 +64,7 @@ describe('VercelAiService tool completion contract', () => {
 
     const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-gateway-key';
+        if (key === 'OPENROUTER_API_KEY') return 'test-ai-gateway-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
@@ -124,7 +124,7 @@ describe('VercelAiService tool completion contract', () => {
 
     const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-gateway-key';
+        if (key === 'OPENROUTER_API_KEY') return 'test-ai-gateway-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
@@ -162,7 +162,7 @@ describe('VercelAiService tool completion contract', () => {
     const abortController = new AbortController();
     const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-gateway-key';
+        if (key === 'OPENROUTER_API_KEY') return 'test-ai-gateway-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),
@@ -201,7 +201,7 @@ describe('VercelAiService tool completion contract', () => {
     abortController.abort();
     const service = new VercelAiService({
       get: jest.fn((key: string, fallback?: unknown) => {
-        if (key === 'AI_GATEWAY_API_KEY') return 'test-ai-gateway-key';
+        if (key === 'OPENROUTER_API_KEY') return 'test-ai-gateway-key';
         if (key === 'POSTHOG_PROJECT_API_KEY') return '';
         return fallback;
       }),

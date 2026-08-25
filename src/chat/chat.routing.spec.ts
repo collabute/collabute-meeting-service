@@ -86,8 +86,11 @@ describe('ChatService smart routing', () => {
     fetchWorkspaceContext: makeTool(),
     getRecentMeetings: makeTool(),
     getMeetingSummary: makeTool(),
+    getMeetingTranscript: makeTool(),
+    searchMeetings: makeTool(),
     getUpcomingCalendarEvents: makeTool(),
     getCalendarEventsForDate: makeTool(),
+    prepareCreateCalendarEvent: makeTool(),
     getProjectStatus: makeTool(),
     getMyTasks: makeTool(),
     getTaskCreationContext: makeTool(),
@@ -766,6 +769,126 @@ describe('ChatService smart routing', () => {
       ]),
     );
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('warm-starts meeting, calendar, and task search tools for event-prep queries', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      "Prep me for 'Gelt x LvlUp - Founder Tax Masterclass'",
+      {},
+      allTools,
+    );
+
+    expect(plan.intent).toBe('meeting');
+    expect(plan.primaryIntent).toBe('meeting');
+    expect(plan.routeReason).toBe('rule:event_prep');
+    expect(plan.candidateIntents).toEqual(
+      expect.arrayContaining(['meeting', 'calendar', 'task']),
+    );
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining([
+        'searchMeetings',
+        'getRecentMeetings',
+        'getMeetingSummary',
+        'getMeetingTranscript',
+        'getUpcomingCalendarEvents',
+        'getCalendarEventsForDate',
+        'searchTasks',
+        'getMyTasks',
+      ]),
+    );
+    expect(plan.selectedTools).not.toContain('fetchWorkspaceContext');
+    expect(plan.selectedTools).not.toContain('prepareCreateCalendarEvent');
+    expect(plan.selectedTools).not.toContain('prepareCreateTask');
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('routes "brief me for" as event-prep, not bare "brief me"', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage("Brief me for tomorrow's founder session", {}, allTools);
+
+    expect(plan.routeReason).toBe('rule:event_prep');
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['searchMeetings', 'getUpcomingCalendarEvents', 'searchTasks']),
+    );
+    expect(plan.selectedTools).not.toContain('fetchWorkspaceContext');
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('does not let event-prep steal Linear task creation', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      'Prep me for creating these Linear tasks: follow up with Gelt',
+      {},
+      allTools,
+    );
+
+    expect(plan.intent).toBe('task');
+    expect(plan.routeReason).toBe('rule:single_candidate:task');
+    expect(plan.selectedTools).toContain('prepareCreateTask');
+    expect(plan.selectedTools).not.toContain('searchMeetings');
+    expect(plan.selectedTools).not.toContain('getUpcomingCalendarEvents');
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('does not treat "brief me on" as event-prep', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage('Brief me on the Vercel outage', {}, allTools);
+
+    expect(plan.routeReason).not.toBe('rule:event_prep');
+    expect(plan.intent).toBe('vercel');
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['listVercelProjects', 'listVercelDeployments']),
+    );
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('keeps Vercel tools when event-prep phrasing collides with a stronger intent', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage('Prep me for the Vercel outage', {}, allTools);
+
+    expect(plan.routeReason).not.toBe('rule:event_prep');
+    expect(plan.intent).toBe('vercel');
+    expect(plan.selectedTools).toContain('listVercelProjects');
+    expect(plan.selectedTools).not.toContain('searchMeetings');
+    expect(plan.selectedTools).not.toContain('getUpcomingCalendarEvents');
+    expect(plan.selectedTools).not.toContain('searchTasks');
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('keeps backlog triage when event-prep phrasing collides', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      'Prep me for the ownerless stalled tasks',
+      {},
+      allTools,
+    );
+
+    expect(plan.routeReason).not.toBe('rule:event_prep');
+    expect(plan.selectedTools).toEqual(['getBacklogRiskTasks']);
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('activates search_tools matches without requiring load_tools', async () => {
+    const dynamicTooling = (
+      service as unknown as { buildDynamicToolingContext: Function }
+    ).buildDynamicToolingContext(allTools, ['getUpcomingCalendarEvents']);
+
+    await dynamicTooling.tools.search_tools.execute({ query: 'transcript', domain: 'meeting' });
+
+    expect(dynamicTooling.prepareStep({ stepNumber: 1 }).activeTools).toEqual(
+      expect.arrayContaining([
+        'getUpcomingCalendarEvents',
+        'searchMeetings',
+        'getMeetingTranscript',
+      ]),
+    );
   });
 
   it('uses native Collabute tasks for project status without a Linear/Jira connect prompt', async () => {

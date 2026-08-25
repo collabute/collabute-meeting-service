@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText } from 'ai';
 import { VercelAiService, type LlmAnalyticsContext } from '../ai';
-import { mergeBedrockGatewayProviderOptions } from '../ai/ai-gateway-provider';
 import { MEETING_BRIEFING_MODEL } from '../common/constants';
 import type { CalendarEvent } from '../database';
 import type {
@@ -78,7 +77,6 @@ export class MeetingBriefingService {
           model: this.aiService.getLanguageModel(MEETING_BRIEFING_MODEL, analytics),
           instructions: BRIEFING_SYSTEM_PROMPT,
           prompt: contextBlock,
-          providerOptions: mergeBedrockGatewayProviderOptions(),
         });
 
         text = result.text?.trim() || this.fallbackText(event);
