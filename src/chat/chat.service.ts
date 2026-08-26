@@ -836,12 +836,27 @@ export class ChatService {
       addCandidate('task');
     }
 
+    // Discover / meeting-card "try now" (follow-up reminder, pre-meeting brief)
+    // used to hit the full 80-tool chat agent, then hang after getMeetingSummary
+    // until the 4-minute stream abort. Keep it on the same briefing toolset as
+    // event-prep and skip the classifier.
+    const routinePreviewIsPrimary =
+      this.isRoutinePreviewQuery(message) && !eventPrepIsPrimary;
+    if (routinePreviewIsPrimary) {
+      addCandidate('meeting');
+      addCandidate('calendar');
+      addCandidate('task');
+    }
+
     let primaryIntent: ChatIntent = 'general';
     let routeReason = 'fallback:general';
 
     if (eventPrepIsPrimary) {
       primaryIntent = 'meeting';
       routeReason = 'rule:event_prep';
+    } else if (routinePreviewIsPrimary) {
+      primaryIntent = 'meeting';
+      routeReason = 'rule:routine_preview';
     } else if (signals.hasOrgOverview && candidates.length > 0) {
       primaryIntent = 'general';
       routeReason = 'rule:org_overview';
@@ -869,8 +884,9 @@ export class ChatService {
     }
 
     const intent = primaryIntent;
-    const maxSteps =
-      intent === 'task'
+    const maxSteps = routinePreviewIsPrimary
+      ? 3
+      : intent === 'task'
         ? 5
         : intent === 'slack' ||
             intent === 'teams' ||
@@ -1001,6 +1017,20 @@ export class ChatService {
     return /\b(?:prep(?:are)? me for|brief me for|get me ready for)\b/i.test(message);
   }
 
+  private isRoutinePreviewQuery(message: string): boolean {
+    const normalized = message.toLowerCase();
+    const isTryNow =
+      /\brun this once now\b/.test(normalized) &&
+      /\bdo not create a schedule or routine\b/.test(normalized);
+    return isTryNow || /\bthis is a follow-up reminder\b/.test(normalized);
+  }
+
+  private shouldRestrictToWarmStart(message: string, routeReason: string): boolean {
+    return (
+      this.isScopedBacklogRiskQuery(message) || routeReason.startsWith('rule:routine_preview')
+    );
+  }
+
   private hasExclusiveIntentThatBeatsEventPrep(
     signals: IntentSignalSet,
     message: string,
@@ -1082,7 +1112,8 @@ export class ChatService {
         ? this.pickToolsByNames(['prepareCompanyBrainIngestion'], eligibleTools)
         : this.isScopedBacklogRiskQuery(message) && eligibleTools.getBacklogRiskTasks
           ? this.pickToolsByNames(['getBacklogRiskTasks'], eligibleTools)
-          : routeReason.startsWith('rule:event_prep')
+          : routeReason.startsWith('rule:event_prep') ||
+              routeReason.startsWith('rule:routine_preview')
             ? this.pickToolsByNames([...EVENT_PREP_WARM_START_TOOLS], eligibleTools)
             : eligibleTools;
     const eligibleToolNames = Object.keys(tools);
@@ -2081,14 +2112,17 @@ export class ChatService {
     // Progressive disclosure: register the full authorized tool set with the model,
     // expose only the warm-start subset + the search_tools/load_tools meta-tools, and
     // let the model activate anything else on demand. `tools` is the full registered set.
-    const restrictToBacklogRiskTool = this.isScopedBacklogRiskQuery(routingText);
-    const registeredTools = restrictToBacklogRiskTool
+    const restrictToWarmStart = this.shouldRestrictToWarmStart(
+      routingText,
+      effectiveRoutedPlan.routeReason,
+    );
+    const registeredTools = restrictToWarmStart
       ? this.pickToolsByNames(effectiveRoutedPlan.selectedTools, allTools)
       : allTools;
     const dynamicTooling = this.buildDynamicToolingContext(
       registeredTools,
       effectiveRoutedPlan.selectedTools,
-      { restrictToWarmStart: restrictToBacklogRiskTool },
+      { restrictToWarmStart },
     );
     const tools = dynamicTooling.tools;
 
@@ -2117,7 +2151,7 @@ export class ChatService {
             plan.intent,
             plan.maxSteps,
             dynamicTooling.warmStartTools,
-          ) + DYNAMIC_TOOLING_STEP_HEADROOM;
+          ) + (restrictToWarmStart ? 0 : DYNAMIC_TOOLING_STEP_HEADROOM);
         const systemPromptBase = `${this.buildSystemPrompt(
           userContext,
           dynamicTooling.warmStartTools,
@@ -2763,7 +2797,8 @@ export class ChatService {
             };
           }
 
-          const meetingId = argMeetingId ?? sessionContext?.meetingId ?? undefined;
+          const meetingId =
+            argMeetingId?.trim() || sessionContext?.meetingId?.trim() || undefined;
           const cacheKey = `tool:workspace-context:${userContext.userId}:${userContext.organizationId}:${meetingId ?? 'none'}:${query.trim().toLowerCase()}`;
           return this.getCachedOrExecute(cacheKey, 90, async () => {
             const memory = await this.gatewayMemory.getMemory({
@@ -3005,7 +3040,9 @@ export class ChatService {
             .describe('Meeting ID to fetch. Omit to get most recent meeting.'),
         }),
         execute: wrapWithSpan('getMeetingSummary', async (args: unknown) => {
-          const { meetingId } = args as { meetingId?: string };
+          const { meetingId: argMeetingId } = args as { meetingId?: string };
+          const meetingId =
+            argMeetingId?.trim() || sessionContext?.meetingId?.trim() || undefined;
           const cacheKey = `tool:meeting:summary:${userContext.userId}:${meetingId || 'recent'}`;
           return this.getCachedOrExecute(cacheKey, 300, () =>
             this.executeMeetingSummaryTool(userContext, meetingId),
@@ -3026,7 +3063,8 @@ export class ChatService {
         }),
         execute: wrapWithSpan('getMeetingTranscript', async (args: unknown) => {
           const { meetingId } = args as { meetingId?: string };
-          const targetId = meetingId || sessionContext?.meetingId;
+          const targetId =
+            meetingId?.trim() || sessionContext?.meetingId?.trim() || undefined;
           const cacheKey = `tool:meeting:transcript:${userContext.userId}:${targetId || 'none'}`;
           return this.getCachedOrExecute(cacheKey, 300, () =>
             this.executeMeetingTranscriptTool(userContext, targetId),
@@ -3089,7 +3127,8 @@ export class ChatService {
         }),
         execute: wrapWithSpan('getTaskCreationContext', async (args: unknown) => {
           const { meetingId: argMeetingId } = args as { meetingId?: string };
-          const meetingId = argMeetingId ?? sessionContext?.meetingId ?? undefined;
+          const meetingId =
+            argMeetingId?.trim() || sessionContext?.meetingId?.trim() || undefined;
           const cacheKey = `tool:task:creation:ctx:${userContext.userId}:${userContext.organizationId}:${meetingId ?? 'none'}`;
           return this.getCachedOrExecute(cacheKey, 30, () =>
             this.executeTaskCreationContextTool(
@@ -9329,14 +9368,17 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     // Progressive disclosure: the prompt above describes the warm-start tools; register
     // the full authorized set + the search_tools/load_tools meta-tools so the model can
     // discover and activate anything else on demand.
-    const restrictToBacklogRiskTool = this.isScopedBacklogRiskQuery(safeMessage);
-    const registeredTools = restrictToBacklogRiskTool
+    const restrictToWarmStart = this.shouldRestrictToWarmStart(
+      safeMessage,
+      routedPlan.routeReason,
+    );
+    const registeredTools = restrictToWarmStart
       ? this.pickToolsByNames(routedPlan.selectedTools, allTools)
       : allTools;
     const dynamicTooling = this.buildDynamicToolingContext(
       registeredTools,
       routedPlan.selectedTools,
-      { restrictToWarmStart: restrictToBacklogRiskTool },
+      { restrictToWarmStart },
     );
     tools = dynamicTooling.tools;
     systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
@@ -9401,7 +9443,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
             plan.intent,
             plan.maxSteps,
             dynamicTooling.warmStartTools,
-          ) + DYNAMIC_TOOLING_STEP_HEADROOM;
+          ) + (restrictToWarmStart ? 0 : DYNAMIC_TOOLING_STEP_HEADROOM);
 
         return this.aiService.streamChatWithTools({
           model: DEFAULT_CHAT_MODEL,
