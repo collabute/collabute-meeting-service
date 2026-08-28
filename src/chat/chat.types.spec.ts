@@ -29,6 +29,20 @@ describe('ChatMessageSchema', () => {
     expect(result.data.providerContext?.posthog?.projectId).toBe('305636');
   });
 
+  it('preserves scheduleId for schedule-detail chat', () => {
+    const result = ChatMessageSchema.safeParse({
+      message: 'Regarding my routine "Follow-up reminder": what did I last run?',
+      scheduleId: 'sched_123',
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) {
+      throw result.error;
+    }
+
+    expect(result.data.scheduleId).toBe('sched_123');
+  });
+
   it('accepts the desktop prompt plus its injected response-style hint', () => {
     const desktopVisiblePrompt = 'P'.repeat(2159);
     const desktopResponseStyleHint = 'H'.repeat(775);

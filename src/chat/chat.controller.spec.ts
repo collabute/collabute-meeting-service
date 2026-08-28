@@ -90,6 +90,38 @@ describe('ChatController home chat history', () => {
     expect(result).toEqual({ ok: true });
   });
 
+  it('syncs pending schedule preview confirmation metadata', async () => {
+    const messages = [
+      {
+        role: 'assistant' as const,
+        content: 'Review this routine.',
+        displayParts: [
+          {
+            type: 'assistant_confirmation' as const,
+            pendingId: 'pending-sched-1',
+            artifactType: 'schedule_preview' as const,
+            toolName: 'prepareCreateSchedule',
+            preview: {
+              action: 'create' as const,
+              title: 'Follow-up reminder',
+              requiresConfirmation: true,
+            },
+            confirmationState: 'pending' as const,
+          },
+        ],
+      },
+    ];
+
+    await controller.syncHomeChatSession(user, 'conv_1', { messages });
+
+    expect(chatService.syncHomeChatSession).toHaveBeenCalledWith(
+      'conv_1',
+      'user-1',
+      'org-1',
+      messages,
+    );
+  });
+
   it('syncs pasted-text display metadata separately from user content', async () => {
     const messages = [
       {

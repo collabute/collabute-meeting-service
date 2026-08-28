@@ -246,6 +246,7 @@ type TaskProviderPreference = 'LINEAR' | 'JIRA';
 
 interface ChatToolSessionContext {
   meetingId?: string;
+  scheduleId?: string;
   posthogProjectId?: string;
   preferredTaskProvider?: TaskProviderPreference;
   pastedTexts?: Array<{
@@ -1886,15 +1887,16 @@ export class ChatService {
       'system',
     );
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
+    const toolSessionContext = this.buildChatToolSessionContext(
+      input,
+      conversationScope,
+      preferredTaskProvider,
+      pastedTexts,
+    );
     const allToolsForRouting = this.buildTools(
       userContext,
       undefined,
-      {
-        meetingId: input.meetingId,
-        posthogProjectId: conversationScope.posthog?.projectId,
-        preferredTaskProvider,
-        pastedTexts,
-      },
+      toolSessionContext,
       authorizationSettings,
     );
     const routedPlan = await this.planToolsForMessage(
@@ -2098,15 +2100,16 @@ export class ChatService {
     );
 
     // Step 3: Build all tools (26 total), then filter by intent
+    const executionSessionContext = this.buildChatToolSessionContext(
+      input,
+      conversationScope,
+      preferredTaskProvider,
+      pastedTexts,
+    );
     const allTools = this.buildTools(
       userContext,
       trace,
-      {
-        meetingId: input.meetingId,
-        posthogProjectId: conversationScope.posthog?.projectId,
-        preferredTaskProvider,
-        pastedTexts,
-      },
+      executionSessionContext,
       authorizationSettings,
     );
     // Progressive disclosure: register the full authorized tool set with the model,
@@ -2161,7 +2164,10 @@ export class ChatService {
           systemPromptBase,
           conversationSummary,
         );
-        const attemptSystemPrompt = `${this.appendScopeContextToSystemPrompt(systemPromptWithSummary, conversationScope)}${currentRetryCount > 0 && currentUnavailableToolName ? this.buildRetrySystemNote(currentUnavailableToolName) : ''}`;
+        const attemptSystemPrompt = `${this.appendOpenScheduleToSystemPrompt(
+          this.appendScopeContextToSystemPrompt(systemPromptWithSummary, conversationScope),
+          input.scheduleId,
+        )}${currentRetryCount > 0 && currentUnavailableToolName ? this.buildRetrySystemNote(currentUnavailableToolName) : ''}`;
         const messages = [
           { role: 'system' as const, content: attemptSystemPrompt },
           ...historyMessages,
@@ -2198,6 +2204,7 @@ export class ChatService {
               eligibleToolNames: plan.eligibleToolNames,
               selectedToolNames: plan.selectedTools,
               meetingId: input.meetingId,
+              scheduleId: input.scheduleId,
               retryCount: currentRetryCount,
               unavailableToolName: currentUnavailableToolName,
               toolCount: Object.keys(attemptTools).length,
@@ -3327,7 +3334,7 @@ export class ChatService {
 
       prepareCreateSchedule: {
         description:
-          'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead. Ask where to deliver results (inbox, email, and/or iMessage). Set delivery.email=true when the user wants email, delivery.imessage=true only when the user wants iMessage and has Sidekick iMessage connected. A custom icon is generated asynchronously after confirm.',
+          'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. If the user is chatting about an existing routine, pass its scheduleId so the preview edits that routine instead of creating a duplicate. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead. Ask where to deliver results (inbox, email, and/or iMessage). Set delivery.email=true when the user wants email, delivery.imessage=true only when the user wants iMessage and has Sidekick iMessage connected. A custom icon is generated asynchronously after confirm.',
         inputSchema: z.object({
           kind: z.enum(['ONE_SHOT', 'RECURRING']).describe('ONE_SHOT timed run or RECURRING cadence'),
           name: z.string().min(1).max(200).describe('Short schedule name'),
@@ -3337,6 +3344,14 @@ export class ChatService {
             .max(8000)
             .describe('Instructions the agent should execute when the schedule fires'),
           timezone: z.string().optional().describe('IANA timezone, defaults to UTC'),
+          scheduleId: z
+            .string()
+            .min(1)
+            .max(128)
+            .optional()
+            .describe(
+              'Existing routine to edit when the user is chatting from schedule detail. Prefer the open routine over creating a duplicate.',
+            ),
           scheduleSpec: z.discriminatedUnion('type', [
             z.object({
               type: z.literal('once'),
@@ -3380,7 +3395,11 @@ export class ChatService {
             ),
         }),
         execute: wrapWithSpan('prepareCreateSchedule', (args: unknown) =>
-          this.executePrepareCreateSchedule(userContext, args as Record<string, unknown>),
+          this.executePrepareCreateSchedule(
+            userContext,
+            args as Record<string, unknown>,
+            sessionContext,
+          ),
         ),
       },
 
@@ -5812,6 +5831,7 @@ export class ChatService {
   private async executePrepareCreateSchedule(
     userContext: UserContext,
     args: Record<string, unknown>,
+    sessionContext?: ChatToolSessionContext,
   ): Promise<Record<string, unknown>> {
     if (!this.scheduleClient.isAvailable()) {
       return {
@@ -5891,6 +5911,22 @@ export class ChatService {
         ? args.trustMode
         : 'auto_execute';
 
+    const existingScheduleId =
+      (typeof args.scheduleId === 'string' ? args.scheduleId.trim() : '') ||
+      sessionContext?.scheduleId?.trim() ||
+      undefined;
+    const incomingContext =
+      args.context && typeof args.context === 'object' && !Array.isArray(args.context)
+        ? (args.context as Record<string, unknown>)
+        : null;
+    const context =
+      existingScheduleId || incomingContext
+        ? {
+            ...(incomingContext ?? {}),
+            ...(existingScheduleId ? { existingScheduleId } : {}),
+          }
+        : null;
+
     const pendingId = createId();
     const payload: PendingCreateSchedule['payload'] = {
       kind,
@@ -5901,9 +5937,9 @@ export class ChatService {
       deadlineSpec: (args.deadlineSpec as PendingCreateSchedule['payload']['deadlineSpec']) ?? null,
       trustMode,
       delivery: (args.delivery as PendingCreateSchedule['payload']['delivery']) ?? { inbox: true },
-      context: (args.context as Record<string, unknown> | null) ?? null,
+      context,
       source: 'chat',
-      sourceMeetingId: null,
+      sourceMeetingId: sessionContext?.meetingId?.trim() || null,
     };
 
     const pending: PendingCreateSchedule = {
@@ -10820,6 +10856,32 @@ You can:
       return basePrompt;
     }
     return `${basePrompt}\n\n${evidenceSection}`;
+  }
+
+  private appendOpenScheduleToSystemPrompt(basePrompt: string, scheduleId?: string): string {
+    const id = scheduleId?.trim();
+    if (!id) {
+      return basePrompt;
+    }
+    return `${basePrompt}
+
+## Open routine
+The user is chatting from an existing routine (scheduleId: ${id}). Answer about that routine. Do not create a new schedule unless they explicitly ask to change it. When proposing an edit, pass this scheduleId to prepareCreateSchedule.`;
+  }
+
+  private buildChatToolSessionContext(
+    input: ChatMessageInput,
+    conversationScope: ConversationScopeMemory,
+    preferredTaskProvider: TaskProviderPreference | undefined,
+    pastedTexts: ChatToolSessionContext['pastedTexts'],
+  ): ChatToolSessionContext {
+    return {
+      meetingId: input.meetingId,
+      scheduleId: input.scheduleId,
+      posthogProjectId: conversationScope.posthog?.projectId,
+      preferredTaskProvider,
+      pastedTexts,
+    };
   }
 
   private appendConversationSummaryToSystemPrompt(
