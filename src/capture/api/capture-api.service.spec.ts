@@ -8,6 +8,7 @@ import type {
 const actor = {
   id: 'user-1',
   organizationId: 'org-1',
+  email: 'user@example.com',
   role: 'member',
   permissions: ['meeting_capture:view', 'meeting_capture:use'],
   captureProvenance: {
@@ -220,6 +221,7 @@ describe('CaptureApiService', () => {
     await expect(
       service.createBrowser(browserActor, 'browser-request-123', {
         meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        signedInEmail: 'user@example.com',
       }),
     ).resolves.toMatchObject({ captureId: 'capture-1' });
     expect(repository.reserveManual).toHaveBeenCalledWith(
@@ -258,6 +260,7 @@ describe('CaptureApiService', () => {
     await expect(
       service.createBrowser(browserActor, 'browser-request-failed', {
         meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        signedInEmail: 'user@example.com',
       }),
     ).rejects.toMatchObject({ code: 'CAPTURE_CONFLICT' });
     expect(repository.failUnstartedReservation).toHaveBeenCalledWith({
@@ -288,6 +291,7 @@ describe('CaptureApiService', () => {
     await expect(
       service.createBrowser(browserActor, 'browser-request-cross-surface-consent', {
         meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        signedInEmail: 'user@example.com',
       }),
     ).resolves.toMatchObject({ captureId: 'capture-1' });
     expect(repository.hasCurrentConsent).toHaveBeenCalledWith(
@@ -318,8 +322,30 @@ describe('CaptureApiService', () => {
     await expect(
       service.createBrowser(browserActor, 'browser-request-123', {
         meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        signedInEmail: 'user@example.com',
       }),
     ).rejects.toMatchObject({ code: 'CAPTURE_CONFLICT' });
+    expect(repository.reserveManual).not.toHaveBeenCalled();
+  });
+
+  it('does not auto-capture when the signed-in Google account is not the paired Collabute account', async () => {
+    const { service, repository } = setup();
+    const browserActor = {
+      ...actor,
+      email: 'work@collabute.ai',
+      captureProvenance: {
+        ...actor.captureProvenance,
+        surface: 'BROWSER_EXTENSION' as const,
+        clientSessionId: 'browser-installation-1',
+        installationIdSha256: 'a'.repeat(64),
+      },
+    };
+    await expect(
+      service.createBrowser(browserActor, 'browser-request-identity', {
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        signedInEmail: 'muperdev@gmail.com',
+      }),
+    ).rejects.toMatchObject({ code: 'CAPTURE_FORBIDDEN' });
     expect(repository.reserveManual).not.toHaveBeenCalled();
   });
 
@@ -353,6 +379,7 @@ describe('CaptureApiService', () => {
     await expect(
       service.createBrowser(browserActor, 'browser-request-456', {
         meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        signedInEmail: 'user@example.com',
       }),
     ).resolves.toMatchObject({
       commandId: 'bot-command-existing',

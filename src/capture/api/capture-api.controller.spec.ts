@@ -4,7 +4,11 @@ import { PERMISSIONS_KEY } from '../../common/guards/permissions.guard';
 import type { RequestUser } from '../../common';
 import { CaptureApiController } from './capture-api.controller';
 import type { CaptureApiService } from './capture-api.service';
-import { BrowserSpeakerObservationsSchema, CapturePolicyUpdateSchema } from './capture-api.schemas';
+import {
+  BrowserCaptureSchema,
+  BrowserSpeakerObservationsSchema,
+  CapturePolicyUpdateSchema,
+} from './capture-api.schemas';
 
 const user: RequestUser = {
   id: 'user-1',
@@ -74,6 +78,20 @@ describe('CaptureApiController', () => {
         joinLeadSeconds: 0,
       }).success,
     ).toBe(false);
+  });
+
+  it('requires the signed-in Google account on browser capture', () => {
+    expect(
+      BrowserCaptureSchema.safeParse({
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      }).success,
+    ).toBe(false);
+    expect(
+      BrowserCaptureSchema.safeParse({
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        signedInEmail: 'muperdev@gmail.com',
+      }).success,
+    ).toBe(true);
   });
 
   it('rejects email-shaped participant labels at the internal service boundary', () => {

@@ -5,6 +5,7 @@ import {
   BotExecutionConsentError,
   type BotExecutionReserver,
 } from '../bot-execution/bot-execution.types';
+import { captureIdentityMatches } from './capture-identity';
 import { isCaptureConsentPolicyCurrent } from './capture-consent-policy';
 import { CaptureApiException } from './capture-api.error';
 import type {
@@ -175,6 +176,13 @@ export class CaptureApiService {
         'CAPTURE_FORBIDDEN',
         'forbidden',
         'Only a paired browser companion can report an in-browser meeting.',
+      );
+    }
+    if (!captureIdentityMatches(input.signedInEmail, actor.email)) {
+      throw new CaptureApiException(
+        'CAPTURE_FORBIDDEN',
+        'forbidden',
+        'This browser is connected to a different Collabute account than the Google account in this meeting.',
       );
     }
     const platform = this.validateBrowserTarget(input);
