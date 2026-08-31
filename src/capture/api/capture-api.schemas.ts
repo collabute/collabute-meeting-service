@@ -32,8 +32,13 @@ export const ManualCaptureSchema = z
   })
   .strict();
 
-/** Browser companions may report only the Meet URL observed after joining. */
-export const BrowserCaptureSchema = z.object({ meetingUrl: z.string().min(1).max(2048) }).strict();
+/** Browser companions report the Meet URL and the Chrome Google account that opened it. */
+export const BrowserCaptureSchema = z
+  .object({
+    meetingUrl: z.string().min(1).max(2048),
+    signedInEmail: z.string().trim().min(3).max(320).email(),
+  })
+  .strict();
 
 const browserParticipantNameSchema = z
   .string()

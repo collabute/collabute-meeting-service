@@ -147,7 +147,7 @@ export function captureApiConfigFromEnv(
 
 export type CaptureActor = Pick<
   RequestUser,
-  'id' | 'organizationId' | 'role' | 'permissions' | 'captureProvenance'
+  'id' | 'organizationId' | 'role' | 'permissions' | 'captureProvenance' | 'email'
 >;
 
 export interface PublicCaptureReadiness {
