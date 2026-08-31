@@ -25,6 +25,10 @@ import {
   type AgentStreamRequest,
   type MessagePart,
 } from './chat.types';
+import {
+  HOME_CHAT_CONFIRMATION_ACTIONS,
+  HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES,
+} from '../database/schema/home-chat';
 
 const ConfirmActionSchema = z.object({
   pendingId: z.string().min(1),
@@ -78,26 +82,6 @@ const ReplayRunSchema = z.object({
   model: z.string().min(1).optional(),
   intent: ChatIntentSchema.optional(),
 });
-
-const HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES = [
-  'task_preview',
-  'bulk_task_preview',
-  'calendar_event_preview',
-  'email_preview',
-  'notion_page_preview',
-  'company_brain_preview',
-] as const;
-
-const HOME_CHAT_CONFIRMATION_ACTIONS = [
-  'ingest',
-  'correct',
-  'remove',
-  'create',
-  'update',
-  'assign',
-  'append',
-  'update_properties',
-] as const;
 
 const HomeChatPastedTextDisplayPartSchema = z
   .object({

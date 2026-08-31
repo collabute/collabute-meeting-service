@@ -817,6 +817,91 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
+  it('warm-starts briefing tools for follow-up reminder try-now and hides search_tools', async () => {
+    const message = [
+      'This is a follow-up reminder.',
+      '',
+      'Look at my recent meetings and tasks. Remind me what I said I would follow up on, with whom, and why it matters.',
+      'Focus on this meeting: Real-Time Data Warehouse Positioning.',
+      '',
+      'Run this once now. Use whatever meetings, tasks, and calendar data you can access.',
+      'If an integration is missing, still write the full answer from available data and mention the gap.',
+      'Do not create a schedule or routine.',
+    ].join('\n');
+
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(message, {}, allTools);
+
+    expect(plan.intent).toBe('meeting');
+    expect(plan.routeReason).toBe('rule:routine_preview');
+    expect(plan.maxSteps).toBe(3);
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining([
+        'searchMeetings',
+        'getRecentMeetings',
+        'getMeetingSummary',
+        'getMeetingTranscript',
+        'getUpcomingCalendarEvents',
+        'getMyTasks',
+      ]),
+    );
+    expect(plan.selectedTools).not.toContain('fetchWorkspaceContext');
+    expect(plan.selectedTools).not.toContain('prepareCreateTask');
+    expect(plan.selectedTools).not.toContain('getSlackConversations');
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+
+    const restrictToWarmStart = (
+      service as unknown as { shouldRestrictToWarmStart: Function }
+    ).shouldRestrictToWarmStart(message, plan.routeReason);
+    expect(restrictToWarmStart).toBe(true);
+
+    const dynamicTooling = (
+      service as unknown as { buildDynamicToolingContext: Function }
+    ).buildDynamicToolingContext(plan.tools, plan.selectedTools, {
+      restrictToWarmStart: true,
+    });
+    expect(dynamicTooling.activeTools).not.toContain('search_tools');
+    expect(dynamicTooling.activeTools).not.toContain('load_tools');
+    expect(dynamicTooling.capabilityIndex).toBe('');
+    expect(dynamicTooling.prepareStep({ stepNumber: 0 })).toEqual(
+      expect.objectContaining({ toolChoice: 'required' }),
+    );
+    expect(dynamicTooling.prepareStep({ stepNumber: 1 })).toEqual(
+      expect.objectContaining({ toolChoice: 'auto' }),
+    );
+  });
+
+  it('does not treat an ordinary follow-up question as a routine preview', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage('Remind me to follow up with Priya on pricing', {}, allTools);
+
+    expect(plan.routeReason).not.toBe('rule:routine_preview');
+  });
+
+  it('routes pre-meeting brief try-now as a routine preview', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      [
+        'Write my pre-meeting brief.',
+        'Focus on this meeting: Design sync.',
+        '',
+        'Run this once now. Use whatever meetings, tasks, and calendar data you can access.',
+        'If an integration is missing, still write the full answer from available data and mention the gap.',
+        'Do not create a schedule or routine.',
+      ].join('\n'),
+      {},
+      allTools,
+    );
+
+    expect(plan.routeReason).toBe('rule:routine_preview');
+    expect(plan.selectedTools).toEqual(expect.arrayContaining(['getMeetingSummary', 'getMyTasks']));
+    expect(plan.selectedTools).not.toContain('fetchWorkspaceContext');
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
   it('does not let event-prep steal Linear task creation', async () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }

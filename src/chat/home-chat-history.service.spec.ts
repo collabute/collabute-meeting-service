@@ -314,6 +314,46 @@ describe('HomeChatHistoryService', () => {
     ]);
   });
 
+  it('persists pending schedule preview confirmation metadata', async () => {
+    queueResult([]);
+    queueResult([{ id: 'conv_1' }]);
+
+    const confirmationPart = {
+      type: 'assistant_confirmation' as const,
+      pendingId: 'pending-sched-1',
+      artifactType: 'schedule_preview' as const,
+      toolName: 'prepareCreateSchedule',
+      preview: {
+        action: 'create' as const,
+        title: 'Follow-up reminder',
+        requiresConfirmation: true,
+      },
+      confirmationState: 'pending' as const,
+    };
+
+    await service.syncSession({
+      sessionId: 'conv_1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      messages: [
+        {
+          role: 'assistant',
+          content: 'Review this routine.',
+          displayParts: [confirmationPart],
+        },
+      ],
+    });
+
+    expect(db.values).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'assistant',
+          displayParts: [confirmationPart],
+        }),
+      ]),
+    );
+  });
+
   it('stores and reloads receipt metadata separately from plain assistant content', async () => {
     queueResult([{ id: 'conv_1' }]);
     queueResult([{ id: 'conv_1' }]);

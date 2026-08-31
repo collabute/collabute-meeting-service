@@ -77,6 +77,7 @@ export const ChatMessageSchema = z
     parts: z.array(MessagePartSchema).max(CHAT_MESSAGE_PARTS_MAX_COUNT).optional(),
     conversationId: z.string().optional(), // For conversation continuity
     meetingId: z.string().optional(), // Meeting context when in meeting view
+    scheduleId: z.string().trim().min(1).max(128).optional(), // Open routine in schedule detail
     providerContext: ProviderContextSchema,
     history: z.array(ConversationHistoryMessageSchema).max(20).optional(),
     selection: DisambiguationSelectionSchema.optional(), // Structured selection for disambiguation prompts
