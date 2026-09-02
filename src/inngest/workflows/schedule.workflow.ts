@@ -68,6 +68,8 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
     async ({ event, step }) => {
       const data = event.data;
 
+      // Both calls throw on gateway/auth failures so Inngest retries and the
+      // failure is visible, instead of leaving the DB row `pending` forever.
       await step.run('mark-running', async () => {
         await deps.scheduleClient.startRun(data.runId);
       });
@@ -76,13 +78,8 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
         return deps.scheduleClient.getRun(data.runId);
       });
 
+      // Only a genuine 404: the run (or its schedule) was deleted after dispatch.
       if (!loaded) {
-        await step.run('mark-missing', async () => {
-          await deps.scheduleClient.completeRun(data.runId, {
-            status: 'failed',
-            error: 'Schedule run not found',
-          });
-        });
         return { ok: false, reason: 'missing_run' };
       }
 

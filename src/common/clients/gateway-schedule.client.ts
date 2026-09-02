@@ -65,6 +65,22 @@ export interface ScheduleRunRecord {
 
 const TIMEOUT = 30_000;
 
+/**
+ * Raised when a run lifecycle call (start/load/complete) cannot reach the gateway.
+ * Thrown rather than swallowed so the Inngest step retries and the run does not
+ * sit in `pending` while the workflow reports success.
+ */
+export class GatewayScheduleClientError extends Error {
+  constructor(
+    readonly path: string,
+    readonly status: number | null,
+    detail: string,
+  ) {
+    super(`Gateway ${path} failed${status ? ` (${status})` : ''}: ${detail}`);
+    this.name = 'GatewayScheduleClientError';
+  }
+}
+
 @Injectable()
 export class GatewayScheduleClient {
   private readonly logger = new Logger(GatewayScheduleClient.name);
@@ -84,16 +100,24 @@ export class GatewayScheduleClient {
     return this.postJson<ScheduleRecord>('/api/schedules/internal/create', input);
   }
 
+  /** Resolves `null` only for a genuine 404 (run deleted); every other failure throws. */
   async getRun(
     runId: string,
   ): Promise<{ run: ScheduleRunRecord; schedule: ScheduleRecord } | null> {
-    return this.getJson<{ run: ScheduleRunRecord; schedule: ScheduleRecord }>(
+    return this.requestOrThrow<{ run: ScheduleRunRecord; schedule: ScheduleRecord }>(
+      'GET',
       `/api/schedules/internal/runs/${runId}`,
+      undefined,
+      { nullOn404: true },
     );
   }
 
-  async startRun(runId: string): Promise<ScheduleRunRecord | null> {
-    return this.postJson<ScheduleRunRecord>(`/api/schedules/internal/runs/${runId}/start`, {});
+  async startRun(runId: string): Promise<ScheduleRunRecord> {
+    return this.requestOrThrow<ScheduleRunRecord>(
+      'POST',
+      `/api/schedules/internal/runs/${runId}/start`,
+      {},
+    );
   }
 
   async completeRun(
@@ -104,8 +128,9 @@ export class GatewayScheduleClient {
       steps?: unknown[];
       error?: string | null;
     },
-  ): Promise<ScheduleRunRecord | null> {
-    return this.postJson<ScheduleRunRecord>(
+  ): Promise<ScheduleRunRecord> {
+    return this.requestOrThrow<ScheduleRunRecord>(
+      'POST',
       `/api/schedules/internal/runs/${runId}/complete`,
       body,
     );
@@ -156,34 +181,52 @@ export class GatewayScheduleClient {
     }
   }
 
-  private async getJson<T>(path: string): Promise<T | null> {
+  private async requestOrThrow<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown,
+    options: { nullOn404: true },
+  ): Promise<T | null>;
+  private async requestOrThrow<T>(method: 'GET' | 'POST', path: string, body: unknown): Promise<T>;
+  private async requestOrThrow<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown,
+    options?: { nullOn404: true },
+  ): Promise<T | null> {
     if (!this.gatewayUrl || !this.internalKey) {
-      this.logger.warn('Gateway schedule client not configured');
-      return null;
+      throw new GatewayScheduleClientError(
+        path,
+        null,
+        'API_GATEWAY_URL / INTERNAL_SERVICE_KEY not configured',
+      );
     }
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), TIMEOUT);
     try {
       const response = await fetch(`${this.gatewayUrl}${path}`, {
-        method: 'GET',
+        method,
         headers: {
           'Content-Type': 'application/json',
           'x-internal-key': this.internalKey,
         },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: controller.signal,
       });
-      clearTimeout(timeoutId);
+      if (response.status === 404 && options?.nullOn404) {
+        return null;
+      }
       if (!response.ok) {
         const errorBody = await response.text().catch(() => 'Unknown error');
-        this.logger.error(`Gateway GET ${path} failed: ${response.status} - ${errorBody}`);
-        return null;
+        throw new GatewayScheduleClientError(path, response.status, errorBody);
       }
       return (await response.json()) as T;
     } catch (error) {
+      if (error instanceof GatewayScheduleClientError) throw error;
+      throw new GatewayScheduleClientError(path, null, String(error));
+    } finally {
       clearTimeout(timeoutId);
-      this.logger.error(`Gateway GET ${path} error: ${String(error)}`);
-      return null;
     }
   }
 
