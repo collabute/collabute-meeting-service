@@ -13,6 +13,7 @@ import {
 import { registerRecallWebhookRawBody } from './capture/webhooks/recall-webhook.raw-body';
 import { inngest } from './inngest/inngest.client';
 import { createInngestFunctions } from './inngest/inngest.functions';
+import { syncInngestApp } from './inngest/inngest-sync';
 import { TranscriptionService } from './transcription';
 import { DrizzleService } from './database';
 import { MeetingAiService, PosthogAnalyticsService } from './ai';
@@ -99,7 +100,8 @@ async function bootstrap() {
     client: inngest,
     functions: inngestFunctions,
   });
-  app.use('/api/inngest', (req: Request, res: Response, next: NextFunction) => {
+  const inngestServePath = '/api/inngest';
+  app.use(inngestServePath, (req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'PUT') {
       res.status(405).set('Allow', 'GET, POST, PUT').send('Method Not Allowed');
       return;
@@ -111,6 +113,17 @@ async function bootstrap() {
   await app.listen(port);
   logger.info(`Meeting Service listening on port ${port}`);
   logger.info(`Health check available at /health and /healthz`);
+
+  // Fire-and-forget: a failed sync must never take the service down.
+  void syncInngestApp({
+    port,
+    servePath: inngestServePath,
+    env: process.env,
+    logger: {
+      info: (message) => logger.info(message),
+      warn: (message) => logger.warn(message),
+    },
+  });
 }
 
 void bootstrap();

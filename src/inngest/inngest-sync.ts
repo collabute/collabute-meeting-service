@@ -1,0 +1,72 @@
+export interface InngestSyncEnv {
+  INNGEST_SIGNING_KEY?: string;
+  INNGEST_SERVE_HOST?: string;
+}
+
+export interface InngestSyncLogger {
+  info(message: string): void;
+  warn(message: string): void;
+}
+
+export interface SyncInngestAppInput {
+  port: number | string;
+  /** Local mount path of the Inngest serve handler. */
+  servePath: string;
+  env: InngestSyncEnv;
+  logger: InngestSyncLogger;
+  fetchImpl?: typeof fetch;
+  attempts?: number;
+  retryDelayMs?: number;
+}
+
+const DEFAULT_ATTEMPTS = 3;
+const DEFAULT_RETRY_DELAY_MS = 5_000;
+
+/**
+ * Register this deployment's functions with Inngest Cloud.
+ *
+ * Railway has no post-deploy hook, so nobody calls `PUT /api/inngest` after a
+ * release. Inngest then keeps the function list from the last manual sync:
+ * new triggers (e.g. `schedule.trigger`) are dropped and removed crons keep
+ * firing into a 500. A PUT against our own serve endpoint runs the SDK's
+ * out-of-band sync; `INNGEST_SERVE_HOST`/`INNGEST_SERVE_PATH` make the SDK
+ * advertise the public URL instead of the loopback one used here.
+ */
+export async function syncInngestApp(input: SyncInngestAppInput): Promise<boolean> {
+  const { env, logger } = input;
+  if (!env.INNGEST_SIGNING_KEY || !env.INNGEST_SERVE_HOST) {
+    logger.info('Skipping Inngest app sync: INNGEST_SIGNING_KEY or INNGEST_SERVE_HOST not set');
+    return false;
+  }
+
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const attempts = input.attempts ?? DEFAULT_ATTEMPTS;
+  const retryDelayMs = input.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const url = `http://127.0.0.1:${input.port}${input.servePath}`;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetchImpl(url, { method: 'PUT' });
+      const body = await response.text();
+      if (response.ok) {
+        logger.info(`Inngest app synced to ${env.INNGEST_SERVE_HOST}: ${body}`);
+        return true;
+      }
+      logger.warn(
+        `Inngest app sync attempt ${attempt}/${attempts} failed (${response.status}): ${body}`,
+      );
+    } catch (error) {
+      logger.warn(
+        `Inngest app sync attempt ${attempt}/${attempts} errored: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    if (attempt < attempts) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
+  }
+
+  logger.warn('Inngest app sync failed; functions may be stale until the next successful sync');
+  return false;
+}
