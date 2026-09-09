@@ -1,17 +1,17 @@
-export interface MeetingProcessingData {
+export type MeetingProcessingData = {
   meetingId: string;
   organizationId: string;
+  processingGeneration?: number;
   /**
-   * Opaque canonical-transcript revision routing key.  This makes durable
-   * reindex delivery idempotent per revision rather than accidentally
-   * suppressing a newer canonical transcript for the same meeting.
+   * Opaque canonical-transcript revision routing key used only to select
+   * reindex behavior. Delivery idempotency is processing-generation scoped.
    */
   reindexRevisionId?: string;
-}
+};
 
-export interface MeetingProcessingResult {
+export type MeetingProcessingResult = {
   meetingId: string;
   transcriptionId: string | null;
-  status: 'completed' | 'failed';
+  status: 'completed' | 'failed' | 'superseded';
   error?: string;
-}
+};

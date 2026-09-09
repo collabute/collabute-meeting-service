@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import {
   DrizzleService,
   meetingParticipants,
@@ -32,6 +33,15 @@ interface SearchChunkInput {
   primarySegmentId?: string | null;
   segmentIds?: string[] | null;
 }
+
+export interface MeetingSearchGenerationFence {
+  organizationId: string;
+  meetingId: string;
+  processingGeneration: number;
+  transcriptionId: string;
+}
+
+export type MeetingSearchRebuildResult = 'REBUILT' | 'SUPERSEDED' | 'INPUT_CHANGED';
 
 interface SearchRow extends Record<string, unknown> {
   id: string;
@@ -108,36 +118,62 @@ export class MeetingSearchService {
     }
   }
 
-  async rebuildMeetingIndex(meetingId: string): Promise<void> {
+  async rebuildMeetingIndex(
+    fence: MeetingSearchGenerationFence,
+  ): Promise<MeetingSearchRebuildResult> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await this.rebuildMeetingIndexOnce(fence);
+      if (result !== 'INPUT_CHANGED') return result;
+    }
+    return 'INPUT_CHANGED';
+  }
+
+  private async rebuildMeetingIndexOnce(
+    fence: MeetingSearchGenerationFence,
+  ): Promise<MeetingSearchRebuildResult> {
     const [meeting] = await this.drizzle.db
       .select()
       .from(meetings)
-      .where(eq(meetings.id, meetingId))
+      .where(
+        and(
+          eq(meetings.id, fence.meetingId),
+          eq(meetings.organizationId, fence.organizationId),
+        ),
+      )
       .limit(1);
 
-    if (!meeting) return;
+    if (!meeting) return 'SUPERSEDED';
 
     const [transcription] = await this.drizzle.db
       .select()
       .from(transcriptions)
-      .where(eq(transcriptions.meetingId, meetingId))
+      .where(
+        and(
+          eq(transcriptions.id, fence.transcriptionId),
+          eq(transcriptions.meetingId, fence.meetingId),
+          eq(transcriptions.organizationId, fence.organizationId),
+        ),
+      )
+      .limit(1);
+    if (!transcription) return 'SUPERSEDED';
+
+    const [summary] = await this.drizzle.db
+      .select()
+      .from(meetingSummaries)
+      .where(eq(meetingSummaries.transcriptionId, transcription.id))
       .limit(1);
 
-    const [summary] = transcription
-      ? await this.drizzle.db
-          .select()
-          .from(meetingSummaries)
-          .where(eq(meetingSummaries.transcriptionId, transcription.id))
-          .limit(1)
-      : [undefined];
-
-    const segments = transcription
-      ? await this.drizzle.db
-          .select()
-          .from(transcriptionSegments)
-          .where(eq(transcriptionSegments.transcriptionId, transcription.id))
-          .orderBy(transcriptionSegments.startTime)
-      : [];
+    const segments = await this.drizzle.db
+      .select({
+        id: transcriptionSegments.id,
+        text: transcriptionSegments.text,
+        startTime: transcriptionSegments.startTime,
+        endTime: transcriptionSegments.endTime,
+        speakerLabel: transcriptionSegments.speakerLabel,
+      })
+      .from(transcriptionSegments)
+      .where(eq(transcriptionSegments.transcriptionId, transcription.id))
+      .orderBy(transcriptionSegments.startTime, transcriptionSegments.id);
 
     const chunks = this.buildChunks({
       title: meeting.title,
@@ -147,21 +183,22 @@ export class MeetingSearchService {
       segments,
       fullText: transcription?.fullText ?? null,
     });
+    const inputFingerprint = this.searchInputFingerprint({
+      title: meeting.title,
+      fullText: transcription.fullText,
+      summary: summary?.summary ?? null,
+      topics: summary?.topics ?? null,
+      segments,
+    });
 
-    await this.drizzle.db
-      .delete(meetingSearchChunks)
-      .where(eq(meetingSearchChunks.meetingId, meetingId));
-
-    if (chunks.length === 0) return;
-
-    const indexedChunks = [];
+    const indexedChunks: Array<typeof meetingSearchChunks.$inferInsert> = [];
     for (const chunk of chunks) {
       const embedding = this.meetingAi.isAvailable()
         ? await this.meetingAi.generateSearchEmbedding(chunk.text)
         : [];
       indexedChunks.push({
-        meetingId,
-        organizationId: meeting.organizationId,
+        meetingId: fence.meetingId,
+        organizationId: fence.organizationId,
         transcriptionId: chunk.transcriptionId ?? null,
         source: chunk.source,
         text: chunk.text,
@@ -175,7 +212,77 @@ export class MeetingSearchService {
       });
     }
 
-    await this.drizzle.db.insert(meetingSearchChunks).values(indexedChunks);
+    return this.drizzle.db.transaction(async (tx) => {
+      const [activeMeeting] = await tx
+        .select({ id: meetings.id, title: meetings.title })
+        .from(meetings)
+        .where(
+          and(
+            eq(meetings.id, fence.meetingId),
+            eq(meetings.organizationId, fence.organizationId),
+            eq(meetings.activeProcessingGeneration, fence.processingGeneration),
+            or(eq(meetings.status, 'TRANSCRIPT_READY'), eq(meetings.status, 'COMPLETED')),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (!activeMeeting) return 'SUPERSEDED';
+      const [currentTranscription] = await tx
+        .select({ id: transcriptions.id, fullText: transcriptions.fullText })
+        .from(transcriptions)
+        .where(
+          and(
+            eq(transcriptions.id, fence.transcriptionId),
+            eq(transcriptions.meetingId, fence.meetingId),
+            eq(transcriptions.organizationId, fence.organizationId),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (!currentTranscription) return 'SUPERSEDED';
+      const [currentSummary] = await tx
+        .select({
+          summary: meetingSummaries.summary,
+          topics: meetingSummaries.topics,
+        })
+        .from(meetingSummaries)
+        .where(eq(meetingSummaries.transcriptionId, currentTranscription.id))
+        .limit(1)
+        .for('update');
+      const currentSegments = await tx
+        .select({
+          id: transcriptionSegments.id,
+          text: transcriptionSegments.text,
+          startTime: transcriptionSegments.startTime,
+          endTime: transcriptionSegments.endTime,
+          speakerLabel: transcriptionSegments.speakerLabel,
+        })
+        .from(transcriptionSegments)
+        .where(eq(transcriptionSegments.transcriptionId, currentTranscription.id))
+        .orderBy(transcriptionSegments.startTime, transcriptionSegments.id)
+        .for('update');
+      const currentFingerprint = this.searchInputFingerprint({
+        title: activeMeeting.title,
+        fullText: currentTranscription.fullText,
+        summary: currentSummary?.summary ?? null,
+        topics: currentSummary?.topics ?? null,
+        segments: currentSegments,
+      });
+      if (currentFingerprint !== inputFingerprint) return 'INPUT_CHANGED';
+
+      await tx
+        .delete(meetingSearchChunks)
+        .where(
+          and(
+            eq(meetingSearchChunks.organizationId, fence.organizationId),
+            eq(meetingSearchChunks.meetingId, fence.meetingId),
+          ),
+        );
+      if (indexedChunks.length > 0) {
+        await tx.insert(meetingSearchChunks).values(indexedChunks);
+      }
+      return 'REBUILT';
+    });
   }
 
   private async runHybridSearch(input: {
@@ -584,6 +691,22 @@ export class MeetingSearchService {
 
   private countWords(text: string): number {
     return text.split(/\s+/).filter(Boolean).length;
+  }
+
+  private searchInputFingerprint(input: {
+    title: string | null;
+    fullText: string;
+    summary: string | null;
+    topics: unknown;
+    segments: Array<{
+      id: string;
+      text: string;
+      startTime: number;
+      endTime: number;
+      speakerLabel: string | null;
+    }>;
+  }): string {
+    return createHash('sha256').update(JSON.stringify(input)).digest('hex');
   }
 
   private buildSnippet(text: string): string {

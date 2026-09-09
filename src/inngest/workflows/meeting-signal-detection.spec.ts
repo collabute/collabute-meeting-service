@@ -17,8 +17,7 @@ describe('meeting-signal-detection', () => {
         actionItems: ['Escalate the blocker with leadership today'],
       });
 
-      expect(result?.severity).toBe('high');
-      expect(result?.evidenceSnippet.length).toBeGreaterThan(0);
+      expect(result).toEqual({ severity: 'high' });
     });
   });
 

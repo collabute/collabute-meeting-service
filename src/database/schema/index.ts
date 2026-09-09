@@ -12,6 +12,7 @@ export * from './home-chat';
 export * from './meeting-shares';
 export * from './meeting-internal-shares';
 export * from './meeting-search-chunks';
+export * from './meeting-processing';
 export * from './meeting-detected-actions';
 export * from './capture-mode';
 export * from './browser-speaker-observations';

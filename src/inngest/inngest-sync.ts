@@ -1,5 +1,12 @@
-export interface InngestSyncEnv {
+import {
+  inngestServePathFromEnv,
+  type InngestServePathEnv,
+} from './inngest-config';
+
+export interface InngestSyncEnv extends InngestServePathEnv {
   INNGEST_SIGNING_KEY?: string;
+  INNGEST_SERVE_ORIGIN?: string;
+  /** @deprecated Temporary v3 compatibility fallback. */
   INNGEST_SERVE_HOST?: string;
 }
 
@@ -10,8 +17,6 @@ export interface InngestSyncLogger {
 
 export interface SyncInngestAppInput {
   port: number | string;
-  /** Local mount path of the Inngest serve handler. */
-  servePath: string;
   env: InngestSyncEnv;
   logger: InngestSyncLogger;
   fetchImpl?: typeof fetch;
@@ -29,27 +34,32 @@ const DEFAULT_RETRY_DELAY_MS = 5_000;
  * release. Inngest then keeps the function list from the last manual sync:
  * new triggers (e.g. `schedule.trigger`) are dropped and removed crons keep
  * firing into a 500. A PUT against our own serve endpoint runs the SDK's
- * out-of-band sync; `INNGEST_SERVE_HOST`/`INNGEST_SERVE_PATH` make the SDK
+ * out-of-band sync; `INNGEST_SERVE_ORIGIN`/`INNGEST_SERVE_PATH` make the SDK
  * advertise the public URL instead of the loopback one used here.
  */
 export async function syncInngestApp(input: SyncInngestAppInput): Promise<boolean> {
   const { env, logger } = input;
-  if (!env.INNGEST_SIGNING_KEY || !env.INNGEST_SERVE_HOST) {
-    logger.info('Skipping Inngest app sync: INNGEST_SIGNING_KEY or INNGEST_SERVE_HOST not set');
+  const servePath = inngestServePathFromEnv(env);
+  const serveOrigin = env.INNGEST_SERVE_ORIGIN?.trim() || env.INNGEST_SERVE_HOST?.trim();
+  if (!env.INNGEST_SIGNING_KEY || !serveOrigin) {
+    logger.info('Skipping Inngest app sync: INNGEST_SIGNING_KEY or INNGEST_SERVE_ORIGIN not set');
     return false;
+  }
+  if (!env.INNGEST_SERVE_ORIGIN && env.INNGEST_SERVE_HOST) {
+    logger.warn('INNGEST_SERVE_HOST is deprecated; use INNGEST_SERVE_ORIGIN');
   }
 
   const fetchImpl = input.fetchImpl ?? fetch;
   const attempts = input.attempts ?? DEFAULT_ATTEMPTS;
   const retryDelayMs = input.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
-  const url = `http://127.0.0.1:${input.port}${input.servePath}`;
+  const url = `http://127.0.0.1:${input.port}${servePath}`;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       const response = await fetchImpl(url, { method: 'PUT' });
       const body = await response.text();
       if (response.ok) {
-        logger.info(`Inngest app synced to ${env.INNGEST_SERVE_HOST}: ${body}`);
+        logger.info(`Inngest app synced to ${serveOrigin}: ${body}`);
         return true;
       }
       logger.warn(

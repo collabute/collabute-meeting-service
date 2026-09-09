@@ -6,6 +6,7 @@ export const MEETING_ANALYTICS_EVENTS = {
   WORKFLOW_STARTED: 'Workflow_Started',
   WORKFLOW_COMPLETED: 'Workflow_Completed',
   WORKFLOW_FAILED: 'Workflow_Failed',
+  WORKFLOW_TIMING: 'Workflow_Timing',
   PATTERN_DETECTED_BLOCKER: 'Pattern_Detected_Blocker',
 } as const;
 

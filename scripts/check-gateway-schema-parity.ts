@@ -16,6 +16,7 @@ const exactGatewayCopies = [
   'meeting-capture-attribution.contracts.ts',
   'transcriptions.ts',
   'meeting-search-chunks.ts',
+  'meeting-processing.ts',
 ] as const;
 
 function read(root: string, file: string): string {
@@ -28,9 +29,35 @@ function requireSnippet(source: string, snippet: string, label: string): void {
   }
 }
 
+function between(source: string, start: string, end: string): string {
+  const startIndex = source.indexOf(start);
+  const endIndex = source.indexOf(end, startIndex);
+  if (startIndex < 0 || endIndex < 0) {
+    throw new Error(`Unable to locate gateway schema block: ${start}`);
+  }
+  return source.slice(startIndex, endIndex);
+}
+
 for (const file of exactGatewayCopies) {
   if (read(serviceRoot, file) !== read(gatewayRoot, file)) {
     throw new Error(`${file} drifted from the gateway-owned schema copy`);
+  }
+}
+
+const serviceEnums = read(serviceRoot, 'enums.ts');
+const gatewayEnums = read(gatewayRoot, 'enums.ts');
+for (const [start, end] of [
+  [
+    "export const meetingProcessingReasonEnum = pgEnum('MeetingProcessingReason'",
+    '/**\n * Server-only authority material',
+  ],
+  [
+    'export type MeetingProcessingReason =',
+    'export type MeetingCaptureCommandTargetKind =',
+  ],
+] as const) {
+  if (between(serviceEnums, start, end) !== between(gatewayEnums, start, end)) {
+    throw new Error(`enums.ts drifted from gateway block: ${start}`);
   }
 }
 
@@ -49,6 +76,8 @@ for (const snippet of [
   "uniqueIndex('meetings_org_capture_occurrence_uidx')",
   "name: 'meetings_capture_occurrence_tenant_fk'",
   "qualitySignals: jsonb('quality_signals')",
+  "activeProcessingGeneration: integer('active_processing_generation').notNull().default(0)",
+  "'meetings_active_processing_generation_check'",
 ]) {
   requireSnippet(meetings, snippet, 'meetings.ts');
 }
@@ -78,6 +107,7 @@ for (const file of [
   './meeting-capture-bot-authority.contracts',
   './meeting-capture-attribution',
   './meeting-capture-attribution.contracts',
+  './meeting-processing',
 ]) {
   requireSnippet(exportsFile, `export * from '${file}';`, 'index.ts');
 }

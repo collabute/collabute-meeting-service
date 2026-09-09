@@ -16,6 +16,7 @@ import type {
   TrustedCaptureProvenance,
   LocalCaptureFence,
 } from './ownership.types';
+import type { InngestService } from '../../inngest/inngest.service';
 
 export interface CaptureOwnershipRollout {
   masterEnabled: boolean;
@@ -42,6 +43,7 @@ export class CaptureOwnershipService {
     @Inject(CAPTURE_OWNERSHIP_REPOSITORY)
     private readonly repository: CaptureOwnershipRepository,
     private readonly rollout: CaptureOwnershipRollout = SAFE_OFF_OWNERSHIP_ROLLOUT,
+    private readonly inngest?: Pick<InngestService, 'dispatchMeetingProcessing'>,
   ) {}
 
   async resolveDecision(input: {
@@ -372,7 +374,7 @@ export class CaptureOwnershipService {
     if (provenance.surface !== 'DESKTOP') {
       throw new Error('Local capture requires trusted DESKTOP provenance');
     }
-    return this.repository.finishLocalAudioEnd({
+    const result = await this.repository.finishLocalAudioEnd({
       organizationId: provenance.organizationId,
       occurrenceId: input.occurrenceId,
       ownerMode: 'LOCAL_SYSTEM_AUDIO',
@@ -382,6 +384,14 @@ export class CaptureOwnershipService {
       provenance,
       now,
     });
+    if (result.dispatchRequired) {
+      await this.inngest?.dispatchMeetingProcessing({
+        organizationId: provenance.organizationId,
+        meetingId: input.meetingId,
+        processingGeneration: result.processingGeneration,
+      });
+    }
+    return result;
   }
 
   async claimAndActivateLocal<T>(input: {

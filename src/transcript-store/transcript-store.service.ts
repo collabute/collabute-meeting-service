@@ -93,9 +93,7 @@ export class TranscriptStoreService {
    * Checks Redis first (live meetings), then falls back to database (processed meetings)
    */
   async getTranscript(meetingId: string): Promise<string | null> {
-    // Fast path: check Redis first (live/recent meetings)
-    const textKey = TRANSCRIPT_KEYS.text(meetingId);
-    const cached = await this.redis.get(textKey);
+    const cached = await this.getRedisTranscript(meetingId);
     if (cached) {
       return cached;
     }
@@ -108,6 +106,13 @@ export class TranscriptStoreService {
       .limit(1);
 
     return result[0]?.fullText ?? null;
+  }
+
+  /**
+   * Read only the active Redis transcript snapshot.
+   */
+  async getRedisTranscript(meetingId: string): Promise<string | null> {
+    return this.redis.get(TRANSCRIPT_KEYS.text(meetingId));
   }
 
   /**
@@ -184,18 +189,23 @@ export class TranscriptStoreService {
   }
 
   /**
-   * Clear transcript for a meeting
+   * Clear only the exact Redis transcript snapshot that was persisted.
    */
-  async clearTranscript(meetingId: string): Promise<void> {
+  async clearTranscript(meetingId: string, expectedTranscript: string): Promise<boolean> {
     const textKey = TRANSCRIPT_KEYS.text(meetingId);
     const metaKey = TRANSCRIPT_KEYS.meta(meetingId);
     const chunksKey = TRANSCRIPT_KEYS.chunks(meetingId);
 
-    await this.redis.del(textKey);
-    await this.redis.del(metaKey);
-    await this.redis.del(chunksKey);
-
-    this.logger.debug(`Cleared transcript for meeting ${meetingId}`);
+    const cleared = await this.redis.deleteKeysIfStringValue(textKey, expectedTranscript, [
+      metaKey,
+      chunksKey,
+    ]);
+    if (cleared) {
+      this.logger.debug(`Cleared transcript for meeting ${meetingId}`);
+    } else {
+      this.logger.warn(`Preserved changed Redis transcript for meeting ${meetingId}`);
+    }
+    return cleared;
   }
 
   private formatSpeaker(speaker: string): string {

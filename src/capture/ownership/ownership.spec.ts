@@ -1,6 +1,8 @@
 jest.mock('../../database', () => ({}));
 jest.mock('../../database/schema/utils', () => ({ createId: () => 'test-id' }));
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   CAPTURE_HEARTBEAT_INTERVAL_MS,
   CAPTURE_OWNERSHIP_LEASE_MS,
@@ -18,6 +20,30 @@ import { CaptureOwnershipService, SAFE_OFF_OWNERSHIP_ROLLOUT } from './ownership
 
 const token = 't'.repeat(32);
 const replacement = 'r'.repeat(32);
+
+describe('ownership-backed meeting processing', () => {
+  it('advances and enqueues processing inside audio finalization without websocket redispatch', () => {
+    const repositorySource = readFileSync(resolve(__dirname, 'ownership.repository.ts'), 'utf8');
+    const websocketSource = readFileSync(
+      resolve(__dirname, '..', '..', 'websocket', 'websocket.gateway.ts'),
+      'utf8',
+    );
+    const ownershipBranchStart = websocketSource.indexOf(
+      'if (meeting.captureOccurrenceId && client.data.captureProvenance && payload.ownership)',
+    );
+    const ownershipBranch = websocketSource.slice(
+      ownershipBranchStart,
+      websocketSource.indexOf('} else {', ownershipBranchStart),
+    );
+
+    expect(repositorySource).toContain(
+      'activeProcessingGeneration: sql`${meetings.activeProcessingGeneration} + 1`',
+    );
+    expect(repositorySource).toContain('await enqueueMeetingProcessingInTransaction(tx, {');
+    expect(ownershipBranch).toContain('finishLocalAudioEnd');
+    expect(ownershipBranch).not.toContain('endMeeting');
+  });
+});
 const now = new Date('2026-07-11T00:00:00.000Z');
 
 describe('capture ownership core', () => {

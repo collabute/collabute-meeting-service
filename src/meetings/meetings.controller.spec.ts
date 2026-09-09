@@ -51,6 +51,7 @@ describe('MeetingsController', () => {
     findAll: jest.Mock;
     findAllForDashboard: jest.Mock;
     findDashboardById: jest.Mock;
+    preflightEndMeeting: jest.Mock;
     endMeeting: jest.Mock;
     delete: jest.Mock;
   };
@@ -67,6 +68,7 @@ describe('MeetingsController', () => {
       findAll: jest.fn().mockResolvedValue({ meetings: [] }),
       findAllForDashboard: jest.fn().mockResolvedValue({ meetings: [] }),
       findDashboardById: jest.fn().mockResolvedValue({ id: 'meeting-1' }),
+      preflightEndMeeting: jest.fn().mockResolvedValue(undefined),
       endMeeting: jest.fn().mockResolvedValue({ id: 'meeting-1' }),
       delete: jest.fn().mockResolvedValue(undefined),
     };
@@ -153,6 +155,7 @@ describe('MeetingsController', () => {
       email: 'member@example.com',
       role: 'member',
     });
+    expect(meetingsService.preflightEndMeeting).toHaveBeenCalledWith('meeting-1', 'org-1');
     expect(meetingsService.endMeeting).toHaveBeenCalledWith('meeting-1', 'org-1');
     expect(realtimeTranscription.closeAllSessions).toHaveBeenCalledWith('meeting-1');
   });
@@ -220,5 +223,17 @@ describe('MeetingsController', () => {
     finishClose?.();
     await ending;
     expect(meetingsService.endMeeting).toHaveBeenCalledWith('meeting-1', 'org-1');
+  });
+
+  it('does not close transcription when lifecycle preflight rejects the end', async () => {
+    meetingsService.preflightEndMeeting.mockRejectedValue(
+      new Error('Ownership-backed meetings must end through the fenced audio-end lifecycle'),
+    );
+
+    await expect(controller.endMeeting(memberUser, 'meeting-1')).rejects.toThrow(
+      'Ownership-backed meetings must end through the fenced audio-end lifecycle',
+    );
+    expect(realtimeTranscription.closeAllSessions).not.toHaveBeenCalled();
+    expect(meetingsService.endMeeting).not.toHaveBeenCalled();
   });
 });

@@ -4,6 +4,10 @@ import {
   parseXaiOrganizationLanguages,
   XAI_TRANSCRIPTION_LANGUAGES,
 } from './xai-transcription.config';
+import {
+  DEFAULT_INNGEST_SERVE_PATH,
+  isSafeInngestServePath,
+} from '../inngest/inngest-config';
 loadEnv();
 
 // Zod v4: Use z.url() for URL validation (returns ZodURL, coerce to string)
@@ -112,6 +116,19 @@ export const EnvSchema = z
     // Inngest
     INNGEST_EVENT_KEY: z.string().optional(),
     INNGEST_SIGNING_KEY: z.string().optional(),
+    INNGEST_BASE_URL: optionalUrlString,
+    INNGEST_DEV: z.enum(['0', '1']).default('0'),
+    INNGEST_SERVE_ORIGIN: optionalUrlString,
+    INNGEST_SERVE_HOST: optionalUrlString,
+    INNGEST_SERVE_PATH: z
+      .string()
+      .transform((path) => path.trim())
+      .refine(isSafeInngestServePath, 'Must be a safe absolute path')
+      .default(DEFAULT_INNGEST_SERVE_PATH),
+    INNGEST_CHECKPOINTING_ENABLED: z.enum(['true', 'false']).default('false'),
+    INNGEST_STREAMING_ENABLED: z.enum(['true', 'false']).default('false'),
+    MEETING_PROCESSING_OUTBOX_MODE: z.enum(['direct', 'dual', 'outbox']).optional(),
+    MEETING_PROCESSING_DISPATCH_MODE: z.enum(['direct', 'dual', 'outbox']).optional(),
 
     // S3 Storage (for audio chunks)
     S3_ENDPOINT: optionalUrlString,

@@ -427,19 +427,12 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
       await this.assertSocketLocalOwnership(client, meeting, payload.ownership);
 
       if (meeting.captureOccurrenceId && client.data.captureProvenance && payload.ownership) {
-        // Flush only this ownership generation, then atomically transition the
-        // meeting to PROCESSING and release the exact same generation/token.
-        // Retrying after a crash is safe: PROCESSING + COMPLETED is a durable
-        // completed command that endMeeting() re-dispatches.
         await this.realtimeTranscription.closeAllSessions(meetingId, payload.ownership.generation);
         await this.ownership.finishLocalAudioEnd({
           provenance: client.data.captureProvenance,
           occurrenceId: meeting.captureOccurrenceId,
           meetingId,
           fence: payload.ownership,
-        });
-        await this.meetingsService.endMeeting(meetingId, meeting.organizationId, {
-          source: 'audio_end',
         });
       } else {
         await this.realtimeTranscription.closeAllSessions(meetingId);
