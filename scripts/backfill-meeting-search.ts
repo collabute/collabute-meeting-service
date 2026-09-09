@@ -14,7 +14,12 @@ async function main() {
     const search = app.get(MeetingSearchService);
 
     const rows = await drizzle.db
-      .select({ meetingId: meetings.id })
+      .select({
+        organizationId: meetings.organizationId,
+        processingGeneration: meetings.activeProcessingGeneration,
+        meetingId: meetings.id,
+        transcriptionId: transcriptions.id,
+      })
       .from(meetings)
       .innerJoin(transcriptions, eq(transcriptions.meetingId, meetings.id))
       .where(isNotNull(transcriptions.fullText));
@@ -23,11 +28,16 @@ async function main() {
 
     let completed = 0;
     for (const row of rows) {
-      await search.rebuildMeetingIndex(row.meetingId);
-      completed += 1;
-      if (completed % 25 === 0) {
-        console.log(`Indexed ${completed}/${rows.length} meetings`);
+      const result = await search.rebuildMeetingIndex(row);
+      if (result === 'REBUILT') {
+        completed += 1;
+        if (completed % 25 === 0) {
+          console.log(`Indexed ${completed}/${rows.length} meetings`);
+        }
+        continue;
       }
+
+      console.log(`Meeting search backfill skipped ${row.meetingId}: ${result}`);
     }
 
     console.log(`Meeting search backfill complete: ${completed}/${rows.length}`);
