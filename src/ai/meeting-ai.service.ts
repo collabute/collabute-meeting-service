@@ -59,6 +59,28 @@ export interface EnrichmentResult {
   embeddingModel: string;
 }
 
+function boundedErrorCategory(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const category = value
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[^a-zA-Z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toUpperCase()
+    .slice(0, 64);
+  return category || fallback;
+}
+
+function meetingAiErrorMetadata(error: unknown): { errorName: string; errorCode: string } {
+  const errorName =
+    error instanceof Error ? boundedErrorCategory(error.name, 'ERROR') : 'UNKNOWN_ERROR';
+  const rawCode =
+    typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+  return {
+    errorName,
+    errorCode: boundedErrorCategory(rawCode, errorName),
+  };
+}
+
 @Injectable()
 export class MeetingAiService {
   private readonly logger = new Logger(MeetingAiService.name);
@@ -83,7 +105,7 @@ export class MeetingAiService {
       distinctId: userId,
       traceId: meetingId ? `meeting_${meetingId}_${flow}` : `meeting_${flow}`,
       groups: organizationId ? { organization: organizationId } : undefined,
-      privacyMode: false,
+      privacyMode: true,
       properties: {
         aiSurface: 'meeting-processing',
         flow,
@@ -116,7 +138,10 @@ export class MeetingAiService {
 
     const trace = this.analytics.createTrace({
       name: 'meeting-brief',
-      input: { transcriptLength: rawTranscript.length, calendarEventTitle },
+      input: {
+        transcriptLength: rawTranscript.length,
+        calendarTitleLength: calendarEventTitle?.length ?? 0,
+      },
       metadata: { meetingId },
     });
 
@@ -141,17 +166,15 @@ export class MeetingAiService {
           memoryContext.title,
           this.buildMeetingAnalyticsContext('brief_title', meetingId, userId, organizationId),
         ).then((r) => {
-          titleSpan?.end({ output: { title: r } });
+          titleSpan?.end({ output: { length: r.length } });
           return r;
         }),
       ]);
 
-      this.logger.log(
-        `Brief generation complete: title="${title}", summary=${summary.length} chars`,
-      );
+      this.logger.log(`Brief generation complete: summary=${summary.length} chars`);
 
       trace?.update({
-        output: { title, summaryLength: summary.length },
+        output: { titleLength: title.length, summaryLength: summary.length },
       });
       this.analytics.flush().catch(() => {});
 
@@ -161,8 +184,7 @@ export class MeetingAiService {
         aiModel: this.model,
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      trace?.update({ output: { error: message } });
+      trace?.update({ output: meetingAiErrorMetadata(error) });
       this.analytics.flush().catch(() => {});
       throw error;
     }
@@ -248,8 +270,10 @@ export class MeetingAiService {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
     const guarded = promise.catch((error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Failed to load ${label}: ${message}`);
+      const category = meetingAiErrorMetadata(error);
+      this.logger.warn(
+        `Failed to load ${label} (${category.errorName}/${category.errorCode})`,
+      );
       return fallback;
     });
 
@@ -362,8 +386,7 @@ export class MeetingAiService {
         embeddingModel: this.embeddingModel,
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      trace?.update({ output: { error: message } });
+      trace?.update({ output: meetingAiErrorMetadata(error) });
       this.analytics.flush().catch(() => {});
       throw error;
     }
@@ -392,7 +415,10 @@ export class MeetingAiService {
     // Create PostHog trace
     const trace = this.analytics.createTrace({
       name: 'meeting-processing',
-      input: { transcriptLength: rawTranscript.length, calendarEventTitle },
+      input: {
+        transcriptLength: rawTranscript.length,
+        calendarTitleLength: calendarEventTitle?.length ?? 0,
+      },
       metadata: { meetingId },
     });
 
@@ -458,7 +484,7 @@ export class MeetingAiService {
           memoryContext.title,
           this.buildMeetingAnalyticsContext('transcript_title', meetingId, userId, organizationId),
         ).then((r) => {
-          titleSpan?.end({ output: { title: r } });
+          titleSpan?.end({ output: { length: r.length } });
           return r;
         }),
         this.extractTopics(
@@ -485,12 +511,12 @@ export class MeetingAiService {
       embeddingSpan?.end({ output: { dimensions: embedding.length } });
 
       this.logger.log(
-        `AI processing complete: title="${title}", summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims, topics=${topics.length}`,
+        `AI processing complete: summary=${summary.length} chars, cleaned=${cleanedText.length} chars, embedding=${embedding.length} dims, topics=${topics.length}`,
       );
 
       trace?.update({
         output: {
-          title,
+          titleLength: title.length,
           summaryLength: summary.length,
           embeddingDims: embedding.length,
           topicsCount: topics.length,
@@ -508,8 +534,7 @@ export class MeetingAiService {
         embeddingModel: this.embeddingModel,
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      trace?.update({ output: { error: message } });
+      trace?.update({ output: meetingAiErrorMetadata(error) });
       this.analytics.flush().catch(() => {});
       throw error;
     }
@@ -545,7 +570,10 @@ ${rawTranscript}`;
       });
       return cleanedText;
     } catch (error) {
-      this.logger.error('Failed to clean transcript:', error);
+      const category = meetingAiErrorMetadata(error);
+      this.logger.error(
+        `Failed to clean transcript (${category.errorName}/${category.errorCode})`,
+      );
       // Return original on failure
       return rawTranscript;
     }
@@ -566,10 +594,10 @@ ${rawTranscript}`;
       });
       return summary;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      const errorStack = error instanceof Error ? error.stack : '';
-      this.logger.error(`Failed to generate summary: ${errorMessage}`);
-      this.logger.error(`Summary error stack: ${errorStack}`);
+      const category = meetingAiErrorMetadata(error);
+      this.logger.error(
+        `Failed to generate summary (${category.errorName}/${category.errorCode})`,
+      );
       return 'Summary generation failed.';
     }
   }
@@ -612,7 +640,10 @@ ${rawTranscript}`;
         .slice(0, 100);
       return cleanedTitle || calendarEventTitle || 'Untitled Meeting';
     } catch (error) {
-      this.logger.error('Failed to generate title:', error);
+      const category = meetingAiErrorMetadata(error);
+      this.logger.error(
+        `Failed to generate title (${category.errorName}/${category.errorCode})`,
+      );
       return calendarEventTitle || 'Untitled Meeting';
     }
   }
@@ -702,7 +733,10 @@ ${rawTranscript.slice(0, 8000)}`;
 
       return embedding;
     } catch (error) {
-      this.logger.error('Failed to generate embedding:', error);
+      const category = meetingAiErrorMetadata(error);
+      this.logger.error(
+        `Failed to generate embedding (${category.errorName}/${category.errorCode})`,
+      );
       return [];
     }
   }
@@ -772,7 +806,10 @@ ${rawTranscript.slice(0, 15000)}`;
       this.logger.log(`Extracted ${topics.length} topics from transcript`);
       return topics;
     } catch (error) {
-      this.logger.error('Failed to extract topics:', error);
+      const category = meetingAiErrorMetadata(error);
+      this.logger.error(
+        `Failed to extract topics (${category.errorName}/${category.errorCode})`,
+      );
       return [];
     }
   }

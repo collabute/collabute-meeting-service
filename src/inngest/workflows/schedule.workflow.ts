@@ -1,4 +1,5 @@
 import { inngest } from '../inngest.client';
+import { scheduleTrigger } from '../inngest.events';
 import type { GatewayScheduleClient } from '../../common/clients/gateway-schedule.client';
 import type { InboxClient } from '../../common/clients/inbox.client';
 import type { CommunicationServiceClient } from '../../common/clients/communication-service.client';
@@ -63,8 +64,9 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
         key: 'event.data.organizationId',
         limit: 5,
       },
+      checkpointing: false,
+      triggers: [scheduleTrigger],
     },
-    { event: 'schedule.trigger' },
     async ({ event, step }) => {
       const data = event.data;
 

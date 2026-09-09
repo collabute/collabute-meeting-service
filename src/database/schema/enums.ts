@@ -50,6 +50,7 @@ export const taskProviderTypeEnum = pgEnum('TaskProviderType', [
   'JIRA',
   'ASANA',
   'MONDAY',
+  'COLLABUTE',
 ]);
 
 export const normalizedTaskStatusEnum = pgEnum('NormalizedTaskStatus', [
@@ -112,6 +113,7 @@ export const NOTIFICATION_CATEGORIES = [
   'TICKET_UPDATE',
   'BLOCKER_ALERT',
   'INTEGRATIONS',
+  'PRODUCT_TIPS',
 ] as const;
 
 export const NOTIFICATION_DELIVERY_MODES = ['IMMEDIATE', 'BATCHED', 'OFF'] as const;
@@ -217,6 +219,19 @@ export const meetingCaptureTranscriptReindexEventStatusEnum = pgEnum(
   'MeetingCaptureTranscriptReindexEventStatus',
   ['PENDING', 'LEASED', 'COMPLETED', 'DEAD_LETTER'],
 );
+
+export const meetingProcessingReasonEnum = pgEnum('MeetingProcessingReason', [
+  'MEETING_ENDED',
+  'TRANSCRIPT_REINDEX',
+  'RECOVERY',
+]);
+
+export const meetingProcessingOutboxStatusEnum = pgEnum('MeetingProcessingOutboxStatus', [
+  'PENDING',
+  'LEASED',
+  'COMPLETED',
+  'DEAD_LETTER',
+]);
 
 /**
  * Server-only authority material for a BOT ownership generation. The
@@ -387,6 +402,9 @@ export type MeetingCaptureCommandStatus =
 
 export type MeetingCaptureTranscriptIngestionJobStatus =
   (typeof meetingCaptureTranscriptIngestionJobStatusEnum.enumValues)[number];
+export type MeetingProcessingReason = (typeof meetingProcessingReasonEnum.enumValues)[number];
+export type MeetingProcessingOutboxStatus =
+  (typeof meetingProcessingOutboxStatusEnum.enumValues)[number];
 export type MeetingCaptureCommandTargetKind =
   (typeof meetingCaptureCommandTargetKindEnum.enumValues)[number];
 export type MeetingCaptureCommandActorKind =

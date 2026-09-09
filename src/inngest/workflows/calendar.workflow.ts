@@ -1,3 +1,4 @@
+import { cron } from 'inngest';
 import { inngest } from '../inngest.client';
 import type { CalendarSyncService } from '../../calendar/calendar-sync.service';
 import type { CalendarNotificationService } from '../../calendar/calendar-notification.service';
@@ -20,8 +21,9 @@ export function createCalendarSyncWorkflow(deps: CalendarDependencies) {
     {
       id: 'calendar-sync',
       retries: 2,
+      checkpointing: false,
+      triggers: [cron('0 */2 * * *')],
     },
-    { cron: '0 */2 * * *' }, // Every 2 hours
     async ({ step, logger }) => {
       // Get users who need syncing
       const usersToSync = await step.run('get-users-needing-sync', async () => {

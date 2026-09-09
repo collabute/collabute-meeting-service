@@ -304,6 +304,7 @@ export class MeetingsController {
   @RequirePermissions(Permission.MEETING_CREATE)
   async endMeeting(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     await this.assertMeetingWriteAccess(user, meetingId, 'end');
+    await this.meetingsService.preflightEndMeeting(meetingId, user.organizationId);
     await this.realtimeTranscription.closeAllSessions(meetingId);
     return this.meetingsService.endMeeting(meetingId, user.organizationId);
   }

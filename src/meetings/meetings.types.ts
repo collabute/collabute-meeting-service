@@ -44,7 +44,6 @@ export const CreateMeetingSchema = z.object({
 
 export const UpdateMeetingSchema = z.object({
   title: sanitizedStr(1, 200).optional(),
-  status: z.enum(meetingStatusEnum.enumValues).optional(),
 });
 
 export const AddParticipantSchema = z.object({

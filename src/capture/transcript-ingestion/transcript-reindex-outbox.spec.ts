@@ -15,6 +15,7 @@ const claim = {
   sessionId: 'session-1',
   meetingId: 'meeting-1',
   revisionId: 'revision-1',
+  processingGeneration: 2,
   leaseGeneration: 1,
   leaseToken: 'lease-token',
 };
@@ -29,11 +30,25 @@ describe('TranscriptReindexOutbox', () => {
     expect(source).toContain('continue;');
   });
 
+  it('advances the processing generation and keeps both outboxes in canonical promotion', () => {
+    const source = readFileSync(
+      resolve(__dirname, 'drizzle-recall-transcript-canonical.writer.ts'),
+      'utf8',
+    );
+
+    expect(source).toContain(
+      'activeProcessingGeneration: sql`${meetings.activeProcessingGeneration} + 1`',
+    );
+    expect(source).toContain('await enqueueMeetingProcessingInTransaction(tx, {');
+    expect(source).toContain("reason: 'TRANSCRIPT_REINDEX'");
+    expect(source).toContain('await enqueueTranscriptReindexInTransaction(tx, {');
+  });
+
   it('does not claim or emit while its independent rollout flag is off', async () => {
     const events = { claimDue: jest.fn(), complete: jest.fn(), retryOrDeadLetter: jest.fn() };
     const worker = new TranscriptReindexOutboxWorker(
       events,
-      { triggerMeetingProcessing: jest.fn() } as never,
+      { dispatchMeetingProcessing: jest.fn() } as never,
       transcriptReindexWorkerConfigFromEnv({ MEETING_CAPTURE_ENABLED: 'true' }),
     );
     await expect(worker.runOnce()).resolves.toBe(0);
@@ -46,7 +61,7 @@ describe('TranscriptReindexOutbox', () => {
       complete: jest.fn().mockResolvedValue(true),
       retryOrDeadLetter: jest.fn(),
     };
-    const inngest = { triggerMeetingProcessing: jest.fn().mockResolvedValue(undefined) };
+    const inngest = { dispatchMeetingProcessing: jest.fn().mockResolvedValue(undefined) };
     const worker = new TranscriptReindexOutboxWorker(events, inngest as never, {
       enabled: true,
       workerId: 'worker-1',
@@ -55,9 +70,10 @@ describe('TranscriptReindexOutbox', () => {
       maxEventsPerTick: 2,
     });
     await expect(worker.runOnce()).resolves.toBe(1);
-    expect(inngest.triggerMeetingProcessing).toHaveBeenCalledWith({
+    expect(inngest.dispatchMeetingProcessing).toHaveBeenCalledWith({
       organizationId: 'org-1',
       meetingId: 'meeting-1',
+      processingGeneration: 2,
       reindexRevisionId: 'revision-1',
     });
     expect(events.complete).toHaveBeenCalledWith(claim, expect.any(Date));

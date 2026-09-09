@@ -1,4 +1,5 @@
 import { inngest } from '../inngest.client';
+import { suggestionReady } from '../inngest.events';
 import type { WebSocketService } from '../../websocket/websocket.service';
 
 interface SuggestionNotificationDeps {
@@ -11,8 +12,11 @@ interface SuggestionNotificationDeps {
  */
 export function createSuggestionNotificationWorkflow(deps: SuggestionNotificationDeps) {
   return inngest.createFunction(
-    { id: 'suggestion-notification-push' },
-    { event: 'notification/suggestion.ready' },
+    {
+      id: 'suggestion-notification-push',
+      checkpointing: false,
+      triggers: [suggestionReady],
+    },
     async ({ event, logger }) => {
       const { userId, organizationId, suggestion } = event.data;
 

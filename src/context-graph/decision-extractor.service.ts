@@ -91,7 +91,7 @@ export class DecisionExtractorService {
       distinctId: userId,
       traceId: `meeting_${meetingId}_decision_extraction`,
       groups: { organization: organizationId },
-      privacyMode: false,
+      privacyMode: true,
       properties: {
         aiSurface: 'meeting-decision-extraction',
         meetingId,
@@ -110,6 +110,7 @@ export class DecisionExtractorService {
     segments: TranscriptSegment[],
     participantMapping?: ParticipantMapping[],
     userId?: string,
+    beforePublish?: () => Promise<void>,
   ): Promise<DecisionExtractionResult> {
     if (!this.aiService.isAvailable()) {
       this.logger.warn('Decision extraction unavailable - AI not configured');
@@ -267,6 +268,7 @@ ${transcriptText.slice(0, 15000)}`;
           .map((label) => this.mapSpeakerToUser(label, participantMapping))
           .filter((id): id is string => id !== undefined);
 
+        await beforePublish?.();
         await this.contextGraphPublisher.publishDecisionExtracted({
           id: decisionId,
           organizationId,
@@ -295,6 +297,14 @@ ${transcriptText.slice(0, 15000)}`;
         processingTime: Date.now() - startTime,
       };
     } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'name' in error &&
+        error.name === 'SupersededMeetingProcessingError'
+      ) {
+        throw error;
+      }
       this.logger.error('Decision extraction failed', error);
       return { decisions: [], processingTime: Date.now() - startTime };
     }

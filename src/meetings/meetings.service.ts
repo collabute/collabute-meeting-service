@@ -58,6 +58,7 @@ import type { RequestUser } from '../common';
 import { AudioService } from '../audio/audio.service';
 import { CaptureOwnershipService } from '../capture/ownership/ownership.service';
 import { CAPTURE_HEARTBEAT_INTERVAL_MS } from '../database/schema/meeting-capture.contracts';
+import { enqueueMeetingProcessingInTransaction } from '../inngest/meeting-processing-enqueue';
 
 const ENDED_MEETING_STATUSES = new Set<MeetingStatus>(['TRANSCRIPT_READY', 'COMPLETED', 'FAILED']);
 
@@ -1038,17 +1039,10 @@ export class MeetingsService {
     if (meeting.organizationId !== organizationId) {
       throw new ForbiddenException('Cannot update this meeting');
     }
-    if (meeting.captureOccurrenceId && input.status !== undefined) {
-      throw new ConflictException(
-        'Ownership-backed meeting status is controlled by the capture lifecycle',
-      );
-    }
-
     const [updated] = await this.drizzle.db
       .update(meetings)
       .set({
         ...(input.title !== undefined && { title: input.title }),
-        ...(input.status !== undefined && { status: input.status }),
       })
       .where(eq(meetings.id, meetingId))
       .returning();
@@ -1196,6 +1190,97 @@ export class MeetingsService {
     organizationId: string,
     options: { source?: 'api' | 'audio_end' } = {},
   ): Promise<MeetingResponse> {
+    const meeting = await this.loadEndableMeeting(meetingId, organizationId, options);
+
+    if (meeting.status !== 'IN_PROGRESS') {
+      if (meeting.status === 'PROCESSING') {
+        return this.buildMeetingResponse(meeting);
+      }
+      if (ENDED_MEETING_STATUSES.has(meeting.status)) {
+        this.logger.log(
+          `Meeting ${meetingId} is already ended with status ${meeting.status}; returning current state`,
+        );
+        return this.buildMeetingResponse(meeting);
+      }
+
+      throw new BadRequestException('Meeting is not in progress');
+    }
+
+    const source = options.source ?? 'api';
+    this.logger.log(`Ending meeting ${meetingId} from ${source}, triggering processing`);
+    const now = new Date();
+    const updated = await this.drizzle.db.transaction(async (tx) => {
+      const [transitioned] = await tx
+        .update(meetings)
+        .set({
+          status: 'PROCESSING',
+          actualEnd: now,
+          activeProcessingGeneration: sql`${meetings.activeProcessingGeneration} + 1`,
+        })
+        .where(
+          and(
+            eq(meetings.id, meetingId),
+            eq(meetings.organizationId, organizationId),
+            eq(meetings.status, 'IN_PROGRESS'),
+          ),
+        )
+        .returning();
+      if (!transitioned) return null;
+      await enqueueMeetingProcessingInTransaction(tx, {
+        organizationId,
+        meetingId,
+        processingGeneration: transitioned.activeProcessingGeneration,
+        reason: 'MEETING_ENDED',
+        now,
+      });
+      return transitioned;
+    });
+
+    if (!updated) {
+      const [current] = await this.drizzle.db
+        .select()
+        .from(meetings)
+        .where(
+          and(eq(meetings.id, meetingId), eq(meetings.organizationId, organizationId)),
+        )
+        .limit(1);
+
+      if (current && ENDED_MEETING_STATUSES.has(current.status)) {
+        this.logger.log(
+          `Meeting ${meetingId} was ended concurrently with status ${current.status}; returning current state`,
+        );
+        return this.buildMeetingResponse(current);
+      }
+
+      if (current?.status === 'PROCESSING') {
+        return this.buildMeetingResponse(current);
+      }
+
+      throw new BadRequestException('Meeting is not in progress');
+    }
+
+    await this.inngest.dispatchMeetingProcessing({
+      meetingId,
+      organizationId,
+      processingGeneration: updated.activeProcessingGeneration,
+    });
+
+    return this.buildMeetingResponse(updated);
+  }
+
+  async preflightEndMeeting(
+    meetingId: string,
+    organizationId: string,
+    options: { source?: 'api' | 'audio_end' } = {},
+  ): Promise<void> {
+    await this.loadEndableMeeting(meetingId, organizationId, options);
+  }
+
+  private async loadEndableMeeting(
+    meetingId: string,
+    organizationId: string,
+    options: { source?: 'api' | 'audio_end' },
+  ): Promise<typeof meetings.$inferSelect> {
     const [meeting] = await this.drizzle.db
       .select()
       .from(meetings)
@@ -1214,64 +1299,14 @@ export class MeetingsService {
         'Ownership-backed meetings must end through the fenced audio-end lifecycle',
       );
     }
-
-    if (meeting.status !== 'IN_PROGRESS') {
-      if (meeting.status === 'PROCESSING') {
-        // The previous request may have committed PROCESSING and then lost the
-        // Inngest send/response. Re-send with the stable event id so the retry
-        // heals that gap without starting a duplicate workflow.
-        await this.inngest.triggerMeetingProcessing({ meetingId, organizationId });
-        return this.buildMeetingResponse(meeting);
-      }
-      if (ENDED_MEETING_STATUSES.has(meeting.status)) {
-        this.logger.log(
-          `Meeting ${meetingId} is already ended with status ${meeting.status}; returning current state`,
-        );
-        return this.buildMeetingResponse(meeting);
-      }
-
+    if (
+      meeting.status !== 'IN_PROGRESS' &&
+      meeting.status !== 'PROCESSING' &&
+      !ENDED_MEETING_STATUSES.has(meeting.status)
+    ) {
       throw new BadRequestException('Meeting is not in progress');
     }
-
-    const source = options.source ?? 'api';
-    this.logger.log(`Ending meeting ${meetingId} from ${source}, triggering processing`);
-    const [updated] = await this.drizzle.db
-      .update(meetings)
-      .set({
-        status: 'PROCESSING',
-        actualEnd: new Date(),
-      })
-      .where(and(eq(meetings.id, meetingId), eq(meetings.status, 'IN_PROGRESS')))
-      .returning();
-
-    if (!updated) {
-      const [current] = await this.drizzle.db
-        .select()
-        .from(meetings)
-        .where(eq(meetings.id, meetingId))
-        .limit(1);
-
-      if (current && ENDED_MEETING_STATUSES.has(current.status)) {
-        this.logger.log(
-          `Meeting ${meetingId} was ended concurrently with status ${current.status}; returning current state`,
-        );
-        return this.buildMeetingResponse(current);
-      }
-
-      if (current?.status === 'PROCESSING') {
-        await this.inngest.triggerMeetingProcessing({ meetingId, organizationId });
-        return this.buildMeetingResponse(current);
-      }
-
-      throw new BadRequestException('Meeting is not in progress');
-    }
-
-    await this.inngest.triggerMeetingProcessing({
-      meetingId,
-      organizationId,
-    });
-
-    return this.buildMeetingResponse(updated);
+    return meeting;
   }
 
   private async assertNoUnmappedEnforcedDesktopStart(
@@ -1432,7 +1467,12 @@ export class MeetingsService {
       .where(eq(meetings.id, meetingId));
 
     try {
-      await this.searchService.rebuildMeetingIndex(meetingId);
+      await this.searchService.rebuildMeetingIndex({
+        organizationId,
+        meetingId,
+        processingGeneration: meeting.activeProcessingGeneration,
+        transcriptionId: transcription.id,
+      });
     } catch (error) {
       this.logger.warn(`Failed to rebuild search index after summary regeneration: ${error}`);
     }

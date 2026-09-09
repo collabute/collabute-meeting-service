@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   DrizzleService,
   calendarEvents,
@@ -28,6 +28,7 @@ import type {
 } from './transcript-ingestion.types';
 import type { RecallTranscriptCanonicalWriter } from './recall-transcript-ingestion.executor';
 import { enqueueTranscriptReindexInTransaction } from './transcript-reindex-outbox';
+import { enqueueMeetingProcessingInTransaction } from '../../inngest/meeting-processing-enqueue';
 import type { BrowserSpeakerAttribution } from '../../speaker-attribution/browser-speaker-attribution.types';
 import {
   recallSegmentEpochSeconds,
@@ -109,7 +110,6 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
     transcript: ParsedRecallFinalTranscript;
     downloadedAt: Date;
   }): Promise<void> {
-    const browserFallbackNames = await this.resolveUnknownBrowserSpeakers(input);
     await this.drizzle.db.transaction(async (tx) => {
       // Lock the authority lineage before any mutable projection row. If BOT
       // ownership has moved to LOCAL or another BOT generation, no part of the
@@ -211,6 +211,49 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
       ) {
         throw new Error('Recall transcript immutable revision conflicts');
       }
+      const [currentRevision] = await tx
+        .select()
+        .from(meetingCaptureTranscriptRevisions)
+        .where(
+          and(
+            eq(meetingCaptureTranscriptRevisions.organizationId, input.claim.organizationId),
+            eq(meetingCaptureTranscriptRevisions.sessionId, input.claim.sessionId),
+            eq(meetingCaptureTranscriptRevisions.status, 'CANONICAL'),
+          ),
+        )
+        .orderBy(desc(meetingCaptureTranscriptRevisions.providerRevision))
+        .limit(1)
+        .for('update');
+      const [currentProjection] = await tx
+        .select()
+        .from(transcriptions)
+        .where(
+          and(
+            eq(transcriptions.organizationId, input.claim.organizationId),
+            eq(transcriptions.meetingId, input.claim.meetingId),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (
+        existingRevision &&
+        existingRevision.id === currentRevision?.id &&
+        existingRevision.sessionId === input.claim.sessionId &&
+        existingRevision.attemptId === input.claim.attemptId &&
+        existingRevision.status === 'CANONICAL' &&
+        existingRevision.contentSha256 === input.transcript.contentSha256 &&
+        currentProjection?.captureTranscriptRevisionId === existingRevision.id &&
+        currentProjection.source === 'RECALL_CANONICAL' &&
+        currentProjection.captureRevisionLinkState === 'CURRENT_CANONICAL' &&
+        currentProjection.isCanonical
+      ) {
+        return;
+      }
+      const browserFallbackNames = await this.resolveUnknownBrowserSpeakers(input);
+      const projectedFullText = browserFallbackNames.some(Boolean)
+        ? this.buildProjectedFullText(input.transcript, browserFallbackNames)
+        : input.transcript.fullText;
+      const projectedContentSha256 = transcriptContentSha256(projectedFullText);
       const revisionId = existingRevision?.id ?? createId();
       if (!existingRevision) {
         await tx.insert(meetingCaptureTranscriptRevisions).values({
@@ -328,19 +371,6 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
         throw new Error('Recall transcript participant projection is incomplete');
       }
 
-      const [currentRevision] = await tx
-        .select()
-        .from(meetingCaptureTranscriptRevisions)
-        .where(
-          and(
-            eq(meetingCaptureTranscriptRevisions.organizationId, input.claim.organizationId),
-            eq(meetingCaptureTranscriptRevisions.sessionId, input.claim.sessionId),
-            eq(meetingCaptureTranscriptRevisions.status, 'CANONICAL'),
-          ),
-        )
-        .orderBy(desc(meetingCaptureTranscriptRevisions.providerRevision))
-        .limit(1)
-        .for('update');
       if (
         currentRevision &&
         currentRevision.id !== revisionId &&
@@ -359,21 +389,7 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
         .set({ status: 'CANONICAL', canonicalAt: now, updatedAt: now })
         .where(eq(meetingCaptureTranscriptRevisions.id, revisionId));
 
-      const [currentProjection] = await tx
-        .select()
-        .from(transcriptions)
-        .where(
-          and(
-            eq(transcriptions.organizationId, input.claim.organizationId),
-            eq(transcriptions.meetingId, input.claim.meetingId),
-          ),
-        )
-        .limit(1)
-        .for('update');
       const projectionId = currentProjection?.id ?? createId();
-      const projectedFullText = browserFallbackNames.some(Boolean)
-        ? this.buildProjectedFullText(input.transcript, browserFallbackNames)
-        : input.transcript.fullText;
       const projection = {
         fullText: projectedFullText,
         language: input.transcript.language,
@@ -388,7 +404,7 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
         captureAttemptId: input.claim.attemptId,
         providerRecordingId: input.transcript.providerRecordingId,
         captureTranscriptRevisionId: revisionId,
-        captureContentSha256: transcriptContentSha256(projectedFullText),
+        captureContentSha256: projectedContentSha256,
         captureRevisionLinkState: 'CURRENT_CANONICAL' as const,
         provenance: {
           provider: 'recall',
@@ -466,17 +482,11 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
           };
         }),
       );
-      await enqueueTranscriptReindexInTransaction(tx, {
-        organizationId: input.claim.organizationId,
-        sessionId: input.claim.sessionId,
-        meetingId: input.claim.meetingId,
-        revisionId,
-        now,
-      });
-      await tx
+      const [processingMeeting] = await tx
         .update(meetings)
         .set({
           status: 'TRANSCRIPT_READY',
+          activeProcessingGeneration: sql`${meetings.activeProcessingGeneration} + 1`,
           actualStart: meeting.actualStart ?? session.startedAt ?? now,
           actualEnd: session.endedAt ?? now,
           updatedAt: now,
@@ -487,7 +497,25 @@ export class DrizzleRecallTranscriptCanonicalWriter implements RecallTranscriptC
             eq(meetings.organizationId, input.claim.organizationId),
             eq(meetings.captureOccurrenceId, session.occurrenceId),
           ),
-        );
+        )
+        .returning({ processingGeneration: meetings.activeProcessingGeneration });
+      if (!processingMeeting) throw new Error('Meeting reindex generation CAS lost');
+      await enqueueMeetingProcessingInTransaction(tx, {
+        organizationId: input.claim.organizationId,
+        meetingId: input.claim.meetingId,
+        processingGeneration: processingMeeting.processingGeneration,
+        reason: 'TRANSCRIPT_REINDEX',
+        captureSessionId: input.claim.sessionId,
+        transcriptRevisionId: revisionId,
+        now,
+      });
+      await enqueueTranscriptReindexInTransaction(tx, {
+        organizationId: input.claim.organizationId,
+        sessionId: input.claim.sessionId,
+        meetingId: input.claim.meetingId,
+        revisionId,
+        now,
+      });
     });
   }
 

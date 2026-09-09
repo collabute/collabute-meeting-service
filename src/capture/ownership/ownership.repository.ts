@@ -26,6 +26,7 @@ import {
   type CaptureOwnershipLeaseContract,
 } from '../../database/schema/meeting-capture.contracts';
 import { createId } from '../../database/schema/utils';
+import { enqueueMeetingProcessingInTransaction } from '../../inngest/meeting-processing-enqueue';
 import type {
   CaptureOccurrenceRequest,
   CaptureOwnershipFence,
@@ -625,7 +626,12 @@ export class CaptureOwnershipRepository {
       provenance: TrustedCaptureProvenance;
       now: Date;
     },
-  ): Promise<{ ownership: OwnershipRow; alreadyFinished: boolean }> {
+  ): Promise<{
+    ownership: OwnershipRow;
+    alreadyFinished: boolean;
+    processingGeneration: number;
+    dispatchRequired: boolean;
+  }> {
     return this.drizzle.db.transaction(async (tx) => {
       const current = await this.lockOwnership(tx, input);
       const [meeting] = await tx
@@ -642,7 +648,56 @@ export class CaptureOwnershipRepository {
         .for('update');
       if (!meeting) throw new Error('Local capture meeting was not found');
       if (current.state === 'COMPLETED' && meeting.status === 'PROCESSING') {
-        return { ownership: current, alreadyFinished: true };
+        if (meeting.activeProcessingGeneration > 0) {
+          return {
+            ownership: current,
+            alreadyFinished: true,
+            processingGeneration: meeting.activeProcessingGeneration,
+            dispatchRequired: false,
+          };
+        }
+        const [recoveredMeeting] = await tx
+          .update(meetings)
+          .set({
+            activeProcessingGeneration: sql`${meetings.activeProcessingGeneration} + 1`,
+            updatedAt: input.now,
+          })
+          .where(
+            and(
+              eq(meetings.id, meeting.id),
+              eq(meetings.organizationId, input.organizationId),
+              eq(meetings.status, 'PROCESSING'),
+              eq(meetings.activeProcessingGeneration, 0),
+            ),
+          )
+          .returning();
+        if (!recoveredMeeting) throw new Error('Meeting processing recovery CAS lost');
+        await enqueueMeetingProcessingInTransaction(tx, {
+          organizationId: input.organizationId,
+          meetingId: meeting.id,
+          processingGeneration: recoveredMeeting.activeProcessingGeneration,
+          reason: 'RECOVERY',
+          now: input.now,
+        });
+        return {
+          ownership: current,
+          alreadyFinished: true,
+          processingGeneration: recoveredMeeting.activeProcessingGeneration,
+          dispatchRequired: true,
+        };
+      }
+      if (
+        current.state === 'COMPLETED' &&
+        (meeting.status === 'TRANSCRIPT_READY' ||
+          meeting.status === 'COMPLETED' ||
+          meeting.status === 'FAILED')
+      ) {
+        return {
+          ownership: current,
+          alreadyFinished: true,
+          processingGeneration: meeting.activeProcessingGeneration,
+          dispatchRequired: false,
+        };
       }
       const next = releaseCaptureOwnership(lease(current), {
         expectedGeneration: input.generation,
@@ -658,10 +713,28 @@ export class CaptureOwnershipRepository {
       if (!ownership) throw new Error('Capture ownership audio-end CAS lost');
       const [updatedMeeting] = await tx
         .update(meetings)
-        .set({ status: 'PROCESSING', actualEnd: input.now })
-        .where(and(eq(meetings.id, meeting.id), eq(meetings.status, 'IN_PROGRESS')))
+        .set({
+          status: 'PROCESSING',
+          actualEnd: input.now,
+          activeProcessingGeneration: sql`${meetings.activeProcessingGeneration} + 1`,
+        })
+        .where(
+          and(
+            eq(meetings.id, meeting.id),
+            eq(meetings.organizationId, input.organizationId),
+            eq(meetings.captureOccurrenceId, input.occurrenceId),
+            eq(meetings.status, 'IN_PROGRESS'),
+          ),
+        )
         .returning();
       if (!updatedMeeting) throw new Error('Meeting terminal transition CAS lost');
+      await enqueueMeetingProcessingInTransaction(tx, {
+        organizationId: input.organizationId,
+        meetingId: meeting.id,
+        processingGeneration: updatedMeeting.activeProcessingGeneration,
+        reason: 'MEETING_ENDED',
+        now: input.now,
+      });
       await tx.insert(meetingCaptureOwnershipEvents).values(
         auditValues({
           ...input,
@@ -672,7 +745,12 @@ export class CaptureOwnershipRepository {
           ownerMode: 'LOCAL_SYSTEM_AUDIO',
         }),
       );
-      return { ownership, alreadyFinished: false };
+      return {
+        ownership,
+        alreadyFinished: false,
+        processingGeneration: updatedMeeting.activeProcessingGeneration,
+        dispatchRequired: true,
+      };
     });
   }
 
