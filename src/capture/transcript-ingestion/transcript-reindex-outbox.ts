@@ -6,6 +6,7 @@ import {
   DrizzleService,
   meetingCaptureTranscriptReindexEvents,
   meetingCaptureTranscriptRevisions,
+  meetingProcessingOutbox,
 } from '../../database';
 import { createId } from '../../database/schema/utils';
 import { InngestService } from '../../inngest/inngest.service';
@@ -19,6 +20,7 @@ export interface ClaimedTranscriptReindexEvent {
   sessionId: string;
   meetingId: string;
   revisionId: string;
+  processingGeneration: number;
   leaseGeneration: number;
   leaseToken: string;
 }
@@ -213,6 +215,16 @@ export class TranscriptReindexOutboxRepository implements TranscriptReindexOutbo
           }
           continue;
         }
+        const [processingEvent] = await tx
+          .select({ processingGeneration: meetingProcessingOutbox.processingGeneration })
+          .from(meetingProcessingOutbox)
+          .where(
+            and(
+              eq(meetingProcessingOutbox.organizationId, event.organizationId),
+              eq(meetingProcessingOutbox.transcriptRevisionId, event.revisionId),
+            ),
+          )
+          .limit(1);
         const leaseToken = token();
         const leaseGeneration = event.leaseGeneration + 1;
         const updated = await tx
@@ -250,6 +262,7 @@ export class TranscriptReindexOutboxRepository implements TranscriptReindexOutbo
           sessionId: event.sessionId,
           meetingId: event.meetingId,
           revisionId: event.revisionId,
+          processingGeneration: processingEvent?.processingGeneration ?? 0,
           leaseGeneration,
           leaseToken,
         };
@@ -374,9 +387,10 @@ export class TranscriptReindexOutboxWorker {
         if (!claim) break;
         processed += 1;
         try {
-          await this.inngest.triggerMeetingProcessing({
+          await this.inngest.dispatchMeetingProcessing({
             organizationId: claim.organizationId,
             meetingId: claim.meetingId,
+            processingGeneration: claim.processingGeneration,
             reindexRevisionId: claim.revisionId,
           });
           await this.events.complete(claim, new Date());

@@ -14,6 +14,8 @@ import { registerRecallWebhookRawBody } from './capture/webhooks/recall-webhook.
 import { inngest } from './inngest/inngest.client';
 import { createInngestFunctions } from './inngest/inngest.functions';
 import { syncInngestApp } from './inngest/inngest-sync';
+import { inngestServePathFromEnv } from './inngest/inngest-config';
+import { inngestStreamingEnabledFromEnv } from './inngest/meeting-processing-config';
 import { TranscriptionService } from './transcription';
 import { DrizzleService } from './database';
 import { MeetingAiService, PosthogAnalyticsService } from './ai';
@@ -99,8 +101,9 @@ async function bootstrap() {
   const inngestHandler = serve({
     client: inngest,
     functions: inngestFunctions,
+    streaming: inngestStreamingEnabledFromEnv(),
   });
-  const inngestServePath = '/api/inngest';
+  const inngestServePath = inngestServePathFromEnv();
   app.use(inngestServePath, (req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'PUT') {
       res.status(405).set('Allow', 'GET, POST, PUT').send('Method Not Allowed');
@@ -117,7 +120,6 @@ async function bootstrap() {
   // Fire-and-forget: a failed sync must never take the service down.
   void syncInngestApp({
     port,
-    servePath: inngestServePath,
     env: process.env,
     logger: {
       info: (message) => logger.info(message),

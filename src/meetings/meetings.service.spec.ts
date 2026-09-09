@@ -25,6 +25,12 @@ jest.mock('../database', () => ({
     status: 'meeting-status',
     organizationId: 'meeting-organization-id',
     externalId: 'meeting-external-id',
+    activeProcessingGeneration: 'meeting-processing-generation',
+  },
+  meetingProcessingOutbox: {
+    organizationId: 'outbox-organization-id',
+    meetingId: 'outbox-meeting-id',
+    processingGeneration: 'outbox-processing-generation',
   },
   meetingSummaries: { transcriptionId: 'summary-transcription-id' },
   members: {},
@@ -47,6 +53,12 @@ jest.mock('../database/schema', () => ({
     status: 'meeting-status',
     organizationId: 'meeting-organization-id',
     externalId: 'meeting-external-id',
+    activeProcessingGeneration: 'meeting-processing-generation',
+  },
+  meetingProcessingOutbox: {
+    organizationId: 'outbox-organization-id',
+    meetingId: 'outbox-meeting-id',
+    processingGeneration: 'outbox-processing-generation',
   },
   meetingSummaries: { transcriptionId: 'summary-transcription-id' },
   members: {},
@@ -80,6 +92,7 @@ jest.mock('./services/participant-preview.service', () => ({
 }));
 
 import { MeetingsService } from './meetings.service';
+import { UpdateMeetingSchema } from './meetings.types';
 
 function createMeeting(status: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -97,6 +110,7 @@ function createMeeting(status: string, overrides: Record<string, unknown> = {}) 
     mode: 'STANDARD',
     organizationId: 'org-1',
     createdBy: 'user-1',
+    activeProcessingGeneration: 0,
     ...overrides,
   };
 }
@@ -144,6 +158,7 @@ function createService(
     insert: jest.fn().mockReturnValue({
       values: jest.fn().mockReturnValue({
         returning: jest.fn().mockResolvedValue(insertResult),
+        onConflictDoNothing: jest.fn().mockResolvedValue(undefined),
       }),
     }),
     update: jest.fn().mockReturnValue(updateReturning(updateResult)),
@@ -156,6 +171,7 @@ function createService(
   const drizzle = { db };
   const inngest = {
     triggerMeetingProcessing: jest.fn().mockResolvedValue(undefined),
+    dispatchMeetingProcessing: jest.fn().mockResolvedValue(undefined),
   };
   const audioService = {
     deleteChunks: jest.fn().mockResolvedValue({ deleted: 0 }),
@@ -403,8 +419,9 @@ describe('MeetingsService.endMeeting', () => {
     const meeting = createMeeting('IN_PROGRESS');
     const updated = createMeeting('PROCESSING', {
       actualEnd: new Date('2026-05-15T09:19:00.000Z'),
+      activeProcessingGeneration: 1,
     });
-    const { service, inngest } = createService(
+    const { service, drizzle, inngest } = createService(
       [selectLimit([meeting]), selectWhere([{ participantCount: 0 }]), selectLimit([])],
       [updated],
     );
@@ -412,13 +429,15 @@ describe('MeetingsService.endMeeting', () => {
     const result = await service.endMeeting('meeting-1', 'org-1', { source: 'audio_end' });
 
     expect(result.status).toBe('PROCESSING');
-    expect(inngest.triggerMeetingProcessing).toHaveBeenCalledWith({
+    expect(inngest.dispatchMeetingProcessing).toHaveBeenCalledWith({
       meetingId: 'meeting-1',
       organizationId: 'org-1',
+      processingGeneration: 1,
     });
+    expect(drizzle.db.insert).toHaveBeenCalled();
   });
 
-  it('re-dispatches with the idempotent event when the meeting is already ending', async () => {
+  it('does not redispatch when the meeting is already processing', async () => {
     const meeting = createMeeting('PROCESSING', {
       actualEnd: new Date('2026-05-15T09:19:00.000Z'),
     });
@@ -433,13 +452,10 @@ describe('MeetingsService.endMeeting', () => {
     expect(result.status).toBe('PROCESSING');
     expect(result.hasTranscription).toBe(true);
     expect(drizzle.db.update).not.toHaveBeenCalled();
-    expect(inngest.triggerMeetingProcessing).toHaveBeenCalledWith({
-      meetingId: 'meeting-1',
-      organizationId: 'org-1',
-    });
+    expect(inngest.dispatchMeetingProcessing).not.toHaveBeenCalled();
   });
 
-  it('re-dispatches safely when another end request wins the update race', async () => {
+  it('does not redispatch when another end request wins the transition race', async () => {
     const meeting = createMeeting('IN_PROGRESS');
     const current = createMeeting('PROCESSING', {
       actualEnd: new Date('2026-05-15T09:19:00.000Z'),
@@ -457,10 +473,7 @@ describe('MeetingsService.endMeeting', () => {
     const result = await service.endMeeting('meeting-1', 'org-1');
 
     expect(result.status).toBe('PROCESSING');
-    expect(inngest.triggerMeetingProcessing).toHaveBeenCalledWith({
-      meetingId: 'meeting-1',
-      organizationId: 'org-1',
-    });
+    expect(inngest.dispatchMeetingProcessing).not.toHaveBeenCalled();
   });
 
   it('still rejects meetings that have not started', async () => {
@@ -522,14 +535,8 @@ describe('MeetingsService.delete', () => {
 });
 
 describe('MeetingsService.update', () => {
-  it('rejects generic status mutation for an ownership-backed meeting', async () => {
-    const meeting = createMeeting('IN_PROGRESS', { captureOccurrenceId: 'occurrence-1' });
-    const { service, drizzle } = createService([selectLimit([meeting])]);
-
-    await expect(service.update('meeting-1', 'org-1', { status: 'PROCESSING' })).rejects.toThrow(
-      ConflictException,
-    );
-    expect(drizzle.db.update).not.toHaveBeenCalled();
+  it('removes lifecycle status from generic update input', () => {
+    expect(UpdateMeetingSchema.parse({ status: 'PROCESSING' })).toEqual({});
   });
 });
 

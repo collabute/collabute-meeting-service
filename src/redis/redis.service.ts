@@ -126,6 +126,29 @@ export class RedisService implements OnModuleDestroy {
     return result === 1;
   }
 
+  async deleteKeysIfStringValue(
+    key: string,
+    expectedValue: string,
+    keysToDelete: readonly string[],
+  ): Promise<boolean> {
+    const keys = Array.from(new Set([key, ...keysToDelete]));
+    const result = await this.withTimeout(
+      `COMPARE-AND-DEL ${key}`,
+      this.ensureClient().eval(
+        `
+          if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+            return 0
+          end
+          return redis.call("DEL", unpack(KEYS))
+        `,
+        keys.length,
+        ...keys,
+        expectedValue,
+      ),
+    );
+    return typeof result === 'number' && result > 0;
+  }
+
   async hset(key: string, field: string, value: string): Promise<void> {
     await this.withTimeout(`HSET ${key}`, this.ensureClient().hset(key, field, value));
   }

@@ -2,6 +2,7 @@ import { forwardRef, Module } from '@nestjs/common';
 import { CalendarModule } from '../calendar/calendar.module';
 import { ScheduledJobsModule } from '../scheduled-jobs/scheduled-jobs.module';
 import { InngestModule } from '../inngest/inngest.module';
+import { InngestService } from '../inngest/inngest.service';
 import { CaptureApiModule } from './api/capture-api.module';
 import {
   CAPTURE_PROVIDER_ACTIVATION,
@@ -170,15 +171,19 @@ const disabledTranscriptIngestionExecutor: TranscriptIngestionExecutor = {
     },
     {
       provide: CaptureOwnershipService,
-      inject: [CAPTURE_OWNERSHIP_REPOSITORY],
-      useFactory: (repository: CaptureOwnershipRepository) =>
-        new CaptureOwnershipService(repository, {
-          masterEnabled: process.env.CAPTURE_OWNERSHIP_ENABLED === 'true',
-          shadowMode: process.env.CAPTURE_OWNERSHIP_SHADOW !== 'false',
-          providerEnabled: process.env.MEETING_CAPTURE_ENABLED === 'true',
-          webBotEnabled: process.env.CAPTURE_OWNERSHIP_WEB_BOT_ENABLED === 'true',
-          desktopBotEnabled: process.env.CAPTURE_OWNERSHIP_DESKTOP_BOT_ENABLED === 'true',
-        }),
+      inject: [CAPTURE_OWNERSHIP_REPOSITORY, InngestService],
+      useFactory: (repository: CaptureOwnershipRepository, inngest: InngestService) =>
+        new CaptureOwnershipService(
+          repository,
+          {
+            masterEnabled: process.env.CAPTURE_OWNERSHIP_ENABLED === 'true',
+            shadowMode: process.env.CAPTURE_OWNERSHIP_SHADOW !== 'false',
+            providerEnabled: process.env.MEETING_CAPTURE_ENABLED === 'true',
+            webBotEnabled: process.env.CAPTURE_OWNERSHIP_WEB_BOT_ENABLED === 'true',
+            desktopBotEnabled: process.env.CAPTURE_OWNERSHIP_DESKTOP_BOT_ENABLED === 'true',
+          },
+          inngest,
+        ),
     },
     { provide: CAPTURE_WEBHOOK_STORE, useExisting: CapturePersistenceRepository },
     { provide: TRANSCRIPT_INGESTION_JOB_STORE, useExisting: TranscriptIngestionJobRepository },

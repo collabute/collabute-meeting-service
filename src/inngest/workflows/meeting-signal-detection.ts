@@ -1,6 +1,5 @@
 export interface BlockerSignalDetection {
   severity: 'low' | 'med' | 'high';
-  evidenceSnippet: string;
 }
 
 export function detectBlockerSignal(input: {
@@ -38,15 +37,9 @@ export function detectBlockerSignal(input: {
   score = Math.min(score, 1);
   if (score < 0.75) return null;
 
-  const evidence =
-    chunks.find((chunk) => keywords.some((keyword) => chunk.toLowerCase().includes(keyword))) ??
-    chunks[0];
   const severity = score >= 0.9 ? 'high' : score >= 0.82 ? 'med' : 'low';
 
-  return {
-    severity,
-    evidenceSnippet: evidence.replace(/\s+/g, ' ').trim().slice(0, 220),
-  };
+  return { severity };
 }
 
 export interface DecisionRequestDetection {

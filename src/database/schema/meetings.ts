@@ -8,6 +8,8 @@ import {
   uniqueIndex,
   jsonb,
   foreignKey,
+  integer,
+  check,
 } from 'drizzle-orm/pg-core';
 import { relations, sql, type InferSelectModel } from 'drizzle-orm';
 import { createId } from './utils';
@@ -36,6 +38,7 @@ export const meetings = pgTable(
     meetingUrl: text('meeting_url'),
 
     status: meetingStatusEnum('status').notNull().default('SCHEDULED'),
+    activeProcessingGeneration: integer('active_processing_generation').notNull().default(0),
 
     // Timing
     scheduledStart: timestamp('scheduled_start', { withTimezone: true }),
@@ -92,6 +95,10 @@ export const meetings = pgTable(
       foreignColumns: [meetingCaptureOccurrences.id, meetingCaptureOccurrences.organizationId],
       name: 'meetings_capture_occurrence_tenant_fk',
     }).onDelete('restrict'),
+    activeProcessingGenerationCheck: check(
+      'meetings_active_processing_generation_check',
+      sql`${table.activeProcessingGeneration} >= 0`,
+    ),
   }),
 );
 

@@ -10,9 +10,9 @@ function createResponse(status: number, body: string): Response {
 
 const cloudEnv = {
   INNGEST_SIGNING_KEY: 'signkey-prod-abc',
-  INNGEST_SERVE_HOST: 'https://meeting.example.com',
+  INNGEST_SERVE_ORIGIN: 'https://meeting.example.com',
+  INNGEST_SERVE_PATH: '/internal/inngest',
 };
-const servePath = '/api/inngest';
 
 describe('syncInngestApp', () => {
   it('skips without touching the network when cloud config is missing', async () => {
@@ -21,7 +21,6 @@ describe('syncInngestApp', () => {
 
     const synced = await syncInngestApp({
       port: 3001,
-      servePath,
       env: { INNGEST_SIGNING_KEY: 'signkey-prod-abc' },
       logger,
       fetchImpl,
@@ -38,14 +37,13 @@ describe('syncInngestApp', () => {
 
     const synced = await syncInngestApp({
       port: 3001,
-      servePath,
       env: cloudEnv,
       logger,
       fetchImpl,
     });
 
     expect(synced).toBe(true);
-    expect(fetchImpl).toHaveBeenCalledWith('http://127.0.0.1:3001/api/inngest', {
+    expect(fetchImpl).toHaveBeenCalledWith('http://127.0.0.1:3001/internal/inngest', {
       method: 'PUT',
     });
     expect(logger.info).toHaveBeenCalledWith(
@@ -63,7 +61,6 @@ describe('syncInngestApp', () => {
 
     const synced = await syncInngestApp({
       port: 3001,
-      servePath,
       env: cloudEnv,
       logger,
       fetchImpl,
@@ -85,7 +82,6 @@ describe('syncInngestApp', () => {
 
     const synced = await syncInngestApp({
       port: 3001,
-      servePath,
       env: cloudEnv,
       logger,
       fetchImpl,
@@ -94,5 +90,41 @@ describe('syncInngestApp', () => {
 
     expect(synced).toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('temporarily accepts the deprecated serve host with a warning', async () => {
+    const logger = createLogger();
+    const synced = await syncInngestApp({
+      port: 3001,
+      env: {
+        INNGEST_SIGNING_KEY: 'signkey-prod-abc',
+        INNGEST_SERVE_HOST: 'https://legacy-meeting.example.com',
+      },
+      logger,
+      fetchImpl: jest.fn().mockResolvedValue(createResponse(200, 'ok')),
+    });
+
+    expect(synced).toBe(true);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('deprecated'));
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('https://legacy-meeting.example.com'),
+    );
+  });
+
+  it('rejects an unsafe serve path before syncing', async () => {
+    const fetchImpl = jest.fn();
+
+    await expect(
+      syncInngestApp({
+        port: 3001,
+        env: {
+          ...cloudEnv,
+          INNGEST_SERVE_PATH: '/api/../inngest',
+        },
+        logger: createLogger(),
+        fetchImpl,
+      }),
+    ).rejects.toThrow('INNGEST_SERVE_PATH must be a safe absolute path');
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

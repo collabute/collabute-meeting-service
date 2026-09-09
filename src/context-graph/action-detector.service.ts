@@ -1,11 +1,17 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
 import { generateText, Output } from 'ai';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
 import { ACTION_DETECTION_MODEL } from '../common/constants';
 import { DrizzleService } from '../database/drizzle.service';
 import { meetingDetectedActions } from '../database/schema/meeting-detected-actions';
+import { meetings } from '../database/schema/meetings';
+import {
+  type MeetingProcessingGenerationFence,
+  SupersededMeetingProcessingError,
+} from '../inngest/meeting-processing-generation';
 import { toWireDetectedAction } from '../meetings/lib/detected-action.mapper';
 import type { DetectedAction } from '../meetings/lib/detected-action.types';
 
@@ -40,12 +46,12 @@ const DetectedItemSchema = z.object({
   dueDate: z.string().nullable(),
   channel: z.string().nullable(),
   recipientName: z.string().nullable(),
-  runAt: z.string().nullable().optional(),
-  endTime: z.string().nullable().optional(),
-  rrule: z.string().nullable().optional(),
-  scheduleKind: z.enum(['ONE_SHOT', 'RECURRING']).nullable().optional(),
-  attendees: z.array(z.string()).nullable().optional(),
-  prompt: z.string().nullable().optional(),
+  runAt: z.string().nullable(),
+  endTime: z.string().nullable(),
+  rrule: z.string().nullable(),
+  scheduleKind: z.enum(['ONE_SHOT', 'RECURRING']).nullable(),
+  attendees: z.array(z.string()).nullable(),
+  prompt: z.string().nullable(),
 });
 const DetectionResponseSchema = z.object({ actions: z.array(DetectedItemSchema) });
 type DetectedItem = z.infer<typeof DetectedItemSchema>;
@@ -66,6 +72,7 @@ export interface DetectActionsInput {
   summary?: string;
   userId?: string;
   fromLivePass?: boolean;
+  processingFence?: MeetingProcessingGenerationFence;
   /** Quotes already detected for this meeting — model will not re-emit them. */
   excludeQuotes?: string[];
 }
@@ -117,6 +124,7 @@ export class ActionDetectorService {
       distinctId: userId ?? organizationId,
       properties: { feature: 'action_detection', meetingId, organizationId },
       groups: { organization: organizationId },
+      privacyMode: true,
     };
   }
 
@@ -173,7 +181,37 @@ export class ActionDetectorService {
         aiModel: this.model,
       };
     });
-    const inserted = await this.drizzle.db.insert(meetingDetectedActions).values(rows).returning();
+    if (!input.processingFence) {
+      const inserted = await this.drizzle.db
+        .insert(meetingDetectedActions)
+        .values(rows)
+        .returning();
+      return inserted.map(toWireDetectedAction);
+    }
+    const fence = input.processingFence;
+    if (
+      fence.meetingId !== input.meetingId ||
+      fence.organizationId !== input.organizationId
+    ) {
+      throw new SupersededMeetingProcessingError();
+    }
+    const inserted = await this.drizzle.db.transaction(async (tx) => {
+      const [meeting] = await tx
+        .select({ id: meetings.id })
+        .from(meetings)
+        .where(
+          and(
+            eq(meetings.id, fence.meetingId),
+            eq(meetings.organizationId, fence.organizationId),
+            eq(meetings.activeProcessingGeneration, fence.processingGeneration),
+            eq(meetings.status, 'TRANSCRIPT_READY'),
+          ),
+        )
+        .limit(1)
+        .for('update');
+      if (!meeting) throw new SupersededMeetingProcessingError();
+      return tx.insert(meetingDetectedActions).values(rows).returning();
+    });
     return inserted.map(toWireDetectedAction);
   }
 

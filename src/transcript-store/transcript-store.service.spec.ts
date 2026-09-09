@@ -82,4 +82,36 @@ describe('TranscriptStoreService provider metadata', () => {
       detectedLanguage: 'fa',
     });
   });
+
+  it('reads the active Redis snapshot without falling back to the database', async () => {
+    const redis = {
+      get: jest.fn().mockResolvedValue(null),
+    };
+    const drizzle = {
+      db: {
+        select: jest.fn(),
+      },
+    };
+    const service = new TranscriptStoreService(redis as never, drizzle as never);
+
+    await expect(service.getRedisTranscript('meeting-1')).resolves.toBeNull();
+    expect(redis.get).toHaveBeenCalledWith('transcript:meeting-1:text');
+    expect(drizzle.db.select).not.toHaveBeenCalled();
+  });
+
+  it('clears only the exact transcript snapshot persisted by the generation', async () => {
+    const redis = {
+      deleteKeysIfStringValue: jest.fn().mockResolvedValue(true),
+    };
+    const service = new TranscriptStoreService(redis as never, {} as never);
+
+    await expect(
+      service.clearTranscript('meeting-1', '[00:00:01] You: hello'),
+    ).resolves.toBe(true);
+    expect(redis.deleteKeysIfStringValue).toHaveBeenCalledWith(
+      'transcript:meeting-1:text',
+      '[00:00:01] You: hello',
+      ['transcript:meeting-1:meta', 'transcript:meeting-1:chunks'],
+    );
+  });
 });

@@ -101,7 +101,6 @@ export interface BlockerSignalEventData {
   sourceType: 'meeting' | 'task' | 'decision';
   sourceId: string;
   detectedBy?: string;
-  evidenceSnippet?: string;
 }
 
 export interface DecisionRequestEventData {
