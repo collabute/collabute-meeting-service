@@ -17,6 +17,7 @@ import { eq } from 'drizzle-orm';
 import {
   isActiveMeetingProcessingGeneration,
   normalizeProcessingGeneration,
+  shouldRetrySupersededMeetingProcessing,
 } from './meeting-processing-generation';
 
 function drizzleWithMeeting(meeting: object | null) {
@@ -69,5 +70,25 @@ describe('meeting processing generation guard', () => {
     );
 
     expect(eq).toHaveBeenCalledWith('status', 'PROCESSING');
+  });
+
+  it('retries a false-supersede when the generation is still active', async () => {
+    await expect(
+      shouldRetrySupersededMeetingProcessing(drizzleWithMeeting({ id: 'meeting-1' }) as never, {
+        meetingId: 'meeting-1',
+        organizationId: 'org-1',
+        processingGeneration: 1,
+      }),
+    ).resolves.toBe(true);
+  });
+
+  it('accepts a true supersede when the generation has moved on', async () => {
+    await expect(
+      shouldRetrySupersededMeetingProcessing(drizzleWithMeeting(null) as never, {
+        meetingId: 'meeting-1',
+        organizationId: 'org-1',
+        processingGeneration: 1,
+      }),
+    ).resolves.toBe(false);
   });
 });

@@ -435,6 +435,106 @@ describe('TranscriptionService', () => {
     expect(transcriptStore.clearTranscript).not.toHaveBeenCalled();
   });
 
+  it('clears Redis after persist even when Postgres coerces segment floats', async () => {
+    const insertedTranscription = {
+      id: 'transcription-1',
+      organizationId: 'org-1',
+      meetingId: 'meeting-1',
+      fullText: '[00:00:01] Me: hello',
+      language: 'en',
+      confidence: null,
+      wordCount: 1,
+      durationSeconds: 1.2300000190734863,
+      modelUsed: 'soniox-stt-rt-v5',
+    };
+    const transcriptionValues = jest.fn().mockReturnValue({
+      onConflictDoNothing: jest.fn().mockReturnValue({
+        returning: jest.fn().mockResolvedValue([insertedTranscription]),
+      }),
+    });
+    const segmentValues = jest.fn().mockResolvedValue(undefined);
+    let selectCall = 0;
+    let insertCall = 0;
+    const db = withTransaction({
+      select: jest.fn(() => {
+        selectCall += 1;
+        if (selectCall === 1 || selectCall === 3) {
+          return {
+            from: jest.fn().mockReturnValue({
+              where: jest.fn().mockReturnValue({
+                limit: jest.fn(() => ({
+                  for: jest.fn().mockResolvedValue([
+                    {
+                      id: 'meeting-1',
+                      organizationId: 'org-1',
+                      activeProcessingGeneration: 1,
+                      status: 'PROCESSING',
+                      createdBy: null,
+                    },
+                  ]),
+                })),
+              }),
+            }),
+          };
+        }
+        if (selectCall === 4) {
+          return {
+            from: jest.fn().mockReturnValue({
+              where: jest.fn().mockReturnValue({
+                limit: jest.fn(() => ({
+                  for: jest.fn().mockResolvedValue([{ id: insertedTranscription.id }]),
+                })),
+              }),
+            }),
+          };
+        }
+        return {
+          from: jest.fn().mockReturnValue({
+            where: jest.fn().mockResolvedValue([]),
+          }),
+        };
+      }),
+      insert: jest.fn(() => {
+        insertCall += 1;
+        return {
+          values: insertCall === 1 ? transcriptionValues : segmentValues,
+        };
+      }),
+    });
+    const transcriptStore = {
+      getRedisTranscript: jest.fn().mockResolvedValue('[00:00:01] Me: hello'),
+      getMetadata: jest.fn().mockResolvedValue({
+        startedAt: 1000,
+        lastUpdatedAt: 2230,
+        providerModel: 'soniox-stt-rt-v5',
+      }),
+      getStructuredChunks: jest.fn().mockResolvedValue([
+        {
+          text: 'hello',
+          speaker: 'me',
+          startTime: 1.23,
+          endTime: 2.47,
+          source: 'system',
+          timestamp: 1000,
+          providerModel: 'soniox-stt-rt-v5',
+        },
+      ]),
+      clearTranscript: jest.fn().mockResolvedValue(true),
+    };
+    const service = new TranscriptionService(
+      { db } as unknown as ConstructorParameters<typeof TranscriptionService>[0],
+      transcriptStore as unknown as ConstructorParameters<typeof TranscriptionService>[1],
+    );
+
+    await expect(
+      service.processMeeting('meeting-1', 'org-1', processingFence),
+    ).resolves.toMatchObject({ id: 'transcription-1', wordCount: 1 });
+    expect(transcriptStore.clearTranscript).toHaveBeenCalledWith(
+      'meeting-1',
+      '[00:00:01] Me: hello',
+    );
+  });
+
   it('returns the fenced database transcription when Redis is absent', async () => {
     const meeting = {
       id: 'meeting-1',
