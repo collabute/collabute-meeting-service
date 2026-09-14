@@ -23,12 +23,28 @@ type MeetingProcessorStepMock = {
   handler: () => unknown;
 };
 
-function createMinimalWorkflowDependencies(): Pick<
-  InngestDependencies,
-  'drizzle' | 'transcription'
-> {
+function drizzleWithActiveGeneration(active: boolean): InngestDependencies['drizzle'] {
+  const rows = active ? [{ id: 'meeting-1' }] : [];
   return {
-    drizzle: {} as InngestDependencies['drizzle'],
+    db: {
+      select: jest.fn(() => ({
+        from: jest.fn(() => ({
+          where: jest.fn(() =>
+            Object.assign(Promise.resolve(rows), {
+              limit: jest.fn().mockResolvedValue(rows),
+            }),
+          ),
+        })),
+      })),
+    },
+  } as never;
+}
+
+function createMinimalWorkflowDependencies(
+  drizzle: InngestDependencies['drizzle'] = {} as InngestDependencies['drizzle'],
+): Pick<InngestDependencies, 'drizzle' | 'transcription'> {
+  return {
+    drizzle,
     transcription: {} as InngestDependencies['transcription'],
   };
 }
@@ -94,7 +110,9 @@ describe('meeting-processor workflow', () => {
   });
 
   it('returns superseded when a workflow step detects a stale generation', async () => {
-    const workflow = createMeetingProcessorWorkflow(createMinimalWorkflowDependencies());
+    const workflow = createMeetingProcessorWorkflow(
+      createMinimalWorkflowDependencies(drizzleWithActiveGeneration(false)),
+    );
     const engine = new InngestTestEngine({ function: workflow });
 
     const { result } = await engine.execute({

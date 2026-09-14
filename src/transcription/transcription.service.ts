@@ -152,12 +152,7 @@ export class TranscriptionService {
     });
 
     if (shouldClearRedis) {
-      await this.clearPersistedTranscriptForGeneration(
-        fence,
-        transcription,
-        attributedChunks,
-        rawTranscript,
-      );
+      await this.clearPersistedTranscriptForGeneration(fence, transcription, rawTranscript);
     }
 
     this.logger.log(
@@ -311,7 +306,6 @@ export class TranscriptionService {
   private async clearPersistedTranscriptForGeneration(
     fence: MeetingProcessingGenerationFence,
     transcription: typeof transcriptions.$inferSelect,
-    chunks: StoredTranscriptChunk[],
     rawTranscript: string,
   ): Promise<void> {
     await this.drizzle.db.transaction(async (tx) => {
@@ -331,7 +325,7 @@ export class TranscriptionService {
       if (!meeting) throw new SupersededMeetingProcessingError();
 
       const [guardedTranscription] = await tx
-        .select()
+        .select({ id: transcriptions.id })
         .from(transcriptions)
         .where(
           and(
@@ -342,22 +336,7 @@ export class TranscriptionService {
         )
         .limit(1)
         .for('update');
-      if (
-        !guardedTranscription ||
-        !this.matchesTranscriptionInput(guardedTranscription, transcription)
-      ) {
-        throw new SupersededMeetingProcessingError();
-      }
-
-      const guardedSegments = await tx
-        .select()
-        .from(transcriptionSegments)
-        .where(eq(transcriptionSegments.transcriptionId, transcription.id))
-        .orderBy(transcriptionSegments.startTime, transcriptionSegments.id)
-        .for('update');
-      if (!this.matchesStoredChunks(guardedSegments, chunks)) {
-        throw new SupersededMeetingProcessingError();
-      }
+      if (!guardedTranscription) throw new SupersededMeetingProcessingError();
     });
 
     const cleared = await this.transcriptStore.clearTranscript(fence.meetingId, rawTranscript);

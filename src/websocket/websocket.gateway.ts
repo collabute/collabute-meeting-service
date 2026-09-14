@@ -103,6 +103,8 @@ function getAllowedOrigins(): string[] {
 
 @WebSocketGateway({
   namespace: '/ws',
+  pingInterval: 20_000,
+  pingTimeout: 45_000,
   cors: {
     origin: (
       origin: string | undefined,

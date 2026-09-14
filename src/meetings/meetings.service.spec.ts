@@ -7,6 +7,10 @@ jest.mock('drizzle-orm', () => ({
   eq: jest.fn(() => 'eq-condition'),
   ilike: jest.fn(() => 'ilike-condition'),
   inArray: jest.fn(() => 'in-array-condition'),
+  isNotNull: jest.fn(() => 'is-not-null-condition'),
+  isNull: jest.fn(() => 'is-null-condition'),
+  lte: jest.fn(() => 'lte-condition'),
+  gt: jest.fn(() => 'gt-condition'),
   sql: jest.fn(() => ({
     mapWith: jest.fn().mockReturnValue('mapped-sql-expression'),
   })),
@@ -14,6 +18,17 @@ jest.mock('drizzle-orm', () => ({
 
 jest.mock('../database', () => ({
   DrizzleService: class {},
+  meetingSourceEnum: { enumValues: ['MANUAL', 'GOOGLE_MEET', 'ZOOM'] },
+  meetingStatusEnum: {
+    enumValues: [
+      'SCHEDULED',
+      'IN_PROGRESS',
+      'PROCESSING',
+      'TRANSCRIPT_READY',
+      'COMPLETED',
+      'FAILED',
+    ],
+  },
   calendarEvents: {},
   meetingConversations: { meetingId: 'conversation-meeting-id' },
   meetingDetectedActions: { meetingId: 'detected-action-meeting-id' },
@@ -42,6 +57,17 @@ jest.mock('../database', () => ({
 jest.mock('../database/drizzle.service', () => ({ DrizzleService: class {} }));
 
 jest.mock('../database/schema', () => ({
+  meetingSourceEnum: { enumValues: ['MANUAL', 'GOOGLE_MEET', 'ZOOM'] },
+  meetingStatusEnum: {
+    enumValues: [
+      'SCHEDULED',
+      'IN_PROGRESS',
+      'PROCESSING',
+      'TRANSCRIPT_READY',
+      'COMPLETED',
+      'FAILED',
+    ],
+  },
   calendarEvents: {},
   meetingConversations: { meetingId: 'conversation-meeting-id' },
   meetingDetectedActions: { meetingId: 'detected-action-meeting-id' },
@@ -489,6 +515,39 @@ describe('MeetingsService.endMeeting', () => {
 
     await expect(service.endMeeting('meeting-1', 'org-1')).rejects.toThrow(ConflictException);
     expect(drizzle.db.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('MeetingsService.recoverStuckProcessing', () => {
+  it('requeues a stuck processing meeting on a new generation', async () => {
+    const stuck = createMeeting('PROCESSING', {
+      actualEnd: new Date('2026-05-15T09:00:00.000Z'),
+      activeProcessingGeneration: 1,
+    });
+    const recovered = createMeeting('PROCESSING', {
+      actualEnd: stuck.actualEnd,
+      activeProcessingGeneration: 2,
+    });
+    const { service, drizzle, inngest } = createService([selectLimit([stuck])], [recovered]);
+
+    await expect(
+      service.recoverStuckProcessing(new Date('2026-05-15T09:01:00.000Z')),
+    ).resolves.toEqual({ recovered: 1 });
+    expect(inngest.dispatchMeetingProcessing).toHaveBeenCalledWith({
+      meetingId: 'meeting-1',
+      organizationId: 'org-1',
+      processingGeneration: 2,
+    });
+    expect(drizzle.db.insert).toHaveBeenCalled();
+  });
+
+  it('does nothing when no processing meeting is stale', async () => {
+    const { service, inngest } = createService([selectLimit([])]);
+
+    await expect(
+      service.recoverStuckProcessing(new Date('2026-05-15T09:19:05.000Z')),
+    ).resolves.toEqual({ recovered: 0 });
+    expect(inngest.dispatchMeetingProcessing).not.toHaveBeenCalled();
   });
 });
 

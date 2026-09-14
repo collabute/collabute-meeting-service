@@ -1,4 +1,6 @@
 import { createHmac } from 'crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { AppWebSocketGateway as AppWebSocketGatewayType } from './websocket.gateway';
 
 jest.mock('@paralleldrive/cuid2', () => ({ createId: () => 'test-cuid' }));
@@ -372,6 +374,14 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       if (previousDirectAuth === undefined) delete process.env.ALLOW_INSECURE_WS_DIRECT_AUTH;
       else process.env.ALLOW_INSECURE_WS_DIRECT_AUTH = previousDirectAuth;
     }
+  });
+});
+
+describe('AppWebSocketGateway keep-alive', () => {
+  it('pings often enough to survive idle proxy timeouts', () => {
+    const source = readFileSync(resolve(__dirname, 'websocket.gateway.ts'), 'utf8');
+    expect(source).toContain('pingInterval: 20_000');
+    expect(source).toContain('pingTimeout: 45_000');
   });
 });
 

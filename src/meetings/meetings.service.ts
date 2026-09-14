@@ -8,7 +8,8 @@ import {
   NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import { and, count, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { Cron } from '@nestjs/schedule';
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { DrizzleService } from '../database/drizzle.service';
 import {
@@ -61,6 +62,8 @@ import { CAPTURE_HEARTBEAT_INTERVAL_MS } from '../database/schema/meeting-captur
 import { enqueueMeetingProcessingInTransaction } from '../inngest/meeting-processing-enqueue';
 
 const ENDED_MEETING_STATUSES = new Set<MeetingStatus>(['TRANSCRIPT_READY', 'COMPLETED', 'FAILED']);
+export const STUCK_PROCESSING_RECOVERY_AFTER_MS = 15_000;
+const STUCK_PROCESSING_RECOVERY_BATCH = 25;
 
 @Injectable()
 export class MeetingsService {
@@ -1266,6 +1269,74 @@ export class MeetingsService {
     });
 
     return this.buildMeetingResponse(updated);
+  }
+
+  @Cron('* * * * *')
+  async recoverStuckProcessingTick(): Promise<void> {
+    try {
+      const { recovered } = await this.recoverStuckProcessing();
+      if (recovered > 0) {
+        this.logger.log(`Recovered ${recovered} stuck PROCESSING meeting(s)`);
+      }
+    } catch (error) {
+      this.logger.error('Stuck meeting processing recovery failed', error);
+    }
+  }
+
+  async recoverStuckProcessing(now = new Date()): Promise<{ recovered: number }> {
+    const cutoff = new Date(now.getTime() - STUCK_PROCESSING_RECOVERY_AFTER_MS);
+    const stuck = await this.drizzle.db
+      .select({
+        id: meetings.id,
+        organizationId: meetings.organizationId,
+        activeProcessingGeneration: meetings.activeProcessingGeneration,
+      })
+      .from(meetings)
+      .where(
+        and(
+          eq(meetings.status, 'PROCESSING'),
+          isNotNull(meetings.actualEnd),
+          lte(meetings.actualEnd, cutoff),
+        ),
+      )
+      .limit(STUCK_PROCESSING_RECOVERY_BATCH);
+
+    let recovered = 0;
+    for (const meeting of stuck) {
+      const updated = await this.drizzle.db.transaction(async (tx) => {
+        const [transitioned] = await tx
+          .update(meetings)
+          .set({
+            activeProcessingGeneration: sql`${meetings.activeProcessingGeneration} + 1`,
+          })
+          .where(
+            and(
+              eq(meetings.id, meeting.id),
+              eq(meetings.organizationId, meeting.organizationId),
+              eq(meetings.status, 'PROCESSING'),
+              eq(meetings.activeProcessingGeneration, meeting.activeProcessingGeneration),
+            ),
+          )
+          .returning();
+        if (!transitioned) return null;
+        await enqueueMeetingProcessingInTransaction(tx, {
+          organizationId: transitioned.organizationId,
+          meetingId: transitioned.id,
+          processingGeneration: transitioned.activeProcessingGeneration,
+          reason: 'RECOVERY',
+          now,
+        });
+        return transitioned;
+      });
+      if (!updated) continue;
+      await this.inngest.dispatchMeetingProcessing({
+        meetingId: updated.id,
+        organizationId: updated.organizationId,
+        processingGeneration: updated.activeProcessingGeneration,
+      });
+      recovered += 1;
+    }
+    return { recovered };
   }
 
   async preflightEndMeeting(
