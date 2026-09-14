@@ -1,3 +1,4 @@
+import { captureCommandFingerprint } from '../../database/schema/meeting-capture.contracts';
 import {
   deriveBotExecutionIdempotencyKey,
   normalizeBotExecutionIntent,
@@ -60,6 +61,14 @@ describe('BOT execution action intent', () => {
       idempotencyKey: key,
     });
     expect(automated.reasonCode).toBe('AUTOMATIC_POLICY');
+    expect(() =>
+      captureCommandFingerprint({
+        type: 'REJOIN',
+        target: { kind: 'SESSION', sessionId: 'session-1' },
+        payloadVersion: 1,
+        payload: { reasonCode: automated.reasonCode },
+      }),
+    ).not.toThrow();
     expect(
       deriveBotExecutionIdempotencyKey({
         organizationId: 'org-1',

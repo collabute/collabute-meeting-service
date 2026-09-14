@@ -92,6 +92,7 @@ export class CalendarCaptureCommandConsumer {
       'Calendar automation policy is no longer enabled': 'CALENDAR_POLICY_STALE',
       'Calendar automation consent is no longer current': 'CALENDAR_CONSENT_STALE',
       'Calendar automation disclosure is no longer current': 'CALENDAR_DISCLOSURE_STALE',
+      'Capture command reason code is invalid': 'COMMAND_REASON_INVALID',
     };
     if (knownReasons[message]) return knownReasons[message];
 

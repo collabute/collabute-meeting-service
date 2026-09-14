@@ -191,6 +191,7 @@ const REASON_CODES = new Set([
   'STALE_STATE',
   'RECOVERY',
   'RETENTION_EXPIRED',
+  'AUTOMATIC_POLICY',
 ]);
 const ARTIFACT_TYPES = new Set(['TRANSCRIPT', 'AUDIO_MIXED', 'VIDEO_MIXED', 'PARTICIPANT_EVENTS']);
 
@@ -1263,6 +1264,25 @@ export function completeCaptureCommand(
     nextRunAt: null,
     processedAt: now,
     lastErrorCode: status === 'DEAD_LETTERED' ? command.lastErrorCode : null,
+  };
+}
+
+export function requeueDeadLetteredCaptureCommand(
+  command: CaptureCommandLease,
+  now: Date,
+): CaptureCommandLease {
+  if (!isValidDate(now)) throw new Error('Capture command now must be a valid date');
+  if (command.status !== 'DEAD_LETTERED' || !isValidDate(command.processedAt)) {
+    throw new Error('Only a processed dead-lettered capture command can be requeued');
+  }
+  return {
+    ...command,
+    status: 'PENDING',
+    attemptCount: 0,
+    leaseExpiresAt: null,
+    nextRunAt: now,
+    processedAt: null,
+    lastErrorCode: null,
   };
 }
 
