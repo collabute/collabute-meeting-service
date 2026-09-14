@@ -13,6 +13,7 @@ import {
   captureCommandFingerprint,
   completeCaptureCommand,
   nextCaptureCommandLease,
+  requeueDeadLetteredCaptureCommand,
   reserveCaptureCommandActor,
   resolveCaptureCommandReplay,
   retryCaptureCommand,
@@ -136,13 +137,38 @@ export class CalendarCaptureOutboxRepository {
           eq(meetingCaptureCommands.idempotencyKey, idempotencyKey),
         ),
       )
-      .limit(1);
+      .limit(1)
+      .for('update');
     const replay = resolveCaptureCommandReplay(existing, {
       organizationId: event.organizationId,
       idempotencyKey,
       requestFingerprint,
     });
     if (replay) {
+      if (replay.status === 'DEAD_LETTERED') {
+        const requeued = requeueDeadLetteredCaptureCommand(replay, now);
+        const updated = await tx
+          .update(meetingCaptureCommands)
+          .set({
+            status: requeued.status,
+            attemptCount: requeued.attemptCount,
+            leaseExpiresAt: requeued.leaseExpiresAt,
+            nextRunAt: requeued.nextRunAt,
+            processedAt: requeued.processedAt,
+            lastErrorCode: requeued.lastErrorCode,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(meetingCaptureCommands.id, replay.id),
+              eq(meetingCaptureCommands.organizationId, replay.organizationId),
+              eq(meetingCaptureCommands.status, 'DEAD_LETTERED'),
+            ),
+          );
+        if ((updated.rowCount ?? 0) !== 1) {
+          throw new Error('Calendar plan requeue CAS was lost');
+        }
+      }
       return {
         calendarEventId: event.id,
         commandId: replay.id,

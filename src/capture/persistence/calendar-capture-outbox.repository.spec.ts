@@ -97,6 +97,7 @@ function event(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
 function fakeDatabase(
   initialEvents: CalendarEvent[],
   initialCommands: MeetingCaptureCommand[] = [],
+  options: { includeDeadLettered?: boolean } = {},
 ) {
   const events = initialEvents;
   const commands = initialCommands;
@@ -115,7 +116,7 @@ function fakeDatabase(
               ? events
               : commands.filter(
                   (command) =>
-                    command.status !== 'DEAD_LETTERED' &&
+                    (options.includeDeadLettered || command.status !== 'DEAD_LETTERED') &&
                     !(
                       command.status === 'PROCESSING' &&
                       command.attemptCount >= command.maxAttempts &&
@@ -222,6 +223,42 @@ describe('CalendarCaptureOutboxRepository', () => {
       }),
     );
     expect(JSON.stringify(fake.commands[0])).not.toContain('meetingUrl');
+  });
+
+  it('requeues a dead-lettered calendar PLAN so the worker can mint bot execution again', async () => {
+    const fake = fakeDatabase([event({ materialChangeVersion: 3 })], [], {
+      includeDeadLettered: true,
+    });
+    const repository = new CalendarCaptureOutboxRepository({ db: fake.db } as never);
+    const calendarEvent = {
+      id: 'event-1',
+      organizationId: 'org-1',
+      materialChangeVersion: 3,
+    };
+
+    const first = await repository.reserveCalendarPlan(fake.tx as never, calendarEvent, now);
+    Object.assign(fake.commands[0], {
+      status: 'DEAD_LETTERED',
+      attemptCount: 10,
+      lastErrorCode: 'LEASE_EXHAUSTED',
+      processedAt: now,
+      nextRunAt: null,
+      leaseExpiresAt: null,
+    });
+    const replay = await repository.reserveCalendarPlan(fake.tx as never, calendarEvent, now);
+
+    expect(replay).toEqual(first);
+    expect(fake.commands).toHaveLength(1);
+    expect(fake.commands[0]).toEqual(
+      expect.objectContaining({
+        status: 'PENDING',
+        attemptCount: 0,
+        lastErrorCode: null,
+        processedAt: null,
+        nextRunAt: now,
+        leaseExpiresAt: null,
+      }),
+    );
   });
 
   it('writes the soft tombstone and non-sensitive system cancellation in one transaction', async () => {
