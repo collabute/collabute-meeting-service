@@ -24,6 +24,7 @@ import {
   assertActiveMeetingProcessingGeneration,
   isSupersededMeetingProcessingError,
   normalizeProcessingGeneration,
+  shouldRetrySupersededMeetingProcessing,
   SupersededMeetingProcessingError,
 } from '../meeting-processing-generation';
 import { resolveMeetingProcessingTranscription } from '../meeting-processing-reindex';
@@ -1649,6 +1650,13 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
         };
       } catch (error) {
         if (isSupersededMeetingProcessingError(error)) {
+          const generationStillActive = await shouldRetrySupersededMeetingProcessing(
+            deps.drizzle,
+            processingFence,
+          );
+          if (generationStillActive) {
+            throw error;
+          }
           return {
             meetingId,
             transcriptionId: null,

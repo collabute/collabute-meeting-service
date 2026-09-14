@@ -66,3 +66,10 @@ export async function assertActiveMeetingProcessingGeneration(
     throw new SupersededMeetingProcessingError();
   }
 }
+
+export async function shouldRetrySupersededMeetingProcessing(
+  drizzle: DrizzleService,
+  input: MeetingProcessingGenerationFence,
+): Promise<boolean> {
+  return isActiveMeetingProcessingGeneration(drizzle, input);
+}
