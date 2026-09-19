@@ -75,8 +75,24 @@ export type PendingTaskAction =
   | PendingUpdateTask
   | PendingAssignTask;
 
+export interface PendingImplementTask {
+  action: 'implement';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    taskId: string;
+    taskKey?: string;
+    title?: string;
+    suggestedRepo?: string;
+    suggestedProvider?: 'cursor' | 'tembo';
+    suggestedBranch?: string;
+  };
+}
+
 export type PendingAction =
   | PendingTaskAction
+  | PendingImplementTask
   | PendingIngestCompanyBrain
   | PendingCorrectCompanyBrain
   | PendingRemoveCompanyBrain

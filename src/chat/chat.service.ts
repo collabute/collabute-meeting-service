@@ -545,6 +545,8 @@ export class ChatService {
         return 'prepareCompanyBrainCorrection';
       case 'remove_company_brain':
         return 'prepareCompanyBrainRemoval';
+      case 'implement':
+        return 'prepareImplementTask';
       default:
         return 'confirmAction';
     }
@@ -590,6 +592,8 @@ export class ChatService {
         return 'correctCompanyBrain';
       case 'remove_company_brain':
         return 'removeCompanyBrain';
+      case 'implement':
+        return 'prepareImplementTask';
       default:
         return 'confirmAction';
     }
@@ -6536,8 +6540,32 @@ export class ChatService {
     const suggestedBranch =
       typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : undefined;
 
+    const pendingId = createId();
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        {
+          action: 'implement',
+          userId: userContext.userId,
+          organizationId: userContext.organizationId,
+          createdAt: new Date().toISOString(),
+          payload: {
+            taskId: resolved.taskId,
+            taskKey: resolved.taskKey,
+            title,
+            suggestedRepo,
+            suggestedProvider,
+            suggestedBranch,
+          },
+        },
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
     return {
       type: 'implementation_preview',
+      pendingId,
+      confirmationState: 'pending',
       taskId: resolved.taskId,
       taskKey: resolved.taskKey,
       title,
@@ -8090,6 +8118,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       linear_issue_updated: 'Linear issue updated.',
       jira_sub_task_created: 'Jira sub-task created.',
       jira_issue_updated: 'Jira issue updated.',
+      implementation_preview: 'Implementation started.',
     };
     return typeof result.type === 'string' && messagesByType[result.type]
       ? messagesByType[result.type]
@@ -8315,6 +8344,29 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         autoExecuted,
         autonomyDecision,
         removalResult,
+      );
+    }
+
+    if (pending.action === 'implement') {
+      await onBeforeMutation?.();
+      return this.finalizeConfirmedPendingAction(
+        userContext,
+        pending,
+        modifications,
+        autoExecuted,
+        autonomyDecision,
+        {
+          type: 'implementation_preview',
+          pendingId,
+          confirmationState: 'succeeded',
+          taskId: pending.payload.taskId,
+          taskKey: pending.payload.taskKey,
+          title: pending.payload.title,
+          suggestedRepo: pending.payload.suggestedRepo,
+          suggestedProvider: pending.payload.suggestedProvider,
+          suggestedBranch: pending.payload.suggestedBranch,
+          requiresConfirmation: false,
+        },
       );
     }
 
@@ -8933,6 +8985,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'bulk_create':
       case 'update':
       case 'assign':
+      case 'implement':
         return `task.${pending.action}`;
       case 'create_calendar_event':
         return 'calendar.create_event';
@@ -8978,6 +9031,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'update':
       case 'assign':
         return pending.providerType;
+      case 'implement':
+        return pending.payload.suggestedProvider ?? 'coding_agent';
       case 'create_calendar_event':
         return 'outlook_calendar';
       case 'create_schedule':
@@ -9030,6 +9085,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'create':
       case 'update':
       case 'assign':
+      case 'implement':
         return 'task';
       case 'bulk_create':
         return 'task_batch';

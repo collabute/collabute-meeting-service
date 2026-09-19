@@ -2094,6 +2094,10 @@ describe('ChatService.executePrepareImplementTask', () => {
     service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'COLLABUTE' });
     service.resolveTaskId = jest.fn();
     service.buildTaskServiceHeaders = jest.fn().mockReturnValue({ Authorization: 'internal' });
+    service.redis = {
+      isAvailable: jest.fn().mockReturnValue(true),
+      setJSON: jest.fn().mockResolvedValue(undefined),
+    };
     global.fetch = jest.fn() as typeof fetch;
   });
 
@@ -2109,6 +2113,7 @@ describe('ChatService.executePrepareImplementTask', () => {
       requiresConfirmation: true,
     });
     expect(global.fetch).not.toHaveBeenCalled();
+    expect(service.redis.setJSON).not.toHaveBeenCalled();
   });
 
   it('creates a task when no identifier is given', async () => {
@@ -2125,6 +2130,8 @@ describe('ChatService.executePrepareImplementTask', () => {
     ).resolves.toEqual(
       expect.objectContaining({
         type: 'implementation_preview',
+        pendingId: 'mock-id',
+        confirmationState: 'pending',
         taskId: 'task_new',
         taskKey: 'COL-12',
         title: 'Add typecheck',
@@ -2142,6 +2149,18 @@ describe('ChatService.executePrepareImplementTask', () => {
         }),
       }),
     );
+    expect(service.redis.setJSON).toHaveBeenCalledWith(
+      expect.stringContaining('mock-id'),
+      expect.objectContaining({
+        action: 'implement',
+        payload: expect.objectContaining({
+          taskId: 'task_new',
+          taskKey: 'COL-12',
+          title: 'Add typecheck',
+        }),
+      }),
+      expect.any(Number),
+    );
   });
 
   it('resolves a named key without creating', async () => {
@@ -2156,6 +2175,8 @@ describe('ChatService.executePrepareImplementTask', () => {
     ).resolves.toEqual(
       expect.objectContaining({
         type: 'implementation_preview',
+        pendingId: 'mock-id',
+        confirmationState: 'pending',
         taskId: 'task_1',
         taskKey: 'ENG-123',
         title: 'Existing issue',
@@ -2180,6 +2201,8 @@ describe('ChatService.executePrepareImplementTask', () => {
     ).resolves.toEqual(
       expect.objectContaining({
         type: 'implementation_preview',
+        pendingId: 'mock-id',
+        confirmationState: 'pending',
         taskId: 'task_col',
         taskKey: 'COL-9',
         title: 'Native work',
