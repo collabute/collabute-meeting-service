@@ -1849,6 +1849,55 @@ describe('ChatService smart routing', () => {
     return events;
   };
 
+  const retrievedDocument = {
+    id: 'doc_1',
+    name: 'System description.md',
+    label: 'Section 1',
+    index: 0,
+    content: 'Collabute system description excerpt',
+    citationUrl: 'https://documents.collabute.com/doc_1?section=0',
+    origin: 'retrieved' as const,
+  };
+
+  const drainChat = async (input: Parameters<ChatService['streamChat']>[0]) => {
+    for await (const _event of service.streamChat(input, userContext)) {
+      // Drain the stream.
+    }
+  };
+
+  it('answers a greeting directly and never shows it automatically retrieved documents', async () => {
+    service.aiService.generateChatText.mockResolvedValueOnce(JSON.stringify({ direct: true }));
+    service.aiService.streamChatText.mockReturnValueOnce(makeTextStream(['Hey!']));
+
+    await drainChat({ message: 'hey wassup boy', documents: [retrievedDocument] });
+
+    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
+    expect(JSON.stringify(service.aiService.streamChatText.mock.calls)).not.toContain(
+      retrievedDocument.content,
+    );
+    expect(JSON.stringify(service.saveConversationHistory.mock.calls)).not.toContain(
+      retrievedDocument.content,
+    );
+  });
+
+  it('gives retrieved documents to the model as optional system context, never as user content', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Pricing is flat.' }, { type: 'done' }]),
+    );
+
+    await drainChat({ message: 'What is our pricing?', documents: [retrievedDocument] });
+
+    const { messages } = service.aiService.streamChatWithTools.mock.calls[0][0] as {
+      messages: Array<{ role: string; content: unknown }>;
+    };
+    const system = messages.find((message) => message.role === 'system');
+    const user = messages.filter((message) => message.role === 'user').at(-1);
+    expect(system?.content).toContain('The user did NOT attach, paste, or see it.');
+    expect(system?.content).toContain(retrievedDocument.citationUrl);
+    expect(JSON.stringify(user?.content)).not.toContain(retrievedDocument.content);
+    expect(JSON.stringify(service.saveConversationHistory.mock.calls)).not.toContain('Pasted text');
+  });
+
   it('answers a Persian greeting on an empty chat without a PostHog connect prompt', async () => {
     service.aiService.generateChatText.mockResolvedValueOnce(JSON.stringify({ direct: true }));
     service.aiService.streamChatText.mockReturnValueOnce(makeTextStream(['سلام! خوش اومدی.']));

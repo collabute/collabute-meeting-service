@@ -7,6 +7,7 @@ export const CHAT_MESSAGE_MAX_LENGTH = 4000;
 export const CHAT_TEXT_PART_MAX_LENGTH = 250_000;
 export const CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH = 250_000;
 export const CHAT_MESSAGE_PARTS_MAX_COUNT = 10;
+export const CHAT_DOCUMENT_EXCERPTS_MAX_COUNT = 32;
 
 // File part schema - for multimodal messages with images/PDFs
 export const FilePartSchema = z.object({
@@ -67,6 +68,22 @@ export const ConversationHistoryMessageSchema = z.object({
   content: z.string().min(1).max(4000),
 });
 
+/**
+ * Saved-document section resolved by the gateway. `attached` = the user selected the document;
+ * `retrieved` = automatic match the user never attached or saw.
+ */
+export const ChatDocumentExcerptSchema = z.object({
+  id: z.string().min(1).max(100),
+  name: z.string().max(255),
+  label: z.string().max(255),
+  index: z.number().int().min(0),
+  content: z.string().max(CHAT_TEXT_PART_MAX_LENGTH),
+  citationUrl: z.string().url().max(512),
+  origin: z.enum(['attached', 'retrieved']),
+});
+
+export type ChatDocumentExcerpt = z.infer<typeof ChatDocumentExcerptSchema>;
+
 // Request validation schema for web client
 export const ChatMessageSchema = z
   .object({
@@ -81,6 +98,7 @@ export const ChatMessageSchema = z
     providerContext: ProviderContextSchema,
     history: z.array(ConversationHistoryMessageSchema).max(20).optional(),
     selection: DisambiguationSelectionSchema.optional(), // Structured selection for disambiguation prompts
+    documents: z.array(ChatDocumentExcerptSchema).max(CHAT_DOCUMENT_EXCERPTS_MAX_COUNT).optional(),
   })
   .refine(
     (data) => {
@@ -97,9 +115,11 @@ export const ChatMessageSchema = z
       (data.parts ?? []).reduce(
         (total, part) => total + (part.type === 'text' ? part.text.length : 0),
         0,
-      ) <= CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH,
+      ) +
+        (data.documents ?? []).reduce((total, document) => total + document.content.length, 0) <=
+      CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH,
     {
-      message: `Text context too long (max ${CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH} characters across all parts)`,
+      message: `Text context too long (max ${CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH} characters across all parts and documents)`,
       path: ['parts'],
     },
   );
