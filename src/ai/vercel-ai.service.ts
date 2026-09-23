@@ -253,7 +253,7 @@ export class VercelAiService implements OnModuleDestroy {
 
   /**
    * Stream chat completion using AI SDK streamText
-   * The requested model is centrally pinned to openai/gpt-5.6-luna.
+   * The requested model is centrally pinned to openai/gpt-6-luna.
    */
   async *streamChatText(request: ChatCompletionRequest): AsyncGenerator<string> {
     if (!this.provider) {
@@ -283,7 +283,7 @@ export class VercelAiService implements OnModuleDestroy {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * The requested model is centrally pinned to openai/gpt-5.6-luna.
+   * The requested model is centrally pinned to openai/gpt-6-luna.
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
     if (!this.provider) {
