@@ -10,6 +10,9 @@ export const OPENROUTER_EMBEDDING_MODEL = 'openai/text-embedding-3-large';
  */
 export const OPENROUTER_SERVICE_TIER = 'priority';
 
+/** Tried in order when the chat model is rate-limited or unavailable upstream. */
+export const OPENROUTER_CHAT_FALLBACK_MODELS = ['openai/gpt-5.6-luna'] as const;
+
 const openRouterHeaders = {
   'HTTP-Referer': 'https://collabute.ai',
   'X-Title': 'Collabute',
@@ -44,6 +47,9 @@ export function createOpenRouterFetch(baseFetch: typeof fetch = fetch): typeof f
         ...init,
         body: JSON.stringify({
           ...parsed,
+          ...(parsed.model === OPENROUTER_CHAT_MODEL && parsed.models === undefined
+            ? { models: [OPENROUTER_CHAT_MODEL, ...OPENROUTER_CHAT_FALLBACK_MODELS] }
+            : {}),
           service_tier: parsed.service_tier ?? OPENROUTER_SERVICE_TIER,
           provider: {
             ...provider,
