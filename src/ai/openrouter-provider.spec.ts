@@ -57,6 +57,7 @@ describe('OpenRouter provider', () => {
     expect(JSON.parse(calls[0])).toMatchObject({
       service_tier: 'priority',
       provider: { allow_fallbacks: true },
+      models: [OPENROUTER_CHAT_MODEL, 'openai/gpt-5.6-luna'],
     });
     expect(JSON.parse(calls[1]).service_tier).toBeUndefined();
   });
