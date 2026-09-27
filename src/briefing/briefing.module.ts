@@ -1,14 +1,19 @@
 import { Module } from '@nestjs/common';
 import { AiModule } from '../ai';
+import { GatewayMemoryClient, ParticipantContextClient } from '../common';
 import { MeetingBriefingService } from './meeting-briefing.service';
+import { MeetingPrepFactsService } from './meeting-prep-facts.service';
+import { MeetingPrepReportService } from './meeting-prep-report.service';
 
-/**
- * Pre-Meeting Briefings (Phase 1). Owns the LLM briefing-generation step.
- * The reminder cron (CalendarModule) consumes MeetingBriefingService.
- */
 @Module({
   imports: [AiModule],
-  providers: [MeetingBriefingService],
-  exports: [MeetingBriefingService],
+  providers: [
+    MeetingBriefingService,
+    MeetingPrepFactsService,
+    MeetingPrepReportService,
+    GatewayMemoryClient,
+    ParticipantContextClient,
+  ],
+  exports: [MeetingBriefingService, MeetingPrepFactsService, MeetingPrepReportService],
 })
 export class BriefingModule {}

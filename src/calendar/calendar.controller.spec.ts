@@ -36,6 +36,7 @@ describe('CalendarController', () => {
     const controller = new CalendarController(
       calendarSyncService,
       calendarNotificationService,
+      { findByCalendarEvent: jest.fn() } as never,
       configService as never,
     );
 

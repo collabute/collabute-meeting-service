@@ -22,6 +22,7 @@ import { AudioModule } from '../audio/audio.module';
 import { MeetingAccessModule } from './meeting-access.module';
 import { CaptureModule } from '../capture/capture.module';
 import { CalendarModule } from '../calendar';
+import { BriefingModule } from '../briefing';
 
 @Module({
   imports: [
@@ -33,6 +34,7 @@ import { CalendarModule } from '../calendar';
     MeetingAccessModule,
     forwardRef(() => CaptureModule),
     CalendarModule,
+    BriefingModule,
   ],
   controllers: [MeetingsController, ShareLinkController],
   providers: [
