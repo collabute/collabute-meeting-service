@@ -12,6 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
+import { MeetingPrepReportService } from '../briefing';
 import { CALENDAR_FRESHNESS } from './calendar.constants';
 import { CurrentUser, Public, type RequestUser, ZodValidationPipe } from '../common';
 import {
@@ -31,6 +32,7 @@ export class CalendarController {
   constructor(
     private readonly calendarSyncService: CalendarSyncService,
     private readonly calendarNotificationService: CalendarNotificationService,
+    private readonly prepReports: MeetingPrepReportService,
     private readonly configService: ConfigService,
   ) {}
 
@@ -74,6 +76,19 @@ export class CalendarController {
     }));
 
     return { events: mappedEvents, freshness };
+  }
+
+  @Get('events/:eventId/prep-report')
+  async getPrepReport(
+    @CurrentUser() user: RequestUser,
+    @Param('eventId') eventId: string,
+  ) {
+    const report = await this.prepReports.findByCalendarEvent({
+      organizationId: user.organizationId,
+      userId: user.id,
+      calendarEventId: eventId,
+    });
+    return { report };
   }
 
   /**

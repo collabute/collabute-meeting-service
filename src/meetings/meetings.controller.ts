@@ -37,6 +37,7 @@ import {
   type RevokeMeetingInternalShareInput,
 } from './meetings.types';
 import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
+import { MeetingPrepReportService } from '../briefing';
 import { RequirePermissions, Permission } from '../common/guards/permissions.guard';
 import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
 import { MeetingAccessService } from './services/meeting-access.service';
@@ -64,6 +65,7 @@ export class MeetingsController {
     private readonly actionDetector: ActionDetectorService,
     @Inject(REALTIME_TRANSCRIPTION_ACTIVE)
     private readonly realtimeTranscription: LiveTranscriptionProvider,
+    private readonly prepReports: MeetingPrepReportService,
   ) {}
 
   @Post()
@@ -230,6 +232,17 @@ export class MeetingsController {
       startTime: input.startTime ?? null,
       userId: user.id,
     });
+  }
+
+  @Get(':id/prep-report')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async getPrepReport(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    const report = await this.prepReports.findByMeeting({
+      organizationId: user.organizationId,
+      userId: user.id,
+      meetingId,
+    });
+    return { report };
   }
 
   @Get(':id')

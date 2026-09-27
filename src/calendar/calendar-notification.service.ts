@@ -12,7 +12,11 @@ import {
   ParticipantContextClient,
   CommunicationServiceClient,
 } from '../common';
-import { MeetingBriefingService } from '../briefing';
+import {
+  MeetingBriefingService,
+  MeetingPrepFactsService,
+  MeetingPrepReportService,
+} from '../briefing';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
 
 @Injectable()
@@ -28,6 +32,8 @@ export class CalendarNotificationService {
     private readonly participantContext: ParticipantContextClient,
     private readonly commsClient: CommunicationServiceClient,
     private readonly briefingService: MeetingBriefingService,
+    private readonly prepFacts: MeetingPrepFactsService,
+    private readonly prepReports: MeetingPrepReportService,
   ) {}
 
   /**
@@ -269,12 +275,10 @@ export class CalendarNotificationService {
   }
 
   /**
-   * Pre-Meeting Briefing orchestration (10-min path only). Builds the
-   * non-self participant list, upserts entities + fetches relationship context
-   * from the gateway, generates a briefing, and DMs it via the user's preferred
-   * connected direct channel (iMessage, then Slack, then Teams) via the
-   * communication-service. Sets `briefingSentAt` on a successful or definitively
-   * skipped attempt so cron retries never double-send. Never throws.
+   * Builds facts, asks the model for a note or a question, stores the row,
+   * then sends the short text. `briefingSentAt` is set only after the row
+   * exists. A missing chat platform still marks the DM handled. A model
+   * failure stores nothing and leaves the event eligible for a later attempt.
    */
   private async maybeSendBriefing(event: CalendarEvent): Promise<void> {
     if (!event.organizationId || event.briefingSentAt) {
@@ -283,7 +287,6 @@ export class CalendarNotificationService {
 
     const ctx = { organizationId: event.organizationId, userId: event.userId };
 
-    // Resolve the organizer's own email so we never brief them about themselves.
     let selfEmail: string | undefined;
     try {
       const [organizer] = await this.drizzle.db
@@ -297,24 +300,19 @@ export class CalendarNotificationService {
     }
 
     const participants = this.buildBriefingParticipants(event, selfEmail);
-    if (participants.length === 0) {
-      // No other attendees -> nothing useful to brief. Mark handled.
-      await this.markBriefingSent(event.id);
-      return;
+
+    if (participants.length > 0) {
+      await this.participantContext.upsertParticipants({
+        organizationId: event.organizationId,
+        participants,
+        source: 'calendar',
+        meetingId: event.id,
+      });
     }
 
-    // 1. Upsert participant entities into the gateway context graph (best-effort).
-    await this.participantContext.upsertParticipants({
-      organizationId: event.organizationId,
-      participants,
-      source: 'calendar',
-      meetingId: event.id,
-    });
-
-    // 2. Fetch relationship context (best-effort; null/thin drives a fallback).
     const emailParticipants = participants
-      .filter((p) => Boolean(p.email))
-      .map((p) => ({ email: p.email as string, name: p.name }));
+      .filter((participant) => Boolean(participant.email))
+      .map((participant) => ({ email: participant.email as string, name: participant.name }));
     const relationship = await this.participantContext.getRelationshipContext({
       userId: event.userId,
       organizationId: event.organizationId,
@@ -322,41 +320,44 @@ export class CalendarNotificationService {
       participants: emailParticipants,
     });
 
-    // 3. Generate the briefing (no tools in Phase 1).
-    const briefing = await this.briefingService.generate({
-      event,
-      relationship,
-      attendeeNames: participants.map((p) => p.name ?? p.email ?? '').filter((n) => n.length > 0),
-    });
-
-    // 4. Pick a connected platform and deliver.
-    const platform = await this.commsClient.pickDeliveryPlatform(ctx);
-    if (!platform) {
-      this.logger.debug(
-        `No connected DM platform for org ${event.organizationId}; skipping briefing DM`,
-      );
-      await this.markBriefingSent(event.id);
+    const facts = await this.prepFacts.build({ event, participants, relationship });
+    const draft = await this.briefingService.generate({ event, facts });
+    if (!draft) {
+      this.logger.warn(`Prep generation produced nothing for event=${event.id}`);
       return;
     }
 
-    const delivery = await this.commsClient.sendDirectMessageToUser(
-      ctx,
-      {
-        userId: event.userId,
-        text: briefing.text,
-        blocks: briefing.blocks,
-        card: briefing.card,
-        reason: 'meeting_prep',
-      },
-      platform,
-    );
+    await this.prepReports.save({
+      organizationId: event.organizationId,
+      userId: event.userId,
+      calendarEventId: event.id,
+      mode: draft.mode,
+      imessage: draft.imessage,
+      note: draft.note,
+      subjects: draft.subjects,
+    });
 
-    this.logger.debug(
-      `Briefing DM for event ${event.id} via ${platform}: delivered=${delivery.delivered}` +
-        (delivery.reason ? ` (${delivery.reason})` : ''),
-    );
+    const platform = await this.commsClient.pickDeliveryPlatform(ctx);
+    if (!platform) {
+      this.logger.debug(
+        `No connected DM platform for org ${event.organizationId}; prep note saved without a DM`,
+      );
+    } else {
+      const delivery = await this.commsClient.sendDirectMessageToUser(
+        ctx,
+        {
+          userId: event.userId,
+          text: draft.imessage,
+          reason: 'meeting_prep',
+        },
+        platform,
+      );
+      this.logger.debug(
+        `Prep DM for event ${event.id} via ${platform}: delivered=${delivery.delivered}` +
+          (delivery.reason ? ` (${delivery.reason})` : ''),
+      );
+    }
 
-    // 5. Mark sent so we send at most one briefing per event per window.
     await this.markBriefingSent(event.id);
   }
 
