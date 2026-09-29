@@ -25,6 +25,7 @@ export const organization = pgTable(
     logo: text('logo'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     metadata: text('metadata'),
+    primaryDomain: text('primary_domain'),
   },
   (table) => [uniqueIndex('organization_slug_uidx').on(table.slug)],
 );

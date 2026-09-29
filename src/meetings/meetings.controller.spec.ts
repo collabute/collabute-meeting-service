@@ -99,6 +99,7 @@ describe('MeetingsController', () => {
       {} as never,
       {} as never,
       realtimeTranscription as never,
+      { findByMeeting: jest.fn() } as never,
     );
   });
 

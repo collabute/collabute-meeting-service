@@ -76,6 +76,15 @@ export interface RelationshipContextResponse {
   thin: boolean;
 }
 
+export interface OpenProblem {
+  kind: 'blocker' | 'decision_request';
+  id: string;
+  title: string;
+  detail: string;
+  sourceMeetingId: string | null;
+  sourceMeetingTitle: string | null;
+}
+
 const TIMEOUT = 5000;
 
 /**
@@ -139,6 +148,24 @@ export class ParticipantContextClient {
     } catch (error) {
       this.logger.warn(`Relationship context fetch failed for user=${request.userId}`, error);
       return null;
+    }
+  }
+
+  /** Active blockers and open decision requests shared with these attendee emails. */
+  async getOpenProblems(request: {
+    organizationId: string;
+    attendeeEmails: string[];
+  }): Promise<OpenProblem[]> {
+    if (request.attendeeEmails.length === 0) return [];
+    try {
+      const response = await this.post<{ problems?: OpenProblem[] }>(
+        '/internal/context/open-problems',
+        request,
+      );
+      return response.problems ?? [];
+    } catch (error) {
+      this.logger.warn(`Open-problem fetch failed for org=${request.organizationId}`, error);
+      return [];
     }
   }
 

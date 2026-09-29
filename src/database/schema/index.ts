@@ -7,6 +7,7 @@ export * from './audio';
 export * from './transcriptions';
 export * from './summaries';
 export * from './calendar';
+export * from './meeting-prep-reports';
 export * from './conversations';
 export * from './home-chat';
 export * from './meeting-shares';
