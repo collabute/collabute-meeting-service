@@ -265,7 +265,7 @@ export class VercelAiService implements OnModuleDestroy {
     const model = this.getLanguageModel(request.model, request.analytics);
 
     const sanitizedMessages = this.sanitizeMessages(request.messages);
-    const { textStream } = streamText({
+    const result = streamText({
       model,
       // Cast to ModelMessage[] for type compatibility - content supports both string and multimodal parts
       messages: sanitizedMessages as ModelMessage[],
@@ -276,8 +276,22 @@ export class VercelAiService implements OnModuleDestroy {
       timeout: OPENROUTER_STREAM_TIMEOUT,
     });
 
-    for await (const chunk of textStream) {
-      yield chunk;
+    let finishReason: string | undefined;
+    let rawFinishReason: string | undefined;
+    for await (const part of result.fullStream) {
+      if (part.type === 'text-delta') {
+        if (part.text) yield part.text;
+        continue;
+      }
+      if (part.type === 'finish' || part.type === 'finish-step') {
+        finishReason = part.finishReason;
+        rawFinishReason = part.rawFinishReason;
+      }
+    }
+    if (finishReason) {
+      this.logger.log(
+        `streamChatText finished: finishReason=${finishReason} rawFinishReason=${rawFinishReason ?? 'none'}`,
+      );
     }
   }
 
@@ -441,12 +455,22 @@ export class VercelAiService implements OnModuleDestroy {
             }
             return;
 
+          case 'finish-step':
+            this.logger.log(
+              `fullStream finish-step: finishReason=${part.finishReason} rawFinishReason=${part.rawFinishReason ?? 'none'}`,
+            );
+            break;
+
+          case 'finish':
+            this.logger.log(
+              `fullStream finish: finishReason=${part.finishReason} rawFinishReason=${part.rawFinishReason ?? 'none'}`,
+            );
+            break;
+
           case 'start':
           case 'start-step':
           case 'text-start':
           case 'text-end':
-          case 'finish-step':
-          case 'finish':
           case 'source':
           case 'file':
           case 'tool-input-start':
