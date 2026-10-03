@@ -6,6 +6,7 @@ RUN corepack enable
 WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY vendor/braces-3.0.4.tgz vendor/braces-3.0.4.tgz
 
 RUN pnpm install --frozen-lockfile
 
