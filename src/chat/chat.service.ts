@@ -60,6 +60,7 @@ import {
   type PendingDisambiguation,
 } from './pending-disambiguation.types';
 import { buildFallbackResponse, buildToolSummary } from './response-guard';
+import { extractNamedEventSubject, omitUnrelatedMeetingBrief } from './named-subject';
 import {
   FOLLOW_UP_SUGGESTIONS_MODEL,
   generateFollowUpSuggestions,
@@ -250,6 +251,7 @@ interface ChatToolSessionContext {
   scheduleId?: string;
   posthogProjectId?: string;
   preferredTaskProvider?: TaskProviderPreference;
+  userMessage?: string;
   pastedTexts?: Array<{
     index: number;
     label: string;
@@ -1902,6 +1904,7 @@ export class ChatService {
       conversationScope,
       preferredTaskProvider,
       pastedTexts,
+      routingText,
     );
     const allToolsForRouting = this.buildTools(
       userContext,
@@ -2121,6 +2124,7 @@ export class ChatService {
       conversationScope,
       preferredTaskProvider,
       pastedTexts,
+      routingText,
     );
     const allTools = this.buildTools(
       userContext,
@@ -3055,20 +3059,37 @@ export class ChatService {
 
       getMeetingSummary: {
         description:
-          'Get detailed summary of a specific meeting (topics, decisions, action items). Use when the user asks to summarize a meeting.',
+          'Get the summary of one meeting the user asked about (topics, decisions, action items). Pass a meetingId already resolved for that subject. Do not call it for a topically nearby meeting, and do not omit meetingId to mean the latest meeting when the user named a different event.',
         inputSchema: z.object({
           meetingId: z
             .string()
             .optional()
-            .describe('Meeting ID to fetch. Omit to get most recent meeting.'),
+            .describe(
+              'Meeting ID already resolved for the named subject. Omit only when the user asked for their latest meeting and did not name a different event.',
+            ),
         }),
         execute: wrapWithSpan('getMeetingSummary', async (args: unknown) => {
           const { meetingId: argMeetingId } = args as { meetingId?: string };
+          const userMessage = sessionContext?.userMessage;
           const meetingId =
             argMeetingId?.trim() || sessionContext?.meetingId?.trim() || undefined;
+          if (!meetingId && extractNamedEventSubject(userMessage ?? '')) {
+            return {
+              type: 'meeting_summary',
+              matchedSubject: false,
+              meeting: null,
+              error:
+                'Pass a meetingId for the named event. Do not use the most recent meeting.',
+            };
+          }
           const cacheKey = `tool:meeting:summary:${userContext.userId}:${meetingId || 'recent'}`;
-          return this.getCachedOrExecute(cacheKey, 300, () =>
+          const result = await this.getCachedOrExecute(cacheKey, 300, () =>
             this.executeMeetingSummaryTool(userContext, meetingId),
+          );
+          return omitUnrelatedMeetingBrief(
+            result,
+            userMessage,
+            userContext.userName ?? undefined,
           );
         }),
       },
@@ -9401,7 +9422,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     const allTools = this.buildTools(
       userContext,
       trace,
-      { posthogProjectId: conversationScope.posthog?.projectId },
+      { posthogProjectId: conversationScope.posthog?.projectId, userMessage: safeMessage },
       authorizationSettings,
     );
     let routedPlan: RoutedMessagePlan;
@@ -10966,6 +10987,7 @@ ${excerpts.join('\n')}`;
     conversationScope: ConversationScopeMemory,
     preferredTaskProvider: TaskProviderPreference | undefined,
     pastedTexts: ChatToolSessionContext['pastedTexts'],
+    userMessage?: string,
   ): ChatToolSessionContext {
     return {
       meetingId: input.meetingId,
@@ -10973,6 +10995,7 @@ ${excerpts.join('\n')}`;
       posthogProjectId: conversationScope.posthog?.projectId,
       preferredTaskProvider,
       pastedTexts,
+      userMessage,
     };
   }
 
