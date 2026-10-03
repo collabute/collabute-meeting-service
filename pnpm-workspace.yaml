@@ -6,6 +6,8 @@ overrides:
   body-parser: 2.3.0
   '@grpc/grpc-js': 1.14.5
   brace-expansion: 5.0.12
+  # CVE-2026-93687: npm has no release after 3.0.3. This build adds the depth guard.
+  braces: "file:vendor/braces-3.0.4.tgz"
   engine.io: 6.6.11
   browserslist: 4.28.9
   esbuild: '>=0.28.1'
