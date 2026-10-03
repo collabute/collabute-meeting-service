@@ -1,5 +1,0 @@
-# braces is pulled in by micromatch. npm has no release after 3.0.3,
-# and OSV marks 3.0.3 as the last affected version (GHSA-vfj7-8cjw-p6xm).
-[[IgnoredVulns]]
-id = "GHSA-vfj7-8cjw-p6xm"
-reason = "Transitive micromatch dependency. No patched braces release on npm through 3.0.3."

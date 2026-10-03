@@ -1,0 +1,17 @@
+{
+  "name": "braces",
+  "version": "3.0.4",
+  "description": "Patched braces 3.0.3 with a nesting-depth limit for CVE-2026-93687. Not an upstream npm release.",
+  "license": "MIT",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "lib"
+  ],
+  "engines": {
+    "node": ">=8"
+  },
+  "dependencies": {
+    "fill-range": "^7.1.1"
+  }
+}
