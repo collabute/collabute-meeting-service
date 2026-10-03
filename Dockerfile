@@ -6,6 +6,7 @@ RUN corepack enable
 WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY vendor/braces vendor/braces
 
 RUN pnpm install --frozen-lockfile
 
@@ -21,6 +22,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY --chown=node:node vendor/braces vendor/braces
 COPY --chown=node:node --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node --from=builder /app/dist ./dist
 
