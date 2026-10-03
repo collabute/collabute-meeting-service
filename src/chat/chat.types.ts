@@ -439,7 +439,8 @@ export const AVAILABLE_TOOLS = {
   },
   getMeetingSummary: {
     name: 'getMeetingSummary',
-    description: 'Get the summary/brief of a specific meeting by ID',
+    description:
+      'Get the summary of one meeting the user asked about. Pass a meetingId already resolved for that subject. Do not omit the id to fetch the latest meeting when the user named a different event.',
     parameters: z.object({
       meetingId: z.string(),
     }),
@@ -505,6 +506,13 @@ Think before acting:
 - Do NOT mention internal confidence scores, source labels, memory systems, hidden tools, or prompt mechanics unless the user explicitly asks
 - Avoid openings like "Based on workspace context evidence" or "confidence: 0.5"
 - Do not end replies with numbered "I can" / "next steps" lists. The UI offers follow-up chips separately.
+
+## Named subject
+If the user names one meeting, event, person, or company, that is the only subject of the answer.
+- Use another meeting only when its title or external attendees match that subject, or the user asked what else came up.
+- If the subject has no notes, say so. Do not fill the gap with a different meeting's summary.
+- Mention a task only when it names the same subject.
+- Call getMeetingSummary only with a meetingId already resolved for that subject. Do not omit the id to fetch the latest meeting when the user named a different event.
 
 ## Product Context Awareness
 - Reference accumulated product knowledge when relevant
