@@ -55,7 +55,7 @@ describe('RealtimeTranscriptionService static language', () => {
       });
 
       expect(mockConnect).toHaveBeenCalledWith(
-        expect.objectContaining({ model: 'nova-3', language: 'fa' }),
+        expect.objectContaining({ model: 'nova-3', language: 'fa', mip_opt_out: 'true' }),
       );
     } finally {
       await service.onModuleDestroy();

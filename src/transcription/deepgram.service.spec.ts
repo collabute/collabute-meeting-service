@@ -55,6 +55,7 @@ describe('DeepgramService', () => {
       expect.objectContaining({
         model: 'nova-3',
         diarize_model: 'latest',
+        mip_opt_out: true,
       }),
     );
     expect(result.text).toBe('Hello team');
@@ -77,6 +78,7 @@ describe('DeepgramService', () => {
       expect.objectContaining({
         url: 'https://example.com/audio.wav',
         diarize_model: 'latest',
+        mip_opt_out: true,
       }),
     );
   });
