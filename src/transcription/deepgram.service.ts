@@ -85,6 +85,8 @@ export class DeepgramService {
         ...DEEPGRAM_PRERECORDED_DIARIZATION,
         punctuate: true,
         utterances: true,
+        // Keep customer meeting audio out of Deepgram's Model Improvement Program.
+        mip_opt_out: true,
       });
 
       return this.parseResponse(response as DeepgramResponse);
@@ -117,6 +119,8 @@ export class DeepgramService {
         ...DEEPGRAM_PRERECORDED_DIARIZATION,
         punctuate: true,
         utterances: true,
+        // Keep customer meeting audio out of Deepgram's Model Improvement Program.
+        mip_opt_out: true,
       });
 
       return this.parseResponse(response as DeepgramResponse);
