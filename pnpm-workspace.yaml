@@ -27,3 +27,11 @@ overrides:
   underscore: 1.13.8
   uuid: ^11.1.1
   ws: ^8.21.0
+  # October 2026 advisories (OSV): GHSA-5gmw-xhrv-c9v3 and GHSA-85c8-ppgw-ccpr (tinypool),
+  # GHSA-jqcg-44mw-7w3h (proxy-addr), GHSA-jggr-w7fw-pc2j (fast-copy), GHSA-qqmp-wf37-98f9
+  # (OpenTelemetry instrumentations, fixed in the auto-instrumentations-node 0.80.0 bundle
+  # that inngest accepts).
+  tinypool: 2.1.2
+  proxy-addr: 2.0.8
+  fast-copy: 4.1.0
+  '@opentelemetry/auto-instrumentations-node': 0.80.0
