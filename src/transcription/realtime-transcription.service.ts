@@ -316,6 +316,8 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         encoding: 'linear16',
         sample_rate: '16000',
         channels: '1',
+        // Keep customer meeting audio out of Deepgram's Model Improvement Program.
+        mip_opt_out: 'true',
         queryParams: { ...DEEPGRAM_STREAMING_DIARIZATION_QUERY },
       });
 
