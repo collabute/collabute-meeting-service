@@ -1,8 +1,0 @@
-# sprintf-js is pulled in by argparse, which mammoth uses only for its command-line
-# tool (bin/mammoth). The meeting service imports the mammoth library, which never loads
-# argparse, so attacker-controlled format strings cannot reach sprintf-js.
-# OSV marks every release through 1.1.3 as affected and npm has no fix.
-[[IgnoredVulns]]
-id = "GHSA-hp3w-g68c-fv3c"
-ignoreUntil = 2027-01-07
-reason = "Transitive via mammoth's CLI-only argparse dependency; not reachable from the meeting service. No patched sprintf-js release on npm."

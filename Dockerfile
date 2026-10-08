@@ -7,6 +7,7 @@ WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY vendor/braces-3.0.4.tgz vendor/braces-3.0.4.tgz
+COPY vendor/sprintf-js-1.1.4.tgz vendor/sprintf-js-1.1.4.tgz
 
 RUN pnpm install --frozen-lockfile
 
