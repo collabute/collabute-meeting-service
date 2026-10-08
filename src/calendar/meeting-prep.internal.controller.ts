@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Body, Controller, Headers, HttpException, HttpStatus, Post } from '@nestjs/common';
 import { z } from 'zod';
 import { Public } from '../common';
@@ -11,6 +12,16 @@ const ClaimAnswerBodySchema = z.object({
   channel: z.literal('imessage'),
 });
 
+function isValidServiceKey(provided: string | undefined, expected: string | undefined): boolean {
+  if (!provided || !expected) return false;
+  const providedBuffer = Buffer.from(provided);
+  const expectedBuffer = Buffer.from(expected);
+  return (
+    providedBuffer.length === expectedBuffer.length &&
+    timingSafeEqual(providedBuffer, expectedBuffer)
+  );
+}
+
 /** Called by communication-service when a chat reply may answer a prep question. */
 @Controller('internal/prep-reports')
 export class MeetingPrepInternalController {
@@ -22,8 +33,7 @@ export class MeetingPrepInternalController {
     @Headers('x-internal-service-key') internalKey: string | undefined,
     @Body() body: unknown,
   ): Promise<ClaimChatAnswerResult> {
-    const expectedKey = process.env.INTERNAL_SERVICE_KEY;
-    if (!expectedKey || !internalKey || internalKey !== expectedKey) {
+    if (!isValidServiceKey(internalKey, process.env.INTERNAL_SERVICE_KEY)) {
       throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
     }
 
