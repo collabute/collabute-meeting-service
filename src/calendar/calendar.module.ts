@@ -7,6 +7,8 @@ import { CalendarController } from './calendar.controller';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
 import { CalendarAvatarService } from './calendar-avatar.service';
+import { MeetingPrepService } from './meeting-prep.service';
+import { MeetingPrepInternalController } from './meeting-prep.internal.controller';
 import {
   GatewayMemoryClient,
   InboxClient,
@@ -24,10 +26,11 @@ import { CalendarCaptureOutboxRepository } from '../capture/persistence/calendar
     BriefingModule,
     forwardRef(() => WebSocketModule),
   ],
-  controllers: [CalendarController],
+  controllers: [CalendarController, MeetingPrepInternalController],
   providers: [
     CalendarSyncService,
     CalendarNotificationService,
+    MeetingPrepService,
     CalendarAvatarService,
     CalendarCaptureOutboxRepository,
     GatewayMemoryClient,

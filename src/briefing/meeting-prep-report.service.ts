@@ -1,11 +1,15 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
 import {
   DrizzleService,
+  calendarEvents,
   meetingCaptureSessions,
   meetingPrepReports,
   meetings,
+  type MeetingPrepAnswerSource,
+  type MeetingPrepDeliveryChannel,
   type MeetingPrepReportRecord,
+  type MeetingPrepSource,
   type MeetingPrepSubject,
   type MeetingPrepMode,
 } from '../database';
@@ -18,7 +22,19 @@ export interface MeetingPrepReportView {
   imessage: string;
   note: string;
   subjects: MeetingPrepSubject[];
+  answer: string | null;
+  answeredAt: string | null;
+  answerSource: MeetingPrepAnswerSource | null;
+  deliveredAt: string | null;
+  deliveredVia: MeetingPrepDeliveryChannel | null;
+  sources: MeetingPrepSource[] | null;
   createdAt: string;
+}
+
+export interface ClaimedPrepAnswer {
+  report: MeetingPrepReportView;
+  userId: string;
+  meetingTitle: string;
 }
 
 export interface SaveMeetingPrepReportInput {
@@ -29,6 +45,7 @@ export interface SaveMeetingPrepReportInput {
   imessage: string;
   note: string;
   subjects: MeetingPrepSubject[];
+  sources: MeetingPrepSource[];
 }
 
 interface OwnerScope {
@@ -40,10 +57,11 @@ interface OwnerScope {
 export class MeetingPrepReportService {
   constructor(private readonly drizzle: DrizzleService) {}
 
-  async save(input: SaveMeetingPrepReportInput): Promise<void> {
+  /** Upserts the report for the event. A regenerated report keeps any answer. */
+  async save(input: SaveMeetingPrepReportInput): Promise<MeetingPrepReportView> {
     const meetingId = await this.findMeetingId(input.organizationId, input.calendarEventId);
 
-    await this.drizzle.db
+    const [row] = await this.drizzle.db
       .insert(meetingPrepReports)
       .values({
         organizationId: input.organizationId,
@@ -54,6 +72,7 @@ export class MeetingPrepReportService {
         imessage: input.imessage,
         note: input.note,
         subjects: input.subjects,
+        sources: storedSources(input.sources),
       })
       .onConflictDoUpdate({
         target: meetingPrepReports.calendarEventId,
@@ -63,8 +82,81 @@ export class MeetingPrepReportService {
           imessage: input.imessage,
           note: input.note,
           subjects: input.subjects,
+          sources: storedSources(input.sources),
+          createdAt: new Date(),
         },
-      });
+      })
+      .returning();
+
+    return toView(row);
+  }
+
+  async markDelivered(reportId: string, channel: MeetingPrepDeliveryChannel): Promise<void> {
+    await this.drizzle.db
+      .update(meetingPrepReports)
+      .set({ deliveredAt: new Date(), deliveredVia: channel })
+      .where(eq(meetingPrepReports.id, reportId));
+  }
+
+  async saveAnswer(
+    scope: OwnerScope & {
+      calendarEventId: string;
+      answer: string;
+      source: MeetingPrepAnswerSource;
+    },
+  ): Promise<MeetingPrepReportView | null> {
+    const [row] = await this.drizzle.db
+      .update(meetingPrepReports)
+      .set({ answer: scope.answer, answeredAt: new Date(), answerSource: scope.source })
+      .where(
+        and(
+          eq(meetingPrepReports.calendarEventId, scope.calendarEventId),
+          eq(meetingPrepReports.organizationId, scope.organizationId),
+          eq(meetingPrepReports.userId, scope.userId),
+        ),
+      )
+      .returning();
+
+    return row ? toView(row) : null;
+  }
+
+  /**
+   * Treats an inbound chat reply as the answer to the latest open prep question:
+   * the question went out on the same channel before the reply, is still
+   * unanswered, and its meeting has not ended. The `answer IS NULL` guard makes
+   * concurrent replies claim it once.
+   */
+  async claimAnswer(
+    scope: OwnerScope & { text: string; receivedAt: Date; channel: 'imessage' },
+  ): Promise<ClaimedPrepAnswer | null> {
+    const [open] = await this.drizzle.db
+      .select({ id: meetingPrepReports.id, meetingTitle: calendarEvents.title })
+      .from(meetingPrepReports)
+      .innerJoin(calendarEvents, eq(calendarEvents.id, meetingPrepReports.calendarEventId))
+      .where(
+        and(
+          eq(meetingPrepReports.organizationId, scope.organizationId),
+          eq(meetingPrepReports.userId, scope.userId),
+          eq(meetingPrepReports.mode, 'question'),
+          isNull(meetingPrepReports.answer),
+          eq(meetingPrepReports.deliveredVia, scope.channel),
+          isNotNull(meetingPrepReports.deliveredAt),
+          lte(meetingPrepReports.deliveredAt, scope.receivedAt),
+          gte(calendarEvents.endTime, scope.receivedAt),
+        ),
+      )
+      .orderBy(desc(meetingPrepReports.deliveredAt))
+      .limit(1);
+    if (!open) return null;
+
+    const [row] = await this.drizzle.db
+      .update(meetingPrepReports)
+      .set({ answer: scope.text, answeredAt: scope.receivedAt, answerSource: 'imessage' })
+      .where(and(eq(meetingPrepReports.id, open.id), isNull(meetingPrepReports.answer)))
+      .returning();
+    if (!row) return null;
+
+    return { report: toView(row), userId: row.userId, meetingTitle: open.meetingTitle };
   }
 
   async findByCalendarEvent(
@@ -200,6 +292,16 @@ function toView(row: MeetingPrepReportRecord): MeetingPrepReportView {
     imessage: row.imessage,
     note: row.note,
     subjects: row.subjects,
+    answer: row.answer,
+    answeredAt: row.answeredAt?.toISOString() ?? null,
+    answerSource: row.answerSource,
+    deliveredAt: row.deliveredAt?.toISOString() ?? null,
+    deliveredVia: row.deliveredVia,
+    sources: row.sources ?? null,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+function storedSources(sources: MeetingPrepSource[]): MeetingPrepSource[] | null {
+  return sources.length > 0 ? sources : null;
 }

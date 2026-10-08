@@ -2,21 +2,17 @@ import { Injectable, Logger } from '@nestjs/common';
 import { eq, and, gt, gte, lte, isNull } from 'drizzle-orm';
 import { PosthogAnalyticsService } from '../ai';
 import { MEETING_ANALYTICS_EVENTS, trackMeetingEvent } from '../analytics/collabute-analytics';
-import { DrizzleService, calendarEvents, users, type CalendarEvent } from '../database';
+import {
+  DrizzleService,
+  calendarEvents,
+  meetingPrepReports,
+  type CalendarEvent,
+} from '../database';
 import { isCalendarEventsSchemaMismatch } from '../database/pg-error';
 import { retryTransientDatabaseRead } from '../database/transient-database-retry';
 import { WebSocketService } from '../websocket/websocket.service';
-import {
-  GatewayMemoryClient,
-  InboxClient,
-  ParticipantContextClient,
-  CommunicationServiceClient,
-} from '../common';
-import {
-  MeetingBriefingService,
-  MeetingPrepFactsService,
-  MeetingPrepReportService,
-} from '../briefing';
+import { GatewayMemoryClient, InboxClient } from '../common';
+import { MeetingPrepService } from './meeting-prep.service';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
 
 @Injectable()
@@ -29,11 +25,7 @@ export class CalendarNotificationService {
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly inboxClient: InboxClient,
     private readonly analytics: PosthogAnalyticsService,
-    private readonly participantContext: ParticipantContextClient,
-    private readonly commsClient: CommunicationServiceClient,
-    private readonly briefingService: MeetingBriefingService,
-    private readonly prepFacts: MeetingPrepFactsService,
-    private readonly prepReports: MeetingPrepReportService,
+    private readonly meetingPrep: MeetingPrepService,
   ) {}
 
   /**
@@ -143,6 +135,9 @@ export class CalendarNotificationService {
       }
     }
 
+    const prepReady =
+      reminderType === '10min' ? await this.meetingPrep.hasStoredReport(event) : false;
+
     const reminder: CalendarEventReminderPayload = {
       eventId: event.id,
       title: event.title,
@@ -153,6 +148,7 @@ export class CalendarNotificationService {
       reminderType,
       attendees: event.attendees ?? [],
       contextNotes,
+      prepReady,
     };
 
     // Send via WebSocket to the user
@@ -251,7 +247,7 @@ export class CalendarNotificationService {
 
     for (const event of dueEvents) {
       try {
-        await this.maybeSendBriefing(event);
+        await this.meetingPrep.deliverBriefing(event);
         result.sent++;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
@@ -275,151 +271,25 @@ export class CalendarNotificationService {
   }
 
   /**
-   * Builds facts, asks the model for a note or a question, stores the row,
-   * then sends the short text. `briefingSentAt` is set only after the row
-   * exists. A missing chat platform still marks the DM handled. A model
-   * failure stores nothing and leaves the event eligible for a later attempt.
-   */
-  private async maybeSendBriefing(event: CalendarEvent): Promise<void> {
-    if (!event.organizationId || event.briefingSentAt) {
-      return;
-    }
-
-    const ctx = { organizationId: event.organizationId, userId: event.userId };
-
-    let selfEmail: string | undefined;
-    try {
-      const [organizer] = await this.drizzle.db
-        .select({ email: users.email })
-        .from(users)
-        .where(eq(users.id, event.userId))
-        .limit(1);
-      selfEmail = organizer?.email?.toLowerCase().trim();
-    } catch {
-      this.logger.debug(`Could not resolve organizer email for user ${event.userId}`);
-    }
-
-    const participants = this.buildBriefingParticipants(event, selfEmail);
-
-    if (participants.length > 0) {
-      await this.participantContext.upsertParticipants({
-        organizationId: event.organizationId,
-        participants,
-        source: 'calendar',
-        meetingId: event.id,
-      });
-    }
-
-    const emailParticipants = participants
-      .filter((participant) => Boolean(participant.email))
-      .map((participant) => ({ email: participant.email as string, name: participant.name }));
-    const relationship = await this.participantContext.getRelationshipContext({
-      userId: event.userId,
-      organizationId: event.organizationId,
-      meetingTitle: event.title,
-      participants: emailParticipants,
-    });
-
-    const facts = await this.prepFacts.build({ event, participants, relationship });
-    const draft = await this.briefingService.generate({ event, facts });
-    if (!draft) {
-      this.logger.warn(`Prep generation produced nothing for event=${event.id}`);
-      return;
-    }
-
-    await this.prepReports.save({
-      organizationId: event.organizationId,
-      userId: event.userId,
-      calendarEventId: event.id,
-      mode: draft.mode,
-      imessage: draft.imessage,
-      note: draft.note,
-      subjects: draft.subjects,
-    });
-
-    const platform = await this.commsClient.pickDeliveryPlatform(ctx);
-    if (!platform) {
-      this.logger.debug(
-        `No connected DM platform for org ${event.organizationId}; prep note saved without a DM`,
-      );
-    } else {
-      const delivery = await this.commsClient.sendDirectMessageToUser(
-        ctx,
-        {
-          userId: event.userId,
-          text: draft.imessage,
-          reason: 'meeting_prep',
-        },
-        platform,
-      );
-      this.logger.debug(
-        `Prep DM for event ${event.id} via ${platform}: delivered=${delivery.delivered}` +
-          (delivery.reason ? ` (${delivery.reason})` : ''),
-      );
-    }
-
-    await this.markBriefingSent(event.id);
-  }
-
-  /**
-   * Build the de-duped briefing participant list from the event, excluding the
-   * organizer (self) by normalized email. Prefers `attendeeProfiles` (name +
-   * email); falls back to the `attendees` email array.
-   */
-  private buildBriefingParticipants(
-    event: CalendarEvent,
-    selfEmail?: string,
-  ): Array<{ email?: string; name?: string }> {
-    const seen = new Set<string>();
-    const result: Array<{ email?: string; name?: string }> = [];
-
-    const profiles = event.attendeeProfiles ?? [];
-    if (profiles.length > 0) {
-      for (const profile of profiles) {
-        const email = profile.email?.toLowerCase().trim();
-        if (email && selfEmail && email === selfEmail) continue;
-        if (email && seen.has(email)) continue;
-        if (email) seen.add(email);
-        result.push({
-          email: email || undefined,
-          name: profile.displayName ?? undefined,
-        });
-      }
-      return result;
-    }
-
-    for (const raw of event.attendees ?? []) {
-      const email = raw?.toLowerCase().trim();
-      if (!email) continue;
-      if (selfEmail && email === selfEmail) continue;
-      if (seen.has(email)) continue;
-      seen.add(email);
-      result.push({ email });
-    }
-
-    return result;
-  }
-
-  private async markBriefingSent(eventId: string): Promise<void> {
-    await this.drizzle.db
-      .update(calendarEvents)
-      .set({ briefingSentAt: new Date() })
-      .where(eq(calendarEvents.id, eventId));
-  }
-
-  /**
    * Gets upcoming events for a user (for display in UI)
    */
   async getUpcomingEventsForUser(
     userId: string,
     hoursAhead: number = 24,
-  ): Promise<CalendarEvent[]> {
+  ): Promise<Array<CalendarEvent & { prep: { mode: 'question' | 'report' } | null }>> {
     const now = new Date();
     const cutoff = new Date(now.getTime() + hoursAhead * 60 * 60 * 1000);
 
-    return this.drizzle.db
-      .select()
+    const rows = await this.drizzle.db
+      .select({
+        event: calendarEvents,
+        prepMode: meetingPrepReports.mode,
+      })
       .from(calendarEvents)
+      .leftJoin(
+        meetingPrepReports,
+        eq(meetingPrepReports.calendarEventId, calendarEvents.id),
+      )
       .where(
         and(
           eq(calendarEvents.userId, userId),
@@ -429,5 +299,10 @@ export class CalendarNotificationService {
         ),
       )
       .orderBy(calendarEvents.startTime);
+
+    return rows.map((row) => ({
+      ...row.event,
+      prep: row.prepMode ? { mode: row.prepMode } : null,
+    }));
   }
 }

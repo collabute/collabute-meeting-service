@@ -12,6 +12,18 @@ export const CalendarEventsQuerySchema = z.object({
 
 export type CalendarEventsQueryInput = z.infer<typeof CalendarEventsQuerySchema>;
 
+export const PreparePrepReportSchema = z.object({
+  regenerate: z.boolean().default(false),
+});
+
+export type PreparePrepReportInput = z.infer<typeof PreparePrepReportSchema>;
+
+export const AnswerPrepQuestionSchema = z.object({
+  answer: z.string().trim().min(1).max(2_000),
+});
+
+export type AnswerPrepQuestionInput = z.infer<typeof AnswerPrepQuestionSchema>;
+
 export interface CalendarAttendeeProfile {
   email: string;
   displayName: string | null;
@@ -32,6 +44,7 @@ export interface CalendarEventResponse {
   attendees: string[] | null;
   attendeeProfiles?: CalendarAttendeeProfile[] | null;
   isDismissed: boolean;
+  prep: { mode: 'question' | 'report' } | null;
 }
 
 export interface CalendarEventsResponse {

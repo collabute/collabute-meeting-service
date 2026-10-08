@@ -6,6 +6,10 @@ jest.mock('./calendar-notification.service', () => ({
   CalendarNotificationService: class CalendarNotificationService {},
 }));
 
+jest.mock('./meeting-prep.service', () => ({
+  MeetingPrepService: class MeetingPrepService {},
+}));
+
 import { HttpException } from '@nestjs/common';
 import { CalendarController } from './calendar.controller';
 import type { CalendarSyncService } from './calendar-sync.service';
@@ -37,6 +41,7 @@ describe('CalendarController', () => {
       calendarSyncService,
       calendarNotificationService,
       { findByCalendarEvent: jest.fn() } as never,
+      { prepareNow: jest.fn(), answerFromDesktop: jest.fn() } as never,
       configService as never,
     );
 

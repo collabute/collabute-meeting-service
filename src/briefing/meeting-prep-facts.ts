@@ -74,10 +74,6 @@ export function companyNameFromDomain(domain: string): string {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
-export function companyLogoUrl(domain: string): string {
-  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`;
-}
-
 const IMAGE_URL =
   /https?:\/\/(?:www\.)?google\.com\/s2\/favicons\?[^\s)]+|https?:\/\/[^\s)]+\.(?:png|jpe?g|gif|webp|svg|ico|avif)(?:\?[^\s)]*)?/gi;
 
@@ -92,18 +88,18 @@ export function stripImageUrls(text: string): string {
     .trim();
 }
 
-/** Logo URLs are for the client, derived from domain. The model must not see them. */
-export function prepFactsForModel<
-  TCompany extends { logoUrl?: string },
-  TFacts extends { companies: TCompany[] },
->(facts: TFacts): Omit<TFacts, 'companies'> & { companies: Array<Omit<TCompany, 'logoUrl'>> } {
+/** Drops a logo URL if one is still on a company fact. The model must not see it. */
+export function prepFactsForModel<TFacts extends { companies: object[] }>(
+  facts: TFacts,
+): TFacts {
   return {
     ...facts,
     companies: facts.companies.map((company) => {
-      const { logoUrl: _logoUrl, ...rest } = company;
+      if (!('logoUrl' in company)) return company;
+      const { logoUrl: _logoUrl, ...rest } = company as { logoUrl?: string };
       return rest;
     }),
-  };
+  } as TFacts;
 }
 
 export function mentionsCompany(text: string, company: { domain: string; name: string }): boolean {
@@ -253,4 +249,40 @@ export function groundPrepSubjects(
   }
 
   return grounded;
+}
+
+export interface PrepSourceRef {
+  meetingId: string;
+  title: string;
+}
+
+const PREP_SOURCE_CAP = 8;
+
+/** Meetings the note was built from. Empty when the facts have no meeting ids. */
+export function collectPrepSources(facts: {
+  you?: { recentMeetings?: Array<{ meetingId?: string; title?: string }> };
+  people?: Array<{ sharedMeetings?: Array<{ meetingId?: string; title?: string }> }>;
+  openProblems?: Array<{ sourceMeetingId?: string | null; sourceMeetingTitle?: string | null }>;
+  companies?: Array<{ meetings?: Array<{ meetingId?: string; title?: string }> }>;
+}): PrepSourceRef[] {
+  const sources: PrepSourceRef[] = [];
+  const seen = new Set<string>();
+  const add = (meetingId: string | null | undefined, title: string | null | undefined) => {
+    const id = meetingId?.trim();
+    if (!id || seen.has(id) || sources.length >= PREP_SOURCE_CAP) return;
+    seen.add(id);
+    sources.push({ meetingId: id, title: title?.trim() || 'Meeting' });
+  };
+
+  for (const meeting of facts.you?.recentMeetings ?? []) add(meeting.meetingId, meeting.title);
+  for (const person of facts.people ?? []) {
+    for (const meeting of person.sharedMeetings ?? []) add(meeting.meetingId, meeting.title);
+  }
+  for (const problem of facts.openProblems ?? []) {
+    add(problem.sourceMeetingId, problem.sourceMeetingTitle);
+  }
+  for (const company of facts.companies ?? []) {
+    for (const meeting of company.meetings ?? []) add(meeting.meetingId, meeting.title);
+  }
+  return sources;
 }

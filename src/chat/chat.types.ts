@@ -174,6 +174,7 @@ export const AgentChannelContextSchema = z
     teamName: z.string().max(256).optional(),
     locale: z.string().max(64).optional(),
     timezone: z.string().max(128).optional(),
+    prepAnswer: z.object({ meetingTitle: z.string().max(300) }).optional(),
   })
   .catchall(z.unknown());
 

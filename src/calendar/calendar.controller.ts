@@ -5,6 +5,7 @@ import {
   HttpException,
   HttpStatus,
   Post,
+  Put,
   Param,
   Query,
   Body,
@@ -12,12 +13,17 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
+import { MeetingPrepService } from './meeting-prep.service';
 import { MeetingPrepReportService } from '../briefing';
 import { CALENDAR_FRESHNESS } from './calendar.constants';
 import { CurrentUser, Public, type RequestUser, ZodValidationPipe } from '../common';
 import {
   CalendarEventsQuerySchema,
+  PreparePrepReportSchema,
+  AnswerPrepQuestionSchema,
   type CalendarEventsQueryInput,
+  type PreparePrepReportInput,
+  type AnswerPrepQuestionInput,
   type CalendarEventResponse,
   type CalendarEventsResponse,
   type DismissEventResponse,
@@ -33,6 +39,7 @@ export class CalendarController {
     private readonly calendarSyncService: CalendarSyncService,
     private readonly calendarNotificationService: CalendarNotificationService,
     private readonly prepReports: MeetingPrepReportService,
+    private readonly meetingPrep: MeetingPrepService,
     private readonly configService: ConfigService,
   ) {}
 
@@ -73,6 +80,7 @@ export class CalendarController {
       attendees: event.attendees,
       attendeeProfiles: event.attendeeProfiles ?? null,
       isDismissed: event.isDismissed,
+      prep: event.prep ?? null,
     }));
 
     return { events: mappedEvents, freshness };
@@ -87,6 +95,36 @@ export class CalendarController {
       organizationId: user.organizationId,
       userId: user.id,
       calendarEventId: eventId,
+    });
+    return { report };
+  }
+
+  @Post('events/:eventId/prep-report')
+  async preparePrepReport(
+    @CurrentUser() user: RequestUser,
+    @Param('eventId') eventId: string,
+    @Body(new ZodValidationPipe(PreparePrepReportSchema)) body: PreparePrepReportInput,
+  ) {
+    const report = await this.meetingPrep.prepareNow({
+      organizationId: user.organizationId,
+      userId: user.id,
+      calendarEventId: eventId,
+      regenerate: body.regenerate,
+    });
+    return { report };
+  }
+
+  @Put('events/:eventId/prep-report/answer')
+  async answerPrepQuestion(
+    @CurrentUser() user: RequestUser,
+    @Param('eventId') eventId: string,
+    @Body(new ZodValidationPipe(AnswerPrepQuestionSchema)) body: AnswerPrepQuestionInput,
+  ) {
+    const report = await this.meetingPrep.answerFromDesktop({
+      organizationId: user.organizationId,
+      userId: user.id,
+      calendarEventId: eventId,
+      answer: body.answer,
     });
     return { report };
   }

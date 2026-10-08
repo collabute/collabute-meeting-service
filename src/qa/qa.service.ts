@@ -241,6 +241,7 @@ export class QaService {
       input.context,
       undefined,
       fileContext,
+      await this.loadPrepGoalSection(meetingId, userId, organizationId, userEmail),
     );
 
     // Save user message to DB
@@ -538,6 +539,7 @@ export class QaService {
       input.context,
       memoryAddendum,
       fileContext,
+      await this.loadPrepGoalSection(meetingId, userId, organizationId, userEmail),
     );
 
     // Save user message to DB
@@ -756,6 +758,26 @@ export class QaService {
     });
   }
 
+  private async loadPrepGoalSection(
+    meetingId: string,
+    userId: string,
+    organizationId?: string,
+    userEmail?: string,
+  ): Promise<string | null> {
+    if (!organizationId) return null;
+    return this.chatService.buildPrepGoalPromptSection(
+      {
+        userId,
+        userName: null,
+        userEmail: userEmail ?? '',
+        organizationId,
+        organizationName: null,
+      },
+      meetingId,
+      `meeting_${meetingId}_qa`,
+    );
+  }
+
   /**
    * Build system prompt with transcript context included
    */
@@ -764,6 +786,7 @@ export class QaService {
     context?: string,
     memoryAddendum?: string,
     fileContext?: string,
+    prepGoalSection?: string | null,
   ): string {
     let prompt = QA_SYSTEM_PROMPT;
 
@@ -777,6 +800,10 @@ export class QaService {
 
     if (fileContext) {
       prompt += `\n\n--- ATTACHED FILES (supplemental) ---\n${fileContext}`;
+    }
+
+    if (prepGoalSection) {
+      prompt += `\n\n${prepGoalSection}`;
     }
 
     prompt += `\n\n--- FULL TRANSCRIPT (primary source of truth) ---\n${transcript}`;

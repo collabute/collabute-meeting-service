@@ -21,7 +21,7 @@ Return:
 - mode: "question" or "report"
 - imessage: the phone text. A question, or a short version of the note plus one line that the full note is on this meeting in Collabute. No headings. Do not mention logos.
 - note: the desktop note, markdown or prose, only claims present in the facts. Empty when mode is "question". This is the text they can select.
-- subjects: objects { kind: "person" | "company", label, domain } taken from the facts. domain is null when that subject has no domain. The interface uses domain for a logo. Do not invent subjects. Do not write image URLs. logoUrl in the facts is not for the note.
+- subjects: objects { kind: "person" | "company", label, domain } taken from the facts. domain is null when that subject has no domain. Do not invent subjects. Do not write image URLs.
 
 Phone text is short. Do not mention that you are an AI.`;
 

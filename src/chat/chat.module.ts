@@ -7,6 +7,7 @@ import { HomeChatHistoryService } from './home-chat-history.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { RunService } from './run.service';
 import { AiModule } from '../ai';
+import { BriefingModule } from '../briefing';
 import { CalendarModule } from '../calendar';
 import { GmailModule } from '../gmail';
 import { MeetingsModule } from '../meetings';
@@ -27,6 +28,7 @@ import { TaskDestinationService } from '../task-destination';
 @Module({
   imports: [
     AiModule,
+    BriefingModule,
     CalendarModule,
     GmailModule,
     MeetingsModule,
