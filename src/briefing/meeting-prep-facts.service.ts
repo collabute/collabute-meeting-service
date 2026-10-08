@@ -9,7 +9,6 @@ import {
 } from '../common';
 import { fetchHomepageSnippet, type HomepageSnippet } from './homepage-snippet';
 import {
-  companyLogoUrl,
   companyMemoryLines,
   groupOutsideCompanies,
   stripAudienceLabel,
@@ -20,7 +19,7 @@ export interface PrepPersonFact {
   name: string;
   email: string;
   isInternalUser: boolean;
-  sharedMeetings: Array<{ title: string; summary?: string }>;
+  sharedMeetings: Array<{ meetingId: string; title: string; summary?: string }>;
   jointDecisions: Array<{ title: string }>;
   openSharedTasks: Array<{ title: string; status: string }>;
   topics: string[];
@@ -30,10 +29,9 @@ export interface PrepPersonFact {
 export interface PrepCompanyFact {
   domain: string;
   name: string;
-  logoUrl: string;
   attendees: Array<{ email: string; name: string | null }>;
   companyBrain: Array<{ title: string; excerpt: string }>;
-  meetings: Array<{ title: string; excerpt: string }>;
+  meetings: Array<{ meetingId: string; title: string; excerpt: string }>;
   memory: string[];
   homepage: HomepageSnippet | null;
 }
@@ -42,6 +40,7 @@ export interface PrepOpenProblem {
   kind: 'blocker' | 'decision_request';
   title: string;
   detail: string;
+  sourceMeetingId: string | null;
   sourceMeetingTitle: string | null;
 }
 
@@ -49,7 +48,7 @@ export interface MeetingPrepFacts {
   meeting: { title: string; startsAt: string };
   organization: { name: string; primaryDomain: string | null };
   you: {
-    recentMeetings: Array<{ title: string; summary?: string }>;
+    recentMeetings: Array<{ meetingId: string; title: string; summary?: string }>;
     openTasks: Array<{ title: string; status: string }>;
   };
   people: PrepPersonFact[];
@@ -119,6 +118,7 @@ export class MeetingPrepFactsService {
         recentMeetings: (input.relationship?.self.recentMeetings ?? [])
           .slice(0, 5)
           .map((meeting) => ({
+            meetingId: meeting.id,
             title: meeting.title,
             ...(meeting.summary ? { summary: meeting.summary } : {}),
           })),
@@ -132,6 +132,7 @@ export class MeetingPrepFactsService {
         email: participant.email,
         isInternalUser: participant.isInternalUser,
         sharedMeetings: participant.sharedMeetings.slice(0, 5).map((meeting) => ({
+          meetingId: meeting.id,
           title: meeting.title,
           ...(meeting.summary ? { summary: meeting.summary } : {}),
         })),
@@ -189,6 +190,7 @@ export class MeetingPrepFactsService {
       kind: problem.kind,
       title: problem.title,
       detail: problem.detail,
+      sourceMeetingId: problem.sourceMeetingId,
       sourceMeetingTitle: problem.sourceMeetingTitle,
     }));
   }
@@ -211,7 +213,6 @@ export class MeetingPrepFactsService {
     return {
       domain: company.domain,
       name: company.name,
-      logoUrl: companyLogoUrl(company.domain),
       attendees: company.attendees,
       companyBrain,
       meetings: meetingHits,
@@ -256,6 +257,7 @@ export class MeetingPrepFactsService {
     try {
       const rows = await this.drizzle.db
         .select({
+          meetingId: meetings.id,
           title: meetings.title,
           excerpt: meetingSearchChunks.text,
         })
@@ -268,10 +270,9 @@ export class MeetingPrepFactsService {
       const hits: PrepCompanyFact['meetings'] = [];
       for (const row of rows) {
         const title = row.title?.trim() || 'Meeting';
-        const key = `${title}:${row.excerpt.slice(0, 80)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        hits.push({ title, excerpt: clip(row.excerpt) });
+        if (seen.has(row.meetingId)) continue;
+        seen.add(row.meetingId);
+        hits.push({ meetingId: row.meetingId, title, excerpt: clip(row.excerpt) });
         if (hits.length === 3) break;
       }
       return hits;

@@ -8,6 +8,7 @@ export * from './transcriptions';
 export * from './summaries';
 export * from './calendar';
 export * from './meeting-prep-reports';
+export * from './ai-behavior-preferences';
 export * from './conversations';
 export * from './home-chat';
 export * from './meeting-shares';

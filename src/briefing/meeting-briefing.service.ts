@@ -21,7 +21,7 @@ Return:
 - mode: "question" or "report"
 - imessage: the phone text. A question, or a short version of the note plus one line that the full note is on this meeting in Collabute. No headings. Do not mention logos.
 - note: the desktop note, markdown or prose, only claims present in the facts. Empty when mode is "question". This is the text they can select.
-- subjects: objects { kind: "person" | "company", label, domain } taken from the facts. domain is null when that subject has no domain. The interface uses domain for a logo. Do not invent subjects. Do not write image URLs. logoUrl in the facts is not for the note.
+- subjects: objects { kind: "person" | "company", label, domain } taken from the facts. domain is null when that subject has no domain. Do not invent subjects. Do not write image URLs.
 
 Phone text is short. Do not mention that you are an AI.`;
 
@@ -50,7 +50,15 @@ export interface MeetingPrepDraft {
 export interface GeneratePrepInput {
   event: CalendarEvent;
   facts: MeetingPrepFacts;
+  /**
+   * Epoch ms by which the model must answer. Set on the on-demand path so the
+   * request finishes inside the gateway's 30s route timeout; the cron has none.
+   */
+  deadline?: number;
 }
+
+/** Below this, a model call cannot realistically finish; fail fast instead. */
+const MIN_MODEL_BUDGET_MS = 3_000;
 
 @Injectable()
 export class MeetingBriefingService {
@@ -65,6 +73,12 @@ export class MeetingBriefingService {
   async generate(input: GeneratePrepInput): Promise<MeetingPrepDraft | null> {
     if (!this.aiService.isAvailable()) {
       this.logger.warn(`Prep model unavailable for event=${input.event.id}`);
+      return null;
+    }
+
+    const budgetMs = input.deadline === undefined ? undefined : input.deadline - Date.now();
+    if (budgetMs !== undefined && budgetMs < MIN_MODEL_BUDGET_MS) {
+      this.logger.warn(`Prep generation skipped for event=${input.event.id}: deadline reached`);
       return null;
     }
 
@@ -87,6 +101,9 @@ export class MeetingBriefingService {
         instructions: PREP_SYSTEM_PROMPT,
         prompt: JSON.stringify(prepFactsForModel(input.facts)),
         output: Output.object({ schema: PrepReportSchema }),
+        ...(budgetMs === undefined
+          ? {}
+          : { abortSignal: AbortSignal.timeout(budgetMs), maxRetries: 0 }),
       });
 
       if (!output) return null;

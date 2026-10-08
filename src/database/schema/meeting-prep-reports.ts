@@ -6,11 +6,18 @@ import { createId } from './utils';
 
 export type MeetingPrepMode = 'question' | 'report';
 export type MeetingPrepSubjectKind = 'person' | 'company';
+export type MeetingPrepAnswerSource = 'desktop' | 'imessage';
+export type MeetingPrepDeliveryChannel = 'imessage' | 'slack' | 'teams';
 
 export interface MeetingPrepSubject {
   kind: MeetingPrepSubjectKind;
   label: string;
   domain: string | null;
+}
+
+export interface MeetingPrepSource {
+  meetingId: string;
+  title: string;
 }
 
 export const meetingPrepReports = pgTable(
@@ -31,6 +38,12 @@ export const meetingPrepReports = pgTable(
     imessage: text('imessage').notNull(),
     note: text('note').notNull().default(''),
     subjects: jsonb('subjects').$type<MeetingPrepSubject[]>().notNull().default([]),
+    answer: text('answer'),
+    answeredAt: timestamp('answered_at', { withTimezone: true }),
+    answerSource: text('answer_source').$type<MeetingPrepAnswerSource>(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    deliveredVia: text('delivered_via').$type<MeetingPrepDeliveryChannel>(),
+    sources: jsonb('sources').$type<MeetingPrepSource[]>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
