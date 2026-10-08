@@ -13,6 +13,7 @@ overrides:
   '@grpc/grpc-js': 1.14.5
   brace-expansion: 5.0.12
   braces: file:vendor/braces-3.0.4.tgz
+  sprintf-js: file:vendor/sprintf-js-1.1.4.tgz
   engine.io: 6.6.11
   browserslist: 4.28.9
   esbuild: '>=0.28.1'
@@ -4476,8 +4477,9 @@ packages:
     resolution: {integrity: sha512-UcjcJOWknrNkF6PLX83qcHM6KHgVKNkV62Y8a5uYDVv9ydGQVwAHMKqHdJje1VTWpljG0WYpCDhrCdAOYH4TWg==}
     engines: {node: '>= 10.x'}
 
-  sprintf-js@1.0.3:
-    resolution: {integrity: sha512-D9cPgkvLlV3t3IzL0D0YLvGA9Ahk4PcvVwUbN0dSGr1aP0Nrt4AEnTUbuGvquEC0mA64Gqt1fzirlRs5ibXx8g==}
+  sprintf-js@file:vendor/sprintf-js-1.1.4.tgz:
+    resolution: {integrity: sha512-oe1pMe4D5b9Ev5RjQWAoBmc6Jh70ksI1wBFCP84nIX9w32Y66OexlMnuEK7dlbmnhYUKt50XHZEp3y+CbMjegA==, tarball: file:vendor/sprintf-js-1.1.4.tgz}
+    version: 1.1.4
 
   stack-utils@2.0.6:
     resolution: {integrity: sha512-XlkWvfIm6RmsWtNJx+uqtKLS8eqFbxUg0ZzLXqY0caEy9l7hruX8IpiDnjsLavoBgqCCR71TqWO8MaXYheJ3RQ==}
@@ -7646,7 +7648,7 @@ snapshots:
 
   argparse@1.0.10:
     dependencies:
-      sprintf-js: 1.0.3
+      sprintf-js: file:vendor/sprintf-js-1.1.4.tgz
 
   argparse@2.0.1: {}
 
@@ -9850,7 +9852,7 @@ snapshots:
 
   split2@4.2.0: {}
 
-  sprintf-js@1.0.3: {}
+  sprintf-js@file:vendor/sprintf-js-1.1.4.tgz: {}
 
   stack-utils@2.0.6:
     dependencies:
