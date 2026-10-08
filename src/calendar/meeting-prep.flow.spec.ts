@@ -263,7 +263,7 @@ runFlow('pre-meeting prep flow (real database)', () => {
   });
 
   it('claims only a reply from the owner, after delivery, before the meeting ends', async () => {
-    const claim = (userId: string, receivedAt: Date) =>
+    const claim = (userId: string, receivedAt: Date, previousInboundAt?: Date) =>
       request(app.getHttpServer())
         .post('/internal/prep-reports/claim-answer')
         .set('x-internal-service-key', INTERNAL_KEY)
@@ -272,6 +272,7 @@ runFlow('pre-meeting prep flow (real database)', () => {
           userId,
           text: 'Agree on the pricing tier',
           receivedAt: receivedAt.toISOString(),
+          previousInboundAt: previousInboundAt?.toISOString(),
           channel: 'imessage',
         });
 
@@ -283,7 +284,10 @@ runFlow('pre-meeting prep flow (real database)', () => {
       claimed: false,
     });
 
-    const claimed = await claim(ids.owner, new Date());
+    // The user already texted something else after the question went out.
+    expect((await claim(ids.owner, new Date(), new Date())).body).toEqual({ claimed: false });
+
+    const claimed = await claim(ids.owner, new Date(), new Date(Date.now() - 60 * MINUTE_MS));
     expect(claimed.status).toBe(201);
     expect(claimed.body).toEqual({ claimed: true, meetingTitle: 'Acme renewal' });
 

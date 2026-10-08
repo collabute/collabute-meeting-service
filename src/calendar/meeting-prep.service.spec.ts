@@ -113,6 +113,19 @@ describe('MeetingPrepService.deliverBriefing', () => {
     expect(prepReports.markDelivered).toHaveBeenCalledWith('report-1', 'imessage');
   });
 
+  it('does not DM a question the user already answered on desktop', async () => {
+    const { service, commsClient, prepReports, drizzle } = buildService();
+    prepReports.findByCalendarEvent.mockResolvedValue(
+      buildReport({ answer: 'Agree on pricing', answerSource: 'desktop' }),
+    );
+
+    await service.deliverBriefing(buildEvent());
+
+    expect(commsClient.sendDirectMessageToUser).not.toHaveBeenCalled();
+    expect(prepReports.markDelivered).not.toHaveBeenCalled();
+    expect(drizzle.set).toHaveBeenCalledWith({ briefingSentAt: expect.any(Date) });
+  });
+
   it('does not record delivery when the DM was not delivered', async () => {
     const { service, commsClient, prepReports } = buildService();
     prepReports.findByCalendarEvent.mockResolvedValue(buildReport());
@@ -194,6 +207,38 @@ describe('MeetingPrepService.prepareNow', () => {
     );
   });
 
+  it('gives the model a deadline inside the gateway timeout', async () => {
+    const { service, briefingService } = buildService();
+    briefingService.generate.mockResolvedValue(null);
+    const before = Date.now();
+
+    await expect(service.prepareNow({ ...scope, regenerate: false })).rejects.toBeInstanceOf(
+      HttpException,
+    );
+    const [{ deadline }] = briefingService.generate.mock.calls[0] as [{ deadline: number }];
+    expect(deadline).toBeGreaterThan(before);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 25_000);
+  });
+
+  it('rejects a second prepare for the same event while the first is running', async () => {
+    const { service, briefingService, prepReports } = buildService();
+    let finish: (value: null) => void = () => undefined;
+    briefingService.generate.mockReturnValue(
+      new Promise<null>((resolve) => {
+        finish = resolve;
+      }),
+    );
+
+    const first = service.prepareNow({ ...scope, regenerate: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = service.prepareNow({ ...scope, regenerate: false });
+
+    await expect(second).rejects.toMatchObject({ status: 409 });
+    finish(null);
+    await expect(first).rejects.toMatchObject({ status: 503 });
+    expect(prepReports.save).not.toHaveBeenCalled();
+  });
+
   it('generates, stores and announces a new report without sending a DM', async () => {
     const { service, briefingService, commsClient, prepFacts, prepReports, wsService } =
       buildService();
@@ -230,6 +275,15 @@ describe('MeetingPrepService.prepareNow', () => {
   });
 });
 
+describe('MeetingPrepService.hasStoredReport', () => {
+  it('treats a failed lookup as no report so the reminder still goes out', async () => {
+    const { service, prepReports } = buildService();
+    prepReports.findByCalendarEvent.mockRejectedValue(new Error('connection reset'));
+
+    await expect(service.hasStoredReport(buildEvent())).resolves.toBe(false);
+  });
+});
+
 describe('MeetingPrepService.claimChatAnswer', () => {
   it('announces a claimed answer to the report owner', async () => {
     const { service, prepReports, wsService } = buildService();
@@ -249,6 +303,25 @@ describe('MeetingPrepService.claimChatAnswer', () => {
       }),
     ).resolves.toEqual({ claimed: true, meetingTitle: 'Acme renewal' });
     expect(wsService.emitMeetingPrepReady).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the previous inbound time so only the first reply can claim', async () => {
+    const { service, prepReports } = buildService();
+    prepReports.claimAnswer.mockResolvedValue(null);
+    const previousInboundAt = new Date(Date.now() - 60_000);
+
+    await service.claimChatAnswer({
+      organizationId: 'org-1',
+      userId: 'user-1',
+      text: 'remind me to email Sam',
+      receivedAt: new Date(),
+      previousInboundAt,
+      channel: 'imessage',
+    });
+
+    expect(prepReports.claimAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ previousInboundAt }),
+    );
   });
 
   it('reports no claim when there is no open question', async () => {

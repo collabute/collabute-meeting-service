@@ -9,6 +9,8 @@ const ClaimAnswerBodySchema = z.object({
   userId: z.string().min(1),
   text: z.string().trim().min(1).max(4_000),
   receivedAt: z.string().datetime(),
+  /** When the user's previous message arrived; only the first reply after the question claims it. */
+  previousInboundAt: z.string().datetime().optional(),
   channel: z.literal('imessage'),
 });
 
@@ -48,6 +50,9 @@ export class MeetingPrepInternalController {
     return this.meetingPrep.claimChatAnswer({
       ...parsed.data,
       receivedAt: new Date(parsed.data.receivedAt),
+      previousInboundAt: parsed.data.previousInboundAt
+        ? new Date(parsed.data.previousInboundAt)
+        : undefined,
     });
   }
 }

@@ -26,6 +26,8 @@ import { collectPrepSources } from '../briefing/meeting-prep-facts';
 import { WebSocketService } from '../websocket/websocket.service';
 
 const REGENERATE_COOLDOWN_MS = 60_000;
+/** Leaves headroom under the gateway's 30s route timeout for "Prepare now". */
+const PREPARE_NOW_BUDGET_MS = 25_000;
 const MAX_ANSWER_LENGTH = 2_000;
 
 interface OwnerScope {
@@ -45,6 +47,7 @@ export type ClaimChatAnswerResult =
 @Injectable()
 export class MeetingPrepService {
   private readonly logger = new Logger(MeetingPrepService.name);
+  private readonly preparing = new Set<string>();
 
   constructor(
     private readonly drizzle: DrizzleService,
@@ -78,6 +81,14 @@ export class MeetingPrepService {
       return;
     }
 
+    if (report.mode === 'question' && report.answer) {
+      // Answered on desktop after "Prepare now": asking again would be noise,
+      // and a reply could be claimed by another meeting's open question.
+      this.logger.debug(`Prep question for event ${event.id} already answered; skipping DM`);
+      await this.markBriefingSent(event.id);
+      return;
+    }
+
     const platform = await this.commsClient.pickDeliveryPlatform(scope);
     if (!platform) {
       this.logger.debug(
@@ -105,6 +116,7 @@ export class MeetingPrepService {
   async prepareNow(
     scope: OwnerScope & { calendarEventId: string; regenerate: boolean },
   ): Promise<MeetingPrepReportView> {
+    const deadline = Date.now() + PREPARE_NOW_BUDGET_MS;
     if (!(await this.isPrepEnabled(scope.userId))) {
       throw new ForbiddenException('Meeting prep is turned off in AI Behavior.');
     }
@@ -128,7 +140,18 @@ export class MeetingPrepService {
       );
     }
 
-    const report = await this.generateAndStore(event, scope.organizationId);
+    // The cooldown check above is not atomic; this stops a double click from
+    // running the model twice on this instance.
+    if (this.preparing.has(event.id)) {
+      throw new HttpException('Prep is already being prepared.', HttpStatus.CONFLICT);
+    }
+    this.preparing.add(event.id);
+    let report: MeetingPrepReportView | null;
+    try {
+      report = await this.generateAndStore(event, scope.organizationId, deadline);
+    } finally {
+      this.preparing.delete(event.id);
+    }
     if (!report) {
       throw new HttpException(
         "Couldn't prepare this meeting. Try again.",
@@ -154,7 +177,12 @@ export class MeetingPrepService {
   }
 
   async claimChatAnswer(
-    scope: OwnerScope & { text: string; receivedAt: Date; channel: 'imessage' },
+    scope: OwnerScope & {
+      text: string;
+      receivedAt: Date;
+      previousInboundAt?: Date;
+      channel: 'imessage';
+    },
   ): Promise<ClaimChatAnswerResult> {
     const claimed = await this.prepReports.claimAnswer({
       ...scope,
@@ -167,14 +195,20 @@ export class MeetingPrepService {
     return { claimed: true, meetingTitle: claimed.meetingTitle };
   }
 
+  /** Best-effort: a lookup failure must never block the meeting reminder. */
   async hasStoredReport(event: CalendarEvent): Promise<boolean> {
     if (!event.organizationId) return false;
-    const report = await this.prepReports.findByCalendarEvent({
-      organizationId: event.organizationId,
-      userId: event.userId,
-      calendarEventId: event.id,
-    });
-    return report !== null;
+    try {
+      const report = await this.prepReports.findByCalendarEvent({
+        organizationId: event.organizationId,
+        userId: event.userId,
+        calendarEventId: event.id,
+      });
+      return report !== null;
+    } catch (error) {
+      this.logger.warn(`Prep report lookup failed for event=${event.id}`, error);
+      return false;
+    }
   }
 
   /**
@@ -195,6 +229,7 @@ export class MeetingPrepService {
   private async generateAndStore(
     event: CalendarEvent,
     organizationId: string,
+    deadline?: number,
   ): Promise<MeetingPrepReportView | null> {
     const participants = this.buildParticipants(event, await this.findOwnerEmail(event.userId));
 
@@ -217,7 +252,7 @@ export class MeetingPrepService {
     });
 
     const facts = await this.prepFacts.build({ event, participants, relationship });
-    const draft = await this.briefingService.generate({ event, facts });
+    const draft = await this.briefingService.generate({ event, facts, deadline });
     if (!draft) {
       return null;
     }

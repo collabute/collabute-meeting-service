@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
 import {
   DrizzleService,
   calendarEvents,
@@ -57,7 +57,11 @@ interface OwnerScope {
 export class MeetingPrepReportService {
   constructor(private readonly drizzle: DrizzleService) {}
 
-  /** Upserts the report for the event. A regenerated report keeps any answer. */
+  /**
+   * Upserts the report for the event. Regenerating replaces the question, so the
+   * old answer and delivery state are cleared: an answer to the previous
+   * question must never be stored or shown against the new one.
+   */
   async save(input: SaveMeetingPrepReportInput): Promise<MeetingPrepReportView> {
     const meetingId = await this.findMeetingId(input.organizationId, input.calendarEventId);
 
@@ -83,6 +87,11 @@ export class MeetingPrepReportService {
           note: input.note,
           subjects: input.subjects,
           sources: storedSources(input.sources),
+          answer: null,
+          answeredAt: null,
+          answerSource: null,
+          deliveredAt: null,
+          deliveredVia: null,
           createdAt: new Date(),
         },
       })
@@ -123,11 +132,18 @@ export class MeetingPrepReportService {
   /**
    * Treats an inbound chat reply as the answer to the latest open prep question:
    * the question went out on the same channel before the reply, is still
-   * unanswered, and its meeting has not ended. The `answer IS NULL` guard makes
-   * concurrent replies claim it once.
+   * unanswered, and its meeting has not ended. Only the first message after the
+   * question counts: when the user already sent something since it went out
+   * (`previousInboundAt`), later messages are ordinary chat. The
+   * `answer IS NULL` guard makes concurrent replies claim it once.
    */
   async claimAnswer(
-    scope: OwnerScope & { text: string; receivedAt: Date; channel: 'imessage' },
+    scope: OwnerScope & {
+      text: string;
+      receivedAt: Date;
+      previousInboundAt?: Date;
+      channel: 'imessage';
+    },
   ): Promise<ClaimedPrepAnswer | null> {
     const [open] = await this.drizzle.db
       .select({ id: meetingPrepReports.id, meetingTitle: calendarEvents.title })
@@ -142,6 +158,9 @@ export class MeetingPrepReportService {
           eq(meetingPrepReports.deliveredVia, scope.channel),
           isNotNull(meetingPrepReports.deliveredAt),
           lte(meetingPrepReports.deliveredAt, scope.receivedAt),
+          scope.previousInboundAt
+            ? gt(meetingPrepReports.deliveredAt, scope.previousInboundAt)
+            : undefined,
           gte(calendarEvents.endTime, scope.receivedAt),
         ),
       )
