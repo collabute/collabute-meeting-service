@@ -27,6 +27,7 @@ export const ServerEvents = {
   MEETING_OVERVIEW_COMPLETED: 'meeting:overview-completed',
   MEETING_OVERVIEW_FAILED: 'meeting:overview-failed',
   MEETING_SHARE_READY: 'meeting:share-ready',
+  MEETING_PREP_READY: 'meeting:prep-ready',
   INBOX_NOTIFICATION: 'inbox:notification',
   ERROR: 'error',
 } as const;
@@ -247,6 +248,8 @@ export interface CalendarEventReminderPayload {
   attendees?: string[];
   /** Memory-enriched context notes (e.g. attendee tasks, recent decisions) */
   contextNotes?: string;
+  /** Set on the 10-minute reminder when a prep report is already stored. */
+  prepReady?: boolean;
 }
 
 export interface CalendarWatchSyncStartedPayload {
@@ -318,6 +321,12 @@ export interface InboxNotificationPayload {
 }
 
 // Post-meeting share content ready
+/** A prep report was created, regenerated or answered. The desktop refetches it. */
+export interface MeetingPrepReadyPayload {
+  calendarEventId: string;
+  meetingId: string | null;
+}
+
 export interface MeetingShareReadyPayload {
   meetingId: string;
   title: string;

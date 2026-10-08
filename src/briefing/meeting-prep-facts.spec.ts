@@ -1,4 +1,5 @@
 import {
+  collectPrepSources,
   companyMemoryLines,
   groundPrepSubjects,
   groupOutsideCompanies,
@@ -162,5 +163,28 @@ describe('companyMemoryLines', () => {
         { domain: 'meta.com', name: 'Meta' },
       ),
     ).toEqual([]);
+  });
+});
+
+describe('collectPrepSources', () => {
+  it('keeps meeting ids from facts, capped and without duplicates', () => {
+    const sources = collectPrepSources({
+      you: { recentMeetings: [{ meetingId: 'meet-1', title: 'Kickoff' }] },
+      people: [{ sharedMeetings: [{ meetingId: 'meet-1', title: 'Kickoff' }] }],
+      openProblems: [{ sourceMeetingId: 'meet-2', sourceMeetingTitle: 'Pricing review' }],
+      companies: [{ meetings: [{ meetingId: 'meet-3', title: 'Acme sync' }] }],
+    });
+
+    expect(sources).toEqual([
+      { meetingId: 'meet-1', title: 'Kickoff' },
+      { meetingId: 'meet-2', title: 'Pricing review' },
+      { meetingId: 'meet-3', title: 'Acme sync' },
+    ]);
+  });
+
+  it('returns nothing when facts have no meeting ids', () => {
+    expect(collectPrepSources({ people: [{ sharedMeetings: [{ title: 'Untitled' }] }] })).toEqual(
+      [],
+    );
   });
 });

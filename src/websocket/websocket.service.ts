@@ -24,6 +24,7 @@ import {
   type MeetingOverviewCompletedPayload,
   type MeetingOverviewFailedPayload,
   type MeetingShareReadyPayload,
+  type MeetingPrepReadyPayload,
   type InboxNotificationPayload,
   type MeetingModeChangedPayload,
 } from './websocket.types';
@@ -149,6 +150,10 @@ export class WebSocketService {
   // Post-meeting share content ready
   emitMeetingShareReady(userId: string, payload: MeetingShareReadyPayload): void {
     this.emitToUser(userId, ServerEvents.MEETING_SHARE_READY, payload);
+  }
+
+  emitMeetingPrepReady(userId: string, payload: MeetingPrepReadyPayload): void {
+    this.emitToUser(userId, ServerEvents.MEETING_PREP_READY, payload);
   }
 
   // Inbox notification (desktop app inbox UI)
