@@ -1,4 +1,6 @@
 overrides:
+  # GHSA-8r5x-fm3f-whwj, GHSA-p8wg-vrv2-v86f, GHSA-xw65-4hp5-5hc7: handlebars 4.7.9 → 4.7.10.
+  handlebars: 4.7.10
   '@ai-sdk/provider-utils@>=4.0.0 <5.0.0': 4.0.51
   '@opentelemetry/core': ^2.8.0
   '@opentelemetry/propagator-jaeger': 2.10.0
