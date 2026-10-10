@@ -261,6 +261,18 @@ export class VercelAiService implements OnModuleDestroy {
    * The requested model is centrally pinned to anthropic/claude-haiku-5.5.
    */
   async *streamChatText(request: ChatCompletionRequest): AsyncGenerator<string> {
+    for await (const event of this.streamChatTextEvents(request)) {
+      if (event.type === 'chunk') yield event.content;
+    }
+  }
+
+  /**
+   * Same as `streamChatText`, but also yields the model's thinking as
+   * `reasoning` events so chat surfaces can show it live.
+   */
+  async *streamChatTextEvents(
+    request: ChatCompletionRequest,
+  ): AsyncGenerator<{ type: 'chunk' | 'reasoning'; content: string }> {
     if (!this.provider) {
       throw new Error('OpenRouter not configured');
     }
@@ -285,7 +297,11 @@ export class VercelAiService implements OnModuleDestroy {
     let rawFinishReason: string | undefined;
     for await (const part of result.fullStream) {
       if (part.type === 'text-delta') {
-        if (part.text) yield part.text;
+        if (part.text) yield { type: 'chunk', content: part.text };
+        continue;
+      }
+      if (part.type === 'reasoning-delta') {
+        if (part.text) yield { type: 'reasoning', content: part.text };
         continue;
       }
       if (part.type === 'finish' || part.type === 'finish-step') {

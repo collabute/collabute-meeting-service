@@ -393,7 +393,7 @@ export class QaService {
           }
         }
       } else {
-        const generator = this.aiService.streamChatText({
+        const generator = this.aiService.streamChatTextEvents({
           model: DEFAULT_CHAT_MODEL,
           messages,
           maxOutputTokens: 2048,
@@ -410,12 +410,16 @@ export class QaService {
           ),
         });
 
-        for await (const chunk of generator) {
+        for await (const event of generator) {
+          if (event.type === 'reasoning') {
+            yield { type: 'reasoning', content: event.content };
+            continue;
+          }
           if (timeToFirstChunkMs === null) {
             timeToFirstChunkMs = Date.now() - requestStartedAt;
           }
-          fullResponse += chunk;
-          yield { type: 'chunk', content: chunk };
+          fullResponse += event.content;
+          yield { type: 'chunk', content: event.content };
         }
       }
 
