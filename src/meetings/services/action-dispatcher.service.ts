@@ -233,6 +233,7 @@ export class ActionDispatcherService {
       description: action.proposal.body?.trim() || action.span.quote || undefined,
       providerType: action.proposal.providerType ?? undefined,
       assigneeExternalId: action.proposal.assigneeExternalId ?? undefined,
+      assigneeName: action.proposal.assigneeName ?? undefined,
       dueDate: action.proposal.dueDate ?? undefined,
       sourceSegmentId: action.span.segmentId ?? undefined,
       sourceStartTime: action.span.startTime ?? undefined,

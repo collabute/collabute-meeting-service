@@ -105,6 +105,7 @@ describe('ActionDispatcherService', () => {
       description: 'Sara, can you own the redirect fix?',
       providerType: 'LINEAR',
       assigneeExternalId: undefined,
+      assigneeName: undefined,
       dueDate: undefined,
       sourceSegmentId: 'seg_10',
       sourceStartTime: 1722,

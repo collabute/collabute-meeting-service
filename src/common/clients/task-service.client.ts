@@ -148,6 +148,8 @@ export interface CreateTaskFromActionInput {
   description?: string;
   providerType?: 'LINEAR' | 'JIRA' | 'ASANA' | 'MONDAY';
   assigneeExternalId?: string;
+  /** Spoken name; task-service matches it when no id is given. */
+  assigneeName?: string;
   dueDate?: string;
   sourceSegmentId?: string;
   sourceStartTime?: number;
@@ -308,6 +310,7 @@ export class TaskServiceClient {
           description: input.description,
           providerType: input.providerType,
           assigneeExternalId: input.assigneeExternalId,
+          assigneeName: input.assigneeName,
           dueDate: input.dueDate,
           sourceSegmentId: input.sourceSegmentId,
           sourceStartTime: input.sourceStartTime,
