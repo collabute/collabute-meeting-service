@@ -63,6 +63,13 @@ export interface ScheduleRunRecord {
   updatedAt: string;
 }
 
+export interface ScheduleRunBundle {
+  run: ScheduleRunRecord;
+  schedule: ScheduleRecord;
+  // Absent on gateway builds that predate it.
+  user?: { name: string | null };
+}
+
 const TIMEOUT = 30_000;
 
 /**
@@ -101,10 +108,8 @@ export class GatewayScheduleClient {
   }
 
   /** Resolves `null` only for a genuine 404 (run deleted); every other failure throws. */
-  async getRun(
-    runId: string,
-  ): Promise<{ run: ScheduleRunRecord; schedule: ScheduleRecord } | null> {
-    return this.requestOrThrow<{ run: ScheduleRunRecord; schedule: ScheduleRecord }>(
+  async getRun(runId: string): Promise<ScheduleRunBundle | null> {
+    return this.requestOrThrow<ScheduleRunBundle>(
       'GET',
       `/api/schedules/internal/runs/${runId}`,
       undefined,
@@ -144,6 +149,9 @@ export class GatewayScheduleClient {
     status: 'completed' | 'failed';
     title: string;
     description?: string;
+    scheduleName?: string;
+    timezone?: string;
+    recurring?: boolean;
   }): Promise<void> {
     if (!this.gatewayUrl || !this.internalKey) {
       this.logger.warn('Gateway schedule client not configured');

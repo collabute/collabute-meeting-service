@@ -1,4 +1,55 @@
-import { formatScheduleRunImessage } from './schedule.workflow';
+import {
+  buildScheduledRunPrompt,
+  formatScheduleRunImessage,
+  splitScheduleReport,
+} from './schedule.workflow';
+
+describe('splitScheduleReport', () => {
+  it('lifts the leading headline into the title', () => {
+    expect(
+      splitScheduleReport('# Two things need you\n\nMorning, Sam. Maya is blocked.', 'Daily brief'),
+    ).toEqual({ title: 'Two things need you', body: 'Morning, Sam. Maya is blocked.' });
+  });
+
+  it('falls back to the schedule name when there is no headline', () => {
+    expect(splitScheduleReport('Morning, Sam.', 'Daily brief')).toEqual({
+      title: 'Daily brief',
+      body: 'Morning, Sam.',
+    });
+  });
+});
+
+describe('buildScheduledRunPrompt', () => {
+  it('addresses the reader by first name in their timezone', () => {
+    const prompt = buildScheduledRunPrompt({
+      scheduleName: 'Daily brief',
+      schedulePrompt: 'Tell me what needs me today.',
+      trustMode: 'ask_first',
+      timezone: 'Europe/Istanbul',
+      readerName: 'Sam Rivera',
+      now: new Date('2026-10-10T06:00:00Z'),
+    });
+
+    expect(prompt).toContain('for Sam.');
+    expect(prompt).toContain('Saturday, October 10 at 9:00');
+    expect(prompt).toContain('greet Sam by first name');
+    expect(prompt.endsWith('Tell me what needs me today.')).toBe(true);
+  });
+
+  it('survives an unknown timezone and a missing name', () => {
+    const prompt = buildScheduledRunPrompt({
+      scheduleName: 'Daily brief',
+      schedulePrompt: 'x',
+      trustMode: 'ask_first',
+      timezone: 'Not/AZone',
+      readerName: null,
+      now: new Date('2026-10-10T06:00:00Z'),
+    });
+
+    expect(prompt).toContain('for the person who set it up');
+    expect(prompt).toContain('UTC');
+  });
+});
 
 describe('formatScheduleRunImessage', () => {
   it('prefixes schedule name and truncates long reports', () => {
