@@ -139,6 +139,29 @@ const TIMEOUT = 10000;
  * Client for Task Management Service Linear API.
  * Used by AI tools to create/update Linear issues.
  */
+export interface CreateTaskFromActionInput {
+  organizationId: string;
+  userId: string;
+  actionId: string;
+  meetingId: string;
+  title: string;
+  description?: string;
+  providerType?: 'LINEAR' | 'JIRA' | 'ASANA' | 'MONDAY';
+  assigneeExternalId?: string;
+  dueDate?: string;
+  sourceSegmentId?: string;
+  sourceStartTime?: number;
+}
+
+export interface CreateTaskFromActionResult {
+  /** external_tasks.id */
+  internalTaskId?: string;
+  externalTaskId?: string;
+  externalTaskKey?: string;
+  externalTaskUrl?: string;
+  error?: string;
+}
+
 @Injectable()
 export class TaskServiceClient {
   private readonly logger = new Logger(TaskServiceClient.name);
@@ -266,45 +289,40 @@ export class TaskServiceClient {
   }
 
   /**
-   * Create a task from a detected meeting action.
-   * POSTs to /internal/tasks — assumed path (no confirmed create-task endpoint in codebase).
+   * Create a ticket from a detected meeting action, in the organization's task
+   * provider. Task-service is idempotent per action, so a retry returns the
+   * ticket it already made. Never throws.
    */
-  async createTaskFromAction(input: {
-    organizationId: string;
-    userId: string;
-    meetingId: string;
-    title: string;
-    assigneeName?: string;
-    dueDate?: string;
-    sourceQuote?: string;
-  }): Promise<{ externalTaskId?: string; externalTaskKey?: string; externalTaskUrl?: string }> {
-    try {
-      const result = await this.call<{
-        success: boolean;
-        externalTaskId?: string;
-        externalTaskKey?: string;
-        externalTaskUrl?: string;
-        issue?: LinearIssue;
-        error?: string;
-      }>({ organizationId: input.organizationId, userId: input.userId }, '/internal/tasks', {
+  async createTaskFromAction(
+    input: CreateTaskFromActionInput,
+  ): Promise<CreateTaskFromActionResult> {
+    const result = await this.call<CreateTaskFromActionResult & { success?: boolean }>(
+      { organizationId: input.organizationId, userId: input.userId },
+      '/internal/tasks',
+      {
         method: 'POST',
         body: JSON.stringify({
+          actionId: input.actionId,
           meetingId: input.meetingId,
           title: input.title,
-          assigneeName: input.assigneeName,
+          description: input.description,
+          providerType: input.providerType,
+          assigneeExternalId: input.assigneeExternalId,
           dueDate: input.dueDate,
-          sourceQuote: input.sourceQuote,
+          sourceSegmentId: input.sourceSegmentId,
+          sourceStartTime: input.sourceStartTime,
         }),
-      });
-      // Normalise: some providers return issue.url / issue.identifier
-      return {
-        externalTaskId: result.externalTaskId ?? result.issue?.id,
-        externalTaskKey: result.externalTaskKey ?? result.issue?.identifier,
-        externalTaskUrl: result.externalTaskUrl ?? result.issue?.url,
-      };
-    } catch {
-      return {};
+      },
+    );
+    if (result.success === false || !result.internalTaskId) {
+      return { error: result.error ?? 'Task service returned no ticket' };
     }
+    return {
+      internalTaskId: result.internalTaskId,
+      externalTaskId: result.externalTaskId,
+      externalTaskKey: result.externalTaskKey,
+      externalTaskUrl: result.externalTaskUrl,
+    };
   }
 
   /**
@@ -347,7 +365,7 @@ export class TaskServiceClient {
           code: 'TASK_SERVICE_UPSTREAM_ERROR',
           status: response.status,
           requestId: response.headers.get('x-request-id') ?? null,
-          route: '/external-tasks/{taskId}',
+          route: path.split('?')[0],
         });
 
         return {

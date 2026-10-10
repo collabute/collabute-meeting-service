@@ -68,6 +68,8 @@ export interface DetectedActionDispatchResponse {
   externalTaskKey?: string;
   externalTaskUrl?: string;
   messageUrl?: string;
+  /** Where a message went: "#launch", "Maya Ross". */
+  messageTarget?: string;
   noteId?: string;
   chatPrompt?: string;
   scheduleId?: string;

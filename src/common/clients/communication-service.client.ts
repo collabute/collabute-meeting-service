@@ -678,42 +678,6 @@ export class CommunicationServiceClient {
   }
 
   /**
-   * Send a message from a detected meeting action.
-   * POSTs to /internal/slack/messages mirroring the existing sendMessage method.
-   * Returns a messageUrl built from the Slack message timestamp when available.
-   */
-  async sendMessageFromAction(input: {
-    organizationId: string;
-    userId: string;
-    channel?: string;
-    recipientName?: string;
-    text: string;
-  }): Promise<{ messageUrl?: string }> {
-    try {
-      const result = await this.call<SlackSendMessageResponse>(
-        { organizationId: input.organizationId },
-        '/internal/slack/messages',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            channelId: input.channel,
-            recipientName: input.recipientName,
-            text: input.text,
-          }),
-        },
-      );
-      if (result.success && result.messageTs) {
-        return {
-          messageUrl: `https://slack.com/archives/${result.channelId}/p${result.messageTs.replace('.', '')}`,
-        };
-      }
-      return {};
-    } catch {
-      return {};
-    }
-  }
-
-  /**
    * Send a direct message to a Collabute user on the given platform.
    * The comms-service resolves userId -> platform identity and sends via the
    * existing DM transport. Never throws: returns { delivered:false, reason } on
