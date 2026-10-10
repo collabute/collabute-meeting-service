@@ -109,6 +109,21 @@ describe('ActionDispatcherService', () => {
     });
   });
 
+  it('counts a filed ticket that task-service could not cache yet', async () => {
+    const { service, set, taskClient } = setup(actionRow());
+    taskClient.createTaskFromAction.mockResolvedValue({
+      externalTaskId: 'lin_abc',
+      externalTaskKey: 'COL-184',
+      externalTaskUrl: 'https://linear.app/acme/issue/COL-184',
+    });
+
+    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toMatchObject({
+      success: true,
+      status: 'EXECUTED',
+    });
+    expect(set).toHaveBeenCalled();
+  });
+
   it('reports why a ticket could not be filed and leaves the action pending', async () => {
     const { service, set, taskClient } = setup(actionRow());
     taskClient.createTaskFromAction.mockResolvedValue({ error: 'Service error: 503' });

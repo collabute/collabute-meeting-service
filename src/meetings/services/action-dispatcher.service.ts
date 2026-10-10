@@ -163,7 +163,7 @@ export class ActionDispatcherService {
       sourceSegmentId: action.span.segmentId ?? undefined,
       sourceStartTime: action.span.startTime ?? undefined,
     });
-    if (!created.internalTaskId) {
+    if (!created.internalTaskId && !created.externalTaskId) {
       return pending(created.error ?? 'Task creation returned no ticket');
     }
 

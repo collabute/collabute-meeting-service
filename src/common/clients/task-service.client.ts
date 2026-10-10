@@ -314,7 +314,9 @@ export class TaskServiceClient {
         }),
       },
     );
-    if (result.success === false || !result.internalTaskId) {
+    // internalTaskId is missing when the ticket was filed but not yet cached;
+    // that is still a filed ticket, and retrying would duplicate it.
+    if (result.success === false || !(result.internalTaskId || result.externalTaskId)) {
       return { error: result.error ?? 'Task service returned no ticket' };
     }
     return {
