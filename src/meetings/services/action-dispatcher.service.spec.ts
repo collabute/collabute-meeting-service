@@ -61,8 +61,10 @@ function setup(
     listChannels: jest.fn(),
     listTeamsChannels: jest.fn(),
     listUsers: jest.fn(),
+    listTeamsUsers: jest.fn(),
     sendMessage: jest.fn(),
     sendTeamsMessage: jest.fn(),
+    sendTeamsDirectMessage: jest.fn(),
   };
   const service = new ActionDispatcherService(
     drizzle as never,
@@ -227,7 +229,7 @@ describe('ActionDispatcherService', () => {
     await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toEqual({
       success: false,
       status: 'PENDING',
-      error: 'More than one person in Slack matches "Maya"',
+      error: 'More than one person matches "Maya"',
     });
     expect(commClient.sendMessage).not.toHaveBeenCalled();
   });
@@ -265,5 +267,73 @@ describe('ActionDispatcherService', () => {
       error: 'socket hang up',
     });
     expect(set).toHaveBeenLastCalledWith({ status: 'DISMISSED' });
+  });
+
+  it('messages a person in Teams when that is where they are', async () => {
+    const { service, set, commClient } = setup(
+      actionRow({
+        kind: 'SEND_MESSAGE',
+        proposal: { kind: 'SEND_MESSAGE', title: 'Contract is signed', recipientName: 'Dana' },
+      }),
+    );
+    commClient.listUsers.mockResolvedValue({ users: [], error: 'not connected' });
+    commClient.listTeamsUsers.mockResolvedValue({
+      users: [{ id: 'aad_dana', displayName: 'Dana Okafor' }],
+    });
+    commClient.sendTeamsDirectMessage.mockResolvedValue({
+      delivered: true,
+      conversationId: 'a:conv',
+      messageId: 'msg_1',
+    });
+
+    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toEqual({
+      success: true,
+      status: 'EXECUTED',
+      messageTarget: 'Dana Okafor',
+    });
+    expect(commClient.sendTeamsDirectMessage).toHaveBeenCalledWith(
+      { organizationId: 'org_1', userId: 'user_1' },
+      'aad_dana',
+      'Contract is signed',
+    );
+    expect(set).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        result: { channel: 'teams', channelId: 'a:conv', messageTarget: 'Dana Okafor' },
+      }),
+    );
+  });
+
+  it('links a Slack DM through the conversation Slack reports', async () => {
+    const { service, set, commClient } = setup(
+      actionRow({
+        kind: 'SEND_MESSAGE',
+        proposal: { kind: 'SEND_MESSAGE', title: 'Discount is 31%', recipientName: 'Maya Ross' },
+      }),
+    );
+    commClient.listUsers.mockResolvedValue({
+      users: [
+        { id: 'U0MAYA0001', name: 'maya', realName: 'Maya Ross', isBot: false, isDeleted: false },
+      ],
+    });
+    commClient.listTeamsUsers.mockResolvedValue({ users: [] });
+    commClient.sendMessage.mockResolvedValue({
+      type: 'slack_send_message',
+      success: true,
+      channelId: 'D0DM000001',
+      messageTs: '1696512345.123456',
+      permalink: 'https://acme.slack.com/archives/D0DM000001/p1696512345123456',
+    });
+
+    await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(set).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        result: expect.objectContaining({
+          channelId: 'D0DM000001',
+          messageUrl: 'https://acme.slack.com/archives/D0DM000001/p1696512345123456',
+          messageTarget: 'Maya Ross',
+        }),
+      }),
+    );
   });
 });

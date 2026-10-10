@@ -2,6 +2,7 @@ import type {
   SlackChannel,
   SlackUser,
   TeamsChannel,
+  TeamsUser,
 } from '../../common/clients/communication-service.client';
 
 /**
@@ -12,7 +13,8 @@ import type {
 export type MessageTarget =
   | { platform: 'slack'; kind: 'channel'; id: string; label: string }
   | { platform: 'slack'; kind: 'user'; id: string; label: string }
-  | { platform: 'teams'; kind: 'channel'; id: string; label: string };
+  | { platform: 'teams'; kind: 'channel'; id: string; label: string }
+  | { platform: 'teams'; kind: 'user'; id: string; label: string };
 
 export type MessageTargetResolution = { target: MessageTarget } | { error: string };
 
@@ -20,6 +22,7 @@ export interface MessageDirectory {
   slackChannels: SlackChannel[];
   slackUsers: SlackUser[];
   teamsChannels: TeamsChannel[];
+  teamsUsers: TeamsUser[];
 }
 
 const SLACK_CONVERSATION_ID = /^[CGD][A-Z0-9]{8,}$/;
@@ -40,7 +43,7 @@ export function resolveMessageTarget(
   if (channel) return resolveChannel(channel, directory);
 
   const person = request.recipientName?.trim();
-  if (person) return resolvePerson(person, directory.slackUsers);
+  if (person) return resolvePerson(person, directory);
 
   return { error: 'The action does not say where to send the message' };
 }
@@ -93,42 +96,75 @@ function resolveChannel(channel: string, directory: MessageDirectory): MessageTa
   return { error: `No Slack or Teams channel called "${channel}"` };
 }
 
-function resolvePerson(person: string, users: SlackUser[]): MessageTargetResolution {
-  const wanted = normalizeName(person);
-  // "@maya" names a Slack handle; a spoken "Maya" is a first name, and
-  // whoever claimed the handle isn't necessarily the Maya meant.
-  const byHandle = person.trim().startsWith('@');
-  const people = users.filter((user) => !user.isBot && !user.isDeleted);
-
-  const exact = people.filter((user) =>
-    (byHandle ? [user.name] : fullNamesOf(user)).some((name) => normalizeName(name) === wanted),
+/**
+ * A person can be in Slack, Teams or both. One clear match wins; when both
+ * platforms have exactly one match it is almost always the same person, and
+ * Slack is used because its messages can be linked to.
+ */
+function resolvePerson(person: string, directory: MessageDirectory): MessageTargetResolution {
+  const slack = matchPeople(
+    person,
+    directory.slackUsers.filter((user) => !user.isBot && !user.isDeleted),
+    slackFullNames,
+    (user) => user.name,
   );
-  const matches =
-    exact.length > 0 || byHandle
-      ? exact
-      : // "Maya" for Maya Ross, but only when it points at one person.
-        people.filter((user) =>
-          fullNamesOf(user).some((name) => normalizeName(name).split('-')[0] === wanted),
-        );
+  const teams = matchPeople(
+    person,
+    directory.teamsUsers,
+    (user) => [user.displayName].filter(Boolean),
+    () => null,
+  );
 
-  if (matches.length === 1) {
-    const [user] = matches;
+  if (slack.length > 1 || (slack.length === 0 && teams.length > 1)) {
+    return { error: `More than one person matches "${person}"` };
+  }
+  if (slack.length === 1) {
+    const [user] = slack;
     return {
       target: {
         platform: 'slack',
         kind: 'user',
         id: user.id,
-        label: fullNamesOf(user)[0] ?? user.name,
+        label: slackFullNames(user)[0] ?? user.name,
       },
     };
   }
-  if (matches.length > 1) {
-    return { error: `More than one person in Slack matches "${person}"` };
+  if (teams.length === 1) {
+    const [user] = teams;
+    return { target: { platform: 'teams', kind: 'user', id: user.id, label: user.displayName } };
   }
-  return { error: `No one called "${person}" in Slack` };
+  return { error: `No one called "${person}" in Slack or Teams` };
 }
 
-function fullNamesOf(user: SlackUser): string[] {
+/**
+ * Exact full name first; otherwise a unique first-name match ("Maya" for Maya
+ * Ross). "@maya" names a Slack handle; a spoken "Maya" is a first name, and
+ * whoever claimed the handle isn't necessarily the Maya meant.
+ */
+function matchPeople<T>(
+  person: string,
+  people: T[],
+  fullNames: (person: T) => string[],
+  handle: (person: T) => string | null,
+): T[] {
+  const wanted = normalizeName(person);
+  if (person.trim().startsWith('@')) {
+    return people.filter((candidate) => {
+      const name = handle(candidate);
+      return name !== null && normalizeName(name) === wanted;
+    });
+  }
+
+  const exact = people.filter((candidate) =>
+    fullNames(candidate).some((name) => normalizeName(name) === wanted),
+  );
+  if (exact.length > 0) return exact;
+  return people.filter((candidate) =>
+    fullNames(candidate).some((name) => normalizeName(name).split('-')[0] === wanted),
+  );
+}
+
+function slackFullNames(user: SlackUser): string[] {
   return [user.realName, user.profile?.realName, user.profile?.displayName].filter(
     (name): name is string => Boolean(name?.trim()),
   );

@@ -114,8 +114,11 @@ export interface SlackThreadRepliesResponse {
 export interface SlackSendMessageResponse {
   type: 'slack_send_message';
   success: boolean;
+  /** The conversation the message landed in (a D… id when sent to a user). */
   channelId: string;
   messageTs?: string;
+  /** A link to the message, when Slack provides one. */
+  permalink?: string;
   error?: string;
 }
 
@@ -214,6 +217,14 @@ export interface TeamsThreadRepliesResponse {
 
 export interface TeamsSendMessageResponse {
   messageId: string | null;
+  error?: string;
+}
+
+export interface TeamsDirectMessageResponse {
+  delivered: boolean;
+  conversationId?: string;
+  messageId?: string;
+  reason?: string;
   error?: string;
 }
 
@@ -674,6 +685,21 @@ export class CommunicationServiceClient {
     return this.call<TeamsSendMessageResponse>(ctx, '/internal/teams/messages', {
       method: 'POST',
       body: JSON.stringify({ channelId, text, replyToId }),
+    });
+  }
+
+  /**
+   * Send a 1:1 Teams message to a tenant member by Microsoft (AAD) id. Teams
+   * only opens the chat if the person has the Collabute app.
+   */
+  async sendTeamsDirectMessage(
+    ctx: ServiceCallContext,
+    aadUserId: string,
+    text: string,
+  ): Promise<TeamsDirectMessageResponse> {
+    return this.call<TeamsDirectMessageResponse>(ctx, '/internal/teams/dm', {
+      method: 'POST',
+      body: JSON.stringify({ aadUserId, text }),
     });
   }
 

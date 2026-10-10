@@ -22,6 +22,10 @@ const directory: MessageDirectory = {
       appInstalled: true,
     },
   ],
+  teamsUsers: [
+    { id: 'aad_dana', displayName: 'Dana Okafor' },
+    { id: 'aad_sara', displayName: 'Sara Chen' },
+  ],
 };
 
 describe('resolveMessageTarget', () => {
@@ -76,7 +80,25 @@ describe('resolveMessageTarget', () => {
 
   it('refuses to guess between two people', () => {
     expect(resolveMessageTarget({ recipientName: 'Maya' }, directory)).toEqual({
-      error: 'More than one person in Slack matches "Maya"',
+      error: 'More than one person matches "Maya"',
+    });
+  });
+
+  it('finds someone who is only in Teams', () => {
+    expect(resolveMessageTarget({ recipientName: 'Dana' }, directory)).toEqual({
+      target: { platform: 'teams', kind: 'user', id: 'aad_dana', label: 'Dana Okafor' },
+    });
+  });
+
+  it('uses Slack when the person is in both, since Slack messages can be linked', () => {
+    expect(resolveMessageTarget({ recipientName: 'Sara Chen' }, directory)).toMatchObject({
+      target: { platform: 'slack', id: 'U0SARA0001' },
+    });
+  });
+
+  it('says when no one matches anywhere', () => {
+    expect(resolveMessageTarget({ recipientName: 'Priya' }, directory)).toEqual({
+      error: 'No one called "Priya" in Slack or Teams',
     });
   });
 

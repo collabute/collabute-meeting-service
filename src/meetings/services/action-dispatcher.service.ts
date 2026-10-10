@@ -28,8 +28,8 @@ import type { DetectedAction, DetectedActionDispatchResponse } from '../lib/dete
  */
 const CLAIM_TTL_MS = 2 * 60 * 1000;
 
-/** Slack lists up to 500 users per call; enough to find a teammate by name. */
-const SLACK_USER_LOOKUP_LIMIT = 500;
+/** Slack and Teams list up to 500 people per call; enough to find a teammate by name. */
+const DIRECTORY_LOOKUP_LIMIT = 500;
 
 /** The response for the caller, and what to keep on the row for the meeting trail. */
 interface DispatchOutcome {
@@ -261,6 +261,21 @@ export class ActionDispatcherService {
     const { target } = resolution;
     const text = action.proposal.body?.trim() || action.proposal.title;
 
+    if (target.platform === 'teams' && target.kind === 'user') {
+      const sent = await this.commClient.sendTeamsDirectMessage(ctx, target.id, text);
+      if (!sent.delivered) {
+        return pending(sent.error ?? `Couldn't message ${target.label} in Teams`);
+      }
+      return executed(
+        { messageTarget: target.label },
+        {
+          channel: 'teams',
+          channelId: sent.conversationId ?? null,
+          messageTarget: target.label,
+        },
+      );
+    }
+
     if (target.platform === 'teams') {
       const sent = await this.commClient.sendTeamsMessage(ctx, target.id, text);
       if (!sent.messageId) return pending(sent.error ?? 'Teams did not accept the message');
@@ -274,12 +289,14 @@ export class ActionDispatcherService {
     if (!sent.success || !sent.messageTs) {
       return pending(sent.error ?? 'Slack did not accept the message');
     }
-    const messageUrl = slackChannelMessageUrl(target.id, sent.messageTs);
+    // A message to a person lands in a DM, whose id Slack reports back.
+    const channelId = sent.channelId || target.id;
+    const messageUrl = sent.permalink ?? slackChannelMessageUrl(channelId, sent.messageTs);
     return executed(
       { messageUrl: messageUrl ?? undefined, messageTarget: target.label },
       {
         channel: 'slack',
-        channelId: target.id,
+        channelId,
         messageTs: sent.messageTs,
         messageUrl,
         messageTarget: target.label,
@@ -293,15 +310,17 @@ export class ActionDispatcherService {
     request: { channel?: string | null; recipientName?: string | null },
   ): Promise<MessageDirectory> {
     const wantsChannel = Boolean(request.channel?.trim());
-    const [slackChannels, teamsChannels, slackUsers] = await Promise.all([
+    const [slackChannels, teamsChannels, slackUsers, teamsUsers] = await Promise.all([
       wantsChannel ? this.commClient.listChannels(ctx, true) : null,
       wantsChannel ? this.commClient.listTeamsChannels(ctx) : null,
-      wantsChannel ? null : this.commClient.listUsers(ctx, SLACK_USER_LOOKUP_LIMIT),
+      wantsChannel ? null : this.commClient.listUsers(ctx, DIRECTORY_LOOKUP_LIMIT),
+      wantsChannel ? null : this.commClient.listTeamsUsers(ctx, DIRECTORY_LOOKUP_LIMIT),
     ]);
     return {
       slackChannels: slackChannels?.channels ?? [],
       teamsChannels: teamsChannels?.channels ?? [],
       slackUsers: slackUsers?.users ?? [],
+      teamsUsers: teamsUsers?.users ?? [],
     };
   }
 
