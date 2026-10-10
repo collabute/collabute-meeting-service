@@ -14,6 +14,7 @@ import { PostHog } from 'posthog-node';
 import { z } from 'zod';
 import { redactPiiInUnknown } from '../chat/pii-redact';
 import {
+  createOpenRouterChatProvider,
   createOpenRouterProvider,
   OPENROUTER_CHAT_MODEL,
   OPENROUTER_EMBEDDING_MODEL,
@@ -83,7 +84,8 @@ export interface ChatWithToolsRequest extends ChatCompletionRequest {
 }
 
 export interface StreamEvent {
-  type: 'chunk' | 'tool_call' | 'tool_result' | 'done' | 'error';
+  /** `reasoning` carries a delta of the model's thinking, shown live in chat. */
+  type: 'chunk' | 'reasoning' | 'tool_call' | 'tool_result' | 'done' | 'error';
   content?: string;
   toolCall?: {
     id: string;
@@ -109,6 +111,7 @@ export class VercelAiService implements OnModuleDestroy {
   private readonly logger = new Logger(VercelAiService.name);
   private readonly apiKey: string;
   private readonly provider: ReturnType<typeof createOpenRouterProvider> | null;
+  private readonly chatProvider: ReturnType<typeof createOpenRouterChatProvider> | null;
   private readonly posthogClient: PostHog | null;
 
   constructor(private readonly configService: ConfigService) {
@@ -119,8 +122,10 @@ export class VercelAiService implements OnModuleDestroy {
     if (!this.apiKey) {
       this.logger.warn('OPENROUTER_API_KEY not configured - AI features disabled');
       this.provider = null;
+      this.chatProvider = null;
     } else {
       this.provider = createOpenRouterProvider(this.apiKey);
+      this.chatProvider = createOpenRouterChatProvider(this.apiKey);
     }
 
     if (!posthogApiKey) {
@@ -185,14 +190,14 @@ export class VercelAiService implements OnModuleDestroy {
     modelId: string,
     analytics?: LlmAnalyticsContext,
   ): Parameters<typeof generateText>[0]['model'] {
-    if (!this.provider) {
+    if (!this.chatProvider) {
       throw new Error('OpenRouter not configured');
     }
     if (modelId !== OPENROUTER_CHAT_MODEL) {
       this.logger.warn(`Ignoring non-compliant model "${modelId}"; using ${OPENROUTER_CHAT_MODEL}`);
     }
     return this.withPosthogTracing(
-      this.provider.chat(OPENROUTER_CHAT_MODEL),
+      this.chatProvider.chat(OPENROUTER_CHAT_MODEL),
       analytics,
     ) as unknown as Parameters<typeof generateText>[0]['model'];
   }
@@ -253,7 +258,7 @@ export class VercelAiService implements OnModuleDestroy {
 
   /**
    * Stream chat completion using AI SDK streamText
-   * The requested model is centrally pinned to openai/gpt-6-luna.
+   * The requested model is centrally pinned to anthropic/claude-haiku-5.5.
    */
   async *streamChatText(request: ChatCompletionRequest): AsyncGenerator<string> {
     if (!this.provider) {
@@ -297,7 +302,7 @@ export class VercelAiService implements OnModuleDestroy {
 
   /**
    * Generate complete text response using AI SDK generateText
-   * The requested model is centrally pinned to openai/gpt-6-luna.
+   * The requested model is centrally pinned to anthropic/claude-haiku-5.5.
    */
   async generateChatText(request: ChatCompletionRequest): Promise<string> {
     if (!this.provider) {
@@ -377,6 +382,7 @@ export class VercelAiService implements OnModuleDestroy {
       // Stream fullStream events using AI SDK v6 TextStreamPart types
       let eventCount = 0;
       let textSinceLastToolResult = '';
+      let hasReasoned = false;
       const toolCompletionRecords: ToolCompletionRecord[] = [];
       for await (const part of result.stream) {
         eventCount++;
@@ -438,9 +444,18 @@ export class VercelAiService implements OnModuleDestroy {
             break;
 
           case 'reasoning-start':
+            // Separate thinking from earlier steps (e.g. before and after a tool call).
+            if (hasReasoned) yield { type: 'reasoning', content: '\n\n' };
+            break;
+
           case 'reasoning-delta':
+            if (part.text) {
+              hasReasoned = true;
+              yield { type: 'reasoning', content: part.text };
+            }
+            break;
+
           case 'reasoning-end':
-            this.logger.debug(`Reasoning event: ${part.type}`);
             break;
 
           case 'error':

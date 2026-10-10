@@ -37,6 +37,7 @@ export type MeetingRetrievalEvidenceInput = z.infer<typeof MeetingRetrievalEvide
 // Response types - extends to support tool calls (Phase 3: task preview in meeting chat)
 export type QaStreamEvent =
   | { type: 'chunk'; content?: string }
+  | { type: 'reasoning'; content: string }
   | { type: 'done' }
   | { type: 'error'; error?: string }
   | { type: 'follow_up_suggestions'; suggestions: string[] }

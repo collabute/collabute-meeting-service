@@ -217,6 +217,7 @@ export interface StreamStepInfo {
 export interface ChatStreamEvent {
   type:
     | 'chunk'
+    | 'reasoning'
     | 'done'
     | 'error'
     | 'tool_call'

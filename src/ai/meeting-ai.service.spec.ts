@@ -36,9 +36,10 @@ function createAnalyticsFake() {
     span: jest.fn(() => ({ end: endSpan })),
     update: updateTrace,
   } as unknown as PosthogTraceHandle;
-  const createTrace = jest.fn(() => trace) as jest.MockedFunction<
-    PosthogAnalyticsService['createTrace']
-  >;
+  const createTrace = jest.fn<
+    ReturnType<PosthogAnalyticsService['createTrace']>,
+    Parameters<PosthogAnalyticsService['createTrace']>
+  >(() => trace) as jest.MockedFunction<PosthogAnalyticsService['createTrace']>;
   const flush = jest.fn(async (): Promise<void> => undefined);
   const analytics = { createTrace, flush } as Pick<
     PosthogAnalyticsService,

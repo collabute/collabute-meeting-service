@@ -140,6 +140,8 @@ export class QaService {
           };
         } else if (event.type === 'chunk') {
           yield { type: 'chunk', content: event.content };
+        } else if (event.type === 'reasoning' && event.content) {
+          yield { type: 'reasoning', content: event.content };
         } else if (event.type === 'error') {
           yield { type: 'error', error: event.error };
         } else if (event.type === 'follow_up_suggestions') {
@@ -322,6 +324,8 @@ export class QaService {
             }
             fullResponse += event.content;
             yield { type: 'chunk', content: event.content };
+          } else if (event.type === 'reasoning' && event.content) {
+            yield { type: 'reasoning', content: event.content };
           } else if (event.type === 'tool_call' && event.toolCall) {
             yield this.createProgressStep(
               `tool-${event.toolCall.id}`,

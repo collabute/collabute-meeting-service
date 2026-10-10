@@ -30,6 +30,47 @@ describe('VercelAiService tool completion contract', () => {
     jest.clearAllMocks();
   });
 
+  it('streams the model reasoning as reasoning events, separated between steps', async () => {
+    mockedStreamText.mockReturnValue({
+      stream: streamParts([
+        { type: 'reasoning-start', id: 'r1' },
+        { type: 'reasoning-delta', id: 'r1', text: 'Need the backlog first.' },
+        { type: 'reasoning-delta', id: 'r1', text: '' },
+        { type: 'reasoning-end', id: 'r1' },
+        { type: 'reasoning-start', id: 'r2' },
+        { type: 'reasoning-delta', id: 'r2', text: 'COL-419 is riskiest.' },
+        { type: 'reasoning-end', id: 'r2' },
+        { type: 'text-delta', id: 't1', text: 'Start with COL-419.' },
+        { type: 'finish', finishReason: 'stop' },
+      ]),
+    } as never);
+
+    const service = new VercelAiService({
+      get: jest.fn((key: string, fallback?: unknown) => {
+        if (key === 'OPENROUTER_API_KEY') return 'test-ai-gateway-key';
+        if (key === 'POSTHOG_PROJECT_API_KEY') return '';
+        return fallback;
+      }),
+    } as unknown as ConfigService);
+
+    const events: StreamEvent[] = [];
+    for await (const event of service.streamChatWithTools({
+      model: 'gateway/test-model',
+      messages: [{ role: 'user', content: 'What should I start with?' }],
+      tools: {},
+      maxSteps: 3,
+    })) {
+      events.push(event);
+    }
+
+    expect(events.filter((event) => event.type === 'reasoning')).toEqual([
+      { type: 'reasoning', content: 'Need the backlog first.' },
+      { type: 'reasoning', content: '\n\n' },
+      { type: 'reasoning', content: 'COL-419 is riskiest.' },
+    ]);
+    expect(events).toContainEqual({ type: 'chunk', content: 'Start with COL-419.' });
+  });
+
   it('synthesizes a final answer when tools succeed but the model emits no text', async () => {
     mockedStreamText.mockReturnValue({
       stream: streamParts([

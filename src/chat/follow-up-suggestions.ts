@@ -5,7 +5,7 @@ import { OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
 export const FOLLOW_UP_SUGGESTION_MAX_CHARS = 48;
 export const FOLLOW_UP_SUGGESTION_MIN = 2;
 export const FOLLOW_UP_SUGGESTION_MAX = 3;
-export const FOLLOW_UP_GENERATION_TIMEOUT_MS = 8_000;
+export const FOLLOW_UP_GENERATION_TIMEOUT_MS = 30_000;
 
 export const FollowUpSuggestionsSchema = z.object({
   suggestions: z

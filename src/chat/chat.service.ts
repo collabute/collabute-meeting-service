@@ -2484,6 +2484,12 @@ export class ChatService {
             }
             break;
 
+          case 'reasoning':
+            if (event.content) {
+              yield { type: 'reasoning', content: this.sanitizePublicOutput(event.content) };
+            }
+            break;
+
           case 'error':
             if (sawConnectPrompt) {
               if (!fullResponse) {

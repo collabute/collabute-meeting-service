@@ -1859,7 +1859,7 @@ describe('ChatService smart routing', () => {
     origin: 'retrieved' as const,
   };
 
-  const drainChat = async (input: Parameters<ChatService['streamChat']>[0]) => {
+  const drainChat = async (input: Parameters<InstanceType<typeof ChatService>['streamChat']>[0]) => {
     for await (const _event of service.streamChat(input, userContext)) {
       // Drain the stream.
     }
@@ -2129,6 +2129,7 @@ describe('ChatService.executePrepareImplementTask', () => {
     getActiveTaskProvider: jest.Mock;
     resolveTaskId: jest.Mock;
     buildTaskServiceHeaders: jest.Mock;
+    redis: { isAvailable: jest.Mock; setJSON: jest.Mock };
     executePrepareImplementTask: (
       context: UserContext,
       args: Record<string, unknown>,
