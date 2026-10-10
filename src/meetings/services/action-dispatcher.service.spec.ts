@@ -32,13 +32,27 @@ function actionRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function setup(row: ReturnType<typeof actionRow> | undefined) {
-  const set = jest.fn(() => ({ where: jest.fn().mockResolvedValue(undefined) }));
+function setup(
+  row: ReturnType<typeof actionRow> | undefined,
+  options: { claimed?: boolean; afterLostClaim?: ReturnType<typeof actionRow> } = {},
+) {
+  // update().set().where() is awaited for writes and .returning() for the claim.
+  const claimReturning = jest
+    .fn()
+    .mockResolvedValue(options.claimed === false ? [] : [{ id: 'act_1' }]);
+  const set = jest.fn(() => ({
+    where: jest.fn(() => ({
+      returning: claimReturning,
+      then: (resolve: (value: undefined) => unknown) => Promise.resolve(undefined).then(resolve),
+    })),
+  }));
+  const selectWhere = jest
+    .fn()
+    .mockResolvedValueOnce(row ? [row] : [])
+    .mockResolvedValue(options.afterLostClaim ? [options.afterLostClaim] : row ? [row] : []);
   const drizzle = {
     db: {
-      select: jest.fn(() => ({
-        from: jest.fn(() => ({ where: jest.fn().mockResolvedValue(row ? [row] : []) })),
-      })),
+      select: jest.fn(() => ({ from: jest.fn(() => ({ where: selectWhere })) })),
       update: jest.fn(() => ({ set })),
     },
   };
@@ -98,7 +112,8 @@ describe('ActionDispatcherService', () => {
       status: 'EXECUTED',
       externalTaskKey: 'COL-184',
     });
-    expect(set).toHaveBeenCalledWith({
+    expect(set).toHaveBeenNthCalledWith(1, { status: 'DISPATCHING' });
+    expect(set).toHaveBeenLastCalledWith({
       status: 'EXECUTED',
       result: {
         externalTaskId: 'lin_abc',
@@ -121,7 +136,7 @@ describe('ActionDispatcherService', () => {
       success: true,
       status: 'EXECUTED',
     });
-    expect(set).toHaveBeenCalled();
+    expect(set).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'EXECUTED' }));
   });
 
   it('reports why a ticket could not be filed and leaves the action pending', async () => {
@@ -133,7 +148,8 @@ describe('ActionDispatcherService', () => {
       status: 'PENDING',
       error: 'Service error: 503',
     });
-    expect(set).not.toHaveBeenCalled();
+    // The claim is released back to where it was.
+    expect(set).toHaveBeenLastCalledWith({ status: 'PENDING' });
   });
 
   it('returns what an executed action produced instead of running it twice', async () => {
@@ -181,7 +197,7 @@ describe('ActionDispatcherService', () => {
       messageUrl: 'https://slack.com/archives/C0LAUNCH01/p1696512345123456',
       messageTarget: '#launch',
     });
-    expect(set).toHaveBeenCalledWith(
+    expect(set).toHaveBeenLastCalledWith(
       expect.objectContaining({
         result: {
           channel: 'slack',
@@ -214,5 +230,40 @@ describe('ActionDispatcherService', () => {
       error: 'More than one person in Slack matches "Maya"',
     });
     expect(commClient.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not run an action another dispatch is running', async () => {
+    const { service, taskClient } = setup(actionRow(), { claimed: false });
+
+    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toEqual({
+      success: false,
+      status: 'DISPATCHING',
+      error: 'This action is already running',
+    });
+    expect(taskClient.createTaskFromAction).not.toHaveBeenCalled();
+  });
+
+  it('returns the result when the other dispatch finished first', async () => {
+    const { service, taskClient } = setup(actionRow(), {
+      claimed: false,
+      afterLostClaim: actionRow({ status: 'EXECUTED', result: { externalTaskKey: 'COL-184' } }),
+    });
+
+    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toMatchObject({
+      success: true,
+      externalTaskKey: 'COL-184',
+    });
+    expect(taskClient.createTaskFromAction).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim when dispatch throws', async () => {
+    const { service, set, taskClient } = setup(actionRow({ status: 'DISMISSED' }));
+    taskClient.createTaskFromAction.mockRejectedValue(new Error('socket hang up'));
+
+    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toMatchObject({
+      success: false,
+      error: 'socket hang up',
+    });
+    expect(set).toHaveBeenLastCalledWith({ status: 'DISMISSED' });
   });
 });

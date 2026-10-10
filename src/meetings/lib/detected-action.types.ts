@@ -16,7 +16,13 @@ export type DetectedActionKind =
   | 'ASK_AI'
   | 'CREATE_CALENDAR_EVENT'
   | 'CREATE_SCHEDULE';
-export type DetectedActionStatus = 'PENDING' | 'APPROVED' | 'DISMISSED' | 'EXECUTED';
+/** DISPATCHING: claimed by a dispatch that is running now. */
+export type DetectedActionStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'DISMISSED'
+  | 'DISPATCHING'
+  | 'EXECUTED';
 
 export interface DetectedActionSpan {
   segmentId: string | null;

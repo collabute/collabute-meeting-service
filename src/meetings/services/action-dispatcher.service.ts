@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
-import { eq, and } from 'drizzle-orm';
+import { and, eq, lt, notInArray, or } from 'drizzle-orm';
 import { DrizzleService } from '../../database/drizzle.service';
 import {
   meetingDetectedActions,
@@ -21,6 +21,12 @@ import {
 } from '../lib/message-target';
 import type { RequestUser } from '../../common';
 import type { DetectedAction, DetectedActionDispatchResponse } from '../lib/detected-action.types';
+
+/**
+ * A dispatch claim older than this is treated as abandoned (the process died
+ * mid-call) and can be taken over. Comfortably above every client timeout.
+ */
+const CLAIM_TTL_MS = 2 * 60 * 1000;
 
 /** Slack lists up to 500 users per call; enough to find a teammate by name. */
 const SLACK_USER_LOOKUP_LIMIT = 500;
@@ -95,8 +101,16 @@ export class ActionDispatcherService {
 
     // A double click must not file a second ticket or send a second message.
     // Asking AI has no side effects, so it can run again.
-    if (row.status === 'EXECUTED' && action.proposal.kind !== 'ASK_AI') {
+    const hasSideEffects = action.proposal.kind !== 'ASK_AI';
+    if (row.status === 'EXECUTED' && hasSideEffects) {
       return responseFromStored(row.result ?? null);
+    }
+
+    // Claim the action before any side effect, so two dispatches racing each
+    // other can't both run it.
+    const releaseTo = row.status === 'DISPATCHING' ? 'PENDING' : row.status;
+    if (hasSideEffects && !(await this.claim(row.id, user.organizationId))) {
+      return this.inFlightOrDone(row.id, user.organizationId);
     }
 
     try {
@@ -107,13 +121,73 @@ export class ActionDispatcherService {
           .update(meetingDetectedActions)
           .set({ status: 'EXECUTED', result: outcome.stored, executedAt: new Date() })
           .where(eq(meetingDetectedActions.id, actionId));
+      } else if (hasSideEffects) {
+        await this.release(actionId, releaseTo);
       }
 
       return outcome.response;
     } catch (error) {
       this.logger.error(`Dispatch failed for ${actionId}`, error as Error);
+      if (hasSideEffects) {
+        await this.release(actionId, releaseTo).catch((releaseError: unknown) =>
+          this.logger.warn(`Could not release ${actionId}: ${String(releaseError)}`),
+        );
+      }
       return pending(error instanceof Error ? error.message : 'Dispatch failed').response;
     }
+  }
+
+  /** Atomically marks the action as dispatching; false if someone else holds it. */
+  private async claim(actionId: string, organizationId: string): Promise<boolean> {
+    const staleBefore = new Date(Date.now() - CLAIM_TTL_MS);
+    const claimed = await this.drizzle.db
+      .update(meetingDetectedActions)
+      .set({ status: 'DISPATCHING' })
+      .where(
+        and(
+          eq(meetingDetectedActions.id, actionId),
+          eq(meetingDetectedActions.organizationId, organizationId),
+          or(
+            notInArray(meetingDetectedActions.status, ['EXECUTED', 'DISPATCHING']),
+            and(
+              eq(meetingDetectedActions.status, 'DISPATCHING'),
+              lt(meetingDetectedActions.updatedAt, staleBefore),
+            ),
+          ),
+        ),
+      )
+      .returning({ id: meetingDetectedActions.id });
+    return claimed.length > 0;
+  }
+
+  private async release(actionId: string, status: string): Promise<void> {
+    await this.drizzle.db
+      .update(meetingDetectedActions)
+      .set({ status })
+      .where(
+        and(
+          eq(meetingDetectedActions.id, actionId),
+          eq(meetingDetectedActions.status, 'DISPATCHING'),
+        ),
+      );
+  }
+
+  /** What a dispatch that lost the claim reports: the result, or that it's running. */
+  private async inFlightOrDone(
+    actionId: string,
+    organizationId: string,
+  ): Promise<DetectedActionDispatchResponse> {
+    const [current] = await this.drizzle.db
+      .select()
+      .from(meetingDetectedActions)
+      .where(
+        and(
+          eq(meetingDetectedActions.id, actionId),
+          eq(meetingDetectedActions.organizationId, organizationId),
+        ),
+      );
+    if (current?.status === 'EXECUTED') return responseFromStored(current.result ?? null);
+    return { success: false, status: 'DISPATCHING', error: 'This action is already running' };
   }
 
   private async run(
