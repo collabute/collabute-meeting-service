@@ -2484,6 +2484,12 @@ export class ChatService {
             }
             break;
 
+          case 'reasoning':
+            if (event.content) {
+              yield { type: 'reasoning', content: this.sanitizePublicOutput(event.content) };
+            }
+            break;
+
           case 'error':
             if (sawConnectPrompt) {
               if (!fullResponse) {
@@ -15611,7 +15617,7 @@ User name: ${userContext.userName || 'User'}`;
       history.push({ role: 'user', content: textContent });
       await this.saveConversationHistory(conversationId, history);
 
-      const stream = this.aiService.streamChatText({
+      const stream = this.aiService.streamChatTextEvents({
         model: FAST_CLASSIFY_MODEL,
         messages: [{ role: 'system', content: casualPrompt }, ...history],
         analytics: this.buildHomepageAnalyticsContext(userContext, {
@@ -15624,11 +15630,15 @@ User name: ${userContext.userName || 'User'}`;
       let fullResponse = '';
       let timeToFirstChunkMs: number | null = null;
       const llmStartedAt = Date.now();
-      for await (const chunk of stream) {
+      for await (const event of stream) {
+        if (event.type === 'reasoning') {
+          yield { type: 'reasoning', content: this.sanitizePublicOutput(event.content) };
+          continue;
+        }
         if (timeToFirstChunkMs === null) {
           timeToFirstChunkMs = Date.now() - requestStartedAt;
         }
-        const publicChunk = this.sanitizePublicOutput(chunk);
+        const publicChunk = this.sanitizePublicOutput(event.content);
         fullResponse += publicChunk;
         yield { type: 'chunk', content: publicChunk };
       }

@@ -1,4 +1,6 @@
 overrides:
+  # GHSA-8r5x-fm3f-whwj, GHSA-p8wg-vrv2-v86f, GHSA-xw65-4hp5-5hc7: handlebars 4.7.9 → 4.7.10.
+  handlebars: 4.7.10
   '@ai-sdk/provider-utils@>=4.0.0 <5.0.0': 4.0.51
   '@opentelemetry/core': ^2.8.0
   '@opentelemetry/propagator-jaeger': 2.10.0
@@ -8,6 +10,8 @@ overrides:
   brace-expansion: 5.0.12
   # CVE-2026-93687: npm has no release after 3.0.3. This build adds the depth guard.
   braces: "file:vendor/braces-3.0.4.tgz"
+  # CVE-2026-97058: npm has no release after 1.1.3. This build clamps number precision.
+  sprintf-js: "file:vendor/sprintf-js-1.1.4.tgz"
   engine.io: 6.6.11
   browserslist: 4.28.9
   esbuild: '>=0.28.1'
