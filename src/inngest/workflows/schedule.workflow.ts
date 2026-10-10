@@ -27,6 +27,75 @@ export function formatScheduleRunImessage(name: string, report: string): string 
   return `📋 ${name}\n\n${truncated}`;
 }
 
+/** Gateway rejects longer email descriptions; the full report stays in the app. */
+const EMAIL_DESCRIPTION_LIMIT = 4000;
+
+function formatLocalNow(now: Date, timezone: string): string {
+  const options: Intl.DateTimeFormatOptions = {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  };
+  try {
+    return new Intl.DateTimeFormat('en-US', { ...options, timeZone: timezone }).format(now);
+  } catch {
+    return `${new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' }).format(now)} UTC`;
+  }
+}
+
+export function buildScheduledRunPrompt(input: {
+  scheduleName: string;
+  schedulePrompt: string;
+  trustMode: string;
+  timezone: string;
+  readerName: string | null;
+  now?: Date;
+}): string {
+  const firstName = input.readerName?.trim().split(/\s+/)[0] || null;
+  const when = formatLocalNow(input.now ?? new Date(), input.timezone);
+
+  return [
+    `You're writing "${input.scheduleName}" for ${firstName ?? 'the person who set it up'}. They asked for it to arrive on a schedule, and it's ${when} where they are.`,
+    `They'll read it on their phone between other things. Write like a sharp, warm teammate who already did the digging, not like a system reporting on itself.`,
+    '',
+    'How to write it:',
+    '- The first line is "# " plus a specific headline about what matters right now, like "# Two things need you before Monday" or "# Quiet day, nothing is slipping". Never use the routine name, a date, or words like brief, report, update, or summary in it.',
+    `- Open with one or two plain sentences${firstName ? ` that greet ${firstName} by first name` : ''} and lead with the most important thing.`,
+    '- Then cover only what deserves their attention, most important first. Name the people, tasks, and meetings involved, say why each matters, and say what you would do next. Use short paragraphs, and bullets only for three or more parallel items.',
+    "- If nothing needs them, say so in two or three warm sentences and stop. Don't pad a quiet day.",
+    '- Don\'t describe your process: no "I checked", "the query returned", "this run", "no tasks were changed", tool or integration names, or lists of what you couldn\'t verify. If a missing connection actually blocks what they asked for, say so once, in one sentence at the end, with what to connect.',
+    '- No section labels like "Summary" or "Coverage gap", no sign-off, and no offers like "Let me know if you want...".',
+    '- Aim for under 200 words unless more genuinely needs them.',
+    '- If their request below asks for a specific format or tone, follow theirs.',
+    '',
+    `Trust mode: ${input.trustMode}. Prefer read-only tools unless trust mode is auto_execute and they explicitly authorized writes. If you change anything, say exactly what you changed.`,
+    '',
+    'Their request:',
+    input.schedulePrompt,
+  ].join('\n');
+}
+
+/**
+ * Split the agent's leading "# headline" off the report so it can be the email
+ * subject and inbox title. Falls back to the schedule name.
+ */
+export function splitScheduleReport(
+  report: string,
+  fallbackTitle: string,
+): { title: string; body: string } {
+  const trimmed = report.trim();
+  const match = /^#{1,3}\s+(.+?)\s*(?:\n|$)/.exec(trimmed);
+  if (!match) return { title: fallbackTitle, body: trimmed };
+
+  const title = match[1].replace(/\*\*/g, '').replace(/\s*#+$/, '').trim().slice(0, 200);
+  return {
+    title: title || fallbackTitle,
+    body: trimmed.slice(match[0].length).trim(),
+  };
+}
+
 async function deliverImessage(input: {
   commsClient: CommunicationServiceClient;
   organizationId: string;
@@ -85,7 +154,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
         return { ok: false, reason: 'missing_run' };
       }
 
-      const { schedule, run } = loaded;
+      const { schedule, run, user } = loaded;
       const trustMode = schedule.trustMode || data.trustMode || 'auto_execute';
       const delivery =
         (schedule.delivery as ScheduleDeliveryFlags | null) ?? { inbox: true };
@@ -102,19 +171,19 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             userId: schedule.userId,
             organizationId: schedule.organizationId,
             userEmail: '',
-            userName: null,
+            userName: user?.name ?? null,
             organizationName: null,
             role: undefined,
             permissions: [],
           };
 
-          const prompt = [
-            `You are running a scheduled automation named "${schedule.name}".`,
-            `Trust mode: ${trustMode}. Prefer read-only tools unless trust mode is auto_execute and the user explicitly authorized writes.`,
-            `Produce a clear status report the user can read in their inbox.`,
-            '',
-            schedule.prompt,
-          ].join('\n');
+          const prompt = buildScheduledRunPrompt({
+            scheduleName: schedule.name,
+            schedulePrompt: schedule.prompt,
+            trustMode,
+            timezone: schedule.timezone,
+            readerName: user?.name ?? null,
+          });
 
           return deps.agentRunner.run({
             userContext,
@@ -183,7 +252,10 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
               runId: run.id,
               status: 'failed',
               title: `Schedule failed: ${schedule.name}`,
-              description: message,
+              description: message.slice(0, EMAIL_DESCRIPTION_LIMIT),
+              scheduleName: schedule.name,
+              timezone: schedule.timezone,
+              recurring: schedule.kind === 'RECURRING',
             });
           }
         });
@@ -192,6 +264,8 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
       }
 
       await step.run('persist-and-deliver', async () => {
+        const { title, body } = splitScheduleReport(agentResult.message, schedule.name);
+
         await deps.scheduleClient.completeRun(data.runId, {
           status: 'completed',
           output: {
@@ -207,8 +281,8 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             organizationId: schedule.organizationId,
             type: 'SYNC_COMPLETED',
             category: 'TICKET_UPDATE',
-            title: `Schedule: ${schedule.name}`,
-            description: agentResult.message.slice(0, 2000),
+            title,
+            description: body.slice(0, 2000),
             sourceType: 'SYSTEM',
             sourceId: schedule.id,
             actionUrl: `/schedules/${schedule.id}`,
@@ -242,7 +316,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             organizationId: schedule.organizationId,
             userId: schedule.userId,
             name: schedule.name,
-            text: formatScheduleRunImessage(schedule.name, agentResult.message),
+            text: formatScheduleRunImessage(title, body),
             reason: 'schedule_run',
           });
         }
@@ -254,8 +328,11 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             scheduleId: schedule.id,
             runId: run.id,
             status: 'completed',
-            title: `Schedule: ${schedule.name}`,
-            description: agentResult.message,
+            title,
+            description: body.slice(0, EMAIL_DESCRIPTION_LIMIT),
+            scheduleName: schedule.name,
+            timezone: schedule.timezone,
+            recurring: schedule.kind === 'RECURRING',
           });
         }
       });
