@@ -114,8 +114,11 @@ export interface SlackThreadRepliesResponse {
 export interface SlackSendMessageResponse {
   type: 'slack_send_message';
   success: boolean;
+  /** The conversation the message landed in (a D… id when sent to a user). */
   channelId: string;
   messageTs?: string;
+  /** A link to the message, when Slack provides one. */
+  permalink?: string;
   error?: string;
 }
 
@@ -214,6 +217,14 @@ export interface TeamsThreadRepliesResponse {
 
 export interface TeamsSendMessageResponse {
   messageId: string | null;
+  error?: string;
+}
+
+export interface TeamsDirectMessageResponse {
+  delivered: boolean;
+  conversationId?: string;
+  messageId?: string;
+  reason?: string;
   error?: string;
 }
 
@@ -678,39 +689,18 @@ export class CommunicationServiceClient {
   }
 
   /**
-   * Send a message from a detected meeting action.
-   * POSTs to /internal/slack/messages mirroring the existing sendMessage method.
-   * Returns a messageUrl built from the Slack message timestamp when available.
+   * Send a 1:1 Teams message to a tenant member by Microsoft (AAD) id. Teams
+   * only opens the chat if the person has the Collabute app.
    */
-  async sendMessageFromAction(input: {
-    organizationId: string;
-    userId: string;
-    channel?: string;
-    recipientName?: string;
-    text: string;
-  }): Promise<{ messageUrl?: string }> {
-    try {
-      const result = await this.call<SlackSendMessageResponse>(
-        { organizationId: input.organizationId },
-        '/internal/slack/messages',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            channelId: input.channel,
-            recipientName: input.recipientName,
-            text: input.text,
-          }),
-        },
-      );
-      if (result.success && result.messageTs) {
-        return {
-          messageUrl: `https://slack.com/archives/${result.channelId}/p${result.messageTs.replace('.', '')}`,
-        };
-      }
-      return {};
-    } catch {
-      return {};
-    }
+  async sendTeamsDirectMessage(
+    ctx: ServiceCallContext,
+    aadUserId: string,
+    text: string,
+  ): Promise<TeamsDirectMessageResponse> {
+    return this.call<TeamsDirectMessageResponse>(ctx, '/internal/teams/dm', {
+      method: 'POST',
+      body: JSON.stringify({ aadUserId, text }),
+    });
   }
 
   /**

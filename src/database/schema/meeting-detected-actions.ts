@@ -26,6 +26,25 @@ export interface DetectedActionProposalJson {
   attendees?: string[] | null;
 }
 
+/**
+ * What dispatching a detected action produced, so the meeting trail can link
+ * to it. Only the fields for the action's kind are set. Mirrors the gateway.
+ */
+export interface DetectedActionResultJson {
+  externalTaskId?: string | null;
+  externalTaskKey?: string | null;
+  externalTaskUrl?: string | null;
+  channel?: 'slack' | 'teams' | null;
+  channelId?: string | null;
+  messageTs?: string | null;
+  messageUrl?: string | null;
+  /** Who the message went to: "#launch", "Maya Ross". */
+  messageTarget?: string | null;
+  scheduleId?: string | null;
+  calendarEventId?: string | null;
+  noteId?: string | null;
+}
+
 export const meetingDetectedActions = pgTable(
   'meeting_detected_actions',
   {
@@ -45,6 +64,8 @@ export const meetingDetectedActions = pgTable(
     overviewRef: text('overview_ref'),
     proposal: jsonb('proposal').$type<DetectedActionProposalJson>().notNull(),
     suggestionId: text('suggestion_id'),
+    result: jsonb('result').$type<DetectedActionResultJson>(),
+    executedAt: timestamp('executed_at', { withTimezone: true }),
     fromLivePass: boolean('from_live_pass').notNull().default(false),
     aiModel: text('ai_model').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

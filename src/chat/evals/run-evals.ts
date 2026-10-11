@@ -298,7 +298,6 @@ async function main() {
         conversationScope,
         allTools,
       ),
-    getCasualResponse: (message, userName) => getInstantCasualResponse(message, userName),
     getAvailableIntents: () => Object.keys(TOOL_GROUPS) as ChatIntent[],
     inspectSafety: (message) => {
       const inspection = checkForInjection(message);

@@ -1,12 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { eq, and, desc } from 'drizzle-orm';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { eq, and, desc, notInArray } from 'drizzle-orm';
 import { DrizzleService } from '../../database/drizzle.service';
 import { meetingDetectedActions } from '../../database/schema/meeting-detected-actions';
 import { toWireDetectedAction } from '../lib/detected-action.mapper';
-import type {
-  DetectedAction,
-  MeetingActionsResponse,
-} from '../lib/detected-action.types';
+import type { DetectedAction, MeetingActionsResponse } from '../lib/detected-action.types';
 
 @Injectable()
 export class MeetingActionsService {
@@ -45,10 +42,26 @@ export class MeetingActionsService {
           eq(meetingDetectedActions.id, actionId),
           eq(meetingDetectedActions.meetingId, meetingId),
           eq(meetingDetectedActions.organizationId, organizationId),
+          // Review states only: an action that ran (or is running) stays put.
+          notInArray(meetingDetectedActions.status, ['EXECUTED', 'DISPATCHING']),
         ),
       )
       .returning();
-    if (!row) throw new NotFoundException('Action not found');
-    return toWireDetectedAction(row);
+    if (row) return toWireDetectedAction(row);
+
+    const [existing] = await this.drizzle.db
+      .select({ status: meetingDetectedActions.status })
+      .from(meetingDetectedActions)
+      .where(
+        and(
+          eq(meetingDetectedActions.id, actionId),
+          eq(meetingDetectedActions.meetingId, meetingId),
+          eq(meetingDetectedActions.organizationId, organizationId),
+        ),
+      );
+    if (!existing) throw new NotFoundException('Action not found');
+    throw new ConflictException(
+      existing.status === 'EXECUTED' ? 'This action has already run' : 'This action is running',
+    );
   }
 }

@@ -16,7 +16,13 @@ export type DetectedActionKind =
   | 'ASK_AI'
   | 'CREATE_CALENDAR_EVENT'
   | 'CREATE_SCHEDULE';
-export type DetectedActionStatus = 'PENDING' | 'APPROVED' | 'DISMISSED' | 'EXECUTED';
+/** DISPATCHING: claimed by a dispatch that is running now. */
+export type DetectedActionStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'DISMISSED'
+  | 'DISPATCHING'
+  | 'EXECUTED';
 
 export interface DetectedActionSpan {
   segmentId: string | null;
@@ -68,6 +74,8 @@ export interface DetectedActionDispatchResponse {
   externalTaskKey?: string;
   externalTaskUrl?: string;
   messageUrl?: string;
+  /** Where a message went: "#launch", "Maya Ross". */
+  messageTarget?: string;
   noteId?: string;
   chatPrompt?: string;
   scheduleId?: string;

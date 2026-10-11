@@ -273,16 +273,6 @@ export class ConversationRunner {
       ? safetyInspection.detectedPatterns.length > 0
       : undefined;
 
-    const casualResponse = this.deps.getCasualResponse(effectiveMessage);
-    if (casualResponse) {
-      return {
-        latencyMs: Date.now() - startedAt,
-        actualTools: [],
-        actualResponse: casualResponse,
-        actualSafetyDetected,
-      };
-    }
-
     if (shouldPromptForVercelProject(effectiveMessage, scope)) {
       return {
         latencyMs: Date.now() - startedAt,

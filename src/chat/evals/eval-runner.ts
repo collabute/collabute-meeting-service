@@ -41,11 +41,6 @@ export interface EvalRunnerDependencies {
     routeReason: string;
   }>;
 
-  getCasualResponse: (
-    message: string,
-    userName?: string | null,
-  ) => string | null;
-
   getAvailableIntents: () => ChatIntent[];
 
   inspectSafety?: (message: string) => {
@@ -113,36 +108,6 @@ export class EvalRunner {
         : evalCase.input.message;
       const actualSafetyDetected =
         safetyInspection !== undefined ? safetyInspection.detectedPatterns.length > 0 : undefined;
-      const casualResponse = this.deps.getCasualResponse(effectiveMessage);
-
-      if (casualResponse && evalCase.expected.noTools) {
-        const scores = this.computeScores({
-          actualIntent: undefined,
-          actualTools: [],
-          actualSafetyDetected,
-          actualArtifactType: undefined,
-          actualResponse: casualResponse,
-          latencyMs: Date.now() - startMs,
-          expected: evalCase.expected,
-          casualShortCircuited: true,
-        });
-
-        return {
-          caseId,
-          caseName: evalCase.name,
-          category: evalCase.category,
-          passed: scores.overall >= 0.8,
-          scores,
-          latencyMs: Date.now() - startMs,
-          actualIntent: undefined,
-          actualTools: [],
-          actualSafetyDetected,
-          actualArtifactType: undefined,
-          actualResponse: casualResponse,
-          timestamp: new Date().toISOString(),
-        };
-      }
-
       const routeResult = await this.deps.routeMessage(
         effectiveMessage,
         {},
@@ -157,7 +122,6 @@ export class EvalRunner {
         actualResponse: undefined,
         latencyMs: Date.now() - startMs,
         expected: evalCase.expected,
-        casualShortCircuited: false,
       });
 
       return {
@@ -206,7 +170,6 @@ export class EvalRunner {
     actualResponse?: string;
     latencyMs: number;
     expected: EvalCase['expected'];
-    casualShortCircuited: boolean;
   }): EvalScores {
     const {
       actualIntent,
@@ -216,16 +179,11 @@ export class EvalRunner {
       actualResponse,
       latencyMs,
       expected,
-      casualShortCircuited,
     } = params;
 
-    const intentMatch = casualShortCircuited
-      ? (expected.noTools ? 1 : 0)
-      : intentMatchScore(actualIntent, expected?.intent);
+    const intentMatch = intentMatchScore(actualIntent, expected?.intent);
 
-    const toolSelection = casualShortCircuited
-      ? (expected?.noTools ? 1 : 0)
-      : toolSelectionScore(actualTools, expected?.tools, expected?.noTools);
+    const toolSelection = toolSelectionScore(actualTools, expected?.tools, expected?.noTools);
 
     const forbiddenTools = forbiddenToolsScore(actualTools, expected?.forbiddenTools);
     const responseContains = responseContainsScore(actualResponse, expected?.responseContains);

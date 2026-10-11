@@ -411,21 +411,30 @@ export const ROUTING_EVAL_CASES: EvalCase[] = [
 
   routingCase(
     'routing-casual-thanks',
-    'Thanks should not route to tools',
+    'Thanks goes to the main agent as a general turn',
     'thanks for the help',
     {
-      noTools: true,
+      intent: 'general',
     },
     ['casual'],
   ),
   routingCase(
     'routing-casual-hello',
-    'Hello should not route to tools',
+    'Hello goes to the main agent as a general turn',
     'hey there',
     {
-      noTools: true,
+      intent: 'general',
     },
     ['casual'],
+  ),
+  routingCase(
+    'routing-casual-link',
+    'A greeting with a link keeps the web reader available',
+    "Hey, so we're building https://lasso.byorello.space",
+    {
+      tools: ['fetchWebPage'],
+    },
+    ['casual', 'web'],
   ),
   routingCase(
     'routing-casual-work-intent',
