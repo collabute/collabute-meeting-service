@@ -247,6 +247,14 @@ type IntegrationMentionProvider =
 
 type TaskProviderPreference = 'LINEAR' | 'JIRA';
 
+interface ConnectPromptOption {
+  provider: string;
+  name: string;
+  /** False when the provider can't do this ask yet: shown, but not connectable. */
+  supported?: boolean;
+  note?: string;
+}
+
 interface ChatToolSessionContext {
   meetingId?: string;
   scheduleId?: string;
@@ -15399,6 +15407,8 @@ ${excerpts.join('\n')}`;
         reason: string;
         requiredAction: string;
         scope?: string;
+        /** Every provider that fits the ask, so the card can offer each one. */
+        options?: ConnectPromptOption[];
       }
     > = {
       LINEAR: {
@@ -15428,6 +15438,16 @@ ${excerpts.join('\n')}`;
         reason: 'not_connected',
         requiredAction: 'connect',
         scope: 'calendar.write',
+        // Google Calendar is connected read-only, so it can't write events.
+        options: [
+          { provider: 'outlook_calendar', name: 'Outlook Calendar' },
+          {
+            provider: 'google_calendar',
+            name: 'Google Calendar',
+            supported: false,
+            note: "Can't create events yet",
+          },
+        ],
       },
       CALENDAR: {
         provider: 'outlook_calendar',
@@ -15435,6 +15455,10 @@ ${excerpts.join('\n')}`;
         reason: 'not_connected',
         requiredAction: 'connect',
         scope: 'calendar.read',
+        options: [
+          { provider: 'google_calendar', name: 'Google Calendar' },
+          { provider: 'outlook_calendar', name: 'Outlook Calendar' },
+        ],
       },
       SLACK: {
         provider: 'slack',
@@ -15477,6 +15501,10 @@ ${excerpts.join('\n')}`;
         reason: 'setup_required',
         requiredAction: 'open_settings',
         scope: 'tasks',
+        options: [
+          { provider: 'linear', name: 'Linear' },
+          { provider: 'jira', name: 'Jira' },
+        ],
       },
     };
     const metadata = integrationMetadata[integrationType];
@@ -15489,6 +15517,7 @@ ${excerpts.join('\n')}`;
       reason: metadata.reason,
       requiredAction: metadata.requiredAction,
       scope: metadata.scope,
+      ...(metadata.options ? { options: metadata.options } : {}),
       toolName,
       message: `I can help with that, but ${metadata.name} isn't connected yet. Connect it and I'll continue.`,
     };
