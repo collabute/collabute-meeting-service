@@ -373,6 +373,20 @@ export class VercelAiService implements OnModuleDestroy {
       };
     }
 
+    // `required` forces a tool call on the first step only. Applied to every
+    // step, it leaves the model no way to write its final answer: after a
+    // prepare tool it repeats its closing line and the stream stalls until the
+    // chunk timeout.
+    const callerPrepareStep = request.prepareStep;
+    const prepareStep: AiPrepareStepFunction | undefined =
+      request.toolChoice === 'required'
+        ? async (options) => {
+            const step = callerPrepareStep ? await callerPrepareStep(options) : undefined;
+            if (options.stepNumber === 0 || step?.toolChoice) return step;
+            return { ...step, toolChoice: 'auto' };
+          }
+        : callerPrepareStep;
+
     try {
       const sanitizedMessages = this.sanitizeMessages(request.messages);
       const result = streamText({
@@ -388,8 +402,8 @@ export class VercelAiService implements OnModuleDestroy {
         // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
         // re-expands the visible set on later steps (e.g. after load_tools runs).
         ...(request.activeTools ? { activeTools: request.activeTools } : {}),
-        ...(request.prepareStep
-          ? { prepareStep: request.prepareStep as PrepareStepFunction<typeof aiTools> }
+        ...(prepareStep
+          ? { prepareStep: prepareStep as PrepareStepFunction<typeof aiTools> }
           : {}),
         abortSignal: request.abortSignal,
         timeout: OPENROUTER_STREAM_TIMEOUT,
