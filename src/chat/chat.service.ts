@@ -1671,9 +1671,8 @@ export class ChatService {
    * Stream chat response with AI-driven tool calling
    * Flow:
    * 1. User Message → Extract Text
-   * 2. Instant regex or fast triage → If direct: Fast Response (no tools)
-   * 3. If tools needed: Classify Intent → Filter Tools by Intent
-   * 4. Check Cache → Execute with maxSteps → Cache Results → Stream Response
+   * 2. Classify Intent → Filter Tools by Intent
+   * 3. Check Cache → Execute with maxSteps → Cache Results → Stream Response
    */
   async *streamChat(
     input: ChatMessageInput,
@@ -1810,73 +1809,6 @@ export class ChatService {
     if (!textContent) {
       yield { type: 'error', error: 'Message content is required' };
       return;
-    }
-
-    const hasFileAttachments = input.parts?.some((part) => part.type === 'file') ?? false;
-    const hasAttachedDocuments =
-      input.documents?.some((document) => document.origin === 'attached') ?? false;
-    const canAnswerDirectly =
-      pastedTexts.length === 0 &&
-      !hasFileAttachments &&
-      !hasAttachedDocuments &&
-      input.selection === undefined;
-    if (canAnswerDirectly) {
-      const instantCasualResponse = getInstantCasualResponse(
-        routingText,
-        userContext.userName,
-      );
-      if (instantCasualResponse) {
-        const trace = this.analytics.createTrace({
-          name: 'chat-casual-instant',
-          userId: userContext.userId,
-          sessionId: conversationId,
-          input: { message: durableUserContent },
-          metadata: {
-            organizationId: userContext.organizationId,
-            userName: userContext.userName,
-            fastPath: true,
-            instantResponse: true,
-          },
-        });
-
-        history.push({ role: 'user', content: durableUserContent });
-        history.push({ role: 'assistant', content: instantCasualResponse });
-
-        trace?.update({
-          output: {
-            response: instantCasualResponse,
-            fastPath: true,
-            instantResponse: true,
-            totalDurationMs: Date.now() - requestStartedAt,
-            llmStartDelayMs: 0,
-            timeToFirstChunkMs: 0,
-          },
-        });
-        trace?.end();
-        this.analytics.flush().catch(() => {});
-
-        this.schedulePostStreamFinalization('instant casual response', async () => {
-          await this.saveConversationHistory(conversationId, history);
-          await this.persistHomeChatTurnIfNeeded(
-            input,
-            conversationId,
-            userContext,
-            durableUserContent,
-            instantCasualResponse,
-          );
-        });
-
-        yield { type: 'chunk', content: this.sanitizePublicOutput(instantCasualResponse) };
-        yield { type: 'done', content: conversationId };
-        return;
-      }
-
-      const triage = await this.triageMessage(routingText, history.length);
-      if (triage.direct) {
-        await this.saveConversationHistory(conversationId, history);
-        yield* this.streamCasualResponse({ ...input, conversationId }, userContext);
-        return;
-      }
     }
 
     yield this.createProgressStep(
@@ -3237,7 +3169,7 @@ export class ChatService {
 
       getRecentActivity: {
         description:
-          'Get recently updated tasks from Linear. Use when the user asks what changed recently or recent task updates.',
+          'Get recently updated tasks across the workspace\'s task providers (Collabute, Linear, Jira). Use when the user asks what changed recently or recent task updates.',
         inputSchema: z.object({
           hoursAgo: z.number().min(1).max(168).default(24).describe('Look back period in hours'),
           limit: z.number().min(1).max(20).default(10).describe('Maximum tasks to return'),
@@ -3258,7 +3190,7 @@ export class ChatService {
 
       getOverdueTasks: {
         description:
-          'Get overdue tasks from Linear (past due, not completed). Use when the user asks about overdue or late tasks.',
+          'Get overdue tasks across the workspace\'s task providers (past due, not completed). Use when the user asks about overdue or late tasks.',
         inputSchema: z.object({
           limit: z.number().min(1).max(50).default(20).describe('Maximum tasks to return'),
         }),
@@ -3333,7 +3265,7 @@ export class ChatService {
 
       searchTasks: {
         description:
-          'Search and filter tasks from Linear by status and/or priority. Use when the user wants specific tasks by criteria.',
+          'Search and filter tasks across the workspace\'s task providers by status and/or priority. Use when the user wants specific tasks by criteria.',
         inputSchema: z.object({
           status: z
             .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
@@ -3369,7 +3301,7 @@ export class ChatService {
 
       prepareCreateTask: {
         description:
-          'Prepare a new Linear task for creation. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Still use this when the task title or description mentions Vercel, Slack, meetings, billing, deployments, logs, APIs, or other domains. Do NOT execute - user must confirm in UI.',
+          'Prepare a new task in the org\'s task destination (native Collabute tasks unless the org chose a connected Linear or Jira). Do not call the task a Linear issue unless the destination is Linear. Returns a preview for user confirmation. Use when user asks to create a task, add a todo, or make a new issue. Still use this when the task title or description mentions Vercel, Slack, meetings, billing, deployments, logs, APIs, or other domains. Do NOT execute - user must confirm in UI.',
         inputSchema: z.object({
           title: z.string().min(1).max(200).describe('Task title'),
           description: z.string().optional().describe('Task description (markdown supported)'),
@@ -3482,7 +3414,7 @@ export class ChatService {
 
       prepareBulkCreateTasks: {
         description:
-          'Prepare multiple Linear tasks for creation. Returns previews for user confirmation. Use when user asks to create multiple tasks at once (max 10). Still use this when task titles or descriptions mention Vercel, Slack, meetings, billing, deployments, logs, APIs, or other domains.',
+          'Prepare multiple tasks in the org\'s task destination (native Collabute tasks unless the org chose a connected Linear or Jira). Returns previews for user confirmation. Use when user asks to create multiple tasks at once (max 10). Still use this when task titles or descriptions mention Vercel, Slack, meetings, billing, deployments, logs, APIs, or other domains.',
         inputSchema: z.object({
           tasks: z
             .array(
@@ -3510,7 +3442,7 @@ export class ChatService {
 
       prepareUpdateTask: {
         description:
-          'Prepare changes to an existing Linear task. Returns a preview for user confirmation. Use when user asks to update task fields (priority, status, due date, etc.). References to another domain inside the task content do not change the requested action.',
+          'Prepare changes to an existing task in the active task provider. Returns a preview for user confirmation. Use when user asks to update task fields (priority, status, due date, etc.). References to another domain inside the task content do not change the requested action.',
         inputSchema: z.object({
           taskIdentifier: z.string().describe('Task ID or key (e.g., ENG-123 or internal task ID)'),
           title: z.string().optional(),
@@ -3532,7 +3464,7 @@ export class ChatService {
 
       prepareAssignTask: {
         description:
-          'Prepare to assign a Linear task to a team member. Returns a preview for user confirmation. Use this even if the task title or surrounding request references another product domain.',
+          'Prepare to assign a task in the active task provider to a team member. Returns a preview for user confirmation. Use this even if the task title or surrounding request references another product domain.',
         inputSchema: z.object({
           taskIdentifier: z.string().describe('Task ID or key'),
           assigneeEmail: LLM_EMAIL_SCHEMA.describe('Email of user to assign'),
@@ -5782,6 +5714,7 @@ export class ChatService {
       type: 'task_preview',
       action: 'create',
       pendingId,
+      providerType: pending.providerType,
       task: {
         title: payload.title,
         description: payload.description,
@@ -6312,6 +6245,7 @@ export class ChatService {
       type: 'bulk_task_preview',
       action: 'create',
       pendingId,
+      providerType: pending.providerType,
       tasks: tasks.map((t) => ({
         title: t.title,
         description: t.description,
@@ -6408,6 +6342,9 @@ export class ChatService {
       type: 'task_preview',
       action: 'update',
       pendingId,
+      // Edits land on whichever provider owns the task, not the org's default destination.
+      providerType:
+        typeof current.providerType === 'string' ? current.providerType : pending.providerType,
       taskIdentifier: resolved.taskKey ?? resolved.taskId,
       currentValues: current,
       proposedChanges,
@@ -6481,7 +6418,7 @@ export class ChatService {
     }
 
     const taskData = (await taskRes.json()) as {
-      task?: { assigneeUserId?: string; assigneeName?: string };
+      task?: { assigneeUserId?: string; assigneeName?: string; providerType?: string };
     };
     const currentAssigneeName = taskData.task?.assigneeName ?? null;
 
@@ -6514,6 +6451,7 @@ export class ChatService {
       type: 'task_preview',
       action: 'assign',
       pendingId,
+      providerType: taskData.task?.providerType ?? pending.providerType,
       taskIdentifier: resolved.taskKey ?? resolved.taskId,
       currentAssignee: currentAssigneeName,
       proposedAssignee: {
@@ -6723,7 +6661,11 @@ export class ChatService {
       autonomyDecision: decision,
     });
 
-    return this.withAutonomyMetadata(result, decision, false);
+    return this.withAutonomyMetadata(
+      { ...result, providerType: preview.providerType ?? pending.providerType },
+      decision,
+      false,
+    );
   }
 
   private async executePrepareSendSlackMessage(
@@ -15571,174 +15513,8 @@ ${excerpts.join('\n')}`;
   }
 
   /**
-   * Direct-answer stream after triage. Fast model, no tools, no integration preflights.
-   */
-  private async *streamCasualResponse(
-    input: ChatMessageInput,
-    userContext: UserContext,
-  ): AsyncGenerator<ChatStreamEvent> {
-    const requestStartedAt = Date.now();
-    const conversationId =
-      input.conversationId || `conv_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-
-    // Up-front conversation id for streaming clients that need it before `done`.
-    yield { type: 'conversation_id', conversationId };
-
-    // Extract text content (handles optional message field)
-    const textContent = this.extractTextFromInput(input);
-    if (!textContent) {
-      yield { type: 'error', error: 'Message content is required' };
-      return;
-    }
-
-    this.logger.log(`[Chat] Fast path for casual message: "${textContent.substring(0, 30)}..."`);
-
-    // Create PostHog trace for tracking
-    const trace = this.analytics.createTrace({
-      name: 'chat-casual',
-      userId: userContext.userId,
-      sessionId: conversationId,
-      input: { message: textContent },
-      metadata: {
-        organizationId: userContext.organizationId,
-        userName: userContext.userName,
-        fastPath: true,
-      },
-    });
-
-    const casualPrompt = `You are Collabute, a polished enterprise AI assistant. Answer directly with no tools.
-Greetings and thanks: 1-2 warm, calm sentences.
-Chitchat or general knowledge: a brief factual reply.
-Do not ask to connect integrations or claim you looked up workspace data.
-User name: ${userContext.userName || 'User'}`;
-
-    try {
-      const history = await this.getConversationHistory(conversationId);
-      history.push({ role: 'user', content: textContent });
-      await this.saveConversationHistory(conversationId, history);
-
-      const stream = this.aiService.streamChatTextEvents({
-        model: FAST_CLASSIFY_MODEL,
-        messages: [{ role: 'system', content: casualPrompt }, ...history],
-        analytics: this.buildHomepageAnalyticsContext(userContext, {
-          traceId: conversationId,
-          surface: 'homepage-chat-casual',
-          properties: { fastPath: true },
-        }),
-      });
-
-      let fullResponse = '';
-      let timeToFirstChunkMs: number | null = null;
-      const llmStartedAt = Date.now();
-      for await (const event of stream) {
-        if (event.type === 'reasoning') {
-          yield { type: 'reasoning', content: this.sanitizePublicOutput(event.content) };
-          continue;
-        }
-        if (timeToFirstChunkMs === null) {
-          timeToFirstChunkMs = Date.now() - requestStartedAt;
-        }
-        const publicChunk = this.sanitizePublicOutput(event.content);
-        fullResponse += publicChunk;
-        yield { type: 'chunk', content: publicChunk };
-      }
-
-      // Get existing history and append new messages
-      history.push({ role: 'assistant', content: fullResponse });
-      trace?.update({
-        output: {
-          response: fullResponse,
-          fastPath: true,
-          totalDurationMs: Date.now() - requestStartedAt,
-          llmStartDelayMs: llmStartedAt - requestStartedAt,
-          timeToFirstChunkMs,
-        },
-      });
-      trace?.end();
-      this.analytics.flush().catch(() => {});
-      this.aiService.flushLlmAnalytics().catch(() => {});
-
-      this.schedulePostStreamFinalization('casual response', async () => {
-        await this.saveConversationHistory(conversationId, history);
-        await this.persistHomeChatTurnIfNeeded(
-          input,
-          conversationId,
-          userContext,
-          textContent,
-          fullResponse,
-        );
-        this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
-      });
-
-      const followUps = await this.tryGenerateFollowUpSuggestions(
-        fullResponse,
-        textContent,
-        userContext,
-        conversationId,
-      );
-      if (followUps.length > 0) {
-        yield { type: 'follow_up_suggestions', suggestions: followUps };
-      }
-
-      yield { type: 'done', content: conversationId };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.error(`Casual response error: ${message}`);
-      trace?.update({
-        output: {
-          error: message,
-          fastPath: true,
-          totalDurationMs: Date.now() - requestStartedAt,
-        },
-      });
-      trace?.end(message);
-      this.analytics.flush().catch(() => {});
-      this.aiService.flushLlmAnalytics().catch(() => {});
-      yield { type: 'error', error: 'Failed to generate response' };
-    }
-  }
-
-  /**
-   * Fast gate before tool routing. Direct replies skip scope, tools, and integration preflights.
-   */
-  private async triageMessage(
-    message: string,
-    historyLength: number,
-  ): Promise<{ direct: boolean }> {
-    const triagePrompt = `Decide if this user message can be answered directly, with no workspace tools or data.
-
-Return JSON only: {"direct": true} or {"direct": false}
-
-direct=true: greetings, thanks, acknowledgments, chitchat, or general knowledge that does not need this user's meetings, tasks, calendar, Slack, PostHog, Vercel, Notion, or other workspace data. Any language.
-
-direct=false: anything that needs workspace tools, live/org data, integrations, creating or updating records, or continuing a prior work request.
-
-This conversation already has ${historyLength} messages. If history is non-empty, treat follow-ups that could continue prior work as direct=false.
-
-Message: "${message}"`;
-
-    try {
-      const response = await this.aiService.generateChatText({
-        model: FAST_CLASSIFY_MODEL,
-        messages: [{ role: 'user', content: triagePrompt }],
-      });
-
-      const trimmed = response.trim();
-      const jsonMatch =
-        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) || trimmed.match(/(\{[\s\S]*\})/);
-      const jsonStr = jsonMatch ? jsonMatch[1] : trimmed;
-      const parsed = JSON.parse(jsonStr) as { direct?: boolean };
-      return { direct: parsed.direct === true };
-    } catch (error) {
-      this.logger.warn(`Message triage failed: ${error}, falling through to tool routing`);
-      return { direct: false };
-    }
-  }
-
-  /**
-   * Step 2: Casual Check + Intent Classification
+   * Intent Classification
    * Uses Fast LLM (GPT-5.4 Mini) to:
-   * - Detect if message is casual (greetings, thanks, etc.)
    * - Classify intent (calendar, meeting, task, slack, insights, general)
    * - Determine maxSteps based on complexity
    * Returns: { isCasual, intent, maxSteps }

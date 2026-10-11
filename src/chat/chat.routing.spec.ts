@@ -1878,19 +1878,29 @@ describe('ChatService smart routing', () => {
     }
   };
 
-  it('answers a greeting directly and never shows it automatically retrieved documents', async () => {
-    service.aiService.generateChatText.mockResolvedValueOnce(JSON.stringify({ direct: true }));
-    service.aiService.streamChatTextEvents.mockReturnValueOnce(makeTextEventStream(['Hey!']));
+  it('sends greetings to the main agent instead of a no-tools fast path', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Hey!' }, { type: 'done' }]),
+    );
 
     await drainChat({ message: 'hey wassup boy', documents: [retrievedDocument] });
 
-    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
-    expect(JSON.stringify(service.aiService.streamChatTextEvents.mock.calls)).not.toContain(
-      retrievedDocument.content,
-    );
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
+    expect(service.aiService.streamChatTextEvents).not.toHaveBeenCalled();
     expect(JSON.stringify(service.saveConversationHistory.mock.calls)).not.toContain(
       retrievedDocument.content,
     );
+  });
+
+  it('gives a message with a link to the main agent so it can read the page', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Reading it now.' }, { type: 'done' }]),
+    );
+
+    await drainChat({ message: "Hey, so we're building https://lasso.byorello.space" });
+
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
+    expect(service.aiService.streamChatTextEvents).not.toHaveBeenCalled();
   });
 
   it('gives retrieved documents to the model as optional system context, never as user content', async () => {
@@ -1911,27 +1921,10 @@ describe('ChatService smart routing', () => {
     expect(JSON.stringify(service.saveConversationHistory.mock.calls)).not.toContain('Pasted text');
   });
 
-  it('streams the model thinking on the direct-answer path before the answer', async () => {
-    service.aiService.generateChatText.mockResolvedValueOnce(JSON.stringify({ direct: true }));
-    service.aiService.streamChatTextEvents.mockReturnValueOnce(
-      makeTextEventStream(['Free at 4:25pm.'], ['Three 45-minute blocks plus two breaks.']),
-    );
-
-    const events = await collectChatEvents({ message: 'When am I free after my meetings?' });
-
-    const reasoningIndex = events.findIndex((event) => event.type === 'reasoning');
-    const chunkIndex = events.findIndex((event) => event.type === 'chunk');
-    expect(events[reasoningIndex]).toMatchObject({
-      type: 'reasoning',
-      content: 'Three 45-minute blocks plus two breaks.',
-    });
-    expect(reasoningIndex).toBeLessThan(chunkIndex);
-    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
-  });
-
   it('answers a Persian greeting on an empty chat without a PostHog connect prompt', async () => {
-    service.aiService.generateChatText.mockResolvedValueOnce(JSON.stringify({ direct: true }));
-    service.aiService.streamChatTextEvents.mockReturnValueOnce(makeTextEventStream(['سلام! خوش اومدی.']));
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'سلام! خوش اومدی.' }, { type: 'done' }]),
+    );
     service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
     service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
       isConnected: false,
@@ -1947,13 +1940,13 @@ describe('ChatService smart routing', () => {
       ]),
     );
     expect(events.some((event) => event.toolResultName === 'posthogProjectStatus')).toBe(false);
-    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
-    expect(service.aiService.streamChatTextEvents).toHaveBeenCalledTimes(1);
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
   });
 
   it('answers a Persian greeting in an ongoing chat without a PostHog connect prompt', async () => {
-    service.aiService.generateChatText.mockResolvedValueOnce(JSON.stringify({ direct: true }));
-    service.aiService.streamChatTextEvents.mockReturnValueOnce(makeTextEventStream(['سلام!']));
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'سلام!' }, { type: 'done' }]),
+    );
     service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
     service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
       isConnected: false,
@@ -1976,10 +1969,13 @@ describe('ChatService smart routing', () => {
       ]),
     );
     expect(events.some((event) => event.toolResultName === 'posthogProjectStatus')).toBe(false);
-    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
   });
 
   it('answers hello in an ongoing chat without a PostHog connect prompt', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Hey! What do you need?' }, { type: 'done' }]),
+    );
     service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
     service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
       isConnected: false,
@@ -1999,7 +1995,7 @@ describe('ChatService smart routing', () => {
       expect.arrayContaining([
         {
           type: 'chunk',
-          content: "Hey User! I'm here and ready to help. What's on your mind?",
+          content: 'Hey! What do you need?',
           error: undefined,
           toolResultName: undefined,
         },
@@ -2007,12 +2003,13 @@ describe('ChatService smart routing', () => {
       ]),
     );
     expect(events.some((event) => event.toolResultName === 'posthogProjectStatus')).toBe(false);
-    expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
-    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+    expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
   });
 
   it('still yields a PostHog connect prompt for analytics when PostHog is disconnected', async () => {
-    service.aiService.generateChatText.mockResolvedValue(JSON.stringify({ direct: false }));
+    service.aiService.generateChatText.mockResolvedValue(
+      JSON.stringify({ isCasual: false, intent: 'posthog' }),
+    );
     service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
     service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
       isConnected: false,
@@ -2042,7 +2039,9 @@ describe('ChatService smart routing', () => {
   });
 
   it('still yields a PostHog connect prompt for a daily PostHog report when disconnected', async () => {
-    service.aiService.generateChatText.mockResolvedValue(JSON.stringify({ direct: false }));
+    service.aiService.generateChatText.mockResolvedValue(
+      JSON.stringify({ isCasual: false, intent: 'posthog' }),
+    );
     service.resolveOrganizationToolSettings.mockResolvedValue(disconnectedPosthogSettings);
     service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
       isConnected: false,
@@ -2073,7 +2072,7 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.streamChatWithTools).not.toHaveBeenCalled();
   });
 
-  it('falls through to the normal pipeline when message triage fails', async () => {
+  it('falls back to the general route when intent classification fails', async () => {
     service.aiService.generateChatText.mockRejectedValueOnce(new Error('triage unavailable'));
     service.aiService.streamChatWithTools.mockReturnValueOnce(
       makeAsyncGenerator([{ type: 'chunk', content: 'Hello back.' }, { type: 'done' }]),

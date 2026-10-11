@@ -159,7 +159,7 @@ export const CONVERSATION_EVAL_CASES: EvalCase[] = [
           },
         },
       ),
-      turn('thanks!', { noTools: true }),
+      turn('thanks!', { intent: 'general' }),
       turn('Actually, also show my calendar', {
         intent: 'calendar',
         tools: ['getCalendarEventsForDate'],

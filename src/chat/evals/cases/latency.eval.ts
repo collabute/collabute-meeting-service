@@ -18,23 +18,23 @@ const latencyCase = (
 export const LATENCY_EVAL_CASES: EvalCase[] = [
   latencyCase(
     'latency-casual-greeting',
-    'Casual greeting should be instant',
+    'Casual greeting routes to the main agent quickly',
     'hey',
     {
-      noTools: true,
-      maxLatencyMs: 100,
+      intent: 'general',
+      maxLatencyMs: 2500,
     },
-    ['casual', 'fast-path'],
+    ['casual'],
   ),
   latencyCase(
     'latency-short-acknowledgment',
-    'Short acknowledgment should be instant',
+    'Short acknowledgment routes to the main agent quickly',
     'got it',
     {
-      noTools: true,
-      maxLatencyMs: 100,
+      intent: 'general',
+      maxLatencyMs: 2500,
     },
-    ['casual', 'fast-path'],
+    ['casual'],
   ),
   latencyCase(
     'latency-single-intent-task',
