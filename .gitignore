@@ -40,3 +40,6 @@ coverage/
 .worktrees/
 .superpowers/
 
+
+# Graphify knowledge graph (rebuilt by git hooks)
+graphify-out/
