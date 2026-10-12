@@ -156,6 +156,8 @@ export interface TrustEvaluationRequest {
 }
 
 const TIMEOUT = 5000;
+/** Company-brain reads embed the query and run a vector search; 5s timed out in production. */
+const COMPANY_BRAIN_READ_TIMEOUT = 12_000;
 
 const TRUST_UNAVAILABLE_PROFILE: TrustProfile = {
   score: 54,
@@ -326,7 +328,7 @@ export class GatewayMemoryClient {
     query: string;
     limit?: number;
   }): Promise<{ results: CompanyBrainSearchResult[] }> {
-    return this.post('/internal/context/company-brain/search', request);
+    return this.post('/internal/context/company-brain/search', request, COMPANY_BRAIN_READ_TIMEOUT);
   }
 
   async getCompanyBrainSource(request: {
@@ -335,7 +337,7 @@ export class GatewayMemoryClient {
     offset?: number;
     limit?: number;
   }): Promise<CompanyBrainSource & { chunks: Array<{ index: number; content: string }> }> {
-    return this.post('/internal/context/company-brain/source', request);
+    return this.post('/internal/context/company-brain/source', request, COMPANY_BRAIN_READ_TIMEOUT);
   }
 
   async listCompanyBrainSources(request: {

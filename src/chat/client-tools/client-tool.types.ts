@@ -18,6 +18,7 @@ export const BROWSER_TOOL_NAMES = [
   'browserClick',
   'browserScroll',
   'browserWaitFor',
+  'browserWaitForUser',
 ] as const;
 
 export type BrowserToolName = (typeof BROWSER_TOOL_NAMES)[number];
@@ -34,6 +35,8 @@ export const BROWSER_TOOL_TIMEOUTS_MS: Record<BrowserToolName, number> = {
   browserClick: 30_000,
   browserScroll: 15_000,
   browserWaitFor: 30_000,
+  // The user signs in, solves a captcha, or enters a code in the pane.
+  browserWaitForUser: 540_000,
 };
 
 /** Error codes the desktop may return, plus server-side TIMEOUT. */

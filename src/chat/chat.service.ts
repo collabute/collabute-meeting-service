@@ -110,6 +110,7 @@ import {
   registryDomains,
 } from './tool-registry';
 import { checkToolRateLimit } from './tool-ratelimit';
+import { BrowserProfileService } from './client-tools/browser-profile.service';
 import {
   BROWSER_TOOL_NAME_SET,
   LONG_RUNNING_BROWSER_TOOLS,
@@ -338,6 +339,8 @@ const TEAMS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.teams);
 const DYNAMIC_TOOLING_STEP_HEADROOM = 2;
 // A form run is snapshot -> context lookups -> fill -> next, page after page.
 const BROWSER_INTENT_MAX_STEPS = 30;
+// Default chat reasoning is 'high' (openrouter-provider.ts); browser runs only.
+const BROWSER_REASONING_EFFORT = 'low';
 const EVENT_PREP_WARM_START_TOOLS = [
   'searchMeetings',
   'getRecentMeetings',
@@ -444,6 +447,7 @@ export class ChatService {
     private readonly taskDestination: TaskDestinationService,
     private readonly prepReports: MeetingPrepReportService,
     private readonly clientToolBridge: ClientToolBridge,
+    private readonly browserProfile: BrowserProfileService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -489,6 +493,27 @@ export class ChatService {
       toolName,
       unauthorized: true,
       error: reason ?? `You are not authorized to use ${toolName}.`,
+    };
+  }
+
+  /**
+   * Company-brain reads are context, not the answer: a slow or failed lookup
+   * is returned as an empty result the model can work around, without an
+   * `error` field, so the step and run are not marked as failed.
+   */
+  private companyBrainReadUnavailable(
+    type: string,
+    error: unknown,
+    empty: Record<string, unknown>,
+  ): Record<string, unknown> {
+    this.logger.warn(
+      `[Chat] Company brain read unavailable (${type}): ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return {
+      type,
+      ...empty,
+      unavailable: true,
+      message: 'The company brain did not respond in time. Continue with the other context you have.',
     };
   }
 
@@ -755,6 +780,7 @@ export class ChatService {
       browserClick: 'Clicking',
       browserScroll: 'Scrolling',
       browserWaitFor: 'Waiting for the page',
+      browserWaitForUser: 'Waiting for you in the browser',
       getProductInsights: 'Loading product insights',
       getBuildRecommendations: 'Generating build recommendations',
       requestDisambiguation: 'Waiting for your selection',
@@ -2219,6 +2245,17 @@ export class ChatService {
     // Stream timeouts are fixed for the whole run, so only a browser-intent run
     // gets the long ones (and the fill tool that waits on the user's review).
     const browserIntentRun = effectiveRoutedPlan.intent === 'browser';
+    // Account and org facts in the prompt, so simple fields need no tool calls.
+    const browserKnownProfile =
+      browserIntentRun && clientToolContext
+        ? await this.browserProfile.load({
+            userId: userContext.userId,
+            userName: userContext.userName,
+            userEmail: userContext.userEmail,
+            organizationId: userContext.organizationId,
+            organizationName: userContext.organizationName,
+          })
+        : null;
     const executionSessionContext: ChatToolSessionContext = {
       ...this.buildChatToolSessionContext(
         input,
@@ -2283,6 +2320,7 @@ export class ChatService {
         const browserPromptSection = browserCapability
           ? `\n\n${buildBrowserAgentPromptSection(browserCapability, {
               browserIntent: plan.intent === 'browser',
+              profile: browserKnownProfile,
               sanitize: (value) =>
                 this.sanitizeUntrustedText(value, {
                   source: 'browser_active_tab',
@@ -2330,7 +2368,16 @@ export class ChatService {
             ? 'required'
             : 'auto',
           // Client tools wait on the user (fill review) inside a step.
-          ...(browserIntentRun ? { timeout: CLIENT_TOOL_STREAM_TIMEOUT } : {}),
+          ...(browserIntentRun
+            ? {
+                timeout: CLIENT_TOOL_STREAM_TIMEOUT,
+                // Long thinking between page steps made each page slow ("Thought
+                // for 53s"); the browser plan is a fixed loop, so think less.
+                providerOptions: {
+                  openrouter: { reasoning: { effort: BROWSER_REASONING_EFFORT } },
+                },
+              }
+            : {}),
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
             surface: 'homepage-chat',
@@ -3045,12 +3092,16 @@ export class ChatService {
         }),
         execute: wrapWithSpan('searchCompanyBrain', async (args: unknown) => {
           const input = args as { query: string; limit: number };
-          const result = await this.gatewayMemory.searchCompanyBrain({
-            organizationId: userContext.organizationId,
-            query: input.query,
-            limit: input.limit,
-          });
-          return { type: 'company_brain_search', ...result };
+          try {
+            const result = await this.gatewayMemory.searchCompanyBrain({
+              organizationId: userContext.organizationId,
+              query: input.query,
+              limit: input.limit,
+            });
+            return { type: 'company_brain_search', ...result };
+          } catch (error) {
+            return this.companyBrainReadUnavailable('company_brain_search', error, { results: [] });
+          }
         }),
       },
 
@@ -3064,13 +3115,17 @@ export class ChatService {
         }),
         execute: wrapWithSpan('getCompanyBrainSource', async (args: unknown) => {
           const input = args as { sourceId: string; offset: number; limit: number };
-          return {
-            type: 'company_brain_source',
-            ...(await this.gatewayMemory.getCompanyBrainSource({
-              organizationId: userContext.organizationId,
-              ...input,
-            })),
-          };
+          try {
+            return {
+              type: 'company_brain_source',
+              ...(await this.gatewayMemory.getCompanyBrainSource({
+                organizationId: userContext.organizationId,
+                ...input,
+              })),
+            };
+          } catch (error) {
+            return this.companyBrainReadUnavailable('company_brain_source', error, { chunks: [] });
+          }
         }),
       },
 
