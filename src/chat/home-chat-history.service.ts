@@ -30,6 +30,7 @@ const CONFIRMATION_ARTIFACT_TYPES = new Set<string>(HOME_CHAT_CONFIRMATION_ARTIF
 const CONFIRMATION_ACTIONS = new Set<string>(HOME_CHAT_CONFIRMATION_ACTIONS);
 const CONFIRMATION_RECEIPT_STATES = new Set(['succeeded', 'failed', 'cancelled', 'in_progress']);
 const GENERATED_ARTIFACT_ID = /^art_[a-z0-9]{1,64}$/;
+const ATTACHED_DOCUMENT_ID = /^doc_[a-f0-9]{32}$/;
 const GENERATED_ARTIFACT_KINDS = new Set<string>(CHAT_ARTIFACT_KINDS);
 const MAX_GENERATED_ARTIFACT_TITLE_LENGTH = 120;
 const MAX_GENERATED_ARTIFACT_MIME_TYPE_LENGTH = 128;
@@ -425,6 +426,22 @@ export class HomeChatHistoryService {
             : '') || 'Pasted text';
         sanitized.push({ type: 'pasted_text', label, text });
         remainingTextLength -= text.length;
+        continue;
+      }
+
+      if (part.type === 'attached_document') {
+        if (role !== 'user') {
+          continue;
+        }
+        const name = typeof part.name === 'string' ? part.name.trim().slice(0, 255) : '';
+        if (
+          typeof part.documentId !== 'string' ||
+          !ATTACHED_DOCUMENT_ID.test(part.documentId) ||
+          !name
+        ) {
+          continue;
+        }
+        sanitized.push({ type: 'attached_document', documentId: part.documentId, name });
         continue;
       }
 

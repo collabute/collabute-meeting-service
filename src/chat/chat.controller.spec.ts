@@ -158,6 +158,31 @@ describe('ChatController home chat history', () => {
     );
   });
 
+  it('syncs documents the user attached to their message', async () => {
+    const messages = [
+      {
+        role: 'user' as const,
+        content: 'Save this to my context',
+        displayParts: [
+          {
+            type: 'attached_document' as const,
+            documentId: 'doc_0123456789abcdef0123456789abcdef',
+            name: 'full_context.pdf',
+          },
+        ],
+      },
+    ];
+
+    await controller.syncHomeChatSession(user, 'conv_1', { messages });
+
+    expect(chatService.syncHomeChatSession).toHaveBeenCalledWith(
+      'conv_1',
+      'user-1',
+      'org-1',
+      messages,
+    );
+  });
+
   it('syncs only minimal pending assistant confirmation metadata', async () => {
     const messages = [
       {
@@ -258,7 +283,7 @@ describe('ChatController home chat history', () => {
           },
         ],
       }),
-    ).rejects.toThrow('User display parts must be pasted text');
+    ).rejects.toThrow('User display parts must be pasted text or attached documents');
 
     await expect(
       controller.syncHomeChatSession(user, 'conv_1', {
@@ -277,7 +302,7 @@ describe('ChatController home chat history', () => {
           },
         ],
       }),
-    ).rejects.toThrow('User display parts must be pasted text');
+    ).rejects.toThrow('User display parts must be pasted text or attached documents');
   });
 
   it('aborts the provider stream without writing an error after the client disconnects', async () => {
@@ -404,7 +429,7 @@ describe('ChatController home chat history', () => {
       controller.syncHomeChatSession(user, 'conv_1', {
         messages: [{ role: 'user', content: 'Make a PDF', displayParts: [artifactPart] }],
       }),
-    ).rejects.toThrow('User display parts must be pasted text');
+    ).rejects.toThrow('User display parts must be pasted text or attached documents');
 
     await expect(
       controller.syncHomeChatSession(user, 'conv_1', {
