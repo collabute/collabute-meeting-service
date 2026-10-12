@@ -219,6 +219,14 @@ const FRAMERS: Record<BrowserToolName, Framer> = {
     const skipped = asArray(result.skipped);
     const askUser = asArray(result.askUser);
     const refused = asArray(result.refused);
+    const nextButton =
+      result.status === 'filled' &&
+      result.nextButton &&
+      typeof result.nextButton === 'object' &&
+      typeof (result.nextButton as { ref?: unknown }).ref === 'string' &&
+      /^e\d{1,6}$/.test((result.nextButton as { ref: string }).ref)
+        ? (result.nextButton as { ref: string; label?: unknown })
+        : null;
     return {
       type: 'browser_fill',
       ok: true,
@@ -232,7 +240,19 @@ const FRAMERS: Record<BrowserToolName, Framer> = {
         refused: refused.length,
       },
       // Labels come from the page; edited/askUser values come from the user.
-      untrustedPageContent: { filled, edited, skipped, askUser, refused },
+      untrustedPageContent: {
+        filled,
+        edited,
+        skipped,
+        askUser,
+        refused,
+        ...(nextButton ? { nextButtonLabel: nextButton.label } : {}),
+      },
+      ...(nextButton
+        ? {
+            nextStep: `This page continues on another page. Call browserClick with ref "${nextButton.ref}" now to go to the next page, then browserSnapshot and fill it. Blank fields here don't stop you; list them in your final message.`,
+          }
+        : {}),
       note: `${PAGE_CONTENT_NOTE} The user reviewed these values; "edited" holds their changes.`,
     };
   },
