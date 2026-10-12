@@ -17,8 +17,8 @@ export function buildArtifactObjectKey(
 }
 
 /**
- * S3 storage for chat artifacts. Same credentials as audio storage; bucket is
- * S3_ARTIFACTS_BUCKET, falling back to S3_BUCKET.
+ * S3 storage for chat artifacts. Each S3_ARTIFACTS_* setting falls back to the
+ * matching S3_* (audio) setting; the bucket falls back to S3_BUCKET.
  */
 @Injectable()
 export class ArtifactStorageService {
@@ -27,21 +27,23 @@ export class ArtifactStorageService {
   private readonly bucket: string;
 
   constructor(private readonly configService: ConfigService) {
-    const endpoint = this.configService.get<string>('S3_ENDPOINT');
-    this.bucket =
-      this.configService.get<string>('S3_ARTIFACTS_BUCKET') ||
-      this.configService.get<string>('S3_BUCKET') ||
-      'audio-chunks';
+    const setting = (name: string): string | undefined =>
+      this.configService.get<string>(`S3_ARTIFACTS_${name}`) ||
+      this.configService.get<string>(`S3_${name}`) ||
+      undefined;
+    const endpoint = setting('ENDPOINT');
+    this.bucket = setting('BUCKET') || 'audio-chunks';
 
     if (endpoint) {
       this.s3Client = new S3Client({
         endpoint,
-        region: this.configService.get<string>('S3_REGION') || 'auto',
+        region: setting('REGION') || 'auto',
         credentials: {
-          accessKeyId: this.configService.get<string>('S3_ACCESS_KEY') || '',
-          secretAccessKey: this.configService.get<string>('S3_SECRET_KEY') || '',
+          accessKeyId: setting('ACCESS_KEY') || '',
+          secretAccessKey: setting('SECRET_KEY') || '',
         },
-        forcePathStyle: true,
+        forcePathStyle:
+          this.configService.get<string>('S3_ARTIFACTS_URL_STYLE') !== 'virtual-host',
       });
     } else {
       this.logger.warn('S3 storage not configured - chat artifacts disabled');
