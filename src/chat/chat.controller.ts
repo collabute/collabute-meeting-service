@@ -3,7 +3,10 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Logger,
+  NotFoundException,
+  ConflictException,
   Param,
   Post,
   Query,
@@ -17,6 +20,11 @@ import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { ChatService } from './chat.service';
 import { EvalFailureService } from './evals/eval-failure.service';
+import { ClientToolBridge } from './client-tools/client-tool-bridge.service';
+import {
+  ClientToolResultBodySchema,
+  getSupportedBrowserCapability,
+} from './client-tools/client-tool.types';
 import type { ReplayRunResult, Run } from './run.types';
 import {
   ChatMessageSchema,
@@ -29,6 +37,11 @@ import {
   HOME_CHAT_CONFIRMATION_ACTIONS,
   HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES,
 } from '../database/schema/home-chat';
+import { CHAT_ARTIFACT_KINDS } from '../database/schema/chat-artifacts';
+import { ChatArtifactsService } from './artifacts/chat-artifacts.service';
+import type { ChatArtifactContent, ChatArtifactSummary } from './artifacts/artifact.types';
+
+const SSE_HEARTBEAT_INTERVAL_MS = 15_000;
 
 const ConfirmActionSchema = z.object({
   pendingId: z.string().min(1),
@@ -46,6 +59,8 @@ const ChatIntentSchema = z.enum([
   'posthog',
   'notion',
   'web',
+  'browser',
+  'artifact',
   'insights',
   'linearAgent',
   'jiraAgent',
@@ -142,18 +157,34 @@ const HomeChatFollowUpSuggestionsDisplayPartSchema = z
   })
   .strict();
 
+// Ids, kinds, and ownership are checked again in HomeChatHistoryService.
+const HomeChatGeneratedArtifactDisplayPartSchema = z
+  .object({
+    type: z.literal('generated_artifact'),
+    artifactId: z
+      .string()
+      .trim()
+      .regex(/^art_[a-z0-9]{1,64}$/),
+    kind: z.enum(CHAT_ARTIFACT_KINDS),
+    title: z.string().trim().min(1).max(300),
+    version: z.number().int().min(1).max(10_000),
+    mimeType: z.string().trim().min(1).max(128),
+  })
+  .strict();
+
 const HomeChatDisplayPartSchema = z.discriminatedUnion('type', [
   HomeChatPastedTextDisplayPartSchema,
   HomeChatAssistantConfirmationDisplayPartSchema,
   HomeChatAssistantConfirmationReceiptDisplayPartSchema,
   HomeChatFollowUpSuggestionsDisplayPartSchema,
+  HomeChatGeneratedArtifactDisplayPartSchema,
 ]);
 
 const SyncHomeChatMessageSchema = z
   .object({
     role: z.enum(['user', 'assistant']),
     content: z.string(),
-    displayParts: z.array(HomeChatDisplayPartSchema).max(4).optional(),
+    displayParts: z.array(HomeChatDisplayPartSchema).max(8).optional(),
   })
   .strict()
   .superRefine((message, context) => {
@@ -163,7 +194,8 @@ const SyncHomeChatMessageSchema = z
         (message.role === 'assistant' &&
           (part.type === 'assistant_confirmation' ||
             part.type === 'assistant_confirmation_receipt' ||
-            part.type === 'follow_up_suggestions'));
+            part.type === 'follow_up_suggestions' ||
+            part.type === 'generated_artifact'));
       if (!allowed) {
         context.addIssue({
           code: 'custom',
@@ -171,7 +203,7 @@ const SyncHomeChatMessageSchema = z
           message:
             message.role === 'user'
               ? 'User display parts must be pasted text'
-              : 'Assistant display parts must be confirmation or follow-up metadata',
+              : 'Assistant display parts must be confirmation, follow-up, or generated file metadata',
         });
       }
     }
@@ -189,6 +221,8 @@ export class ChatController {
   constructor(
     private readonly chatService: ChatService,
     private readonly evalFailureService: EvalFailureService,
+    private readonly clientToolBridge: ClientToolBridge,
+    private readonly chatArtifacts: ChatArtifactsService,
   ) {}
 
   /**
@@ -237,6 +271,17 @@ export class ChatController {
     // here because no compression middleware adds it.
     res.socket?.setNoDelay(true);
 
+    // Browser-agent turns can sit silent for minutes while the user reviews a
+    // fill. SSE comments keep proxies from closing the idle connection; the
+    // desktop parser ignores lines starting with ':'.
+    const heartbeat = getSupportedBrowserCapability(input.clientCapabilities)
+      ? setInterval(() => {
+          if (!res.destroyed && !res.writableEnded) {
+            res.write(': keepalive\n\n');
+          }
+        }, SSE_HEARTBEAT_INTERVAL_MS)
+      : null;
+
     try {
       const userContext = {
         userId: user.id,
@@ -283,11 +328,44 @@ export class ChatController {
         terminalEventSent = true;
       }
     } finally {
+      if (heartbeat) clearInterval(heartbeat);
       res.off('close', abortOnDisconnect);
       if (!res.destroyed && !res.writableEnded) {
         res.end();
       }
     }
+  }
+
+  /**
+   * Result of a tool the desktop ran for a chat stream (browser agent).
+   * POST /api/chat/client-tool-result
+   * 404: unknown, expired, or another user's call. 409: already answered.
+   */
+  @Post('client-tool-result')
+  @HttpCode(200)
+  async clientToolResult(
+    @CurrentUser() user: RequestUser,
+    @Body() body: unknown,
+  ): Promise<{ accepted: true }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const parsed = ClientToolResultBodySchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues.map((e: z.ZodIssue) => e.message).join('; '),
+      );
+    }
+
+    const outcome = await this.clientToolBridge.acceptResult(user.id, parsed.data);
+    if (outcome === 'not_found') {
+      throw new NotFoundException('Client tool call not found or expired');
+    }
+    if (outcome === 'already_answered') {
+      throw new ConflictException('Client tool call was already answered');
+    }
+    return { accepted: true };
   }
 
   /**
@@ -647,5 +725,43 @@ export class ChatController {
       validated.messages,
     );
     return { ok: true };
+  }
+
+  /**
+   * A file the chat agent created: summary, inline source (HTML/Markdown),
+   * and a 15-minute presigned URL for the deliverable.
+   * GET /api/chat/artifacts/:id
+   * 404 unless the caller owns it in the same organization.
+   */
+  @Get('artifacts/:id')
+  async getArtifact(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+  ): Promise<ChatArtifactContent> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    return this.chatArtifacts.getContent(id, {
+      userId: user.id,
+      organizationId: user.organizationId,
+    });
+  }
+
+  /**
+   * Every version of a created file, oldest first.
+   * GET /api/chat/artifacts/:id/versions
+   */
+  @Get('artifacts/:id/versions')
+  async getArtifactVersions(
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+  ): Promise<ChatArtifactSummary[]> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    return this.chatArtifacts.getVersions(id, {
+      userId: user.id,
+      organizationId: user.organizationId,
+    });
   }
 }

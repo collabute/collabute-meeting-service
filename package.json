@@ -60,6 +60,7 @@
     "@workos-inc/node": "^10.8.0",
     "ai": "7.0.73",
     "cookie-parser": "^1.4.7",
+    "docx": "^9.10.0",
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
     "express": "^5.2.1",
@@ -67,6 +68,9 @@
     "inngest": "4.20.0",
     "ioredis": "^5.10.1",
     "mammoth": "^1.12.0",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-extension-gfm": "^3.0.0",
     "nanoid": "^5.1.16",
     "nestjs-pino": "^4.6.1",
     "openai": "^6.35.0",
@@ -89,6 +93,7 @@
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
     "@types/jest": "^29.5.14",
+    "@types/mdast": "^4.0.4",
     "@types/node": "^22.19.17",
     "@types/pdf-parse": "^1.1.5",
     "@types/pg": "^8.20.0",
@@ -137,7 +142,7 @@
     },
     "testEnvironment": "node",
     "transformIgnorePatterns": [
-      "^(?!.*\\.pnpm[/\\\\](ai|@ai-sdk\\+[a-z-]+|@openrouter\\+ai-sdk-provider|@workflow\\+serde)@).*[/\\\\]node_modules[/\\\\]"
+      "^(?!.*\\.pnpm[/\\\\](ai|@ai-sdk\\+[a-z-]+|@openrouter\\+ai-sdk-provider|@workflow\\+serde|mdast-util-[a-z-]+|micromark[a-z-]*|unist-util-[a-z-]+|ccount|character-entities|decode-named-character-reference|devlop|escape-string-regexp|longest-streak|markdown-table|zwitch)@).*[/\\\\]node_modules[/\\\\]"
     ]
   }
 }

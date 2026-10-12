@@ -17,6 +17,7 @@ import {
   createOpenRouterChatProvider,
   createOpenRouterProvider,
   OPENROUTER_CHAT_MODEL,
+  OPENROUTER_DEFAULT_ARTIFACT_MODEL,
   OPENROUTER_EMBEDDING_MODEL,
 } from './openrouter-provider';
 import {
@@ -49,10 +50,29 @@ export interface ChatCompletionRequest {
   abortSignal?: AbortSignal;
 }
 
+/** Per-call details the AI SDK passes to a tool's execute(). */
+export interface ToolExecuteOptions {
+  /** The model's tool call id (matches the `tool_call` stream event id). */
+  toolCallId?: string;
+  /** Aborts on request cancel and on stream timeouts. */
+  abortSignal?: AbortSignal;
+}
+
 export interface ToolDefinition {
   description: string;
   inputSchema: z.ZodType<unknown>;
-  execute: (args: unknown) => Promise<unknown>;
+  execute: (args: unknown, options?: ToolExecuteOptions) => Promise<unknown>;
+  /**
+   * What the model sees instead of the full result. The `tool_result` stream
+   * event still carries the full result for the client.
+   */
+  toModelOutput?: (result: unknown) => JsonValue;
+}
+
+export interface StreamTimeoutConfig {
+  totalMs: number;
+  stepMs: number;
+  chunkMs: number;
 }
 
 export interface LlmAnalyticsContext {
@@ -81,6 +101,11 @@ export interface ChatWithToolsRequest extends ChatCompletionRequest {
    */
   activeTools?: string[];
   prepareStep?: AiPrepareStepFunction;
+  /**
+   * Overrides the default stream timeouts. Client tools (the browser agent)
+   * wait on the user for minutes inside one step, which the defaults would abort.
+   */
+  timeout?: StreamTimeoutConfig;
 }
 
 export interface StreamEvent {
@@ -105,6 +130,29 @@ const OPENROUTER_STREAM_TIMEOUT = {
   stepMs: 2 * 60 * 1000,
   chunkMs: 45 * 1000,
 } as const;
+
+/**
+ * Browser-intent runs only: a step can wait up to 10 minutes on the user's
+ * fill review, and the chunk timer keeps running while a tool executes, so
+ * chunkMs must outlast the longest client tool. The total stays under the
+ * gateway's 15-minute chat stream budget so we end cleanly.
+ */
+export const CLIENT_TOOL_STREAM_TIMEOUT: StreamTimeoutConfig = {
+  totalMs: 14.5 * 60 * 1000,
+  stepMs: 12 * 60 * 1000,
+  chunkMs: 11 * 60 * 1000,
+};
+
+/**
+ * Runs that can call createArtifact: generation takes up to 3 minutes plus PDF
+ * rendering inside one tool call, and the chunk timer keeps running meanwhile.
+ * The total stays under the gateway's 15-minute chat stream budget.
+ */
+export const ARTIFACT_STREAM_TIMEOUT: StreamTimeoutConfig = {
+  totalMs: 8 * 60 * 1000,
+  stepMs: 5 * 60 * 1000,
+  chunkMs: 4.5 * 60 * 1000,
+};
 
 @Injectable()
 export class VercelAiService implements OnModuleDestroy {
@@ -198,6 +246,23 @@ export class VercelAiService implements OnModuleDestroy {
     }
     return this.withPosthogTracing(
       this.chatProvider.chat(OPENROUTER_CHAT_MODEL),
+      analytics,
+    ) as unknown as Parameters<typeof generateText>[0]['model'];
+  }
+
+  /**
+   * Model for files the agent writes (createArtifact). Unlike
+   * getLanguageModel it is not pinned to the chat model: ARTIFACT_MODEL, else
+   * OPENROUTER_DEFAULT_ARTIFACT_MODEL.
+   */
+  getArtifactModel(analytics?: LlmAnalyticsContext): Parameters<typeof generateText>[0]['model'] {
+    if (!this.chatProvider) {
+      throw new Error('OpenRouter not configured');
+    }
+    const modelId =
+      this.configService.get<string>('ARTIFACT_MODEL')?.trim() || OPENROUTER_DEFAULT_ARTIFACT_MODEL;
+    return this.withPosthogTracing(
+      this.chatProvider.chat(modelId),
       analytics,
     ) as unknown as Parameters<typeof generateText>[0]['model'];
   }
@@ -366,10 +431,21 @@ export class VercelAiService implements OnModuleDestroy {
       aiTools[name] = {
         description: toolDef.description,
         inputSchema: toolDef.inputSchema,
-        execute: async (args: unknown) => {
+        execute: async (args: unknown, options?: ToolExecuteOptions) => {
           this.logger.debug(`Executing tool: ${name}, args: ${JSON.stringify(args)}`);
-          return toolDef.execute(args);
+          return toolDef.execute(args, {
+            toolCallId: options?.toolCallId,
+            abortSignal: options?.abortSignal,
+          });
         },
+        ...(toolDef.toModelOutput
+          ? {
+              toModelOutput: ({ output }: { output: unknown }) => ({
+                type: 'json' as const,
+                value: toolDef.toModelOutput!(output),
+              }),
+            }
+          : {}),
       };
     }
 
@@ -406,7 +482,7 @@ export class VercelAiService implements OnModuleDestroy {
           ? { prepareStep: prepareStep as PrepareStepFunction<typeof aiTools> }
           : {}),
         abortSignal: request.abortSignal,
-        timeout: OPENROUTER_STREAM_TIMEOUT,
+        timeout: request.timeout ?? OPENROUTER_STREAM_TIMEOUT,
       });
 
       // Stream fullStream events using AI SDK v6 TextStreamPart types

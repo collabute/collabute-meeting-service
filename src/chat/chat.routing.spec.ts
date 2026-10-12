@@ -182,6 +182,7 @@ describe('ChatService smart routing', () => {
       isAvailable: jest.fn().mockReturnValue(false),
     };
     service.gatewayMemory = {
+      getFolderInstructions: jest.fn().mockResolvedValue([]),
       getMemory: jest.fn().mockResolvedValue({
         systemPromptAddendum: '',
         structuredContext: {},

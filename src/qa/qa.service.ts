@@ -243,7 +243,7 @@ export class QaService {
       input.context,
       undefined,
       fileContext,
-      await this.loadPrepGoalSection(meetingId, userId, organizationId, userEmail),
+      await this.loadUserGuidanceSections(meetingId, userId, organizationId, userEmail),
     );
 
     // Save user message to DB
@@ -547,7 +547,7 @@ export class QaService {
       input.context,
       memoryAddendum,
       fileContext,
-      await this.loadPrepGoalSection(meetingId, userId, organizationId, userEmail),
+      await this.loadUserGuidanceSections(meetingId, userId, organizationId, userEmail),
     );
 
     // Save user message to DB
@@ -764,6 +764,30 @@ export class QaService {
       role,
       content,
     });
+  }
+
+  /** The user's private pre-meeting goal and their folder instructions for this meeting. */
+  private async loadUserGuidanceSections(
+    meetingId: string,
+    userId: string,
+    organizationId?: string,
+    userEmail?: string,
+  ): Promise<string | null> {
+    const [prepGoal, folderInstructions] = await Promise.all([
+      this.loadPrepGoalSection(meetingId, userId, organizationId, userEmail),
+      this.chatService.buildFolderInstructionsPromptSection(
+        {
+          userId,
+          userName: null,
+          userEmail: userEmail ?? '',
+          organizationId: organizationId ?? '',
+          organizationName: null,
+        },
+        { meetingId },
+        `meeting_${meetingId}_qa`,
+      ),
+    ]);
+    return [prepGoal, folderInstructions].filter(Boolean).join('\n\n') || null;
   }
 
   private async loadPrepGoalSection(

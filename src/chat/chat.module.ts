@@ -6,6 +6,11 @@ import { ScheduleAgentRunner } from './schedule-agent-runner.service';
 import { HomeChatHistoryService } from './home-chat-history.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { RunService } from './run.service';
+import { ClientToolBridge } from './client-tools/client-tool-bridge.service';
+import { BrowserProfileService } from './client-tools/browser-profile.service';
+import { ArtifactStorageService } from './artifacts/artifact-storage.service';
+import { ArtifactGenerationService } from './artifacts/artifact-generation.service';
+import { ChatArtifactsService } from './artifacts/chat-artifacts.service';
 import { AiModule } from '../ai';
 import { BriefingModule } from '../briefing';
 import { CalendarModule } from '../calendar';
@@ -43,6 +48,11 @@ import { TaskDestinationService } from '../task-destination';
     HomeChatHistoryService,
     EvalFailureService,
     RunService,
+    ClientToolBridge,
+    BrowserProfileService,
+    ArtifactStorageService,
+    ArtifactGenerationService,
+    ChatArtifactsService,
     CommunicationServiceClient,
     GatewayMemoryClient,
     GatewayScheduleClient,

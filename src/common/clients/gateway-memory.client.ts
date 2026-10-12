@@ -38,6 +38,12 @@ export interface MemoryInjectionResponse {
   userContext: AgentMemoryUserContext | null;
 }
 
+/** Guidance the user wrote on a folder holding what a chat is about. */
+export interface FolderInstructions {
+  name: string;
+  instructions: string;
+}
+
 export interface EmbedResponse {
   embeddings: number[][];
 }
@@ -156,6 +162,8 @@ export interface TrustEvaluationRequest {
 }
 
 const TIMEOUT = 5000;
+/** Company-brain reads embed the query and run a vector search; 5s timed out in production. */
+const COMPANY_BRAIN_READ_TIMEOUT = 12_000;
 
 const TRUST_UNAVAILABLE_PROFILE: TrustProfile = {
   score: 54,
@@ -191,6 +199,26 @@ export class GatewayMemoryClient {
       this.config.get<string>('GATEWAY_URL') ??
       'http://localhost:8080';
     this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY') ?? '';
+  }
+
+  /** The user's folder instructions for a meeting, task, or calendar event. */
+  async getFolderInstructions(request: {
+    userId: string;
+    meetingId?: string;
+    taskId?: string;
+    eventId?: string;
+  }): Promise<FolderInstructions[]> {
+    if (!request.meetingId && !request.taskId && !request.eventId) return [];
+    try {
+      const response = await this.post<{ folders?: FolderInstructions[] }>(
+        '/internal/context/folder-instructions',
+        request,
+      );
+      return response.folders ?? [];
+    } catch (error) {
+      this.logger.warn('Folder instructions lookup failed', error);
+      return [];
+    }
   }
 
   /** Fetch memory context for an AI intent */
@@ -326,7 +354,7 @@ export class GatewayMemoryClient {
     query: string;
     limit?: number;
   }): Promise<{ results: CompanyBrainSearchResult[] }> {
-    return this.post('/internal/context/company-brain/search', request);
+    return this.post('/internal/context/company-brain/search', request, COMPANY_BRAIN_READ_TIMEOUT);
   }
 
   async getCompanyBrainSource(request: {
@@ -335,7 +363,7 @@ export class GatewayMemoryClient {
     offset?: number;
     limit?: number;
   }): Promise<CompanyBrainSource & { chunks: Array<{ index: number; content: string }> }> {
-    return this.post('/internal/context/company-brain/source', request);
+    return this.post('/internal/context/company-brain/source', request, COMPANY_BRAIN_READ_TIMEOUT);
   }
 
   async listCompanyBrainSources(request: {
