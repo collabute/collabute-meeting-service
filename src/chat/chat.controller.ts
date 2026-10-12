@@ -106,6 +106,14 @@ const HomeChatPastedTextDisplayPartSchema = z
   })
   .strict();
 
+const HomeChatAttachedDocumentDisplayPartSchema = z
+  .object({
+    type: z.literal('attached_document'),
+    documentId: z.string().regex(/^doc_[a-f0-9]{32}$/),
+    name: z.string().trim().min(1).max(255),
+  })
+  .strict();
+
 const HomeChatAssistantConfirmationDisplayPartSchema = z
   .object({
     type: z.literal('assistant_confirmation'),
@@ -174,6 +182,7 @@ const HomeChatGeneratedArtifactDisplayPartSchema = z
 
 const HomeChatDisplayPartSchema = z.discriminatedUnion('type', [
   HomeChatPastedTextDisplayPartSchema,
+  HomeChatAttachedDocumentDisplayPartSchema,
   HomeChatAssistantConfirmationDisplayPartSchema,
   HomeChatAssistantConfirmationReceiptDisplayPartSchema,
   HomeChatFollowUpSuggestionsDisplayPartSchema,
@@ -190,7 +199,8 @@ const SyncHomeChatMessageSchema = z
   .superRefine((message, context) => {
     for (const [index, part] of (message.displayParts ?? []).entries()) {
       const allowed =
-        (message.role === 'user' && part.type === 'pasted_text') ||
+        (message.role === 'user' &&
+          (part.type === 'pasted_text' || part.type === 'attached_document')) ||
         (message.role === 'assistant' &&
           (part.type === 'assistant_confirmation' ||
             part.type === 'assistant_confirmation_receipt' ||
@@ -202,7 +212,7 @@ const SyncHomeChatMessageSchema = z
           path: ['displayParts', index, 'type'],
           message:
             message.role === 'user'
-              ? 'User display parts must be pasted text'
+              ? 'User display parts must be pasted text or attached documents'
               : 'Assistant display parts must be confirmation, follow-up, or generated file metadata',
         });
       }

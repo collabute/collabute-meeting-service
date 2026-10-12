@@ -67,8 +67,16 @@ export interface HomeChatGeneratedArtifactDisplayPart {
   mimeType: string;
 }
 
+/** A saved document the user attached to their message from Documents. */
+export interface HomeChatAttachedDocumentDisplayPart {
+  type: 'attached_document';
+  documentId: string;
+  name: string;
+}
+
 export type HomeChatDisplayPart =
   | HomeChatPastedTextDisplayPart
+  | HomeChatAttachedDocumentDisplayPart
   | HomeChatAssistantConfirmationDisplayPart
   | HomeChatAssistantConfirmationReceiptDisplayPart
   | HomeChatFollowUpSuggestionsDisplayPart
