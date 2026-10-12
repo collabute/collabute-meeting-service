@@ -38,6 +38,12 @@ export interface MemoryInjectionResponse {
   userContext: AgentMemoryUserContext | null;
 }
 
+/** Guidance the user wrote on a folder holding what a chat is about. */
+export interface FolderInstructions {
+  name: string;
+  instructions: string;
+}
+
 export interface EmbedResponse {
   embeddings: number[][];
 }
@@ -193,6 +199,26 @@ export class GatewayMemoryClient {
       this.config.get<string>('GATEWAY_URL') ??
       'http://localhost:8080';
     this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY') ?? '';
+  }
+
+  /** The user's folder instructions for a meeting, task, or calendar event. */
+  async getFolderInstructions(request: {
+    userId: string;
+    meetingId?: string;
+    taskId?: string;
+    eventId?: string;
+  }): Promise<FolderInstructions[]> {
+    if (!request.meetingId && !request.taskId && !request.eventId) return [];
+    try {
+      const response = await this.post<{ folders?: FolderInstructions[] }>(
+        '/internal/context/folder-instructions',
+        request,
+      );
+      return response.folders ?? [];
+    } catch (error) {
+      this.logger.warn('Folder instructions lookup failed', error);
+      return [];
+    }
   }
 
   /** Fetch memory context for an AI intent */

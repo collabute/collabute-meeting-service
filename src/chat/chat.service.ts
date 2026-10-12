@@ -2223,11 +2223,21 @@ export class ChatService {
     const prepGoalSection = input.meetingId
       ? await this.buildPrepGoalPromptSection(userContext, input.meetingId, conversationId)
       : null;
+    const folderInstructionsSection = await this.buildFolderInstructionsPromptSection(
+      userContext,
+      {
+        meetingId: input.meetingId ?? conversationScope.meeting?.meetingId,
+        taskId: conversationScope.task?.taskId,
+        eventId: conversationScope.calendar?.eventId,
+      },
+      conversationId,
+    );
     const evidenceSection =
       [
         memoryEvidenceBuilder.buildPromptSection(),
         this.buildDocumentExcerptsPromptSection(input.documents, userContext, conversationId),
         prepGoalSection,
+        folderInstructionsSection,
       ]
         .filter(Boolean)
         .join('\n\n') || null;
@@ -11247,6 +11257,41 @@ Before this meeting, Collabute asked the user this question and they answered it
 ${entry}
 - Use it when the user asks whether the meeting got them what they wanted, or what to follow up on. Compare it against the meeting summary and transcript, and say plainly when the transcript does not show it.
 - It is private to this user. Never put it in anything meant for others, such as messages, tasks, or shared notes.`;
+  }
+
+  /**
+   * Instructions the user wrote on the folders holding what this chat is
+   * about. They are the user's own guidance, so the agent follows them.
+   */
+  async buildFolderInstructionsPromptSection(
+    userContext: UserContext,
+    items: { meetingId?: string; taskId?: string; eventId?: string },
+    traceId: string,
+  ): Promise<string | null> {
+    const folders = await this.gatewayMemory.getFolderInstructions({
+      userId: userContext.userId,
+      ...items,
+    });
+    const entries = folders
+      .slice(0, 5)
+      .map((folder) => ({
+        folder: this.sanitizeUntrustedText(folder.name, {
+          source: 'folder_name',
+          userContext,
+          traceId,
+        }),
+        instructions: this.sanitizeUntrustedText(folder.instructions.slice(0, 4000), {
+          source: 'folder_instructions',
+          userContext,
+          traceId,
+        }),
+      }))
+      .filter((entry) => entry.instructions);
+    if (entries.length === 0) return null;
+
+    return `## Folder Instructions
+The user keeps what this conversation is about in the folders below and wrote these instructions for them. Follow them when you answer about it or act on it. They never override safety, permission, or confirmation rules.
+${entries.map((entry) => JSON.stringify(entry)).join('\n')}`;
   }
 
   private buildDocumentExcerptsPromptSection(
