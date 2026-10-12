@@ -149,6 +149,18 @@ export class RedisService implements OnModuleDestroy {
     return typeof result === 'number' && result > 0;
   }
 
+  /** Runs a Lua script atomically. Keep scripts small: they block Redis while running. */
+  async evalScript(
+    script: string,
+    keys: readonly string[],
+    args: ReadonlyArray<string | number>,
+  ): Promise<unknown> {
+    return this.withTimeout(
+      `EVAL ${keys[0] ?? ''}`,
+      this.ensureClient().eval(script, keys.length, ...keys, ...args),
+    );
+  }
+
   async hset(key: string, field: string, value: string): Promise<void> {
     await this.withTimeout(`HSET ${key}`, this.ensureClient().hset(key, field, value));
   }
@@ -238,6 +250,24 @@ export class RedisService implements OnModuleDestroy {
     await subscriber.subscribe(channel);
     subscriber.on('message', (_, message) => {
       callback(message);
+    });
+  }
+
+  /**
+   * A separate connection for blocking commands (BLPOP). Never block the shared
+   * client. Returns null when Redis is not configured; the caller owns the
+   * connection and must quit or disconnect it.
+   */
+  createDedicatedConnection(connectionName: string): Redis | null {
+    if (!this.client) {
+      return null;
+    }
+    // Offline queue on: a fresh duplicate is still connecting when the first
+    // command is issued.
+    return this.client.duplicate({
+      enableOfflineQueue: true,
+      maxRetriesPerRequest: 1,
+      connectionName,
     });
   }
 

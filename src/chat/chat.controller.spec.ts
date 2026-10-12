@@ -57,7 +57,7 @@ describe('ChatController home chat history', () => {
       streamChat: jest.fn(),
     };
 
-    controller = new ChatController(chatService as never, {} as never);
+    controller = new ChatController(chatService as never, {} as never, {} as never);
   });
 
   it('lists recent home chat sessions for the current user', async () => {

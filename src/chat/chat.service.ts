@@ -7,6 +7,8 @@ import {
   type LlmAnalyticsContext,
   type StreamEvent,
   type AiPrepareStepFunction,
+  type ToolExecuteOptions,
+  CLIENT_TOOL_STREAM_TIMEOUT,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
 import type { UpdateCalendarEventPayload } from '../calendar/calendar.types';
@@ -108,6 +110,22 @@ import {
   registryDomains,
 } from './tool-registry';
 import { checkToolRateLimit } from './tool-ratelimit';
+import {
+  BROWSER_TOOL_NAME_SET,
+  LONG_RUNNING_BROWSER_TOOLS,
+  SHORT_RUN_BROWSER_WAIT_MS,
+  ClientToolBridge,
+  ClientToolEventChannel,
+  buildBrowserAgentPromptSection,
+  buildBrowserTools,
+  getSupportedBrowserCapability,
+  matchBrowserIntent,
+  mergeClientToolEvents,
+  redactBrowserTracePayload,
+  type BrowserCapability,
+  type BrowserToolName,
+  type ClientToolCallStreamEvent,
+} from './client-tools';
 import { RunService } from './run.service';
 import { TaskDestinationService } from '../task-destination';
 import {
@@ -255,7 +273,22 @@ interface ConnectPromptOption {
   note?: string;
 }
 
+/** Per-request wiring for tools that run on the client (browser agent). */
+interface ChatClientToolContext {
+  browser: BrowserCapability;
+  conversationId: string;
+  emit: (event: ClientToolCallStreamEvent) => void;
+  abortSignal?: AbortSignal;
+  /**
+   * True only for browser-intent runs, which get the long stream timeouts.
+   * Other runs keep the default timeouts, so they get read-only browser tools
+   * with waits short enough to finish before the 45s chunk timer.
+   */
+  longRunning: boolean;
+}
+
 interface ChatToolSessionContext {
+  clientTools?: ChatClientToolContext;
   meetingId?: string;
   scheduleId?: string;
   posthogProjectId?: string;
@@ -303,6 +336,8 @@ const TEAMS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.teams);
 // Extra step budget for dynamic tool loading: a search_tools -> load_tools -> call
 // sequence costs ~2 steps beyond what the warm-start request would have needed.
 const DYNAMIC_TOOLING_STEP_HEADROOM = 2;
+// A form run is snapshot -> context lookups -> fill -> next, page after page.
+const BROWSER_INTENT_MAX_STEPS = 30;
 const EVENT_PREP_WARM_START_TOOLS = [
   'searchMeetings',
   'getRecentMeetings',
@@ -408,6 +443,7 @@ export class ChatService {
     private readonly homeChatHistory: HomeChatHistoryService,
     private readonly taskDestination: TaskDestinationService,
     private readonly prepReports: MeetingPrepReportService,
+    private readonly clientToolBridge: ClientToolBridge,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -711,6 +747,14 @@ export class ChatService {
       prepareCompanyBrainRemoval: 'Preparing company brain removal',
       webSearch: 'Searching the web',
       fetchWebPage: 'Reading web page',
+      browserListTabs: 'Checking browser tabs',
+      browserOpen: 'Opening page',
+      browserSnapshot: 'Reading the page',
+      browserRead: 'Reading the page',
+      browserFill: 'Waiting for your review',
+      browserClick: 'Clicking',
+      browserScroll: 'Scrolling',
+      browserWaitFor: 'Waiting for the page',
       getProductInsights: 'Loading product insights',
       getBuildRecommendations: 'Generating build recommendations',
       requestDisambiguation: 'Waiting for your selection',
@@ -1087,7 +1131,21 @@ export class ChatService {
     conversationScope: ConversationScopeMemory,
     allTools: Record<string, ToolDefinition>,
     mentionedIntegrations: IntegrationMentionProvider[] = [],
+    browserCapability?: BrowserCapability,
   ): Promise<RoutedMessagePlan> {
+    const browserPlan = browserCapability
+      ? this.planBrowserRoute(
+          message,
+          conversationScope,
+          allTools,
+          browserCapability,
+          mentionedIntegrations,
+        )
+      : null;
+    if (browserPlan) {
+      return browserPlan;
+    }
+
     let { intent, primaryIntent, candidateIntents, maxSteps, routeReason, detail } =
       await this.inferIntentFromMessage(message, conversationScope);
     const mentionedIntents = this.getMentionedIntents(mentionedIntegrations);
@@ -1158,6 +1216,67 @@ export class ChatService {
   }
 
   /**
+   * Browser agent routing. Runs before the regex/LLM router: when the desktop
+   * has a browser and the message is about a page, form, or URL, the turn gets
+   * the browser tools plus the context tools that answer form questions.
+   * @-mentions and other integrations win unless the page is named explicitly.
+   */
+  private planBrowserRoute(
+    message: string,
+    conversationScope: ConversationScopeMemory,
+    allTools: Record<string, ToolDefinition>,
+    browserCapability: BrowserCapability,
+    mentionedIntegrations: IntegrationMentionProvider[],
+  ): RoutedMessagePlan | null {
+    // Message text only: scoped hints from earlier turns must not veto a
+    // browser follow-up.
+    const signals = this.getIntentSignals(message, {});
+    const hasOtherDomainSignal =
+      signals.hasVercel ||
+      signals.hasGithub ||
+      signals.hasPosthog ||
+      signals.hasNotion ||
+      signals.hasCalendar ||
+      signals.hasTask ||
+      signals.hasSlack ||
+      signals.hasTeams ||
+      signals.hasMeeting ||
+      signals.hasOrgOverview ||
+      signals.hasEventPrep;
+    const routeReason = matchBrowserIntent(message, browserCapability, {
+      hasOtherDomainSignal,
+      hasIntegrationMention: mentionedIntegrations.length > 0,
+      lastIntentWasBrowser: conversationScope.lastIntent === 'browser',
+    });
+    if (!routeReason) {
+      return null;
+    }
+
+    const tools = this.pickToolsByNames(TOOL_GROUPS.browser, allTools);
+    if (!Object.keys(tools).some((name) => BROWSER_TOOL_NAME_SET.has(name))) {
+      return null;
+    }
+    const selectedTools = Object.keys(tools);
+    return {
+      intent: 'browser',
+      primaryIntent: 'browser',
+      candidateIntents: ['browser'],
+      maxSteps: BROWSER_INTENT_MAX_STEPS,
+      routeReason,
+      retryMode: 'none',
+      eligibleToolNames: selectedTools,
+      selectedTools,
+      tools,
+      detail:
+        `intent=browser, primaryIntent=browser, routeReason=${routeReason}, candidates=browser, ` +
+        `maxSteps=${BROWSER_INTENT_MAX_STEPS}, eligibleToolCount=${selectedTools.length}, ` +
+        `eligibleTools=${selectedTools.join('|')}, toolCount=${selectedTools.length}, ` +
+        `selectedTools=${selectedTools.join('|')}`,
+      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
+    };
+  }
+
+  /**
    * Progressive disclosure (best-practice agentic tool calling).
    *
    * Registers the FULL authorized tool set with the model, but only exposes a
@@ -1191,7 +1310,7 @@ export class ChatService {
         'Discover tools available for this request that are not already active. Call this ' +
         'whenever the user needs a capability your active tools do not cover (Slack, Microsoft ' +
         'Teams, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, ' +
-        'company brain, product insights, public web search). Returns ' +
+        'company brain, product insights, public web search, the built-in browser). Returns ' +
         'matching tool names with one-line descriptions and their domain. Matching tools are ' +
         'activated automatically — call them on your next step. load_tools is optional if you ' +
         'need extra names. Only tools connected and permitted for this workspace appear.',
@@ -1312,6 +1431,7 @@ export class ChatService {
       posthog: 'PostHog product analytics',
       notion: 'Notion pages & databases',
       web: 'public web search',
+      browser: 'built-in browser (read and fill web pages)',
       insights: 'product feedback & insights',
       general: 'workspace context',
     };
@@ -1711,6 +1831,21 @@ export class ChatService {
     // back-compat with the desktop client which reads it from `done.content`.
     yield { type: 'conversation_id', conversationId };
 
+    // Browser agent: tools that run on the desktop announce themselves through
+    // this channel, which is merged into the SSE stream below.
+    const browserCapability = getSupportedBrowserCapability(input.clientCapabilities);
+    const clientToolChannel = browserCapability ? new ClientToolEventChannel() : null;
+    const clientToolContext: ChatClientToolContext | undefined =
+      browserCapability && clientToolChannel
+        ? {
+            browser: browserCapability,
+            conversationId,
+            emit: (event) => clientToolChannel.push(event),
+            abortSignal,
+            longRunning: true,
+          }
+        : undefined;
+
     yield this.createProgressStep(
       'load_history',
       'load_history',
@@ -1853,13 +1988,16 @@ export class ChatService {
       'system',
     );
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
-    const toolSessionContext = this.buildChatToolSessionContext(
-      input,
-      conversationScope,
-      preferredTaskProvider,
-      pastedTexts,
-      routingText,
-    );
+    const toolSessionContext: ChatToolSessionContext = {
+      ...this.buildChatToolSessionContext(
+        input,
+        conversationScope,
+        preferredTaskProvider,
+        pastedTexts,
+        routingText,
+      ),
+      clientTools: clientToolContext,
+    };
     const allToolsForRouting = this.buildTools(
       userContext,
       undefined,
@@ -1871,6 +2009,7 @@ export class ChatService {
       conversationScope,
       allToolsForRouting,
       mentionedIntegrations,
+      browserCapability,
     );
     const effectiveRoutedPlan = replayOptions?.intent
       ? this.applyReplayIntentOverride(routedPlan, replayOptions.intent, allToolsForRouting)
@@ -2077,13 +2216,21 @@ export class ChatService {
     );
 
     // Step 3: Build all tools (26 total), then filter by intent
-    const executionSessionContext = this.buildChatToolSessionContext(
-      input,
-      conversationScope,
-      preferredTaskProvider,
-      pastedTexts,
-      routingText,
-    );
+    // Stream timeouts are fixed for the whole run, so only a browser-intent run
+    // gets the long ones (and the fill tool that waits on the user's review).
+    const browserIntentRun = effectiveRoutedPlan.intent === 'browser';
+    const executionSessionContext: ChatToolSessionContext = {
+      ...this.buildChatToolSessionContext(
+        input,
+        conversationScope,
+        preferredTaskProvider,
+        pastedTexts,
+        routingText,
+      ),
+      clientTools: clientToolContext
+        ? { ...clientToolContext, longRunning: browserIntentRun }
+        : undefined,
+    };
     const allTools = this.buildTools(
       userContext,
       trace,
@@ -2133,11 +2280,22 @@ export class ChatService {
             plan.maxSteps,
             dynamicTooling.warmStartTools,
           ) + (restrictToWarmStart ? 0 : DYNAMIC_TOOLING_STEP_HEADROOM);
+        const browserPromptSection = browserCapability
+          ? `\n\n${buildBrowserAgentPromptSection(browserCapability, {
+              browserIntent: plan.intent === 'browser',
+              sanitize: (value) =>
+                this.sanitizeUntrustedText(value, {
+                  source: 'browser_active_tab',
+                  userContext,
+                  traceId: conversationId,
+                }),
+            })}`
+          : '';
         const systemPromptBase = `${this.buildSystemPrompt(
           userContext,
           dynamicTooling.warmStartTools,
           evidenceSection,
-        )}\n\n${dynamicTooling.capabilityIndex}`;
+        )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
           conversationSummary,
@@ -2171,6 +2329,8 @@ export class ChatService {
           )
             ? 'required'
             : 'auto',
+          // Client tools wait on the user (fill review) inside a step.
+          ...(browserIntentRun ? { timeout: CLIENT_TOOL_STREAM_TIMEOUT } : {}),
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
             surface: 'homepage-chat',
@@ -2240,7 +2400,11 @@ export class ChatService {
       // entire `fullStream` before yielding, which made mobile receive all text
       // at the end of the model/tool run. Live SSE delivery is more important
       // than invisible retries; unavailable-tool failures are surfaced in-stream.
-      const eventSource = createAttemptStream(effectivePlan, effectiveTools, retryCount);
+      const modelEventSource = createAttemptStream(effectivePlan, effectiveTools, retryCount);
+      const eventSource: AsyncGenerator<StreamEvent | ClientToolCallStreamEvent> =
+        clientToolChannel
+          ? mergeClientToolEvents(modelEventSource, clientToolChannel)
+          : modelEventSource;
 
       const finalizeSuccessfulResponse = async (): Promise<void> => {
         const observableToolCalls = this.redactCompanyBrainToolCalls(toolCalls);
@@ -2316,6 +2480,11 @@ export class ChatService {
 
       for await (const event of eventSource) {
         switch (event.type) {
+          case 'client_tool_call':
+            // The desktop runs it and POSTs the result to /chat/client-tool-result.
+            yield { type: 'client_tool_call', clientToolCall: event.clientToolCall };
+            break;
+
           case 'tool_call':
             // Store arguments keyed by tool call ID for later pairing with results
             if (event.toolCall?.id) {
@@ -2645,7 +2814,13 @@ export class ChatService {
             >,
             result: this.redactCompanyBrainTracePayload(toolCall.result) as Record<string, unknown>,
           }
-        : toolCall,
+        : BROWSER_TOOL_NAME_SET.has(toolCall.toolName)
+          ? {
+              ...toolCall,
+              arguments: redactBrowserTracePayload(toolCall.arguments) as Record<string, unknown>,
+              result: redactBrowserTracePayload(toolCall.result) as Record<string, unknown>,
+            }
+          : toolCall,
     );
   }
 
@@ -2656,13 +2831,20 @@ export class ChatService {
     authorizationSettings?: OrganizationToolSettings,
   ): Record<string, ToolDefinition> {
     // Helper to wrap tool execution with PostHog span
-    const wrapWithSpan = <T>(toolName: string, fn: (args: unknown) => Promise<T>) => {
-      return async (args: unknown): Promise<T> => {
+    const redactTracePayload = (toolName: string, payload: unknown): unknown =>
+      COMPANY_BRAIN_TOOL_NAMES.has(toolName)
+        ? this.redactCompanyBrainTracePayload(payload)
+        : BROWSER_TOOL_NAME_SET.has(toolName)
+          ? redactBrowserTracePayload(payload)
+          : payload;
+    const wrapWithSpan = <T>(
+      toolName: string,
+      fn: (args: unknown, options?: ToolExecuteOptions) => Promise<T>,
+    ) => {
+      return async (args: unknown, options?: ToolExecuteOptions): Promise<T> => {
         const span = trace?.span({
           name: `tool:${toolName}`,
-          input: COMPANY_BRAIN_TOOL_NAMES.has(toolName)
-            ? this.redactCompanyBrainTracePayload(args)
-            : args,
+          input: redactTracePayload(toolName, args),
         });
         try {
           if (authorizationSettings) {
@@ -2687,16 +2869,12 @@ export class ChatService {
             return rateLimitedResult;
           }
 
-          const result = this.sanitizeUnknownForPrompt(await fn(args), {
+          const result = this.sanitizeUnknownForPrompt(await fn(args, options), {
             source: `tool_result:${toolName}`,
             userContext,
             traceId: trace?.id,
           });
-          span?.end({
-            output: COMPANY_BRAIN_TOOL_NAMES.has(toolName)
-              ? this.redactCompanyBrainTracePayload(result)
-              : result,
-          });
+          span?.end({ output: redactTracePayload(toolName, result) });
           return result;
         } catch (error) {
           span?.end({ output: null, statusMessage: String(error) });
@@ -4411,6 +4589,27 @@ export class ChatService {
       description:
         'Compatibility alias for fetchWorkspaceContext. Load workspace-specific memory and organizational context for this request.',
     };
+
+    // Browser tools run on the desktop; only clients that declare the
+    // capability (desktop /chat/stream) get them.
+    const clientTools = sessionContext?.clientTools;
+    if (clientTools) {
+      const browserTools = buildBrowserTools({
+        bridge: this.clientToolBridge,
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        conversationId: clientTools.conversationId,
+        emit: clientTools.emit,
+        abortSignal: clientTools.abortSignal,
+        maxWaitMs: clientTools.longRunning ? undefined : SHORT_RUN_BROWSER_WAIT_MS,
+      });
+      for (const [toolName, tool] of Object.entries(browserTools)) {
+        if (!clientTools.longRunning && LONG_RUNNING_BROWSER_TOOLS.has(toolName as BrowserToolName)) {
+          continue;
+        }
+        tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };
+      }
+    }
 
     return this.filterAuthorizedTools(tools, userContext, authorizationSettings);
   }

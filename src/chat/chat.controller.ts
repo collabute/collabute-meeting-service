@@ -3,7 +3,10 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Logger,
+  NotFoundException,
+  ConflictException,
   Param,
   Post,
   Query,
@@ -17,6 +20,11 @@ import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { ChatService } from './chat.service';
 import { EvalFailureService } from './evals/eval-failure.service';
+import { ClientToolBridge } from './client-tools/client-tool-bridge.service';
+import {
+  ClientToolResultBodySchema,
+  getSupportedBrowserCapability,
+} from './client-tools/client-tool.types';
 import type { ReplayRunResult, Run } from './run.types';
 import {
   ChatMessageSchema,
@@ -29,6 +37,8 @@ import {
   HOME_CHAT_CONFIRMATION_ACTIONS,
   HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES,
 } from '../database/schema/home-chat';
+
+const SSE_HEARTBEAT_INTERVAL_MS = 15_000;
 
 const ConfirmActionSchema = z.object({
   pendingId: z.string().min(1),
@@ -46,6 +56,7 @@ const ChatIntentSchema = z.enum([
   'posthog',
   'notion',
   'web',
+  'browser',
   'insights',
   'linearAgent',
   'jiraAgent',
@@ -189,6 +200,7 @@ export class ChatController {
   constructor(
     private readonly chatService: ChatService,
     private readonly evalFailureService: EvalFailureService,
+    private readonly clientToolBridge: ClientToolBridge,
   ) {}
 
   /**
@@ -237,6 +249,17 @@ export class ChatController {
     // here because no compression middleware adds it.
     res.socket?.setNoDelay(true);
 
+    // Browser-agent turns can sit silent for minutes while the user reviews a
+    // fill. SSE comments keep proxies from closing the idle connection; the
+    // desktop parser ignores lines starting with ':'.
+    const heartbeat = getSupportedBrowserCapability(input.clientCapabilities)
+      ? setInterval(() => {
+          if (!res.destroyed && !res.writableEnded) {
+            res.write(': keepalive\n\n');
+          }
+        }, SSE_HEARTBEAT_INTERVAL_MS)
+      : null;
+
     try {
       const userContext = {
         userId: user.id,
@@ -283,11 +306,44 @@ export class ChatController {
         terminalEventSent = true;
       }
     } finally {
+      if (heartbeat) clearInterval(heartbeat);
       res.off('close', abortOnDisconnect);
       if (!res.destroyed && !res.writableEnded) {
         res.end();
       }
     }
+  }
+
+  /**
+   * Result of a tool the desktop ran for a chat stream (browser agent).
+   * POST /api/chat/client-tool-result
+   * 404: unknown, expired, or another user's call. 409: already answered.
+   */
+  @Post('client-tool-result')
+  @HttpCode(200)
+  async clientToolResult(
+    @CurrentUser() user: RequestUser,
+    @Body() body: unknown,
+  ): Promise<{ accepted: true }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const parsed = ClientToolResultBodySchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues.map((e: z.ZodIssue) => e.message).join('; '),
+      );
+    }
+
+    const outcome = await this.clientToolBridge.acceptResult(user.id, parsed.data);
+    if (outcome === 'not_found') {
+      throw new NotFoundException('Client tool call not found or expired');
+    }
+    if (outcome === 'already_answered') {
+      throw new ConflictException('Client tool call was already answered');
+    }
+    return { accepted: true };
   }
 
   /**
