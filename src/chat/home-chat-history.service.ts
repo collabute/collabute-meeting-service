@@ -7,13 +7,16 @@ import {
   homeChatMessages,
   homeChatSessions,
   type HomeChatDisplayPart,
+  type HomeChatGeneratedArtifactDisplayPart,
 } from '../database/schema/home-chat';
+import { CHAT_ARTIFACT_KINDS, chatArtifacts } from '../database/schema/chat-artifacts';
 
 const MAX_SESSIONS_PER_USER = 3;
 const MAX_TITLE_LENGTH = 60;
 const MAX_PREVIEW_LENGTH = 120;
 const MAX_MESSAGE_LENGTH = 4000;
-const MAX_DISPLAY_PARTS = 4;
+// Room for several generated files plus follow-up suggestions on one reply.
+const MAX_DISPLAY_PARTS = 8;
 const MAX_DISPLAY_LABEL_LENGTH = 160;
 const MAX_DISPLAY_TEXT_LENGTH = 100_000;
 const MAX_CONFIRMATION_PENDING_ID_LENGTH = 128;
@@ -26,6 +29,12 @@ const SAFE_CONFIRMATION_TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]*$/;
 const CONFIRMATION_ARTIFACT_TYPES = new Set<string>(HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES);
 const CONFIRMATION_ACTIONS = new Set<string>(HOME_CHAT_CONFIRMATION_ACTIONS);
 const CONFIRMATION_RECEIPT_STATES = new Set(['succeeded', 'failed', 'cancelled', 'in_progress']);
+const GENERATED_ARTIFACT_ID = /^art_[a-z0-9]{1,64}$/;
+const GENERATED_ARTIFACT_KINDS = new Set<string>(CHAT_ARTIFACT_KINDS);
+const MAX_GENERATED_ARTIFACT_TITLE_LENGTH = 120;
+const MAX_GENERATED_ARTIFACT_MIME_TYPE_LENGTH = 128;
+const MAX_GENERATED_ARTIFACT_VERSION = 10_000;
+const SAFE_MIME_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i;
 
 export interface HomeChatSessionSummary {
   id: string;
@@ -48,6 +57,8 @@ export interface AppendHomeChatTurnInput {
   organizationId: string;
   userContent: string;
   assistantContent?: string;
+  /** Files created this turn (`generated_artifact` parts) for the assistant message. */
+  assistantDisplayParts?: HomeChatDisplayPart[];
 }
 
 export interface SyncHomeChatSessionInput {
@@ -85,7 +96,11 @@ export class HomeChatHistoryService {
     const assistantContent = input.assistantContent
       ? this.capContent(input.assistantContent)
       : undefined;
-    const previewSource = assistantContent ?? userContent;
+    const assistantDisplayParts = this.sanitizeDisplayParts(
+      input.assistantDisplayParts,
+      'assistant',
+    );
+    const previewSource = assistantContent || userContent;
 
     const existing = await this.drizzle.db
       .select({ id: homeChatSessions.id })
@@ -122,12 +137,13 @@ export class HomeChatHistoryService {
       content: userContent,
     });
 
-    if (assistantContent?.trim()) {
+    if (assistantContent?.trim() || assistantDisplayParts?.length) {
       await this.drizzle.db.insert(homeChatMessages).values({
         sessionId: input.sessionId,
         userId: input.userId,
         role: 'assistant',
-        content: assistantContent,
+        content: assistantContent ?? '',
+        ...(assistantDisplayParts?.length ? { displayParts: assistantDisplayParts } : {}),
       });
     }
 
@@ -135,11 +151,16 @@ export class HomeChatHistoryService {
   }
 
   async syncSession(input: SyncHomeChatSessionInput): Promise<void> {
+    const ownedArtifactIds = await this.findOwnedArtifactIds(
+      input.messages.flatMap((message) => message.displayParts ?? []),
+      input.userId,
+      input.organizationId,
+    );
     const messages = input.messages
       .map((message) => ({
         role: message.role,
         content: this.capContent(message.content),
-        displayParts: this.sanitizeDisplayParts(message.displayParts, message.role),
+        displayParts: this.sanitizeDisplayParts(message.displayParts, message.role, ownedArtifactIds),
       }))
       .filter(
         (message) =>
@@ -317,6 +338,46 @@ export class HomeChatHistoryService {
     );
   }
 
+  /**
+   * Ids of `generated_artifact` parts that belong to this user. A synced
+   * session must not point at someone else's file, even though reads are
+   * owner-checked again on fetch.
+   */
+  private async findOwnedArtifactIds(
+    displayParts: unknown[],
+    userId: string,
+    organizationId: string,
+  ): Promise<Set<string>> {
+    const candidateIds = [
+      ...new Set(
+        displayParts
+          .map((part) =>
+            part && typeof part === 'object' && !Array.isArray(part)
+              ? (part as Record<string, unknown>)
+              : null,
+          )
+          .filter((part) => part?.type === 'generated_artifact')
+          .map((part) => (typeof part?.artifactId === 'string' ? part.artifactId.trim() : ''))
+          .filter((id) => GENERATED_ARTIFACT_ID.test(id)),
+      ),
+    ];
+    if (candidateIds.length === 0) {
+      return new Set();
+    }
+
+    const rows = await this.drizzle.db
+      .select({ id: chatArtifacts.id })
+      .from(chatArtifacts)
+      .where(
+        and(
+          inArray(chatArtifacts.id, candidateIds),
+          eq(chatArtifacts.userId, userId),
+          eq(chatArtifacts.organizationId, organizationId),
+        ),
+      );
+    return new Set(rows.map((row) => row.id));
+  }
+
   private capContent(content: string): string {
     const trimmed = content.trim();
     if (trimmed.length <= MAX_MESSAGE_LENGTH) {
@@ -325,9 +386,15 @@ export class HomeChatHistoryService {
     return `${trimmed.slice(0, MAX_MESSAGE_LENGTH)}...`;
   }
 
+  /**
+   * @param ownedArtifactIds When given, `generated_artifact` parts are kept
+   * only if their id is in the set (client-synced sessions). Server-written
+   * parts come from this user's own tool calls and skip the lookup.
+   */
   private sanitizeDisplayParts(
     displayParts: unknown,
     role: 'user' | 'assistant',
+    ownedArtifactIds?: ReadonlySet<string>,
   ): HomeChatDisplayPart[] | undefined {
     if (!Array.isArray(displayParts) || displayParts.length === 0) {
       return undefined;
@@ -376,6 +443,17 @@ export class HomeChatHistoryService {
           continue;
         }
         sanitized.push({ type: 'follow_up_suggestions', suggestions });
+        continue;
+      }
+
+      if (part.type === 'generated_artifact') {
+        if (role !== 'assistant') {
+          continue;
+        }
+        const generated = this.sanitizeGeneratedArtifactPart(part);
+        if (generated && (!ownedArtifactIds || ownedArtifactIds.has(generated.artifactId))) {
+          sanitized.push(generated);
+        }
         continue;
       }
 
@@ -476,6 +554,42 @@ export class HomeChatHistoryService {
       });
     }
     return sanitized.length > 0 ? sanitized : undefined;
+  }
+
+  private sanitizeGeneratedArtifactPart(
+    part: Record<string, unknown>,
+  ): HomeChatGeneratedArtifactDisplayPart | null {
+    const artifactId = typeof part.artifactId === 'string' ? part.artifactId.trim() : '';
+    const kind = typeof part.kind === 'string' ? part.kind : '';
+    const title =
+      typeof part.title === 'string'
+        ? part.title.replace(/\s+/g, ' ').trim().slice(0, MAX_GENERATED_ARTIFACT_TITLE_LENGTH)
+        : '';
+    const mimeType =
+      typeof part.mimeType === 'string'
+        ? part.mimeType.trim().slice(0, MAX_GENERATED_ARTIFACT_MIME_TYPE_LENGTH)
+        : '';
+    const version = part.version;
+    if (
+      !GENERATED_ARTIFACT_ID.test(artifactId) ||
+      !GENERATED_ARTIFACT_KINDS.has(kind) ||
+      !title ||
+      !SAFE_MIME_TYPE.test(mimeType) ||
+      typeof version !== 'number' ||
+      !Number.isInteger(version) ||
+      version < 1 ||
+      version > MAX_GENERATED_ARTIFACT_VERSION
+    ) {
+      return null;
+    }
+    return {
+      type: 'generated_artifact',
+      artifactId,
+      kind: kind as HomeChatGeneratedArtifactDisplayPart['kind'],
+      title,
+      version,
+      mimeType,
+    };
   }
 
   private truncate(content: string, maxLength: number): string {

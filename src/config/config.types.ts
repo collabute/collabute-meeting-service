@@ -136,6 +136,14 @@ export const EnvSchema = z
     S3_ACCESS_KEY: z.string().optional(),
     S3_SECRET_KEY: z.string().optional(),
     S3_REGION: z.string().default('auto'),
+    // Chat artifacts (files the agent creates). Bucket falls back to S3_BUCKET.
+    S3_ARTIFACTS_BUCKET: z.string().optional(),
+    // Gotenberg HTML → PDF. Unset: PDFs keep only their HTML and the desktop prints them.
+    GOTENBERG_URL: optionalUrlString,
+    // Model that writes HTML/PDF/Word artifacts (OpenRouter id).
+    ARTIFACT_MODEL: z.string().optional(),
+    // Vercel AI Gateway, for image artifacts.
+    AI_GATEWAY_API_KEY: z.string().optional(),
 
     // Service URLs (for cross-service communication)
     TASK_SERVICE_URL: optionalUrlString,

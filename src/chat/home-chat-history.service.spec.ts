@@ -480,4 +480,110 @@ describe('HomeChatHistoryService', () => {
       },
     ]);
   });
+  describe('generated_artifact display parts', () => {
+    const artifactPart = {
+      type: 'generated_artifact' as const,
+      artifactId: 'art_owned1',
+      kind: 'pdf' as const,
+      title: 'Q3 one-pager',
+      version: 2,
+      mimeType: 'application/pdf',
+    };
+
+    it('keeps parts for artifacts the user owns and drops the rest on sync', async () => {
+      // First where(): the artifact ownership lookup.
+      db.where.mockImplementationOnce(async () => [{ id: 'art_owned1' }]);
+      queueResult([]);
+      queueResult([{ id: 'conv_1' }]);
+
+      await service.syncSession({
+        sessionId: 'conv_1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        messages: [
+          { role: 'user', content: 'Make me a PDF' },
+          {
+            role: 'assistant',
+            content: 'Here is your one-pager.',
+            displayParts: [
+              { ...artifactPart, title: `  ${'x'.repeat(200)}  ` },
+              { ...artifactPart, artifactId: 'art_someoneelse' },
+              { ...artifactPart, artifactId: 'doc_owned1' },
+              { ...artifactPart, kind: 'pptx' },
+              { ...artifactPart, mimeType: 'not a mime' },
+              { ...artifactPart, version: 0 },
+            ] as never,
+          },
+        ],
+      });
+
+      expect(db.values).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({
+            role: 'assistant',
+            displayParts: [{ ...artifactPart, title: 'x'.repeat(120) }],
+          }),
+        ]),
+      );
+    });
+
+    it('drops generated_artifact parts on user messages', async () => {
+      db.where.mockImplementationOnce(async () => [{ id: 'art_owned1' }]);
+      queueResult([]);
+      queueResult([{ id: 'conv_1' }]);
+
+      await service.syncSession({
+        sessionId: 'conv_1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        messages: [{ role: 'user', content: 'Hi', displayParts: [artifactPart] }],
+      });
+
+      expect(db.values).toHaveBeenCalledWith([
+        expect.objectContaining({ role: 'user', displayParts: undefined }),
+      ]);
+    });
+
+    it('stores server-written artifact parts on the assistant message', async () => {
+      queueResult([]);
+      queueResult([{ id: 'conv_1' }]);
+
+      await service.appendTurn({
+        sessionId: 'conv_1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        userContent: 'Make me a PDF',
+        assistantContent: '',
+        assistantDisplayParts: [artifactPart],
+      });
+
+      expect(db.values).toHaveBeenCalledWith(
+        expect.objectContaining({ role: 'assistant', content: '', displayParts: [artifactPart] }),
+      );
+    });
+
+    it('returns artifact parts in session history', async () => {
+      const createdAt = new Date('2026-10-12T10:00:00.000Z');
+      queueResult([{ id: 'conv_1' }]);
+      queueResult([
+        {
+          id: 'msg-1',
+          role: 'assistant',
+          content: 'Here is your one-pager.',
+          displayParts: [artifactPart],
+          createdAt,
+        },
+      ]);
+
+      await expect(service.getSessionMessages('conv_1', 'user-1', 'org-1')).resolves.toEqual([
+        {
+          id: 'msg-1',
+          role: 'assistant',
+          content: 'Here is your one-pager.',
+          displayParts: [artifactPart],
+          createdAt: createdAt.toISOString(),
+        },
+      ]);
+    });
+  });
 });

@@ -1,18 +1,27 @@
 import type { StreamEvent } from '../../ai/vercel-ai.service';
+import type { ArtifactStreamEvent } from '../artifacts/artifact.types';
 import type { ClientToolCallStreamEvent } from './client-tool.types';
 
+/** Events a tool emits while it runs: client-tool calls and artifact progress. */
+export type ToolSideEvent = ClientToolCallStreamEvent | ArtifactStreamEvent;
+
+function toolCallIdOf(event: ToolSideEvent): string {
+  return event.type === 'artifact' ? event.artifact.toolCallId : event.clientToolCall.toolCallId;
+}
+
 /**
- * Per-request queue for client-tool events.
+ * Per-request queue for events tools emit while they run (browser-agent
+ * client calls, createArtifact progress).
  *
  * Tool `execute()` runs inside the AI SDK while `streamChat` is suspended on the
- * model event stream, so it cannot `yield` directly. The bridge pushes events
- * here and `mergeClientToolEvents` interleaves them into the SSE stream.
+ * model event stream, so it cannot `yield` directly. Tools push events here and
+ * `mergeClientToolEvents` interleaves them into the SSE stream.
  */
 export class ClientToolEventChannel {
-  private readonly queue: ClientToolCallStreamEvent[] = [];
-  private waiter: ((event: ClientToolCallStreamEvent) => void) | null = null;
+  private readonly queue: ToolSideEvent[] = [];
+  private waiter: ((event: ToolSideEvent) => void) | null = null;
 
-  push(event: ClientToolCallStreamEvent): void {
+  push(event: ToolSideEvent): void {
     if (this.waiter) {
       const resolve = this.waiter;
       this.waiter = null;
@@ -22,7 +31,7 @@ export class ClientToolEventChannel {
     this.queue.push(event);
   }
 
-  next(): Promise<ClientToolCallStreamEvent> {
+  next(): Promise<ToolSideEvent> {
     const queued = this.queue.shift();
     if (queued) {
       return Promise.resolve(queued);
@@ -34,25 +43,26 @@ export class ClientToolEventChannel {
 }
 
 // The model's `tool_call` chunk and the tool's execute() start together, so a
-// client call can reach the channel before its tool_call reaches us. Hold it
+// tool event can reach the channel before its tool_call reaches us. Hold it
 // briefly so the desktop always sees tool_call first.
 const HOLD_FOR_TOOL_CALL_MS = 1_000;
 
 type Pulled =
   | { kind: 'source'; result: IteratorResult<StreamEvent> }
-  | { kind: 'client'; event: ClientToolCallStreamEvent }
+  | { kind: 'client'; event: ToolSideEvent }
   | { kind: 'flush' };
 
 /**
- * Interleave model stream events with client-tool events. Ends when the model
- * stream ends; client events still queued at that point belong to no running tool.
+ * Interleave model stream events with tool side events. Ends when the model
+ * stream ends; events still queued at that point belong to no running tool.
  */
 export async function* mergeClientToolEvents(
   source: AsyncGenerator<StreamEvent>,
   channel: ClientToolEventChannel,
-): AsyncGenerator<StreamEvent | ClientToolCallStreamEvent> {
+): AsyncGenerator<StreamEvent | ToolSideEvent> {
   const seenToolCallIds = new Set<string>();
-  const held = new Map<string, ClientToolCallStreamEvent>();
+  // Artifact progress can send several events before tool_call arrives; keep order.
+  const held = new Map<string, ToolSideEvent[]>();
   let sourceNext: Promise<Pulled> | null = null;
   let clientNext: Promise<Pulled> | null = null;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -86,7 +96,7 @@ export async function* mergeClientToolEvents(
           const waiting = held.get(event.toolCall.id);
           if (waiting) {
             held.delete(event.toolCall.id);
-            yield waiting;
+            yield* waiting;
           }
         }
         continue;
@@ -94,11 +104,11 @@ export async function* mergeClientToolEvents(
 
       if (pulled.kind === 'client') {
         clientNext = null;
-        const toolCallId = pulled.event.clientToolCall.toolCallId;
+        const toolCallId = toolCallIdOf(pulled.event);
         if (seenToolCallIds.has(toolCallId)) {
           yield pulled.event;
         } else {
-          held.set(toolCallId, pulled.event);
+          held.set(toolCallId, [...(held.get(toolCallId) ?? []), pulled.event]);
           armFlush();
         }
         continue;
@@ -108,8 +118,8 @@ export async function* mergeClientToolEvents(
       // desktop is not left waiting on the server.
       flushNext = null;
       flushTimer = null;
-      for (const event of held.values()) {
-        yield event;
+      for (const events of held.values()) {
+        yield* events;
       }
       held.clear();
     }

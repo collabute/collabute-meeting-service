@@ -4,6 +4,7 @@ import {
   ClientCapabilitiesSchema,
   type ClientToolCallPayload,
 } from './client-tools/client-tool.types';
+import type { ArtifactProgress } from './artifacts/artifact.types';
 
 // Desktop appends bounded assistant-routing and response-style hints to the
 // visible prompt before sending it. Keep this aligned with agent-stream so a
@@ -233,7 +234,8 @@ export interface ChatStreamEvent {
     | 'step'
     | 'conversation_id'
     | 'follow_up_suggestions'
-    | 'client_tool_call';
+    | 'client_tool_call'
+    | 'artifact';
   content?: string;
   error?: string;
   step?: StreamStepInfo;
@@ -251,6 +253,9 @@ export interface ChatStreamEvent {
   // A tool the client must run (browser agent). The client POSTs the result to
   // /chat/client-tool-result; tool_call/tool_result still wrap it as usual.
   clientToolCall?: ClientToolCallPayload;
+  // Progress of a createArtifact call, between its tool_call and tool_result:
+  // status changes and throttled source deltas for the live preview.
+  artifact?: ArtifactProgress;
   // Emitted once at the very start of every stream so clients can capture the
   // conversation id without waiting for `done`. Required for clients that send
   // first-turn context only — they need the id to be set before turn 2.
@@ -286,6 +291,7 @@ export type ChatIntent =
   | 'notion' // Notion pages, databases, and workspace docs
   | 'web' // Public web search and page reading
   | 'browser' // Built-in desktop browser: read and fill logged-in pages
+  | 'artifact' // Create a file: HTML page, PDF, Word doc, or image
   | 'insights' // Product feedback, insights
   | 'linearAgent' // Linear Agent context (issue management + meeting context)
   | 'jiraAgent' // Jira Agent context (issue management + meeting context)
@@ -414,6 +420,18 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'searchMeetings',
     'getRecentMeetings',
     'getMeetingSummary',
+  ],
+  // createArtifact plus the read tools that gather facts for the brief.
+  artifact: [
+    'createArtifact',
+    'fetchWorkspaceContext',
+    'searchMeetings',
+    'getRecentMeetings',
+    'getMeetingSummary',
+    'searchCompanyBrain',
+    'getCompanyBrainSource',
+    'webSearch',
+    'fetchWebPage',
   ],
   insights: [
     'getProductInsights',

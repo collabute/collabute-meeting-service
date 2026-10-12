@@ -1,5 +1,9 @@
 export { AiModule } from './ai.module';
-export { VercelAiService, CLIENT_TOOL_STREAM_TIMEOUT } from './vercel-ai.service';
+export {
+  VercelAiService,
+  CLIENT_TOOL_STREAM_TIMEOUT,
+  ARTIFACT_STREAM_TIMEOUT,
+} from './vercel-ai.service';
 export { MeetingAiService } from './meeting-ai.service';
 export { PosthogAnalyticsService } from './posthog-analytics.service';
 export { PosthogLogsService } from './posthog-logs.service';

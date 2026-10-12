@@ -17,6 +17,7 @@ import {
   createOpenRouterChatProvider,
   createOpenRouterProvider,
   OPENROUTER_CHAT_MODEL,
+  OPENROUTER_DEFAULT_ARTIFACT_MODEL,
   OPENROUTER_EMBEDDING_MODEL,
 } from './openrouter-provider';
 import {
@@ -61,6 +62,11 @@ export interface ToolDefinition {
   description: string;
   inputSchema: z.ZodType<unknown>;
   execute: (args: unknown, options?: ToolExecuteOptions) => Promise<unknown>;
+  /**
+   * What the model sees instead of the full result. The `tool_result` stream
+   * event still carries the full result for the client.
+   */
+  toModelOutput?: (result: unknown) => JsonValue;
 }
 
 export interface StreamTimeoutConfig {
@@ -135,6 +141,17 @@ export const CLIENT_TOOL_STREAM_TIMEOUT: StreamTimeoutConfig = {
   totalMs: 14.5 * 60 * 1000,
   stepMs: 12 * 60 * 1000,
   chunkMs: 11 * 60 * 1000,
+};
+
+/**
+ * Runs that can call createArtifact: generation takes up to 3 minutes plus PDF
+ * rendering inside one tool call, and the chunk timer keeps running meanwhile.
+ * The total stays under the gateway's 15-minute chat stream budget.
+ */
+export const ARTIFACT_STREAM_TIMEOUT: StreamTimeoutConfig = {
+  totalMs: 8 * 60 * 1000,
+  stepMs: 5 * 60 * 1000,
+  chunkMs: 4.5 * 60 * 1000,
 };
 
 @Injectable()
@@ -229,6 +246,23 @@ export class VercelAiService implements OnModuleDestroy {
     }
     return this.withPosthogTracing(
       this.chatProvider.chat(OPENROUTER_CHAT_MODEL),
+      analytics,
+    ) as unknown as Parameters<typeof generateText>[0]['model'];
+  }
+
+  /**
+   * Model for files the agent writes (createArtifact). Unlike
+   * getLanguageModel it is not pinned to the chat model: ARTIFACT_MODEL, else
+   * OPENROUTER_DEFAULT_ARTIFACT_MODEL.
+   */
+  getArtifactModel(analytics?: LlmAnalyticsContext): Parameters<typeof generateText>[0]['model'] {
+    if (!this.chatProvider) {
+      throw new Error('OpenRouter not configured');
+    }
+    const modelId =
+      this.configService.get<string>('ARTIFACT_MODEL')?.trim() || OPENROUTER_DEFAULT_ARTIFACT_MODEL;
+    return this.withPosthogTracing(
+      this.chatProvider.chat(modelId),
       analytics,
     ) as unknown as Parameters<typeof generateText>[0]['model'];
   }
@@ -404,6 +438,14 @@ export class VercelAiService implements OnModuleDestroy {
             abortSignal: options?.abortSignal,
           });
         },
+        ...(toolDef.toModelOutput
+          ? {
+              toModelOutput: ({ output }: { output: unknown }) => ({
+                type: 'json' as const,
+                value: toolDef.toModelOutput!(output),
+              }),
+            }
+          : {}),
       };
     }
 

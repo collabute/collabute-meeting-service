@@ -4,6 +4,11 @@ import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 export const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 export const OPENROUTER_CHAT_MODEL = 'anthropic/claude-haiku-5.5';
 export const OPENROUTER_EMBEDDING_MODEL = 'openai/text-embedding-3-large';
+/**
+ * Files the chat agent creates (createArtifact) are written by a stronger
+ * model than the chat loop. Override with ARTIFACT_MODEL.
+ */
+export const OPENROUTER_DEFAULT_ARTIFACT_MODEL = 'anthropic/claude-sonnet-5.5';
 
 /**
  * Priority tier is tried first and sorted by throughput, then other providers

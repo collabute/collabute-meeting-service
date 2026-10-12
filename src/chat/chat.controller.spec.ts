@@ -31,6 +31,7 @@ describe('ChatController home chat history', () => {
     streamChat: jest.Mock;
   };
   let controller: ChatControllerType;
+  let chatArtifacts: { getContent: jest.Mock; getVersions: jest.Mock };
 
   beforeEach(() => {
     chatService = {
@@ -57,7 +58,21 @@ describe('ChatController home chat history', () => {
       streamChat: jest.fn(),
     };
 
-    controller = new ChatController(chatService as never, {} as never, {} as never);
+    chatArtifacts = {
+      getContent: jest.fn().mockResolvedValue({
+        artifact: { artifactId: 'art_abc', kind: 'html' },
+        source: '<html></html>',
+        fileUrl: 'https://s3.example/file.html',
+      }),
+      getVersions: jest.fn().mockResolvedValue([{ artifactId: 'art_abc', version: 1 }]),
+    };
+
+    controller = new ChatController(
+      chatService as never,
+      {} as never,
+      {} as never,
+      chatArtifacts as never,
+    );
   });
 
   it('lists recent home chat sessions for the current user', async () => {
@@ -361,5 +376,60 @@ describe('ChatController home chat history', () => {
     expect(writes).toHaveLength(2);
     expect(writes[0]).toContain('"type":"follow_up_suggestions"');
     expect(writes[1]).toContain('"type":"done"');
+  });
+  it('accepts generated file display parts on assistant messages only', async () => {
+    const artifactPart = {
+      type: 'generated_artifact',
+      artifactId: 'art_abc123',
+      kind: 'pdf',
+      title: 'Q3 one-pager',
+      version: 1,
+      mimeType: 'application/pdf',
+    };
+
+    await controller.syncHomeChatSession(user, 'conv_1', {
+      messages: [
+        { role: 'user', content: 'Make a PDF' },
+        { role: 'assistant', content: 'Done.', displayParts: [artifactPart] },
+      ],
+    });
+    expect(chatService.syncHomeChatSession).toHaveBeenCalledWith(
+      'conv_1',
+      'user-1',
+      'org-1',
+      expect.arrayContaining([expect.objectContaining({ displayParts: [artifactPart] })]),
+    );
+
+    await expect(
+      controller.syncHomeChatSession(user, 'conv_1', {
+        messages: [{ role: 'user', content: 'Make a PDF', displayParts: [artifactPart] }],
+      }),
+    ).rejects.toThrow('User display parts must be pasted text');
+
+    await expect(
+      controller.syncHomeChatSession(user, 'conv_1', {
+        messages: [
+          {
+            role: 'assistant',
+            content: 'Done.',
+            displayParts: [{ ...artifactPart, kind: 'pptx' }],
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('reads artifacts for the current user and organization', async () => {
+    await controller.getArtifact(user, 'art_abc');
+    expect(chatArtifacts.getContent).toHaveBeenCalledWith('art_abc', {
+      userId: 'user-1',
+      organizationId: 'org-1',
+    });
+
+    await controller.getArtifactVersions(user, 'art_abc');
+    expect(chatArtifacts.getVersions).toHaveBeenCalledWith('art_abc', {
+      userId: 'user-1',
+      organizationId: 'org-1',
+    });
   });
 });

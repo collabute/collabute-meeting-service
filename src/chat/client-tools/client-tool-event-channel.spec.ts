@@ -63,4 +63,39 @@ describe('mergeClientToolEvents', () => {
 
     expect(types).toEqual(['tool_call', 'client_tool_call', 'done']);
   });
+  it('holds every artifact progress event that arrives before its tool_call, in order', async () => {
+    const channel = new ClientToolEventChannel();
+    let releaseToolCall: () => void = () => undefined;
+    const toolCallReady = new Promise<void>((resolve) => {
+      releaseToolCall = resolve;
+    });
+    const progress = (delta?: string) => ({
+      type: 'artifact' as const,
+      artifact: {
+        toolCallId: 'tc-art',
+        kind: 'html' as const,
+        title: 'Page',
+        version: 1,
+        status: 'generating' as const,
+        ...(delta ? { delta } : {}),
+      },
+    });
+
+    async function* source(): AsyncGenerator<StreamEvent> {
+      channel.push(progress());
+      channel.push(progress('<html>'));
+      await toolCallReady;
+      yield { type: 'tool_call', toolCall: { id: 'tc-art', name: 'createArtifact', arguments: {} } };
+      yield { type: 'done' };
+    }
+
+    const seen: string[] = [];
+    const merged = mergeClientToolEvents(source(), channel);
+    setTimeout(releaseToolCall, 20);
+    for await (const event of merged) {
+      seen.push(event.type === 'artifact' ? `artifact:${event.artifact.delta ?? ''}` : event.type);
+    }
+
+    expect(seen).toEqual(['tool_call', 'artifact:', 'artifact:<html>', 'done']);
+  });
 });

@@ -43,6 +43,8 @@ const INTENT_KEYWORDS: Record<ChatIntent, RegExp[]> = {
   browser: [
     /\bcompany|founder|founded|role|background|revenue|mrr|arr|customers?|users?|team|funding|raised|mission|product|traction\b/i,
   ],
+  // Formatting and branding preferences shape the files the agent makes.
+  artifact: [/\bformat|style|brand|colou?rs?|font|template|layout|pdf|docx|word|slides?\b/i],
   insights: [/\bfeedback|customer|user|insight|recommendation|pain point\b/i],
   linearAgent: [/\blinear|issue|sub-issue|comment\b/i],
   jiraAgent: [/\bjira|issue|sub-task|comment\b/i],
