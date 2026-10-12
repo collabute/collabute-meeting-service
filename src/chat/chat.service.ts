@@ -421,6 +421,20 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
 const MAX_EXTRACTED_FILE_TEXT_CHARS = 100_000;
 const MAX_EVIDENCE_PROMPT_TOKENS = 1_200;
 
+/** True when the previous step's browserFill reported a Next/Continue button. */
+function lastStepFilledPageWithNext(steps: ReadonlyArray<unknown> | undefined): boolean {
+  const last = steps?.[steps.length - 1] as
+    | { toolResults?: ReadonlyArray<{ toolName?: string; output?: unknown }> }
+    | undefined;
+  return (
+    last?.toolResults?.some(
+      (result) =>
+        result.toolName === 'browserFill' &&
+        typeof (result.output as { nextStep?: unknown } | null)?.nextStep === 'string',
+    ) ?? false
+  );
+}
+
 @Injectable()
 export class ChatService {
   private readonly logger = new Logger(ChatService.name);
@@ -1427,10 +1441,15 @@ export class ChatService {
     for (const name of warmStart) warmStartTools[name] = allTools[name];
 
     const activeTools = [...new Set([...warmStart, ...META])];
-    const prepareStep: AiPrepareStepFunction = ({ stepNumber }) => ({
+    const prepareStep: AiPrepareStepFunction = ({ stepNumber, steps }) => ({
       activeTools: [...new Set([...warmStart, ...activatedSet, ...META])],
       ...(restrictToWarmStart
         ? { toolChoice: stepNumber === 0 ? ('required' as const) : ('auto' as const) }
+        : {}),
+      // A filled page with a Next button continues on the next page. Models
+      // tend to stop and summarize here, so the click is not optional.
+      ...(allTools.browserClick && lastStepFilledPageWithNext(steps)
+        ? { toolChoice: { type: 'tool' as const, toolName: 'browserClick' } }
         : {}),
     });
 
