@@ -2,12 +2,14 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Logger,
   NotFoundException,
   ConflictException,
   Param,
+  Patch,
   Post,
   Query,
   Res,
@@ -218,6 +220,10 @@ const SyncHomeChatMessageSchema = z
       }
     }
   });
+
+const RenameHomeChatSessionSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+});
 
 const SyncHomeChatSessionSchema = z.object({
   messages: z.array(SyncHomeChatMessageSchema).min(1).max(200),
@@ -690,12 +696,52 @@ export class ChatController {
   @Get('home/sessions')
   async listHomeChatSessions(
     @CurrentUser() user: RequestUser,
-  ): Promise<{ sessions: Awaited<ReturnType<ChatService['listHomeChatSessions']>> }> {
+  ): Promise<{
+    sessions: Awaited<ReturnType<ChatService['listHomeChatSessions']>>;
+    meetingChats: Awaited<ReturnType<ChatService['listMeetingChats']>>;
+  }> {
     if (!user.organizationId) {
       throw new BadRequestException('User must be part of an organization');
     }
-    const sessions = await this.chatService.listHomeChatSessions(user.id, user.organizationId);
-    return { sessions };
+    const [sessions, meetingChats] = await Promise.all([
+      this.chatService.listHomeChatSessions(user.id, user.organizationId),
+      this.chatService.listMeetingChats(user.id, user.organizationId),
+    ]);
+    return { sessions, meetingChats };
+  }
+
+  /**
+   * Rename a homepage chat.
+   * PATCH /api/chat/home/sessions/:sessionId
+   */
+  @Patch('home/sessions/:sessionId')
+  async renameHomeChatSession(
+    @CurrentUser() user: RequestUser,
+    @Param('sessionId') sessionId: string,
+    @Body() body: unknown,
+  ): Promise<{ ok: true }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    const { title } = RenameHomeChatSessionSchema.parse(body);
+    await this.chatService.renameHomeChatSession(sessionId, user.id, user.organizationId, title);
+    return { ok: true };
+  }
+
+  /**
+   * Delete the caller's conversation in a meeting's Ask tab.
+   * DELETE /api/chat/home/meeting-chats/:meetingId
+   */
+  @Delete('home/meeting-chats/:meetingId')
+  async deleteMeetingChat(
+    @CurrentUser() user: RequestUser,
+    @Param('meetingId') meetingId: string,
+  ): Promise<{ ok: true }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    await this.chatService.deleteMeetingChat(meetingId, user.id, user.organizationId);
+    return { ok: true };
   }
 
   /**
@@ -734,6 +780,23 @@ export class ChatController {
       user.organizationId,
       validated.messages,
     );
+    return { ok: true };
+  }
+
+  /**
+   * Delete a homepage chat and forget everything learned from it.
+   * DELETE /api/chat/home/sessions/:sessionId
+   * 404 unless the caller owns it; 503 (chat kept) if memory can't be cleared.
+   */
+  @Delete('home/sessions/:sessionId')
+  async deleteHomeChatSession(
+    @CurrentUser() user: RequestUser,
+    @Param('sessionId') sessionId: string,
+  ): Promise<{ ok: true }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    await this.chatService.deleteHomeChatSession(sessionId, user.id, user.organizationId);
     return { ok: true };
   }
 

@@ -73,13 +73,15 @@ describe('HomeChatHistoryService', () => {
     expect(db.insert).toHaveBeenCalledTimes(2);
   });
 
-  it('lists sessions ordered by recency with default limit of 3', async () => {
+  it('lists sessions newest-created first with a default limit of 50', async () => {
+    const createdAt = new Date('2026-05-28T12:00:00.000Z');
     const updatedAt = new Date('2026-05-29T12:00:00.000Z');
     queueResult([
       {
         id: 'conv_1',
         title: 'Latest chat',
         preview: 'Preview',
+        createdAt,
         updatedAt,
       },
     ]);
@@ -87,23 +89,32 @@ describe('HomeChatHistoryService', () => {
     const sessions = await service.listSessions('user-1', 'org-1');
 
     expect(db.orderBy).toHaveBeenCalled();
-    expect(db.limit).toHaveBeenCalledWith(3);
+    expect(db.limit).toHaveBeenCalledWith(50);
     expect(sessions).toEqual([
       {
         id: 'conv_1',
         title: 'Latest chat',
         preview: 'Preview',
+        createdAt: createdAt.toISOString(),
         updatedAt: updatedAt.toISOString(),
       },
     ]);
   });
 
-  it('prunes sessions beyond the three most recent', async () => {
-    queueResult([{ id: 'conv_1' }, { id: 'conv_2' }, { id: 'conv_3' }, { id: 'conv_4' }]);
+  it('prunes sessions beyond the 50 most recent', async () => {
+    queueResult(Array.from({ length: 51 }, (_, index) => ({ id: `conv_${index}` })));
 
     await service.pruneSessions('user-1', 'org-1');
 
     expect(db.delete).toHaveBeenCalled();
+  });
+
+  it('keeps up to 50 sessions', async () => {
+    queueResult(Array.from({ length: 50 }, (_, index) => ({ id: `conv_${index}` })));
+
+    await service.pruneSessions('user-1', 'org-1');
+
+    expect(db.delete).not.toHaveBeenCalled();
   });
 
   it('throws when loading messages for a session owned by another user', async () => {
