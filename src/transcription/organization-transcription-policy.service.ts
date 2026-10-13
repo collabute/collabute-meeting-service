@@ -109,6 +109,15 @@ export class OrganizationTranscriptionPolicyService implements OnModuleInit, OnM
     }
   }
 
+  /**
+   * Organizations on Soniox or Persian Deepgram meet in Persian, so their
+   * meeting overviews are written in Persian too. Null means English.
+   */
+  async overviewLanguage(organizationId: string): Promise<'fa' | null> {
+    const policy = await this.resolve(organizationId);
+    return policy.provider === 'soniox' || policy.language === 'fa' ? 'fa' : null;
+  }
+
   private ensureFeatureFlagsReady(): Promise<boolean> {
     if (!this.featureFlags) return Promise.resolve(false);
     if (this.readyPromise) return this.readyPromise;

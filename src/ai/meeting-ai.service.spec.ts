@@ -16,6 +16,7 @@ import type { GatewayMemoryClient, MemoryInjectionResponse } from '../common';
 import { MeetingAiService } from './meeting-ai.service';
 import type { PosthogAnalyticsService, PosthogTraceHandle } from './posthog-analytics.service';
 import type { VercelAiService } from './vercel-ai.service';
+import type { OrganizationTranscriptionPolicyService } from '../transcription/organization-transcription-policy.service';
 
 const EMPTY_MEMORY: MemoryInjectionResponse = {
   systemPromptAddendum: '',
@@ -231,5 +232,58 @@ describe('MeetingAiService analytics privacy', () => {
     expect(JSON.stringify([createTrace.mock.calls, updateTrace.mock.calls])).not.toContain(
       rawErrorMessage,
     );
+  });
+});
+
+describe('MeetingAiService overview language', () => {
+  function createService(language: 'fa' | null) {
+    const generateChatText = jest.fn(
+      async (_request: Parameters<VercelAiService['generateChatText']>[0]): Promise<string> =>
+        'Generated',
+    );
+    const aiService = {
+      isAvailable: jest.fn(() => true),
+      generateChatText,
+    } as Pick<VercelAiService, 'isAvailable' | 'generateChatText'>;
+    const overviewLanguage = jest.fn(async (_organizationId: string) => language);
+    const service = new MeetingAiService(
+      aiService as VercelAiService,
+      createAnalyticsFake().analytics as PosthogAnalyticsService,
+      createMemoryFake() as GatewayMemoryClient,
+      { overviewLanguage } as Pick<
+        OrganizationTranscriptionPolicyService,
+        'overviewLanguage'
+      > as OrganizationTranscriptionPolicyService,
+    );
+    const promptStartingWith = (prefix: string) =>
+      generateChatText.mock.calls
+        .map(([request]) => request.messages[0]?.content)
+        .find(
+          (content): content is string =>
+            typeof content === 'string' && content.startsWith(prefix),
+        );
+    const summaryPrompt = () => promptStartingWith('Summarize this meeting');
+    const titlePrompt = () => promptStartingWith('Generate a concise');
+    return { service, overviewLanguage, summaryPrompt, titlePrompt };
+  }
+
+  it('asks for a Persian overview and title when the organization transcribes in Persian', async () => {
+    const { service, overviewLanguage, summaryPrompt, titlePrompt } = createService('fa');
+
+    await service.generateBrief('Transcript', undefined, 'meeting-1', 'user-1', 'organization-1');
+
+    expect(overviewLanguage).toHaveBeenCalledWith('organization-1');
+    expect(summaryPrompt()).toContain('Write the entire brief in Persian (Farsi)');
+    expect(titlePrompt()).toContain('Write the title in Persian (Farsi)');
+  });
+
+  it('keeps the overview and title in English for other organizations', async () => {
+    const { service, summaryPrompt, titlePrompt } = createService(null);
+
+    await service.generateBrief('Transcript', undefined, 'meeting-1', 'user-1', 'organization-1');
+
+    expect(summaryPrompt()).not.toContain('Persian');
+    expect(titlePrompt()).toContain('Title Case capitalization');
+    expect(titlePrompt()).not.toContain('Persian');
   });
 });
