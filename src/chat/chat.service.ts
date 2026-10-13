@@ -1,4 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { z } from 'zod';
 import {
   VercelAiService,
@@ -145,12 +150,14 @@ import {
   HomeChatHistoryService,
   type HomeChatPersistedMessage,
   type HomeChatSessionSummary,
+  type MeetingChatSummary,
 } from './home-chat-history.service';
 import type {
   HomeChatDisplayPart,
   HomeChatGeneratedArtifactDisplayPart,
 } from '../database/schema/home-chat';
 import type { ReplayRunResult, Run } from './run.types';
+import { RUN_CONVERSATION_KEY_PREFIX, RUN_KEY_PREFIX } from './run.types';
 import {
   type PendingTaskAction,
   type PendingAction,
@@ -219,6 +226,9 @@ const BlockerTicketDraftSchema = z.object({
   assigneeEmail: LLM_EMAIL_SCHEMA.optional(),
 });
 const CLIENT_HISTORY_MAX_MESSAGES = 20;
+// Marks a home chat the user deleted, so late syncs and memory extraction skip it.
+const DELETED_HOME_CHAT_KEY_PREFIX = 'chat:deleted:';
+const DELETED_HOME_CHAT_TTL_SECONDS = 7 * 24 * 60 * 60;
 const CLIENT_HISTORY_MAX_MESSAGE_LENGTH = 4000;
 
 interface VercelBillingChargeNormalized {
@@ -11582,6 +11592,10 @@ ${excerpts.join('\n')}`;
     }
 
     void (async () => {
+      if (await this.isHomeChatDeleted(conversationId)) {
+        return;
+      }
+
       const memories = await extractAgentMemoriesFromConversation({
         aiService: this.aiService,
         userId: userContext.userId,
@@ -11589,7 +11603,8 @@ ${excerpts.join('\n')}`;
         messages,
       });
 
-      if (memories.length === 0) {
+      // The user may have deleted the chat while extraction ran.
+      if (memories.length === 0 || (await this.isHomeChatDeleted(conversationId))) {
         return;
       }
 
@@ -12752,6 +12767,34 @@ ${excerpts.join('\n')}`;
     return this.homeChatHistory.listSessions(userId, organizationId);
   }
 
+  async listMeetingChats(userId: string, organizationId: string): Promise<MeetingChatSummary[]> {
+    return this.homeChatHistory.listMeetingChats(userId, organizationId);
+  }
+
+  async renameHomeChatSession(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+    title: string,
+  ): Promise<void> {
+    const renamed = await this.homeChatHistory.renameSession(
+      sessionId,
+      userId,
+      organizationId,
+      title,
+    );
+    if (!renamed) {
+      throw new NotFoundException('Home chat session not found');
+    }
+  }
+
+  async deleteMeetingChat(meetingId: string, userId: string, organizationId: string): Promise<void> {
+    const deleted = await this.homeChatHistory.deleteMeetingChat(meetingId, userId, organizationId);
+    if (!deleted) {
+      throw new NotFoundException('Meeting chat not found');
+    }
+  }
+
   async loadHomeChatSessionForResume(
     sessionId: string,
     userId: string,
@@ -12777,12 +12820,98 @@ ${excerpts.join('\n')}`;
       displayParts?: HomeChatDisplayPart[];
     }>,
   ): Promise<void> {
+    // A window still holding a deleted chat must not bring it back.
+    if (await this.isHomeChatDeleted(sessionId)) {
+      return;
+    }
     await this.homeChatHistory.syncSession({
       sessionId,
       userId,
       organizationId,
       messages,
     });
+  }
+
+  /**
+   * Delete one of the user's home chats and everything learned from it: the
+   * memory graph first (so a failure leaves the chat in place to retry), then
+   * the stored messages, then the cached history, summary, scope, and runs.
+   */
+  async deleteHomeChatSession(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+  ): Promise<void> {
+    if (!(await this.homeChatHistory.sessionExists(sessionId, userId, organizationId))) {
+      throw new NotFoundException('Home chat session not found');
+    }
+
+    // Set first so an extraction or sync already in flight can't recreate it.
+    await this.markHomeChatDeleted(sessionId);
+
+    const forgotten = await this.gatewayMemory.forgetConversation({
+      userId,
+      organizationId,
+      conversationId: sessionId,
+    });
+    if (!forgotten) {
+      throw new ServiceUnavailableException(
+        'Could not remove this chat from memory. Try again.',
+      );
+    }
+
+    await this.homeChatHistory.deleteSession(sessionId, userId, organizationId);
+    await this.clearConversationCache(sessionId);
+  }
+
+  private async markHomeChatDeleted(conversationId: string): Promise<void> {
+    if (!this.redis.isAvailable()) return;
+    try {
+      await this.redis.set(
+        `${DELETED_HOME_CHAT_KEY_PREFIX}${conversationId}`,
+        '1',
+        DELETED_HOME_CHAT_TTL_SECONDS,
+      );
+    } catch (error) {
+      this.logger.warn(`[HomeChatHistory] Failed to mark ${conversationId} deleted: ${error}`);
+    }
+  }
+
+  private async isHomeChatDeleted(conversationId: string): Promise<boolean> {
+    if (!this.redis.isAvailable()) return false;
+    try {
+      return await this.redis.exists(`${DELETED_HOME_CHAT_KEY_PREFIX}${conversationId}`);
+    } catch {
+      return false;
+    }
+  }
+
+  private async clearConversationCache(conversationId: string): Promise<void> {
+    if (!this.redis.isAvailable()) return;
+    try {
+      const runIndexKey = `${RUN_CONVERSATION_KEY_PREFIX}${conversationId}`;
+      const runIds = await this.redis.lrange(runIndexKey, 0, -1);
+      const keys = [
+        `chat:history:${conversationId}`,
+        `${CONVERSATION_SUMMARY_KEY_PREFIX}${conversationId}`,
+        this.getConversationScopeKey(conversationId),
+        runIndexKey,
+        ...runIds.map((entry) => `${RUN_KEY_PREFIX}${this.parseRunIndexEntry(entry)}`),
+      ];
+      await Promise.all(keys.map((key) => this.redis.del(key)));
+    } catch (error) {
+      this.logger.warn(`[HomeChatHistory] Failed to clear cache for ${conversationId}: ${error}`);
+    }
+  }
+
+  /** Run index entries are written with lpushJSON, so ids may be JSON strings. */
+  private parseRunIndexEntry(entry: string): string {
+    try {
+      const parsed: unknown = JSON.parse(entry);
+      return typeof parsed === 'string' ? parsed : entry;
+    } catch {
+      return entry;
+    }
   }
 
   private resolveHomeChatUserContent(input: ChatMessageInput, textContent: string): string {
@@ -12870,6 +12999,9 @@ ${entries.join('\n')}`;
 
     const resolvedUserContent = this.resolveHomeChatUserContent(input, userContent);
     try {
+      if (await this.isHomeChatDeleted(conversationId)) {
+        return;
+      }
       await this.homeChatHistory.appendTurn({
         sessionId: conversationId,
         userId: userContext.userId,

@@ -28,6 +28,10 @@ describe('ChatController home chat history', () => {
     listHomeChatSessions: jest.Mock;
     loadHomeChatSessionForResume: jest.Mock;
     syncHomeChatSession: jest.Mock;
+    deleteHomeChatSession: jest.Mock;
+    listMeetingChats: jest.Mock;
+    renameHomeChatSession: jest.Mock;
+    deleteMeetingChat: jest.Mock;
     streamChat: jest.Mock;
   };
   let controller: ChatControllerType;
@@ -55,6 +59,10 @@ describe('ChatController home chat history', () => {
         ],
       }),
       syncHomeChatSession: jest.fn().mockResolvedValue(undefined),
+      deleteHomeChatSession: jest.fn().mockResolvedValue(undefined),
+      listMeetingChats: jest.fn().mockResolvedValue([]),
+      renameHomeChatSession: jest.fn().mockResolvedValue(undefined),
+      deleteMeetingChat: jest.fn().mockResolvedValue(undefined),
       streamChat: jest.fn(),
     };
 
@@ -79,7 +87,9 @@ describe('ChatController home chat history', () => {
     const result = await controller.listHomeChatSessions(user);
 
     expect(chatService.listHomeChatSessions).toHaveBeenCalledWith('user-1', 'org-1');
+    expect(chatService.listMeetingChats).toHaveBeenCalledWith('user-1', 'org-1');
     expect(result.sessions).toHaveLength(1);
+    expect(result.meetingChats).toEqual([]);
   });
 
   it('loads home chat session messages and resumes server-side history', async () => {
@@ -92,6 +102,38 @@ describe('ChatController home chat history', () => {
     );
     expect(result.sessionId).toBe('conv_1');
     expect(result.messages).toHaveLength(1);
+  });
+
+  it('renames a home chat session with a trimmed title', async () => {
+    await expect(
+      controller.renameHomeChatSession(user, 'conv_1', { title: '  Launch plan  ' }),
+    ).resolves.toEqual({ ok: true });
+
+    expect(chatService.renameHomeChatSession).toHaveBeenCalledWith(
+      'conv_1',
+      'user-1',
+      'org-1',
+      'Launch plan',
+    );
+  });
+
+  it('rejects an empty chat title', async () => {
+    await expect(
+      controller.renameHomeChatSession(user, 'conv_1', { title: '   ' }),
+    ).rejects.toThrow();
+    expect(chatService.renameHomeChatSession).not.toHaveBeenCalled();
+  });
+
+  it('deletes the current user\'s meeting chat', async () => {
+    await expect(controller.deleteMeetingChat(user, 'meeting-1')).resolves.toEqual({ ok: true });
+
+    expect(chatService.deleteMeetingChat).toHaveBeenCalledWith('meeting-1', 'user-1', 'org-1');
+  });
+
+  it('deletes a home chat session for the current user', async () => {
+    await expect(controller.deleteHomeChatSession(user, 'conv_1')).resolves.toEqual({ ok: true });
+
+    expect(chatService.deleteHomeChatSession).toHaveBeenCalledWith('conv_1', 'user-1', 'org-1');
   });
 
   it('syncs a finished home chat session for the current user', async () => {

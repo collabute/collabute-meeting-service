@@ -263,6 +263,24 @@ export class GatewayMemoryClient {
     }
   }
 
+  /**
+   * Forget everything the gateway graph learned from one chat. Returns false
+   * when the gateway could not confirm it, so callers can keep the chat.
+   */
+  async forgetConversation(request: {
+    userId: string;
+    organizationId: string;
+    conversationId: string;
+  }): Promise<boolean> {
+    try {
+      await this.post('/internal/context/memory/forget-conversation', request);
+      return true;
+    } catch (error) {
+      this.logger.warn(`Forgetting conversation failed for user ${request.userId}`, error);
+      return false;
+    }
+  }
+
   /** Generate embeddings via gateway (cached) */
   async embed(texts: string[]): Promise<number[][]> {
     try {

@@ -1,5 +1,5 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, max, min } from 'drizzle-orm';
 import { DrizzleService } from '../database';
 import {
   HOME_CHAT_CONFIRMATION_ACTIONS,
@@ -9,9 +9,12 @@ import {
   type HomeChatDisplayPart,
   type HomeChatGeneratedArtifactDisplayPart,
 } from '../database/schema/home-chat';
+import { meetingConversations } from '../database/schema/conversations';
+import { meetings } from '../database/schema/meetings';
 import { CHAT_ARTIFACT_KINDS, chatArtifacts } from '../database/schema/chat-artifacts';
 
-const MAX_SESSIONS_PER_USER = 3;
+const MAX_SESSIONS_PER_USER = 50;
+const MAX_MEETING_CHATS = 50;
 const MAX_TITLE_LENGTH = 60;
 const MAX_PREVIEW_LENGTH = 120;
 const MAX_MESSAGE_LENGTH = 4000;
@@ -41,6 +44,15 @@ export interface HomeChatSessionSummary {
   id: string;
   title: string;
   preview: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A meeting's Ask-tab conversation, listed beside home chats. */
+export interface MeetingChatSummary {
+  meetingId: string;
+  title: string;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -248,6 +260,7 @@ export class HomeChatHistoryService {
         id: homeChatSessions.id,
         title: homeChatSessions.title,
         preview: homeChatSessions.preview,
+        createdAt: homeChatSessions.createdAt,
         updatedAt: homeChatSessions.updatedAt,
       })
       .from(homeChatSessions)
@@ -257,15 +270,102 @@ export class HomeChatHistoryService {
           eq(homeChatSessions.organizationId, organizationId),
         ),
       )
-      .orderBy(desc(homeChatSessions.updatedAt))
+      // Creation order: opening or continuing a chat must not reorder history.
+      .orderBy(desc(homeChatSessions.createdAt))
       .limit(limit);
 
     return rows.map((row) => ({
       id: row.id,
       title: row.title,
       preview: row.preview,
+      createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     }));
+  }
+
+  /** The user's meeting conversations in this organization, newest first. */
+  async listMeetingChats(
+    userId: string,
+    organizationId: string,
+    limit = MAX_MEETING_CHATS,
+  ): Promise<MeetingChatSummary[]> {
+    const startedAt = min(meetingConversations.createdAt);
+    const rows = await this.drizzle.db
+      .select({
+        meetingId: meetingConversations.meetingId,
+        title: meetings.title,
+        createdAt: startedAt,
+        updatedAt: max(meetingConversations.createdAt),
+      })
+      .from(meetingConversations)
+      .innerJoin(meetings, eq(meetings.id, meetingConversations.meetingId))
+      .where(
+        and(
+          eq(meetingConversations.userId, userId),
+          eq(meetings.organizationId, organizationId),
+        ),
+      )
+      .groupBy(meetingConversations.meetingId, meetings.title)
+      .orderBy(desc(startedAt))
+      .limit(limit);
+
+    return rows.flatMap((row) =>
+      row.createdAt && row.updatedAt
+        ? [
+            {
+              meetingId: row.meetingId,
+              title: row.title?.trim() || 'Untitled meeting',
+              createdAt: row.createdAt.toISOString(),
+              updatedAt: row.updatedAt.toISOString(),
+            },
+          ]
+        : [],
+    );
+  }
+
+  /** Delete the user's own conversation with a meeting's agent. */
+  async deleteMeetingChat(
+    meetingId: string,
+    userId: string,
+    organizationId: string,
+  ): Promise<boolean> {
+    const meeting = await this.drizzle.db
+      .select({ id: meetings.id })
+      .from(meetings)
+      .where(and(eq(meetings.id, meetingId), eq(meetings.organizationId, organizationId)))
+      .limit(1);
+    if (meeting.length === 0) return false;
+
+    const deleted = await this.drizzle.db
+      .delete(meetingConversations)
+      .where(
+        and(
+          eq(meetingConversations.meetingId, meetingId),
+          eq(meetingConversations.userId, userId),
+        ),
+      )
+      .returning({ id: meetingConversations.id });
+    return deleted.length > 0;
+  }
+
+  async renameSession(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+    title: string,
+  ): Promise<boolean> {
+    const renamed = await this.drizzle.db
+      .update(homeChatSessions)
+      .set({ title: this.truncate(title, MAX_TITLE_LENGTH) })
+      .where(
+        and(
+          eq(homeChatSessions.id, sessionId),
+          eq(homeChatSessions.userId, userId),
+          eq(homeChatSessions.organizationId, organizationId),
+        ),
+      )
+      .returning({ id: homeChatSessions.id });
+    return renamed.length > 0;
   }
 
   async getSessionMessages(
@@ -311,6 +411,40 @@ export class HomeChatHistoryService {
         createdAt: row.createdAt.toISOString(),
       };
     });
+  }
+
+  async sessionExists(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+  ): Promise<boolean> {
+    const rows = await this.drizzle.db
+      .select({ id: homeChatSessions.id })
+      .from(homeChatSessions)
+      .where(
+        and(
+          eq(homeChatSessions.id, sessionId),
+          eq(homeChatSessions.userId, userId),
+          eq(homeChatSessions.organizationId, organizationId),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  /** Delete one of the user's sessions; its messages cascade. */
+  async deleteSession(sessionId: string, userId: string, organizationId: string): Promise<boolean> {
+    const deleted = await this.drizzle.db
+      .delete(homeChatSessions)
+      .where(
+        and(
+          eq(homeChatSessions.id, sessionId),
+          eq(homeChatSessions.userId, userId),
+          eq(homeChatSessions.organizationId, organizationId),
+        ),
+      )
+      .returning({ id: homeChatSessions.id });
+    return deleted.length > 0;
   }
 
   async pruneSessions(userId: string, organizationId: string): Promise<void> {

@@ -83,7 +83,7 @@ export type HomeChatDisplayPart =
   | HomeChatGeneratedArtifactDisplayPart;
 
 /**
- * Homepage AI chat sessions (last 3 retained per user).
+ * Homepage AI chat sessions (last 50 retained per user).
  * Session id matches chat conversationId (conv_*).
  */
 export const homeChatSessions = pgTable(
