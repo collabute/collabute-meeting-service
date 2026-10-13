@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { embed, generateText, Output } from 'ai';
 import { z } from 'zod';
 import { createId } from '@paralleldrive/cuid2';
@@ -10,6 +10,7 @@ import {
   EMBEDDING_DIMENSIONS,
 } from '../common/constants';
 import { GatewayMemoryClient } from '../common';
+import { OrganizationTranscriptionPolicyService } from '../transcription/organization-transcription-policy.service';
 
 // Zod schema for topic extraction
 const TopicsResponseSchema = z.object({
@@ -92,7 +93,19 @@ export class MeetingAiService {
     private readonly aiService: VercelAiService,
     private readonly analytics: PosthogAnalyticsService,
     private readonly gatewayMemory: GatewayMemoryClient,
+    @Optional()
+    private readonly transcriptionPolicy?: OrganizationTranscriptionPolicyService,
   ) {}
+
+  /** Persian for organizations transcribed in Persian; null (English) otherwise or on failure. */
+  private async getOverviewLanguage(organizationId?: string): Promise<'fa' | null> {
+    if (!organizationId || !this.transcriptionPolicy) return null;
+    try {
+      return await this.transcriptionPolicy.overviewLanguage(organizationId);
+    } catch {
+      return null;
+    }
+  }
 
   private buildMeetingAnalyticsContext(
     flow: string,
@@ -146,7 +159,10 @@ export class MeetingAiService {
     });
 
     try {
-      const memoryContext = await this.getBriefMemoryContext(userId, organizationId, meetingId);
+      const [memoryContext, overviewLanguage] = await Promise.all([
+        this.getBriefMemoryContext(userId, organizationId, meetingId),
+        this.getOverviewLanguage(organizationId),
+      ]);
 
       const summarySpan = trace?.span({ name: 'generate-summary' });
       const titleSpan = trace?.span({ name: 'generate-title' });
@@ -156,6 +172,7 @@ export class MeetingAiService {
           rawTranscript,
           memoryContext.summary,
           this.buildMeetingAnalyticsContext('brief_summary', meetingId, userId, organizationId),
+          overviewLanguage,
         ).then((r) => {
           summarySpan?.end({ output: { length: r.length } });
           return r;
@@ -165,6 +182,7 @@ export class MeetingAiService {
           calendarEventTitle,
           memoryContext.title,
           this.buildMeetingAnalyticsContext('brief_title', meetingId, userId, organizationId),
+          overviewLanguage,
         ).then((r) => {
           titleSpan?.end({ output: { length: r.length } });
           return r;
@@ -205,12 +223,16 @@ export class MeetingAiService {
       throw new Error('AI service not configured');
     }
 
-    const memoryContext = await this.getBriefMemoryContext(userId, organizationId, meetingId);
+    const [memoryContext, overviewLanguage] = await Promise.all([
+      this.getBriefMemoryContext(userId, organizationId, meetingId),
+      this.getOverviewLanguage(organizationId),
+    ]);
     const titlePromise = this.generateTitle(
       rawTranscript,
       calendarEventTitle,
       memoryContext.title,
       this.buildMeetingAnalyticsContext('brief_title_stream', meetingId, userId, organizationId),
+      overviewLanguage,
     );
 
     return {
@@ -218,6 +240,7 @@ export class MeetingAiService {
         rawTranscript,
         memoryContext.summary,
         this.buildMeetingAnalyticsContext('brief_summary_stream', meetingId, userId, organizationId),
+        overviewLanguage,
       ),
       titlePromise,
       aiModel: this.model,
@@ -425,6 +448,7 @@ export class MeetingAiService {
     try {
       // Fetch memory context for summary, title, and topic extraction in parallel
       const memoryContext = { summary: '', title: '', topics: '' };
+      const overviewLanguage = await this.getOverviewLanguage(organizationId);
       if (userId && organizationId) {
         const [summaryMem, titleMem, topicsMem] = await Promise.all([
           this.gatewayMemory.getMemory({
@@ -474,6 +498,7 @@ export class MeetingAiService {
             userId,
             organizationId,
           ),
+          overviewLanguage,
         ).then((r) => {
           summarySpan?.end({ output: { length: r.length } });
           return r;
@@ -483,6 +508,7 @@ export class MeetingAiService {
           calendarEventTitle,
           memoryContext.title,
           this.buildMeetingAnalyticsContext('transcript_title', meetingId, userId, organizationId),
+          overviewLanguage,
         ).then((r) => {
           titleSpan?.end({ output: { length: r.length } });
           return r;
@@ -583,8 +609,9 @@ ${rawTranscript}`;
     rawTranscript: string,
     memoryAddendum?: string,
     analytics?: LlmAnalyticsContext,
+    language?: 'fa' | null,
   ): Promise<string> {
-    const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum);
+    const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum, language);
 
     try {
       const summary = await this.aiService.generateChatText({
@@ -606,8 +633,9 @@ ${rawTranscript}`;
     rawTranscript: string,
     memoryAddendum?: string,
     analytics?: LlmAnalyticsContext,
+    language?: 'fa' | null,
   ): AsyncGenerator<string> {
-    const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum);
+    const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum, language);
     const stream = this.aiService.streamChatText({
       model: this.model,
       messages: [{ role: 'user', content: prompt }],
@@ -624,8 +652,14 @@ ${rawTranscript}`;
     calendarEventTitle?: string,
     memoryAddendum?: string,
     analytics?: LlmAnalyticsContext,
+    language?: 'fa' | null,
   ): Promise<string> {
-    const prompt = this.buildTitlePrompt(rawTranscript, calendarEventTitle, memoryAddendum);
+    const prompt = this.buildTitlePrompt(
+      rawTranscript,
+      calendarEventTitle,
+      memoryAddendum,
+      language,
+    );
 
     try {
       const title = await this.aiService.generateChatText({
@@ -648,7 +682,11 @@ ${rawTranscript}`;
     }
   }
 
-  private buildSummaryPrompt(rawTranscript: string, memoryAddendum?: string): string {
+  private buildSummaryPrompt(
+    rawTranscript: string,
+    memoryAddendum?: string,
+    language?: 'fa' | null,
+  ): string {
     let contextSection = '';
     if (memoryAddendum) {
       contextSection = `\n\nORGANIZATIONAL CONTEXT (use to align terminology and reference past meetings):\n${memoryAddendum}\n`;
@@ -682,7 +720,12 @@ RULES:
 2. Omit sections with no content — do not write "None" or "N/A"
 3. Scale length to meeting: short (<15 min) ~100 words, medium ~200 words, long (>45 min) ~300 words
 4. Use specific language: "Agreed to use PostgreSQL" not "Discussed database options"
-5. No preamble ("Here's a summary of...") — start directly with the Overview
+5. No preamble ("Here's a summary of...") — start directly with the Overview${
+      language === 'fa'
+        ? `
+6. Write the entire brief in Persian (Farsi), including every section heading, whatever language the transcript is in. Keep people's names, product names, and technical terms as spoken.`
+        : ''
+    }
 
 Transcript:
 ${rawTranscript}`;
@@ -692,6 +735,7 @@ ${rawTranscript}`;
     rawTranscript: string,
     calendarEventTitle?: string,
     memoryAddendum?: string,
+    language?: 'fa' | null,
   ): string {
     let contextSection = '';
     if (memoryAddendum) {
@@ -705,7 +749,11 @@ RULES:
 2. Capture the PRIMARY topic or decision, not the meeting type
 3. Good examples: "Q4 Revenue Forecast Review", "API Auth Architecture Decision", "Sprint 12 Kickoff Planning"
 4. Bad examples: "Team Meeting", "Weekly Sync", "Discussion About Things", "Meeting Notes"
-5. Title Case capitalization
+${
+      language === 'fa'
+        ? '5. Write the title in Persian (Farsi), whatever language the transcript or calendar title is in. Keep names, product names, and technical terms as spoken.'
+        : '5. Title Case capitalization'
+    }
 6. If transcript is too short/unclear AND a calendar title exists, refine the calendar title to be more specific
 ${calendarEventTitle ? `\nCALENDAR EVENT TITLE (use as fallback or refinement source): ${calendarEventTitle}` : ''}${contextSection}
 
