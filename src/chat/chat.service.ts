@@ -457,6 +457,19 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
 const MAX_EXTRACTED_FILE_TEXT_CHARS = 100_000;
 const MAX_EVIDENCE_PROMPT_TOKENS = 1_200;
 
+/** True when the user pressed Take over during one of the previous step's browser calls. */
+function lastStepUserTookOver(steps: ReadonlyArray<unknown> | undefined): boolean {
+  const last = steps?.[steps.length - 1] as
+    | { toolResults?: ReadonlyArray<{ toolName?: string; output?: unknown }> }
+    | undefined;
+  return (
+    last?.toolResults?.some(
+      (result) =>
+        (result.output as { error?: { code?: unknown } } | null)?.error?.code === 'USER_TOOK_OVER',
+    ) ?? false
+  );
+}
+
 /** True when the previous step's browserFill reported a Next/Continue button. */
 function lastStepFilledPageWithNext(steps: ReadonlyArray<unknown> | undefined): boolean {
   const last = steps?.[steps.length - 1] as
@@ -1500,6 +1513,11 @@ export class ChatService {
       // tend to stop and summarize here, so the click is not optional.
       ...(allTools.browserClick && lastStepFilledPageWithNext(steps)
         ? { toolChoice: { type: 'tool' as const, toolName: 'browserClick' } }
+        : {}),
+      // Take over pauses the run; the model would otherwise end the turn and
+      // the user would have to say "continue" after moving on.
+      ...(allTools.browserWaitForUser && lastStepUserTookOver(steps)
+        ? { toolChoice: { type: 'tool' as const, toolName: 'browserWaitForUser' } }
         : {}),
     });
 
