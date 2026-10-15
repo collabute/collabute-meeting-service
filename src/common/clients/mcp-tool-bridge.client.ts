@@ -350,7 +350,7 @@ export class McpToolBridgeClient {
         'github.list_workflow_runs',
       ),
       githubProposeAction: this.tool(
-        'Create a pending coding-agent proposal. Does not launch Cursor or Tembo until approved.',
+        'Create a pending coding-agent proposal. Does not launch a coding agent (Cursor, Tembo, or Devin) until approved.',
         z.object({
           actionType: z.string().min(1).default('launch_implementation'),
           payload: z.record(z.string(), z.unknown()).optional(),

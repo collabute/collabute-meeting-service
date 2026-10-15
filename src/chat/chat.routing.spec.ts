@@ -2290,4 +2290,41 @@ describe('ChatService.executePrepareImplementTask', () => {
       }),
     );
   });
+
+  it.each(['cursor', 'tembo', 'devin'] as const)(
+    'keeps the %s provider the user asked for',
+    async (provider) => {
+      service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ task: { title: 'Existing issue' } }),
+      });
+
+      await expect(
+        service.executePrepareImplementTask(userContext, { taskIdentifier: 'ENG-123', provider }),
+      ).resolves.toEqual(expect.objectContaining({ suggestedProvider: provider }));
+      expect(service.redis.setJSON).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          payload: expect.objectContaining({ suggestedProvider: provider }),
+        }),
+        expect.any(Number),
+      );
+    },
+  );
+
+  it('drops an unknown provider instead of guessing one', async () => {
+    service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { title: 'Existing issue' } }),
+    });
+
+    const result = await service.executePrepareImplementTask(userContext, {
+      taskIdentifier: 'ENG-123',
+      provider: 'copilot',
+    });
+    expect(result).toEqual(expect.objectContaining({ pendingId: 'mock-id' }));
+    expect(result.suggestedProvider).toBeUndefined();
+  });
 });

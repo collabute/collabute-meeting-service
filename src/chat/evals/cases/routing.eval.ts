@@ -215,6 +215,26 @@ export const ROUTING_EVAL_CASES: EvalCase[] = [
     ['task', 'mutation', 'implement'],
   ),
   routingCase(
+    'routing-task-implement-devin',
+    'Ask Devin to implement work',
+    'have Devin implement the typecheck command',
+    {
+      intent: 'task',
+      tools: ['prepareImplementTask'],
+    },
+    ['task', 'mutation', 'implement', 'devin'],
+  ),
+  routingCase(
+    'routing-task-implement-tembo',
+    'Ask Tembo to open a PR',
+    'get Tembo to open a PR that fixes the login bug',
+    {
+      intent: 'task',
+      tools: ['prepareImplementTask'],
+    },
+    ['task', 'mutation', 'implement', 'tembo'],
+  ),
+  routingCase(
     'routing-task-create-simple',
     'Simple task creation',
     'Create a task called fix the login redirect bug',

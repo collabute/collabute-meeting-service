@@ -187,6 +187,8 @@ import {
   PENDING_ACTION_RESULT_TTL_SECONDS,
   PENDING_ACTION_TTL_SECONDS,
   PENDING_ACTION_KEY_PREFIX,
+  CODING_AGENT_PROVIDERS,
+  parseCodingAgentProvider,
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
 import { generateText, Output } from 'ai';
@@ -454,6 +456,19 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
 
 const MAX_EXTRACTED_FILE_TEXT_CHARS = 100_000;
 const MAX_EVIDENCE_PROMPT_TOKENS = 1_200;
+
+/** True when the user pressed Take over during one of the previous step's browser calls. */
+function lastStepUserTookOver(steps: ReadonlyArray<unknown> | undefined): boolean {
+  const last = steps?.[steps.length - 1] as
+    | { toolResults?: ReadonlyArray<{ toolName?: string; output?: unknown }> }
+    | undefined;
+  return (
+    last?.toolResults?.some(
+      (result) =>
+        (result.output as { error?: { code?: unknown } } | null)?.error?.code === 'USER_TOOK_OVER',
+    ) ?? false
+  );
+}
 
 /** True when the previous step's browserFill reported a Next/Continue button. */
 function lastStepFilledPageWithNext(steps: ReadonlyArray<unknown> | undefined): boolean {
@@ -1498,6 +1513,11 @@ export class ChatService {
       // tend to stop and summarize here, so the click is not optional.
       ...(allTools.browserClick && lastStepFilledPageWithNext(steps)
         ? { toolChoice: { type: 'tool' as const, toolName: 'browserClick' } }
+        : {}),
+      // Take over pauses the run; the model would otherwise end the turn and
+      // the user would have to say "continue" after moving on.
+      ...(allTools.browserWaitForUser && lastStepUserTookOver(steps)
+        ? { toolChoice: { type: 'tool' as const, toolName: 'browserWaitForUser' } }
         : {}),
     });
 
@@ -3846,7 +3866,10 @@ export class ChatService {
             .string()
             .optional()
             .describe('What to implement. Required when taskIdentifier is omitted.'),
-          provider: z.enum(['cursor', 'tembo']).optional(),
+          provider: z
+            .enum(CODING_AGENT_PROVIDERS)
+            .optional()
+            .describe('Coding agent only if the user named one (Cursor, Tembo, or Devin).'),
           repo: z
             .string()
             .optional()
@@ -6987,8 +7010,7 @@ export class ChatService {
 
     const rawRepo = typeof args.repo === 'string' ? args.repo.trim() : '';
     const suggestedRepo = /^[^/\s]+\/[^/\s]+$/.test(rawRepo) ? rawRepo : undefined;
-    const suggestedProvider =
-      args.provider === 'cursor' || args.provider === 'tembo' ? args.provider : undefined;
+    const suggestedProvider = parseCodingAgentProvider(args.provider);
     const suggestedBranch =
       typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : undefined;
 
@@ -10483,9 +10505,9 @@ GitHub tools are read-only except githubProposeAction, which only creates a pend
 - Files: 'githubGetFile' with repository + path. Pass ref only when the user names a branch or SHA.
 - Actions: 'githubListWorkflowRuns' for recent CI status.
 - Do not create, merge, or comment on pull requests from Collabute. There is no create-PR tool.
-- To change code or open a PR, call prepareImplementTask. Cursor or Tembo opens the PR after the user Approves the strip.
+- To change code or open a PR, call prepareImplementTask. The connected coding agent (Cursor, Tembo, or Devin) opens the PR after the user Approves the strip.
 - If GitHub is not connected, use the connect card from the tool result. Do not ask for a personal access token or send the user to Settings.
-- githubProposeAction drafts a coding-agent proposal only. Never claim Cursor or Tembo started until the user Approves the implementation strip.`);
+- githubProposeAction drafts a coding-agent proposal only. Never claim a coding agent started until the user Approves the implementation strip.`);
     }
 
     if (this.hasAnyTool(toolNames, POSTHOG_TOOL_NAMES)) {
