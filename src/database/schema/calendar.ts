@@ -15,7 +15,9 @@ import { createId } from './utils';
 import { user, organization } from './auth';
 import { meetingCapturePlatformEnum } from './enums';
 
-export type CalendarProvider = 'google' | 'outlook';
+// calendly / calcom rows exist only as fallback events for users with no
+// connected calendar; otherwise bookings enrich the matching calendar event.
+export type CalendarProvider = 'google' | 'outlook' | 'caldav' | 'calendly' | 'calcom';
 
 /**
  * Calendar events synced from connected calendar providers.
