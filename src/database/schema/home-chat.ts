@@ -16,6 +16,7 @@ export const HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES = [
   'email_preview',
   'notion_page_preview',
   'company_brain_preview',
+  'booking_action_preview',
 ] as const;
 
 export const HOME_CHAT_CONFIRMATION_ACTIONS = [
@@ -27,6 +28,11 @@ export const HOME_CHAT_CONFIRMATION_ACTIONS = [
   'assign',
   'append',
   'update_properties',
+  'delete',
+  'cancel',
+  'book_meeting',
+  'create_scheduling_link',
+  'reschedule',
 ] as const;
 
 export interface HomeChatAssistantConfirmationDisplayPart {
