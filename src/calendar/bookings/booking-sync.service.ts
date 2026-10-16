@@ -265,6 +265,40 @@ export class BookingSyncService implements OnModuleInit {
     }
   }
 
+  /**
+   * Re-reads one booking from the provider and upserts it, so a booking change
+   * made from Collabute shows up immediately. Returns the stored row.
+   */
+  async refreshBooking(
+    userId: string,
+    provider: BookingProvider,
+    externalBookingId: string,
+  ): Promise<CalendarBooking | null> {
+    return this.runForUser(userId, async () => {
+      const connection = await this.getConnection(userId, provider);
+      if (!connection) return null;
+      const accessToken = await this.tokens.getAccessToken(provider, userId);
+      let booking: NormalizedBooking | null = null;
+      if (provider === 'calendly') {
+        const event = await this.calendly.getScheduledEvent(accessToken, externalBookingId);
+        const invitees = await this.calendly.listInvitees(accessToken, externalBookingId);
+        booking = normalizeCalendlyBooking(event, invitees);
+      } else {
+        const apiBooking = await this.calcom.getBooking(accessToken, externalBookingId);
+        if (!apiBooking) return null;
+        const references = await this.calcom
+          .getBookingReferences(accessToken, externalBookingId)
+          .catch((): CalcomBookingReference[] => []);
+        booking = normalizeCalcomApiBooking(apiBooking, references);
+      }
+      const row = await this.ingest(connection, booking, connection.organizationId);
+      if (provider === 'calcom' && booking.rescheduledFromExternalId) {
+        await this.markRescheduledAway(connection, booking.rescheduledFromExternalId);
+      }
+      return row;
+    });
+  }
+
   private async markRescheduledAway(
     connection: BookingProviderConnection,
     previousExternalBookingId: string,

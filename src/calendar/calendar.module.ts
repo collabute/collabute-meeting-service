@@ -26,6 +26,7 @@ import {
   CalendlyApiClient,
 } from './bookings/booking-api.clients';
 import { BookingSyncService } from './bookings/booking-sync.service';
+import { BookingActionsService } from './bookings/booking-actions.service';
 import { BookingWebhookController } from './bookings/booking-webhook.controller';
 
 @Module({
@@ -50,6 +51,7 @@ import { BookingWebhookController } from './bookings/booking-webhook.controller'
     CalendlyApiClient,
     CalcomApiClient,
     BookingSyncService,
+    BookingActionsService,
     GatewayMemoryClient,
     InboxClient,
     ParticipantContextClient,
@@ -62,6 +64,7 @@ import { BookingWebhookController } from './bookings/booking-webhook.controller'
     CaldavSyncService,
     CaldavWriteService,
     BookingSyncService,
+    BookingActionsService,
   ],
 })
 export class CalendarModule {}
