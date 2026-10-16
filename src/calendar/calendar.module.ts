@@ -19,6 +19,7 @@ import { BriefingModule } from '../briefing';
 import { CalendarCaptureOutboxRepository } from '../capture/persistence/calendar-capture-outbox.repository';
 import { CaldavCredentialsClient } from './providers/caldav/caldav-credentials.client';
 import { CaldavSyncService } from './providers/caldav/caldav-sync.service';
+import { CaldavWriteService } from './providers/caldav/caldav-write.service';
 import {
   BookingTokenClient,
   CalcomApiClient,
@@ -44,6 +45,7 @@ import { BookingWebhookController } from './bookings/booking-webhook.controller'
     CalendarCaptureOutboxRepository,
     CaldavCredentialsClient,
     CaldavSyncService,
+    CaldavWriteService,
     BookingTokenClient,
     CalendlyApiClient,
     CalcomApiClient,
@@ -58,6 +60,7 @@ import { BookingWebhookController } from './bookings/booking-webhook.controller'
     CalendarNotificationService,
     CalendarCaptureOutboxRepository,
     CaldavSyncService,
+    CaldavWriteService,
     BookingSyncService,
   ],
 })

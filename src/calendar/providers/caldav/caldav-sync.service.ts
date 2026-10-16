@@ -446,14 +446,56 @@ export class CaldavSyncService implements CalendarSourceDelegate, OnModuleInit {
    * calendar that the objects no longer produce. 'window' reconciles every
    * event of the calendar in the sync window; 'series' only the UIDs fetched.
    */
+  /**
+   * Reflects a write Collabute just made (create/update: the new object;
+   * delete: null) into calendar_events right away instead of waiting for the
+   * next poll. Uses the same mapper and series reconciliation as sync.
+   */
+  async applyWrittenObject(input: {
+    userId: string;
+    organizationId: string;
+    calendar: CaldavCalendar;
+    account: Pick<CaldavAccount, 'username' | 'email'>;
+    uid: string;
+    ics: string | null;
+  }): Promise<SyncResult> {
+    await this.calendarSync.ensureProviderSyncState(
+      input.userId,
+      this.provider,
+      input.organizationId,
+    );
+    const now = new Date();
+    const context: CalendarSyncContext = {
+      userId: input.userId,
+      organizationId: input.organizationId,
+      calendar: input.calendar,
+      selfEmails: [input.account.username, input.account.email]
+        .filter((value): value is string => Boolean(value?.trim()))
+        .map((value) => value.trim().toLowerCase()),
+      window: {
+        start: new Date(now.getTime() - WINDOW_LOOKBACK_MS),
+        end: new Date(now.getTime() + WINDOW_LOOKAHEAD_MS),
+      },
+      now,
+      force: false,
+    };
+    return this.applyObjects(
+      context,
+      input.ics ? [{ url: '', etag: null, data: input.ics }] : [],
+      'series',
+      [input.uid],
+    );
+  }
+
   private async applyObjects(
     context: CalendarSyncContext,
     objects: CaldavObject[],
     scope: 'window' | 'series',
+    extraUids: string[] = [],
   ): Promise<SyncResult> {
     const result = emptyResult();
     const changes: NormalizedCalendarChange[] = [];
-    const uids = new Set<string>();
+    const uids = new Set<string>(extraUids);
     let mappingFailed = false;
 
     for (const object of objects) {

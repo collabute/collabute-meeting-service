@@ -64,6 +64,26 @@ export interface WallClockTime {
   second: number;
 }
 
+/** UTC offset of an IANA zone at an instant, in minutes east of UTC. */
+export function timeZoneOffsetMinutes(timeZone: string, instant: Date): number {
+  return Math.round(offsetMs(timeZone, instant.getTime()) / 60_000);
+}
+
+/** Wall-clock time of an instant in an IANA zone. */
+export function utcToWallClock(instant: Date, timeZone: string): WallClockTime {
+  const shifted = new Date(
+    Math.floor(instant.getTime() / 1000) * 1000 + offsetMs(timeZone, instant.getTime()),
+  );
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+    second: shifted.getUTCSeconds(),
+  };
+}
+
 /** Converts a wall-clock time in an IANA zone to the UTC instant. */
 export function wallClockToUtc(wall: WallClockTime, timeZone: string): Date {
   const guess = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second);

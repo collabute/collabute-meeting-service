@@ -1,8 +1,11 @@
 import {
+  createCalendarObject,
+  deleteCalendarObject,
   fetchCalendarObjects,
   getBasicAuthHeaders,
   propfind,
   syncCollection,
+  updateCalendarObject,
   type DAVResponse,
 } from 'tsdav';
 
@@ -21,6 +24,14 @@ export class CaldavSyncTokenInvalidError extends Error {
   constructor() {
     super('caldav_sync_token_invalid');
     this.name = 'CaldavSyncTokenInvalidError';
+  }
+}
+
+/** A CalDAV PUT/DELETE was rejected (412 means the object changed or already exists). */
+export class CaldavWriteError extends Error {
+  constructor(readonly status: number) {
+    super(`caldav_write_failed: server returned ${status}`);
+    this.name = 'CaldavWriteError';
   }
 }
 
@@ -182,5 +193,76 @@ export class CaldavClient {
         data: typeof object.data === 'string' ? object.data : (davText(object.data) ?? ''),
       }))
       .filter((object) => object.data.includes('BEGIN:VCALENDAR'));
+  }
+
+  /** Finds the calendar object holding an event UID (RFC 4791 prop-filter, then the conventional href). */
+  async findObjectByUid(calendarUrl: string, uid: string): Promise<CaldavObject | null> {
+    const collectionKey = urlKey(calendarUrl, calendarUrl);
+    const byQuery = await fetchCalendarObjects({
+      calendar: { url: calendarUrl },
+      filters: {
+        'comp-filter': {
+          _attributes: { name: 'VCALENDAR' },
+          'comp-filter': {
+            _attributes: { name: 'VEVENT' },
+            'prop-filter': {
+              _attributes: { name: 'UID' },
+              'text-match': { _attributes: { collation: 'i;octet' }, _text: uid },
+            },
+          },
+        },
+      },
+      urlFilter: (url) => Boolean(url) && urlKey(url, calendarUrl) !== collectionKey,
+      fetch: this.authedFetch,
+    }).catch((error: unknown): Array<{ url: string; etag?: string; data?: unknown }> => {
+      if (error instanceof CaldavAuthError) throw error;
+      return [];
+    });
+    const match = byQuery.find(
+      (object) => typeof object.data === 'string' && object.data.includes(uid),
+    );
+    if (match) {
+      return { url: match.url, etag: match.etag ?? null, data: String(match.data) };
+    }
+    const guessed = new URL(
+      `${encodeURIComponent(uid)}.ics`,
+      calendarUrl.endsWith('/') ? calendarUrl : `${calendarUrl}/`,
+    ).href;
+    const fallback = await this.fetchObjects(calendarUrl, { objectUrls: [guessed] }).catch(
+      (error: unknown): CaldavObject[] => {
+        if (error instanceof CaldavAuthError) throw error;
+        return [];
+      },
+    );
+    return fallback.find((object) => object.data.includes(uid)) ?? null;
+  }
+
+  /** PUT a new object; fails with 412 when the href already exists (If-None-Match: *). */
+  async createObject(calendarUrl: string, filename: string, ics: string): Promise<void> {
+    const response = await createCalendarObject({
+      calendar: { url: calendarUrl },
+      iCalString: ics,
+      filename,
+      fetch: this.authedFetch,
+    });
+    if (!response.ok) throw new CaldavWriteError(response.status);
+  }
+
+  /** PUT over an existing object guarded by its ETag (If-Match). */
+  async updateObject(object: { url: string; etag: string | null; data: string }): Promise<void> {
+    const response = await updateCalendarObject({
+      calendarObject: { url: object.url, etag: object.etag ?? undefined, data: object.data },
+      fetch: this.authedFetch,
+    });
+    if (!response.ok) throw new CaldavWriteError(response.status);
+  }
+
+  /** DELETE an object guarded by its ETag. A 404 counts as already deleted. */
+  async deleteObject(object: { url: string; etag: string | null }): Promise<void> {
+    const response = await deleteCalendarObject({
+      calendarObject: { url: object.url, etag: object.etag ?? undefined },
+      fetch: this.authedFetch,
+    });
+    if (!response.ok && response.status !== 404) throw new CaldavWriteError(response.status);
   }
 }
