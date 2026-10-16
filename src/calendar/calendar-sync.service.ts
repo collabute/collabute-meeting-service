@@ -18,6 +18,7 @@ import type { CapturePlatform } from '../capture/contracts/capture.types';
 import type { Database } from '../database/drizzle.service';
 import type {
   CalendarAttendeeProfile,
+  CalendarEventBookingDto,
   CalendarFreshnessStatus,
   CreateCalendarEventPayload,
   EnsureCalendarFreshOptions,
@@ -44,6 +45,13 @@ import {
 import { GoogleCalendarAdapter } from './providers/google-calendar.adapter';
 import { OutlookCalendarAdapter } from './providers/outlook-calendar.adapter';
 import { resolveUserOrganizationId } from './providers/organization-resolver';
+import {
+  attachBookingDetails,
+  loadBookingsForEvents,
+  toCalendarEventBookingDto,
+} from './bookings/booking-details';
+
+export type CalendarEventWithBooking = CalendarEvent & { booking?: CalendarEventBookingDto };
 
 type CalendarSyncStateRecord = typeof calendarSyncState.$inferSelect;
 type CalendarTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -54,6 +62,7 @@ type ProviderSyncResult = SyncResult & { syncToken?: string | null };
 type AnyCalendarProviderAdapter = CalendarProviderAdapter<unknown>;
 
 const DISABLED_WATCH_STATUS = 'disabled';
+const BOOKING_EVENT_PROVIDERS = new Set<CalendarProvider>(['calendly', 'calcom']);
 const MAX_CONSECUTIVE_CALENDAR_ACCESS_ERRORS = 5;
 
 interface CaptureMaterial {
@@ -666,6 +675,14 @@ export class CalendarSyncService {
     );
 
     if (providers.length === 0 && userSyncSources.length === 0) {
+      // Booking-only users have fallback events, so they are not "not connected".
+      const bookingSources = await this.getConnectedSources(
+        userId,
+        (source) => source.kind === 'booking',
+      );
+      if (bookingSources.length > 0) {
+        return { synced: 0, created: 0, updated: 0, deleted: 0, errors: [] };
+      }
       return {
         synced: 0,
         created: 0,
@@ -1200,7 +1217,10 @@ export class CalendarSyncService {
     return (this.adapters.outlook as unknown as OutlookCalendarAdapter).parseGraphDateTime(value);
   }
 
-  async getUpcomingEvents(userId: string, minutesAhead: number = 60): Promise<CalendarEvent[]> {
+  async getUpcomingEvents(
+    userId: string,
+    minutesAhead: number = 60,
+  ): Promise<CalendarEventWithBooking[]> {
     const validMinutes =
       typeof minutesAhead === 'number' && !isNaN(minutesAhead) && minutesAhead > 0
         ? minutesAhead
@@ -1227,7 +1247,7 @@ export class CalendarSyncService {
       `Found ${events.length} upcoming events for user ${userId} (next ${validMinutes} minutes)`,
     );
 
-    return this.dedupeCalendarEvents(events);
+    return this.dedupeCalendarEvents(await attachBookingDetails(this.drizzle.db, userId, events));
   }
 
   async forceFullSync(userId: string, provider?: CalendarProvider): Promise<void> {
@@ -1310,7 +1330,7 @@ export class CalendarSyncService {
     return (result.rowCount ?? 0) > 0;
   }
 
-  async getEventsForDate(userId: string, date?: Date): Promise<CalendarEvent[]> {
+  async getEventsForDate(userId: string, date?: Date): Promise<CalendarEventWithBooking[]> {
     const targetDate = date && !isNaN(date.getTime()) ? date : new Date();
 
     const startOfDay = new Date(targetDate);
@@ -1335,14 +1355,20 @@ export class CalendarSyncService {
       `Found ${events.length} events for user ${userId} on ${targetDate.toDateString()}`,
     );
 
-    return this.dedupeCalendarEvents(events);
+    return this.dedupeCalendarEvents(await attachBookingDetails(this.drizzle.db, userId, events));
   }
 
-  private dedupeCalendarEvents(events: CalendarEvent[]): CalendarEvent[] {
+  private dedupeCalendarEvents<T extends CalendarEvent>(events: T[]): T[] {
     const seen = new Set<string>();
-    const deduped: CalendarEvent[] = [];
+    const kept = new Set<T>();
 
-    for (const event of events) {
+    // Calendar events claim their dedupe slot before booking fallback events,
+    // so a fallback never hides (or duplicates) the real meeting.
+    const byPriority = [
+      ...events.filter((event) => !BOOKING_EVENT_PROVIDERS.has(event.provider)),
+      ...events.filter((event) => BOOKING_EVENT_PROVIDERS.has(event.provider)),
+    ];
+    for (const event of byPriority) {
       const meetingKey = event.meetingUrl?.trim().toLowerCase();
       const attendees = new Set((event.attendees ?? []).map((attendee) => attendee.toLowerCase()));
       const attendeeKey = Array.from(attendees).sort().slice(0, 5).join(',');
@@ -1352,10 +1378,10 @@ export class CalendarSyncService {
 
       if (seen.has(key)) continue;
       seen.add(key);
-      deduped.push(event);
+      kept.add(event);
     }
 
-    return deduped;
+    return events.filter((event) => kept.has(event));
   }
 
   async createEvent(
@@ -1521,14 +1547,17 @@ export class CalendarSyncService {
     }
   }
 
-  async getEventById(userId: string, eventId: string): Promise<CalendarEvent | null> {
+  async getEventById(userId: string, eventId: string): Promise<CalendarEventWithBooking | null> {
     const [event] = await this.drizzle.db
       .select()
       .from(calendarEvents)
       .where(and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId)))
       .limit(1);
 
-    return event ?? null;
+    if (!event) return null;
+    const bookings = await loadBookingsForEvents(this.drizzle.db, userId, [event]);
+    const booking = bookings.get(event.id);
+    return booking ? { ...event, booking: toCalendarEventBookingDto(booking) } : event;
   }
 
   private async admitWebhook(input: {

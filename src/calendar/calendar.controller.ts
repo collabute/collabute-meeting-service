@@ -89,6 +89,7 @@ export class CalendarController {
       attendeeProfiles: event.attendeeProfiles ?? null,
       isDismissed: event.isDismissed,
       prep: event.prep ?? null,
+      ...(event.booking ? { booking: event.booking } : {}),
     }));
 
     return { events: mappedEvents, freshness };

@@ -44,8 +44,14 @@ export interface PrepOpenProblem {
   sourceMeetingTitle: string | null;
 }
 
+/** Booking-tool context; form answers are personal data and must not be logged. */
+export interface MeetingPrepBookingContext {
+  eventType: string | null;
+  bookingFormAnswers: Array<{ question: string; answer: string }>;
+}
+
 export interface MeetingPrepFacts {
-  meeting: { title: string; startsAt: string };
+  meeting: { title: string; startsAt: string; booking?: MeetingPrepBookingContext };
   organization: { name: string; primaryDomain: string | null };
   you: {
     recentMeetings: Array<{ meetingId: string; title: string; summary?: string }>;
@@ -61,6 +67,7 @@ interface BuildPrepFactsInput {
   event: CalendarEvent;
   participants: Array<{ email?: string; name?: string }>;
   relationship: RelationshipContextResponse | null;
+  booking?: MeetingPrepBookingContext | null;
 }
 
 const EXCERPT_LIMIT = 280;
@@ -112,6 +119,7 @@ export class MeetingPrepFactsService {
       meeting: {
         title: input.event.title,
         startsAt: input.event.startTime.toISOString(),
+        ...(input.booking ? { booking: input.booking } : {}),
       },
       organization,
       you: {

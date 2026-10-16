@@ -12,6 +12,8 @@ const PREP_SYSTEM_PROMPT = `You write the pre-meeting note for one person: the o
 
 The facts are the only source. Ground every claim in them. If a fact is missing, leave it out. Do not invent meetings, people, companies, decisions, tasks, or history.
 
+When meeting.booking is present, the meeting was booked through a scheduling page: eventType is the booking type and bookingFormAnswers are the booking form answers the invitee gave. Use them as facts about what the invitee wants from the meeting.
+
 Choose from the facts:
 - If the facts are thin and there is no company, ask one specific question about what they want from this meeting. Do not write a pep talk from the title. mode is "question" and note is an empty string.
 - If there is a company and little history, write what is worth asking them, using the homepage snippet and our organization. Do not pretend we have worked with them.
