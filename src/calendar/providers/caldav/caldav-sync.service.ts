@@ -36,8 +36,8 @@ const WINDOW_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const WINDOW_LOOKAHEAD_MS = 60 * 24 * 60 * 60 * 1000;
 /** A full window reconcile runs at least this often so recurrences roll forward. */
 const FULL_RECONCILE_BUCKET_MS = 6 * 60 * 60 * 1000;
-/** Repeated non-forced syncs within this interval reuse the previous result. */
-const MIN_SYNC_INTERVAL_MS = 30 * 1000;
+/** Non-forced syncs (manual sync, read-path freshness) are skipped this soon after the last one. */
+const MIN_SYNC_INTERVAL_MS = 60 * 1000;
 const POLL_TIME_BUDGET_MS = 4 * 60 * 1000;
 const DISABLED_WATCH_STATUS = 'disabled';
 
@@ -86,7 +86,6 @@ export class CaldavSyncService implements CalendarSourceDelegate, OnModuleInit {
 
   private readonly logger = new Logger(CaldavSyncService.name);
   private readonly inFlight = new Map<string, Promise<SyncResult>>();
-  private readonly lastCompleted = new Map<string, { at: number; result: SyncResult }>();
 
   constructor(
     private readonly drizzle: DrizzleService,
@@ -129,17 +128,9 @@ export class CaldavSyncService implements CalendarSourceDelegate, OnModuleInit {
     const existing = this.inFlight.get(userId);
     if (existing) return existing;
 
-    const recent = this.lastCompleted.get(userId);
-    if (!options.force && recent && Date.now() - recent.at < MIN_SYNC_INTERVAL_MS) {
-      return Promise.resolve(recent.result);
-    }
-
-    const promise = this.syncUser(userId, organizationId, options)
-      .then((result) => {
-        this.lastCompleted.set(userId, { at: Date.now(), result });
-        return result;
-      })
-      .finally(() => this.inFlight.delete(userId));
+    const promise = this.syncUser(userId, organizationId, options).finally(() =>
+      this.inFlight.delete(userId),
+    );
     this.inFlight.set(userId, promise);
     return promise;
   }
@@ -213,7 +204,12 @@ export class CaldavSyncService implements CalendarSourceDelegate, OnModuleInit {
   ): Promise<SyncResult> {
     const result = emptyResult();
     const syncState = await this.calendarSync.getProviderSyncState(userId, this.provider);
-    if (syncState?.watchStatus === DISABLED_WATCH_STATUS) {
+    if (
+      syncState?.watchStatus === DISABLED_WATCH_STATUS ||
+      (!options.force &&
+        syncState?.lastSyncAt &&
+        Date.now() - syncState.lastSyncAt.getTime() < MIN_SYNC_INTERVAL_MS)
+    ) {
       result.freshness = await this.calendarSync.getFreshnessStatus(userId, this.provider);
       return result;
     }
@@ -633,6 +629,5 @@ export class CaldavSyncService implements CalendarSourceDelegate, OnModuleInit {
         externalEventIds,
       });
     }
-    this.lastCompleted.delete(userId);
   }
 }
