@@ -17,6 +17,8 @@ import {
 } from '../common';
 import { BriefingModule } from '../briefing';
 import { CalendarCaptureOutboxRepository } from '../capture/persistence/calendar-capture-outbox.repository';
+import { CaldavCredentialsClient } from './providers/caldav/caldav-credentials.client';
+import { CaldavSyncService } from './providers/caldav/caldav-sync.service';
 
 @Module({
   imports: [
@@ -33,11 +35,18 @@ import { CalendarCaptureOutboxRepository } from '../capture/persistence/calendar
     MeetingPrepService,
     CalendarAvatarService,
     CalendarCaptureOutboxRepository,
+    CaldavCredentialsClient,
+    CaldavSyncService,
     GatewayMemoryClient,
     InboxClient,
     ParticipantContextClient,
     CommunicationServiceClient,
   ],
-  exports: [CalendarSyncService, CalendarNotificationService, CalendarCaptureOutboxRepository],
+  exports: [
+    CalendarSyncService,
+    CalendarNotificationService,
+    CalendarCaptureOutboxRepository,
+    CaldavSyncService,
+  ],
 })
 export class CalendarModule {}

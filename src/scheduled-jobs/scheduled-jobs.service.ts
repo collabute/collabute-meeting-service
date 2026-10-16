@@ -9,6 +9,7 @@ import {
   meetingDetectedActions,
 } from '../database';
 import { CalendarNotificationService } from '../calendar/calendar-notification.service';
+import { CaldavSyncService } from '../calendar/providers/caldav/caldav-sync.service';
 import { ActionDetectorService } from '../context-graph/action-detector.service';
 import { CronLockService } from './cron-lock.service';
 
@@ -27,6 +28,7 @@ export class ScheduledJobsService {
     private readonly drizzle: DrizzleService,
     private readonly calendarNotification: CalendarNotificationService,
     private readonly actionDetector: ActionDetectorService,
+    private readonly caldavSync: CaldavSyncService,
   ) {}
 
   /** Sends calendar reminders at 10 minutes and 1 minute before meeting start. */
@@ -38,6 +40,17 @@ export class ScheduledJobsService {
         this.logger.log(
           `Calendar reminder check: sent10min=${result.sent10min} sent1min=${result.sent1min} errors=${result.errors.length}`,
         );
+      }
+    });
+  }
+
+  /** Polls CalDAV accounts; CalDAV has no push notifications. */
+  @Cron('*/5 * * * *')
+  async caldavPoll(): Promise<void> {
+    await this.lock.withLock('caldav-poll', 290, async () => {
+      const result = await this.caldavSync.syncDueUsers();
+      if (result.users || result.errors) {
+        this.logger.log(`CalDAV poll: users=${result.users} errors=${result.errors}`);
       }
     });
   }

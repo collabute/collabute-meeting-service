@@ -36,12 +36,14 @@ import {
   type CalendarSourceCleanupOptions,
   type CalendarSourceDelegate,
   type CalendarSyncCompletedListener,
+  type NormalizedCalendarChange,
   type NormalizedCalendarEvent,
   type OAuthCalendarProvider,
   type UpsertCalendarEventResult,
 } from './providers/calendar-provider.types';
 import { GoogleCalendarAdapter } from './providers/google-calendar.adapter';
 import { OutlookCalendarAdapter } from './providers/outlook-calendar.adapter';
+import { resolveUserOrganizationId } from './providers/organization-resolver';
 
 type CalendarSyncStateRecord = typeof calendarSyncState.$inferSelect;
 type CalendarTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -118,6 +120,94 @@ export class CalendarSyncService {
   /** Invoked after any user calendar sync settles (success or partial failure). */
   onSyncCompleted(listener: CalendarSyncCompletedListener): void {
     this.syncCompletedListeners.push(listener);
+  }
+
+  async getProviderSyncState(
+    userId: string,
+    provider: CalendarProvider,
+  ): Promise<CalendarSyncStateRecord | null> {
+    return this.getSyncState(userId, provider);
+  }
+
+  /**
+   * Ensures a sync-state row bound to the organization exists so fenced
+   * writes for a source provider can proceed. A disabled row stays disabled.
+   */
+  async ensureProviderSyncState(
+    userId: string,
+    provider: CalendarProvider,
+    organizationId: string,
+  ): Promise<CalendarSyncStateRecord> {
+    const existing = await this.getSyncState(userId, provider);
+    if (existing?.organizationId) return existing;
+    return this.updateSyncState(userId, provider, { organizationId });
+  }
+
+  /**
+   * Applies normalized changes from a source provider through the same fenced
+   * upsert/tombstone path used for Google and Outlook.
+   */
+  async applyNormalizedChanges(
+    userId: string,
+    organizationId: string,
+    provider: CalendarProvider,
+    changes: NormalizedCalendarChange[],
+  ): Promise<SyncResult> {
+    const result: SyncResult = { synced: 0, created: 0, updated: 0, deleted: 0, errors: [] };
+    for (const change of changes) {
+      const externalEventId =
+        change.kind === 'upsert' ? change.event.externalEventId : change.externalEventId;
+      try {
+        const outcome =
+          change.kind === 'upsert'
+            ? await this.persistNormalizedEvent(userId, organizationId, provider, change.event)
+            : await this.cancelProviderEvent(userId, organizationId, provider, externalEventId);
+        if (outcome === 'created') result.created++;
+        if (outcome === 'updated') result.updated++;
+        if (outcome === 'deleted') result.deleted++;
+        if (outcome !== 'skipped') result.synced++;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        result.errors.push(`Failed to process ${provider} event ${externalEventId}: ${message}`);
+      }
+    }
+    return result;
+  }
+
+  /** Records a completed source-provider sync the same way OAuth syncs are recorded. */
+  async finalizeSourceSync(
+    userId: string,
+    provider: CalendarProvider,
+    organizationId: string,
+    outcome: { errors: string[]; nextSyncAt: Date },
+  ): Promise<CalendarFreshnessStatus> {
+    const syncState = await this.getSyncState(userId, provider);
+    await this.finalizeActiveSyncState(userId, provider, {
+      organizationId,
+      lastSyncAt: new Date(),
+      nextSyncAt: outcome.nextSyncAt,
+      lastError: outcome.errors.length ? outcome.errors.join('; ').slice(0, 2_000) : null,
+      consecutiveErrors: outcome.errors.length
+        ? String(syncState ? this.getNextConsecutiveErrorCount(syncState) : 1)
+        : '0',
+    });
+    return this.getFreshnessStatus(userId, provider);
+  }
+
+  async recordSourceSyncFailure(
+    userId: string,
+    provider: CalendarProvider,
+    organizationId: string | undefined,
+    message: string,
+  ): Promise<void> {
+    await this.recordProviderSyncError(userId, provider, organizationId, message);
+  }
+
+  /** Disables a source provider's sync-state row (disconnect). No-op without one. */
+  async disableSourceProvider(userId: string, provider: CalendarProvider): Promise<void> {
+    const syncState = await this.getSyncState(userId, provider);
+    if (!syncState?.organizationId) return;
+    await this.disableProviderConnection(userId, syncState.organizationId, provider, new Date());
   }
 
   private async getAccessToken(
@@ -463,13 +553,17 @@ export class CalendarSyncService {
     organizationId?: string,
     provider: CalendarProvider = 'google',
   ): Promise<CalendarFreshnessStatus> {
+    const source = this.sources.get(provider);
+    if (!organizationId && source) {
+      organizationId =
+        (await resolveUserOrganizationId(this.drizzle.db, userId, null)) ?? undefined;
+    }
     if (!organizationId) throw new Error('Calendar activation requires organization identity');
     await this.updateSyncState(userId, provider, {
       organizationId,
       watchStatus: null,
       watchLastError: null,
     });
-    const source = this.sources.get(provider);
     if (source) {
       await source.activate(userId, organizationId);
       return this.getFreshnessStatus(userId, provider);
