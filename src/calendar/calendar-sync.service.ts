@@ -1717,6 +1717,7 @@ export class CalendarSyncService {
     if (source) {
       await source.cleanup(userId, options);
       this.logger.log(`Cleaned up ${source.provider} calendar data for user ${userId}`);
+      this.notifySyncCompleted(userId, undefined, source.provider);
       return;
     }
 
@@ -1748,5 +1749,6 @@ export class CalendarSyncService {
     }
 
     this.logger.log(`Cleaned up ${provider ?? 'all'} calendar data for user ${userId}`);
+    this.notifySyncCompleted(userId, undefined, provider);
   }
 }

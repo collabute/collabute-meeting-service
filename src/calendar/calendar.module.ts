@@ -19,6 +19,13 @@ import { BriefingModule } from '../briefing';
 import { CalendarCaptureOutboxRepository } from '../capture/persistence/calendar-capture-outbox.repository';
 import { CaldavCredentialsClient } from './providers/caldav/caldav-credentials.client';
 import { CaldavSyncService } from './providers/caldav/caldav-sync.service';
+import {
+  BookingTokenClient,
+  CalcomApiClient,
+  CalendlyApiClient,
+} from './bookings/booking-api.clients';
+import { BookingSyncService } from './bookings/booking-sync.service';
+import { BookingWebhookController } from './bookings/booking-webhook.controller';
 
 @Module({
   imports: [
@@ -28,7 +35,7 @@ import { CaldavSyncService } from './providers/caldav/caldav-sync.service';
     BriefingModule,
     forwardRef(() => WebSocketModule),
   ],
-  controllers: [CalendarController, MeetingPrepInternalController],
+  controllers: [CalendarController, MeetingPrepInternalController, BookingWebhookController],
   providers: [
     CalendarSyncService,
     CalendarNotificationService,
@@ -37,6 +44,10 @@ import { CaldavSyncService } from './providers/caldav/caldav-sync.service';
     CalendarCaptureOutboxRepository,
     CaldavCredentialsClient,
     CaldavSyncService,
+    BookingTokenClient,
+    CalendlyApiClient,
+    CalcomApiClient,
+    BookingSyncService,
     GatewayMemoryClient,
     InboxClient,
     ParticipantContextClient,
@@ -47,6 +58,7 @@ import { CaldavSyncService } from './providers/caldav/caldav-sync.service';
     CalendarNotificationService,
     CalendarCaptureOutboxRepository,
     CaldavSyncService,
+    BookingSyncService,
   ],
 })
 export class CalendarModule {}

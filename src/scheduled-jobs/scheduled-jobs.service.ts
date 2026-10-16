@@ -10,6 +10,7 @@ import {
 } from '../database';
 import { CalendarNotificationService } from '../calendar/calendar-notification.service';
 import { CaldavSyncService } from '../calendar/providers/caldav/caldav-sync.service';
+import { BookingSyncService } from '../calendar/bookings/booking-sync.service';
 import { ActionDetectorService } from '../context-graph/action-detector.service';
 import { CronLockService } from './cron-lock.service';
 
@@ -29,6 +30,7 @@ export class ScheduledJobsService {
     private readonly calendarNotification: CalendarNotificationService,
     private readonly actionDetector: ActionDetectorService,
     private readonly caldavSync: CaldavSyncService,
+    private readonly bookingSync: BookingSyncService,
   ) {}
 
   /** Sends calendar reminders at 10 minutes and 1 minute before meeting start. */
@@ -51,6 +53,20 @@ export class ScheduledJobsService {
       const result = await this.caldavSync.syncDueUsers();
       if (result.users || result.errors) {
         this.logger.log(`CalDAV poll: users=${result.users} errors=${result.errors}`);
+      }
+    });
+  }
+
+  /**
+   * Polls Calendly / Cal.com connections: every 15 minutes when webhooks are
+   * unavailable, daily as a safety net otherwise (driven by nextSyncAt).
+   */
+  @Cron('*/15 * * * *')
+  async bookingPoll(): Promise<void> {
+    await this.lock.withLock('booking-poll', 870, async () => {
+      const result = await this.bookingSync.pollDueConnections();
+      if (result.connections || result.errors) {
+        this.logger.log(`Booking poll: connections=${result.connections} errors=${result.errors}`);
       }
     });
   }
