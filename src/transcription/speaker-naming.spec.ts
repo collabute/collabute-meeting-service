@@ -229,6 +229,65 @@ describe('speaker naming utils', () => {
     expect(Object.fromEntries(names)).toEqual({ 'them-2': 'Kenny' });
   });
 
+  it('gives the guest, not the host, the name from a podcast intro', () => {
+    const intro = [
+      "them-0: Welcome to the show. Today, here's my conversation with Kenny Smith.",
+      'them-0: He has written three books.',
+      'them-1: Thanks for having me.',
+    ].join('\n');
+    const proposals = (label: string) => [
+      {
+        label,
+        name: 'Kenny Smith',
+        evidence: "Today, here's my conversation with Kenny Smith.",
+        confidence: 0.9,
+      },
+    ];
+    const input = { labels: ['them-0', 'them-1'], candidates: [], transcript: intro };
+    expect(acceptSpeakerNames(proposals('them-0'), input).size).toBe(0);
+    expect(Object.fromEntries(acceptSpeakerNames(proposals('them-1'), input))).toEqual({
+      'them-1': 'Kenny Smith',
+    });
+  });
+
+  it('ignores names mentioned in passing, by the speaker or before the next voice', () => {
+    const passing = ['them-0: I talked to Maria about this yesterday.', 'them-1: Okay.'].join('\n');
+    for (const label of ['them-0', 'them-1']) {
+      expect(
+        acceptSpeakerNames(
+          [{ label, name: 'Maria', evidence: 'I talked to Maria about this', confidence: 0.95 }],
+          { labels: ['them-0', 'them-1'], candidates: [], transcript: passing },
+        ).size,
+      ).toBe(0);
+    }
+  });
+
+  it("never gives a remote voice the recorder's first name", () => {
+    const greeting = ["me (Behrooz Evans): Hi, I'm Behrooz.", 'them-2: Nice to meet you.'].join(
+      '\n',
+    );
+    const names = acceptSpeakerNames(
+      [{ label: 'them-2', name: 'Behrooz', evidence: "Hi, I'm Behrooz.", confidence: 0.95 }],
+      {
+        labels: ['them-2'],
+        candidates: [],
+        transcript: greeting,
+        excludedNames: ['Behrooz Evans'],
+      },
+    );
+    expect(names.size).toBe(0);
+  });
+
+  it('does not reach across the cut marker for the next voice', () => {
+    const cut = ['them-0: Welcome, Kenny!', '[...]', 'them-1: Sounds good.'].join('\n');
+    expect(
+      acceptSpeakerNames(
+        [{ label: 'them-1', name: 'Kenny', evidence: 'Welcome, Kenny!', confidence: 0.9 }],
+        { labels: ['them-1'], candidates: [], transcript: cut },
+      ).size,
+    ).toBe(0);
+  });
+
   it('never overwrites a name that browser attribution already found', () => {
     const named = applySpeakerNames(
       [
