@@ -10,6 +10,7 @@ import {
 } from '../database';
 import { InngestService } from './inngest.service';
 import { WebSocketService } from '../websocket/websocket.service';
+import { processInstanceId } from '../common/process-instance-id';
 
 export const MEETING_PROCESSING_OUTBOX = Symbol('MEETING_PROCESSING_OUTBOX');
 export const MEETING_PROCESSING_WORKER_CONFIG = Symbol('MEETING_PROCESSING_WORKER_CONFIG');
@@ -173,7 +174,8 @@ export function meetingProcessingWorkerConfigFromEnv(
 ): MeetingProcessingWorkerConfig {
   return {
     enabled: true,
-    workerId: env.MEETING_PROCESSING_WORKER_ID?.trim() || `meeting-processing-${process.pid}`,
+    workerId:
+      env.MEETING_PROCESSING_WORKER_ID?.trim() || `meeting-processing-${processInstanceId(env)}`,
     leaseMs: bounded(env.MEETING_PROCESSING_LEASE_MS, 60_000, 1_000, 300_000),
     retryBaseMs: bounded(env.MEETING_PROCESSING_RETRY_BASE_MS, 5_000, 1_000, 3_600_000),
     maxEventsPerTick: bounded(env.MEETING_PROCESSING_MAX_EVENTS_PER_TICK, 4, 1, 32),

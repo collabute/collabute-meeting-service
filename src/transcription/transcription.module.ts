@@ -4,6 +4,7 @@ import { WhisperService } from './whisper.service';
 import { DeepgramService } from './deepgram.service';
 import { RealtimeTranscriptionService } from './realtime-transcription.service';
 import { SpeechInputTranscriptionService } from './speech-input-transcription.service';
+import { SpeakerNamingService } from './speaker-naming.service';
 import { REALTIME_TRANSCRIPTION_ACTIVE } from './transcription.types';
 import { OrganizationAwareRealtimeTranscriptionService } from './organization-aware-realtime-transcription.service';
 import { OrganizationTranscriptionPolicyModule } from './organization-transcription-policy.module';
@@ -29,6 +30,7 @@ import { SonioxRealtimeTranscriptionService } from './soniox-realtime-transcript
     SonioxRealtimeTranscriptionService,
     OrganizationAwareRealtimeTranscriptionService,
     SpeechInputTranscriptionService,
+    SpeakerNamingService,
     {
       provide: REALTIME_TRANSCRIPTION_ACTIVE,
       useExisting: OrganizationAwareRealtimeTranscriptionService,
