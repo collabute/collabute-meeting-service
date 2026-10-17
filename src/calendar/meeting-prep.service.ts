@@ -24,6 +24,7 @@ import {
 } from '../briefing';
 import { collectPrepSources } from '../briefing/meeting-prep-facts';
 import { WebSocketService } from '../websocket/websocket.service';
+import { bookingPromptContext, loadBookingsForEvents } from './bookings/booking-details';
 
 const REGENERATE_COOLDOWN_MS = 60_000;
 /** Leaves headroom under the gateway's 30s route timeout for "Prepare now". */
@@ -251,7 +252,8 @@ export class MeetingPrepService {
       ),
     });
 
-    const facts = await this.prepFacts.build({ event, participants, relationship });
+    const booking = await this.loadBookingContext(event);
+    const facts = await this.prepFacts.build({ event, participants, relationship, booking });
     const draft = await this.briefingService.generate({ event, facts, deadline });
     if (!draft) {
       return null;
@@ -269,6 +271,19 @@ export class MeetingPrepService {
     });
     this.emitReady(event.userId, report);
     return report;
+  }
+
+  /** Booking event type and form answers, when the meeting was booked via Calendly / Cal.com. */
+  private async loadBookingContext(event: CalendarEvent) {
+    try {
+      const bookings = await loadBookingsForEvents(this.drizzle.db, event.userId, [event]);
+      return bookingPromptContext(bookings.get(event.id));
+    } catch (error) {
+      this.logger.warn(
+        `Booking context unavailable for event=${event.id}: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return null;
+    }
   }
 
   private emitReady(userId: string, report: MeetingPrepReportView): void {

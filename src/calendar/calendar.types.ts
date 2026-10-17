@@ -30,6 +30,17 @@ export interface CalendarAttendeeProfile {
   avatarUrl: string | null;
 }
 
+export interface CalendarEventBookingDto {
+  provider: 'calendly' | 'calcom';
+  bookingId: string;
+  eventTypeName: string | null;
+  status: string;
+  invitees: Array<{ name: string | null; email: string; timezone: string | null }>;
+  formAnswers: Array<{ question: string; answer: string }>;
+  rescheduleUrl: string | null;
+  cancelUrl: string | null;
+}
+
 // API Response types
 export interface CalendarEventResponse {
   id: string;
@@ -45,6 +56,7 @@ export interface CalendarEventResponse {
   attendeeProfiles?: CalendarAttendeeProfile[] | null;
   isDismissed: boolean;
   prep: { mode: 'question' | 'report' } | null;
+  booking?: CalendarEventBookingDto;
 }
 
 export interface CalendarEventsResponse {

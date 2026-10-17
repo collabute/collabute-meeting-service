@@ -250,6 +250,35 @@ export class CalendarCaptureOutboxRepository {
     });
   }
 
+  /** Tombstones the given provider events (e.g. a removed CalDAV calendar's events). */
+  async cancelProviderEventsByExternalIds(
+    input: CalendarCancellationInput & { externalEventIds: string[] },
+  ): Promise<CalendarCancellationResult[]> {
+    this.assertIdentity(input);
+    if (input.externalEventIds.length === 0) return [];
+    return this.drizzle.db.transaction(async (tx) => {
+      const events = await tx
+        .select()
+        .from(calendarEvents)
+        .where(
+          and(
+            eq(calendarEvents.userId, input.userId),
+            eq(calendarEvents.organizationId, input.organizationId),
+            eq(calendarEvents.provider, input.provider),
+            inArray(calendarEvents.externalEventId, input.externalEventIds),
+          ),
+        )
+        .for('update');
+
+      const results: CalendarCancellationResult[] = [];
+      const now = input.now ?? new Date();
+      for (const event of events) {
+        results.push(await this.tombstoneAndReserve(tx, event, input.reason, now));
+      }
+      return results;
+    });
+  }
+
   async claimNextCancellation(
     now: Date,
     leaseDurationMs: number,

@@ -33,6 +33,14 @@ import {
 } from './calendar.types';
 import type { CalendarProvider } from '../database';
 
+const CALENDAR_PROVIDERS: readonly CalendarProvider[] = [
+  'google',
+  'outlook',
+  'caldav',
+  'calendly',
+  'calcom',
+];
+
 @Controller('calendar')
 export class CalendarController {
   constructor(
@@ -81,16 +89,14 @@ export class CalendarController {
       attendeeProfiles: event.attendeeProfiles ?? null,
       isDismissed: event.isDismissed,
       prep: event.prep ?? null,
+      ...(event.booking ? { booking: event.booking } : {}),
     }));
 
     return { events: mappedEvents, freshness };
   }
 
   @Get('events/:eventId/prep-report')
-  async getPrepReport(
-    @CurrentUser() user: RequestUser,
-    @Param('eventId') eventId: string,
-  ) {
+  async getPrepReport(@CurrentUser() user: RequestUser, @Param('eventId') eventId: string) {
     const report = await this.prepReports.findByCalendarEvent({
       organizationId: user.organizationId,
       userId: user.id,
@@ -203,7 +209,7 @@ export class CalendarController {
   async registerWatch(
     @Headers('x-internal-service-key') serviceKey: string | undefined,
     @Body()
-    body: { userId?: string; organizationId?: string; provider?: CalendarProvider },
+    body: { userId?: string; organizationId?: string | null; provider?: CalendarProvider },
   ): Promise<{ success: boolean }> {
     const expectedKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
     if (!expectedKey || serviceKey !== expectedKey) {
@@ -213,10 +219,13 @@ export class CalendarController {
     if (!body?.userId) {
       throw new HttpException('userId is required', HttpStatus.BAD_REQUEST);
     }
+    if (body.provider && !CALENDAR_PROVIDERS.includes(body.provider)) {
+      throw new HttpException('Unsupported calendar provider', HttpStatus.BAD_REQUEST);
+    }
 
     await this.calendarSyncService.activateCalendarConnection(
       body.userId,
-      body.organizationId,
+      body.organizationId ?? undefined,
       body.provider ?? 'google',
     );
     return { success: true };
@@ -232,7 +241,8 @@ export class CalendarController {
   async cleanupUserData(
     @Headers('x-internal-service-key') serviceKey: string | undefined,
     @Headers('x-user-id') userId: string | undefined,
-    @Body() body: { userId?: string; provider?: CalendarProvider } | undefined,
+    @Body()
+    body: { userId?: string; provider?: CalendarProvider; accountId?: string } | undefined,
   ): Promise<{ success: boolean }> {
     const expectedKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
     if (!expectedKey || serviceKey !== expectedKey) {
@@ -243,8 +253,13 @@ export class CalendarController {
     if (!targetUserId) {
       throw new HttpException('x-user-id header required', HttpStatus.BAD_REQUEST);
     }
+    if (body?.provider && !CALENDAR_PROVIDERS.includes(body.provider)) {
+      throw new HttpException('Unsupported calendar provider', HttpStatus.BAD_REQUEST);
+    }
 
-    await this.calendarSyncService.cleanupUserCalendarData(targetUserId, body?.provider);
+    await this.calendarSyncService.cleanupUserCalendarData(targetUserId, body?.provider, {
+      accountId: body?.accountId,
+    });
     return { success: true };
   }
 }

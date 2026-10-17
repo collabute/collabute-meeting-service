@@ -14,6 +14,8 @@ import { WebSocketService } from '../websocket/websocket.service';
 import { GatewayMemoryClient, InboxClient } from '../common';
 import { MeetingPrepService } from './meeting-prep.service';
 import type { CalendarEventReminderPayload } from '../websocket/websocket.types';
+import { attachBookingDetails } from './bookings/booking-details';
+import type { CalendarEventBookingDto } from './calendar.types';
 
 @Injectable()
 export class CalendarNotificationService {
@@ -276,7 +278,14 @@ export class CalendarNotificationService {
   async getUpcomingEventsForUser(
     userId: string,
     hoursAhead: number = 24,
-  ): Promise<Array<CalendarEvent & { prep: { mode: 'question' | 'report' } | null }>> {
+  ): Promise<
+    Array<
+      CalendarEvent & {
+        prep: { mode: 'question' | 'report' } | null;
+        booking?: CalendarEventBookingDto;
+      }
+    >
+  > {
     const now = new Date();
     const cutoff = new Date(now.getTime() + hoursAhead * 60 * 60 * 1000);
 
@@ -300,9 +309,13 @@ export class CalendarNotificationService {
       )
       .orderBy(calendarEvents.startTime);
 
-    return rows.map((row) => ({
-      ...row.event,
-      prep: row.prepMode ? { mode: row.prepMode } : null,
-    }));
+    return attachBookingDetails(
+      this.drizzle.db,
+      userId,
+      rows.map((row) => ({
+        ...row.event,
+        prep: row.prepMode ? { mode: row.prepMode } : null,
+      })),
+    );
   }
 }
