@@ -184,16 +184,20 @@ export class SpeakerNamingService {
         participant.matchedUserId !== meeting.createdBy &&
         participant.email?.toLocaleLowerCase() !== ownerEmail,
     );
-    const remoteCandidates = uniqueNames([
+    const allRemoteNames = uniqueNames([
       ...remoteParticipants.map((participant) => participant.displayName),
       ...calendarNames,
-    ]).filter(notOwner);
-    const shortcutCandidates = uniqueNames([
-      ...remoteParticipants
-        .filter((participant) => participant.email)
-        .map((participant) => participant.displayName),
-      ...calendarNames,
-    ]).filter(notOwner);
+    ]);
+    const remoteCandidates = allRemoteNames.filter(notOwner);
+    const shortcutCandidates =
+      remoteCandidates.length === allRemoteNames.length
+        ? uniqueNames([
+            ...remoteParticipants
+              .filter((participant) => participant.email)
+              .map((participant) => participant.displayName),
+            ...calendarNames,
+          ])
+        : [];
 
     return {
       mode: meeting.mode,

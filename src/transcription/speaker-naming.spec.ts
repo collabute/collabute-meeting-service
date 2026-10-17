@@ -278,6 +278,112 @@ describe('speaker naming utils', () => {
     expect(names.size).toBe(0);
   });
 
+  const reject: Array<[string, string, string, string]> = [
+    ["them-0: I'm Kenny's manager, by the way.", 'them-0', 'Kenny', "I'm Kenny's manager"],
+    ["them-0: Honestly this is Kenny's idea.", 'them-0', 'Kenny', "this is Kenny's idea"],
+    ["them-0: It's Maria's turn now.", 'them-0', 'Maria', "It's Maria's turn"],
+    ["them-0: It's sunny here today.", 'them-0', 'Sunny', "It's sunny here today"],
+    [
+      "them-1: Who just joined?\nthem-0: It's Kenny, he dialed in.",
+      'them-0',
+      'Kenny',
+      "It's Kenny, he dialed in",
+    ],
+    ['them-0: Call me, Kenny, when you land.', 'them-0', 'Kenny', 'Call me, Kenny, when you land'],
+    [
+      'them-0: Kenny here is going to walk us through it.',
+      'them-0',
+      'Kenny',
+      'Kenny here is going to walk',
+    ],
+    [
+      "them-0: Okay, here's Kenny's slide.\nthem-1: Looks good.",
+      'them-1',
+      'Kenny',
+      "here's Kenny's slide",
+    ],
+    [
+      'them-0: We should probably ask Kenny.\nthem-1: Agreed.',
+      'them-1',
+      'Kenny',
+      'We should probably ask Kenny',
+    ],
+    ['them-0: Kenny? No, he left.\nthem-1: Right.', 'them-1', 'Kenny', 'Kenny? No, he left.'],
+    [
+      'them-0: Thanks Kenny. Maria, you are up.\nthem-1: Sure.',
+      'them-1',
+      'Kenny',
+      'Thanks Kenny. Maria',
+    ],
+    [
+      ['me: Hey Kenny.', 'me: one', 'me: two', 'me: three', 'them-0: Hello.'].join('\n'),
+      'them-0',
+      'Kenny',
+      'Hey Kenny.',
+    ],
+  ];
+  it.each(reject)('names nobody for %j', (lines, label, name, evidence) => {
+    expect(
+      acceptSpeakerNames([{ label, name, evidence, confidence: 0.9 }], {
+        labels: ['them-0', 'them-1'],
+        candidates: ['Sunny Patel'],
+        transcript: lines,
+      }).size,
+    ).toBe(0);
+  });
+
+  const accept: Array<[string, string, string, string]> = [
+    ["them-0: Hi everyone, my name's Kenny.", 'them-0', 'Kenny', "my name's Kenny"],
+    ['them-0: Kenny from Acme here, sorry I am late.', 'them-0', 'Kenny', 'Kenny from Acme here'],
+    ["them-0: I'm, uh, Kenny, I run support.", 'them-0', 'Kenny', "I'm, uh, Kenny"],
+    [
+      'them-0: My guest today is Kenny Smith.\nthem-1: Glad to be here.',
+      'them-1',
+      'Kenny Smith',
+      'My guest today is Kenny Smith',
+    ],
+    [
+      "them-0: And now, dear friends, here's Andrew Skull.\nthem-0: Let's start.\nthem-1: Sure.",
+      'them-1',
+      'Andrew Skull',
+      "here's Andrew Skull",
+    ],
+    [
+      'them-0: Thanks for joining, Sarah.\nthem-1: Happy to be here.',
+      'them-1',
+      'Sarah',
+      'Thanks for joining, Sarah.',
+    ],
+  ];
+  it.each(accept)('names the speaker for %j', (lines, label, name, evidence) => {
+    expect(
+      acceptSpeakerNames([{ label, name, evidence, confidence: 0.9 }], {
+        labels: ['them-0', 'them-1'],
+        candidates: [],
+        transcript: lines,
+      }).get(label),
+    ).toBe(name);
+  });
+
+  it('does not swap a spoken surname for a different candidate', () => {
+    const names = acceptSpeakerNames(
+      [
+        {
+          label: 'them-0',
+          name: 'Kenny Lee',
+          evidence: "I'm Kenny Lee from Acme",
+          confidence: 0.9,
+        },
+      ],
+      {
+        labels: ['them-0'],
+        candidates: ['Kenny Smith'],
+        transcript: "them-0: I'm Kenny Lee from Acme.",
+      },
+    );
+    expect(names.get('them-0')).toBe('Kenny Lee');
+  });
+
   it('does not reach across the cut marker for the next voice', () => {
     const cut = ['them-0: Welcome, Kenny!', '[...]', 'them-1: Sounds good.'].join('\n');
     expect(
