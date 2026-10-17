@@ -10,13 +10,42 @@ export interface SpeakerNameProposal {
 const MIN_PROPOSAL_CONFIDENCE = 0.75;
 const MAX_NAME_LENGTH = 80;
 const MIN_EVIDENCE_LENGTH = 8;
-const NEXT_VOICE_WINDOW_LINES = 40;
+const NEXT_VOICE_WINDOW_LINES = 3;
 const DOMINANT_SPEECH_SHARE = 0.8;
-const LINE_PATTERN = /^((?:me|room|unknown|them-\d+))(?: \([^)]*\))?: (.*)$/u;
+const LINE_PATTERN = /^((?:me|room|unknown|them-\d+))(?: \(.*?\))?: (.*)$/u;
+const CUT_MARKER = '[...]';
+const NOT_LETTER = '[^\\p{L}\\p{N}]';
+const CUE_GAP = '(?:(?:,?\\s+(?:uh|um|er))+,?\\s+|\\s+)';
+const CLAUSE_END = '\\s*(?:[.,!?;:]|$)';
+const NOT_POSSESSIVE = "(?!['\u2019]s?(?:\\P{L}|$))";
+const SELF_INTRO_CUES = ["i'm", 'i am', 'my name is', "my name's", 'call me'];
+const CLAUSE_START_SELF_CUES = ['this is'];
+const SELF_INTRO_TRAILERS = ['here', 'speaking'];
+const ADDRESS_CUES = [
+  "here's",
+  'here is',
+  'welcome',
+  'welcome back',
+  'conversation with',
+  'talking with',
+  'joined by',
+  'joining us is',
+  'joining us today is',
+  'my guest is',
+  'my guest today is',
+  'with me is',
+  'with me today is',
+  'hi',
+  'hey',
+  'hello',
+  'over to you',
+  'go ahead',
+];
 
 interface NamingLine {
   label: string;
   text: string;
+  cut?: boolean;
 }
 
 function normalizeName(value: string): string {
@@ -71,6 +100,12 @@ export function unnamedRemoteLabels(chunks: StoredTranscriptChunk[]): string[] {
   return [...labels].filter((label) => !named.has(label)).sort();
 }
 
+export function allRemoteLabels(chunks: StoredTranscriptChunk[]): string[] {
+  return [
+    ...new Set(chunks.map((chunk) => chunk.speaker).filter((label) => label.startsWith('them-'))),
+  ].sort();
+}
+
 export function dominantRemoteLabel(
   chunks: StoredTranscriptChunk[],
   labels: string[],
@@ -97,7 +132,8 @@ export function buildNamingTranscript(
 ): string {
   const lines = chunks.map((chunk) => {
     const knownName =
-      chunk.speakerDisplayName?.trim() || (chunk.speaker === 'me' ? ownerName : null);
+      chunk.speakerDisplayName?.replace(/\s+/gu, ' ').trim() ||
+      (chunk.speaker === 'me' ? ownerName : null);
     const speaker = knownName ? `${chunk.speaker} (${knownName})` : chunk.speaker;
     return `${speaker}: ${chunk.text.trim().replace(/\s+/gu, ' ')}`;
   });
@@ -127,10 +163,49 @@ export function buildNamingTranscript(
 function parseNamingLines(transcript: string): NamingLine[] {
   const lines: NamingLine[] = [];
   for (const raw of transcript.split('\n')) {
+    if (raw.trim() === CUT_MARKER) {
+      lines.push({ label: '', text: '', cut: true });
+      continue;
+    }
     const match = LINE_PATTERN.exec(raw);
     if (match) lines.push({ label: match[1]!, text: normalizeForSearch(match[2]!) });
   }
   return lines;
+}
+
+function alternatives(cues: string[]): string {
+  return cues.map(escapeRegExp).join('|');
+}
+
+function nameAfter(cues: string[], name: string, prefix = `(?:^|${NOT_LETTER})`): RegExp {
+  return new RegExp(
+    `${prefix}(?:${alternatives(cues)})${CUE_GAP}${escapeRegExp(name)}(?=$|${NOT_LETTER})${NOT_POSSESSIVE}`,
+    'u',
+  );
+}
+
+function introducesSelf(text: string, names: string[]): boolean {
+  return names.some(
+    (name) =>
+      nameAfter(SELF_INTRO_CUES, name).test(text) ||
+      new RegExp(
+        `(?:^|[.,!?;:]\\s*|(?:hi|hey|hello)(?:\\s+\\p{L}+)?,?\\s+)(?:${alternatives(CLAUSE_START_SELF_CUES)})${CUE_GAP}${escapeRegExp(name)}(?=${CLAUSE_END}|\\s+from${NOT_LETTER})`,
+        'u',
+      ).test(text) ||
+      new RegExp(
+        `(?:^|[.,!?;:]\\s*)${escapeRegExp(name)}(?:\\s+from\\s+[\\p{L}\\p{N}.&-]+(?:\\s+[\\p{L}\\p{N}.&-]+)?)?\\s+(?:${alternatives(SELF_INTRO_TRAILERS)})(?=${CLAUSE_END})`,
+        'u',
+      ).test(text),
+  );
+}
+
+function addressesOrIntroduces(text: string, names: string[]): boolean {
+  return names.some(
+    (name) =>
+      nameAfter(ADDRESS_CUES, name).test(text) ||
+      new RegExp(`^${escapeRegExp(name)}\\s*,\\s+\\p{L}`, 'u').test(text) ||
+      new RegExp(`,\\s*${escapeRegExp(name)}\\s*[.?!]?$`, 'u').test(text),
+  );
 }
 
 function stripSpeakerPrefix(evidence: string): string {
@@ -142,8 +217,9 @@ function resolveCandidate(name: string, candidates: string[]): string | null {
   const nameKey = name.toLocaleLowerCase();
   const exact = candidates.find((candidate) => candidate.toLocaleLowerCase() === nameKey);
   if (exact) return exact;
+  if (nameKey.includes(' ')) return null;
   const sameFirstName = candidates.filter(
-    (candidate) => firstToken(candidate.toLocaleLowerCase()) === firstToken(nameKey),
+    (candidate) => firstToken(candidate.toLocaleLowerCase()) === nameKey,
   );
   return sameFirstName.length === 1 ? sameFirstName[0]! : null;
 }
@@ -155,6 +231,7 @@ export function acceptSpeakerNames(
     candidates: string[];
     transcript: string;
     excludedNames?: string[];
+    usedNames?: string[];
   },
 ): Map<string, string> {
   const labels = new Set(input.labels);
@@ -162,8 +239,11 @@ export function acceptSpeakerNames(
   const excluded = new Set(
     (input.excludedNames ?? []).map((name) => normalizeName(name).toLocaleLowerCase()),
   );
+  const excludedFirstNames = new Set([...excluded].map(firstToken));
   const accepted = new Map<string, string>();
-  const usedNames = new Set<string>();
+  const usedNames = new Set(
+    (input.usedNames ?? []).map((name) => normalizeName(name).toLocaleLowerCase()),
+  );
 
   const ordered = [...proposals].sort((left, right) => right.confidence - left.confidence);
   for (const proposal of ordered) {
@@ -176,31 +256,34 @@ export function acceptSpeakerNames(
     const evidence = stripSpeakerPrefix(proposal.evidence);
     if (evidence.length < MIN_EVIDENCE_LENGTH) continue;
 
-    const lineIndex = lines.findIndex((line) => line.text.includes(evidence));
-    if (lineIndex < 0) continue;
-    const line = lines[lineIndex]!;
-
-    const name = resolveCandidate(proposed, input.candidates) ?? proposed;
+    const candidate = resolveCandidate(proposed, input.candidates);
+    const name = candidate ?? proposed;
     const nameKey = name.toLocaleLowerCase();
-    const spokenFirstName = [firstToken(nameKey), firstToken(proposed.toLocaleLowerCase())].find(
-      (token) => containsWord(line.text, token),
-    );
-    if (!spokenFirstName) continue;
+    const spokenForms = uniqueNames([
+      proposed.toLocaleLowerCase(),
+      nameKey,
+      firstToken(proposed.toLocaleLowerCase()),
+    ]).map((form) => form.toLocaleLowerCase());
 
-    const addressedAtStart = new RegExp(
-      `^${escapeRegExp(spokenFirstName)}[^\\p{L}\\p{N}]*[,?!]`,
-      'u',
-    );
-    const nextVoice = lines
-      .slice(lineIndex + 1, lineIndex + 1 + NEXT_VOICE_WINDOW_LINES)
-      .find((next) => next.label !== line.label)?.label;
-    const supported =
-      line.label === proposal.label
-        ? !addressedAtStart.test(line.text)
-        : nextVoice === proposal.label;
+    const supported = lines.some((line, lineIndex) => {
+      if (line.cut || !line.text.includes(evidence)) return false;
+      const spoken = spokenForms.filter((form) => containsWord(line.text, form));
+      if (spoken.length === 0) return false;
+      if (line.label === proposal.label) return introducesSelf(line.text, spoken);
+      let nextVoice: string | undefined;
+      for (const next of lines.slice(lineIndex + 1, lineIndex + 1 + NEXT_VOICE_WINDOW_LINES)) {
+        if (next.cut) break;
+        if (next.label !== line.label) {
+          nextVoice = next.label;
+          break;
+        }
+      }
+      return nextVoice === proposal.label && addressesOrIntroduces(line.text, spoken);
+    });
     if (!supported) continue;
 
     if (excluded.has(nameKey) || usedNames.has(nameKey)) continue;
+    if (!candidate && excludedFirstNames.has(firstToken(nameKey))) continue;
     accepted.set(proposal.label, name);
     usedNames.add(nameKey);
   }

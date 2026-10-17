@@ -8,6 +8,7 @@ import { calendarEvents, DrizzleService, meetingParticipants, meetings, users } 
 import type { StoredTranscriptChunk } from '../transcript-store/transcript-store.types';
 import {
   acceptSpeakerNames,
+  allRemoteLabels,
   buildNamingTranscript,
   dominantRemoteLabel,
   uniqueNames,
@@ -45,6 +46,7 @@ interface NamingContext {
   mode: 'STANDARD' | 'MEETING_ROOM';
   ownerName: string | null;
   remoteCandidates: string[];
+  shortcutCandidates: string[];
 }
 
 @Injectable()
@@ -68,9 +70,20 @@ export class SpeakerNamingService {
       const context = await this.loadContext(meetingId, organizationId);
       if (!context) return new Map();
 
-      if (context.mode === 'STANDARD' && context.remoteCandidates.length === 1) {
-        const dominant = dominantRemoteLabel(chunks, labels);
-        if (dominant) return new Map([[dominant, context.remoteCandidates[0]!]]);
+      const existingNames = uniqueNames(chunks.map((chunk) => chunk.speakerDisplayName));
+      const existingKeys = new Set(existingNames.map((name) => name.toLocaleLowerCase()));
+      const unusedShortcut = context.shortcutCandidates.filter(
+        (name) => !existingKeys.has(name.toLocaleLowerCase()),
+      );
+      if (
+        context.mode === 'STANDARD' &&
+        context.remoteCandidates.length === 1 &&
+        unusedShortcut.length === 1
+      ) {
+        const dominant = dominantRemoteLabel(chunks, allRemoteLabels(chunks));
+        if (dominant && labels.includes(dominant)) {
+          return new Map([[dominant, unusedShortcut[0]!]]);
+        }
       }
 
       if (!this.aiService.isAvailable()) return new Map();
@@ -109,6 +122,7 @@ export class SpeakerNamingService {
         candidates,
         transcript,
         excludedNames: context.mode === 'STANDARD' && context.ownerName ? [context.ownerName] : [],
+        usedNames: existingNames,
       });
       this.logger.log(
         `Named ${names.size}/${labels.length} speaker label(s) for meeting ${meetingId}`,
@@ -162,22 +176,34 @@ export class SpeakerNamingService {
       ? await this.calendarAttendeeNames(meeting.createdBy, ownerEmail, meeting)
       : [];
 
-    const ownerKey = owner?.name?.trim().toLocaleLowerCase();
-    const remoteCandidates = uniqueNames([
-      ...participants
-        .filter(
-          (participant) =>
-            participant.matchedUserId !== meeting.createdBy &&
-            participant.email?.toLocaleLowerCase() !== ownerEmail,
-        )
-        .map((participant) => participant.displayName),
+    const ownerFirstName = owner?.name?.trim().toLocaleLowerCase().split(/\s+/u)[0];
+    const notOwner = (name: string) =>
+      !ownerFirstName || name.toLocaleLowerCase().split(' ')[0] !== ownerFirstName;
+    const remoteParticipants = participants.filter(
+      (participant) =>
+        participant.matchedUserId !== meeting.createdBy &&
+        participant.email?.toLocaleLowerCase() !== ownerEmail,
+    );
+    const allRemoteNames = uniqueNames([
+      ...remoteParticipants.map((participant) => participant.displayName),
       ...calendarNames,
-    ]).filter((name) => name.toLocaleLowerCase() !== ownerKey);
+    ]);
+    const remoteCandidates = allRemoteNames.filter(notOwner);
+    const shortcutCandidates =
+      remoteCandidates.length === allRemoteNames.length
+        ? uniqueNames([
+            ...remoteParticipants
+              .filter((participant) => participant.email)
+              .map((participant) => participant.displayName),
+            ...calendarNames,
+          ])
+        : [];
 
     return {
       mode: meeting.mode,
       ownerName: owner?.name?.trim() || null,
       remoteCandidates,
+      shortcutCandidates,
     };
   }
 
