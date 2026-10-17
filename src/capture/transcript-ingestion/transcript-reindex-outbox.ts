@@ -10,6 +10,7 @@ import {
 } from '../../database';
 import { createId } from '../../database/schema/utils';
 import { InngestService } from '../../inngest/inngest.service';
+import { processInstanceId } from '../../common/process-instance-id';
 
 export const TRANSCRIPT_REINDEX_OUTBOX = Symbol('TRANSCRIPT_REINDEX_OUTBOX');
 export const TRANSCRIPT_REINDEX_WORKER_CONFIG = Symbol('TRANSCRIPT_REINDEX_WORKER_CONFIG');
@@ -63,7 +64,8 @@ export function transcriptReindexWorkerConfigFromEnv(
   return {
     enabled:
       env.MEETING_CAPTURE_ENABLED === 'true' && env.RECALL_TRANSCRIPT_REINDEX_ENABLED === 'true',
-    workerId: env.RECALL_TRANSCRIPT_REINDEX_WORKER_ID?.trim() || `reindex-${process.pid}`,
+    workerId:
+      env.RECALL_TRANSCRIPT_REINDEX_WORKER_ID?.trim() || `reindex-${processInstanceId(env)}`,
     leaseMs: bounded(env.RECALL_TRANSCRIPT_REINDEX_LEASE_MS, 60_000, 1_000, 300_000),
     retryBaseMs: bounded(env.RECALL_TRANSCRIPT_REINDEX_RETRY_BASE_MS, 5_000, 1_000, 3_600_000),
     maxEventsPerTick: bounded(env.RECALL_TRANSCRIPT_REINDEX_MAX_EVENTS_PER_TICK, 4, 1, 32),

@@ -11,13 +11,11 @@ import {
   ForbiddenException,
   Inject,
   Headers,
+  forwardRef,
 } from '@nestjs/common';
 import { MeetingsService } from './meetings.service';
 import { TranscriptionService } from '../transcription';
-import {
-  REALTIME_TRANSCRIPTION_ACTIVE,
-  type LiveTranscriptionProvider,
-} from '../transcription/transcription.types';
+import { WebSocketService } from '../websocket/websocket.service';
 import {
   CreateMeetingSchema,
   QuickStartMeetingSchema,
@@ -63,8 +61,8 @@ export class MeetingsController {
     private readonly actionsService: MeetingActionsService,
     private readonly dispatcher: ActionDispatcherService,
     private readonly actionDetector: ActionDetectorService,
-    @Inject(REALTIME_TRANSCRIPTION_ACTIVE)
-    private readonly realtimeTranscription: LiveTranscriptionProvider,
+    @Inject(forwardRef(() => WebSocketService))
+    private readonly websocket: WebSocketService,
     private readonly prepReports: MeetingPrepReportService,
   ) {}
 
@@ -318,7 +316,7 @@ export class MeetingsController {
   async endMeeting(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     await this.assertMeetingWriteAccess(user, meetingId, 'end');
     await this.meetingsService.preflightEndMeeting(meetingId, user.organizationId);
-    await this.realtimeTranscription.closeAllSessions(meetingId);
+    await this.websocket.closeLiveSessionsEverywhere(meetingId);
     return this.meetingsService.endMeeting(meetingId, user.organizationId);
   }
 

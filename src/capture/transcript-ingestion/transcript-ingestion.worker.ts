@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { processInstanceId } from '../../common/process-instance-id';
 import type {
   ClaimedTranscriptIngestionJob,
   TranscriptIngestionJobErrorCode,
@@ -73,7 +74,8 @@ export function transcriptIngestionWorkerConfigFromEnv(
     // canonical writer are enabled. Capture itself remains the outer kill switch.
     enabled:
       env.MEETING_CAPTURE_ENABLED === 'true' && env.RECALL_TRANSCRIPT_INGESTION_ENABLED === 'true',
-    workerId: env.RECALL_TRANSCRIPT_INGESTION_WORKER_ID?.trim() || `meeting-${process.pid}`,
+    workerId:
+      env.RECALL_TRANSCRIPT_INGESTION_WORKER_ID?.trim() || `meeting-${processInstanceId(env)}`,
     leaseMs: bounded(env.RECALL_TRANSCRIPT_INGESTION_LEASE_MS, 90_000, 1_000, 300_000),
     retryBaseMs: bounded(env.RECALL_TRANSCRIPT_INGESTION_RETRY_BASE_MS, 5_000, 1_000, 3_600_000),
     maxJobsPerTick: bounded(env.RECALL_TRANSCRIPT_INGESTION_MAX_JOBS_PER_TICK, 4, 1, 32),

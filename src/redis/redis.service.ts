@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Redis from 'ioredis';
+import Redis, { type RedisOptions } from 'ioredis';
 
 @Injectable()
 export class RedisService implements OnModuleDestroy {
@@ -258,7 +258,10 @@ export class RedisService implements OnModuleDestroy {
    * client. Returns null when Redis is not configured; the caller owns the
    * connection and must quit or disconnect it.
    */
-  createDedicatedConnection(connectionName: string): Redis | null {
+  createDedicatedConnection(
+    connectionName: string,
+    { maxRetriesPerRequest = 1 }: Pick<RedisOptions, 'maxRetriesPerRequest'> = {},
+  ): Redis | null {
     if (!this.client) {
       return null;
     }
@@ -266,7 +269,7 @@ export class RedisService implements OnModuleDestroy {
     // command is issued.
     return this.client.duplicate({
       enableOfflineQueue: true,
-      maxRetriesPerRequest: 1,
+      maxRetriesPerRequest,
       connectionName,
     });
   }

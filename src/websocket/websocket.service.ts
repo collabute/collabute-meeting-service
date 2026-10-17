@@ -33,6 +33,7 @@ import { AppWebSocketGateway } from './websocket.gateway';
 
 interface IGateway {
   server: Server;
+  closeLiveSessionsEverywhere(meetingId: string, generation?: number): Promise<void>;
 }
 
 @Injectable()
@@ -43,6 +44,10 @@ export class WebSocketService {
     @Inject(forwardRef(() => AppWebSocketGateway))
     private readonly gateway: IGateway,
   ) {}
+
+  closeLiveSessionsEverywhere(meetingId: string, generation?: number): Promise<void> {
+    return this.gateway.closeLiveSessionsEverywhere(meetingId, generation);
+  }
 
   // Meeting events
   emitMeetingStarted(meetingId: string, payload: MeetingStartedPayload): void {
@@ -119,10 +124,7 @@ export class WebSocketService {
     this.emitToUser(userId, ServerEvents.CALENDAR_WATCH_SYNC_STARTED, payload);
   }
 
-  emitCalendarWatchSyncCompleted(
-    userId: string,
-    payload: CalendarWatchSyncCompletedPayload,
-  ): void {
+  emitCalendarWatchSyncCompleted(userId: string, payload: CalendarWatchSyncCompletedPayload): void {
     this.emitToUser(userId, ServerEvents.CALENDAR_WATCH_SYNC_COMPLETED, payload);
   }
 
