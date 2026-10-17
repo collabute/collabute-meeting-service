@@ -21,11 +21,9 @@ const NOT_POSSESSIVE = "(?!['\u2019]s?(?:\\P{L}|$))";
 const SELF_INTRO_CUES = ["i'm", 'i am', 'my name is', "my name's", 'call me'];
 const CLAUSE_START_SELF_CUES = ['this is'];
 const SELF_INTRO_TRAILERS = ['here', 'speaking'];
-const ADDRESS_CUES = [
+const INTRO_CUES = [
   "here's",
   'here is',
-  'welcome',
-  'welcome back',
   'conversation with',
   'talking with',
   'joined by',
@@ -35,12 +33,10 @@ const ADDRESS_CUES = [
   'my guest today is',
   'with me is',
   'with me today is',
-  'hi',
-  'hey',
-  'hello',
-  'over to you',
-  'go ahead',
 ];
+const GREETING_CUES = ['welcome', 'welcome back', 'hi', 'hey', 'hello', 'over to you', 'go ahead'];
+const BARE_THANKS =
+  /(?:^|[.,!?;:]\s*)(?:(?:ok|okay|great|cool),?\s+)?(?:thanks|thank you)(?:\s+(?:so|very)\s+much)?$/u;
 
 interface NamingLine {
   label: string;
@@ -199,13 +195,52 @@ function introducesSelf(text: string, names: string[]): boolean {
   );
 }
 
-function addressesOrIntroduces(text: string, names: string[]): boolean {
-  return names.some(
-    (name) =>
-      nameAfter(ADDRESS_CUES, name).test(text) ||
-      new RegExp(`^${escapeRegExp(name)}\\s*,\\s+\\p{L}`, 'u').test(text) ||
-      new RegExp(`,\\s*${escapeRegExp(name)}\\s*[.?!]?$`, 'u').test(text),
+const GROUP_WORDS = new Set([
+  'everyone',
+  'everybody',
+  'all',
+  'guys',
+  'folks',
+  'there',
+  'team',
+  'again',
+  'back',
+]);
+
+function greetsSomeoneElse(text: string, names: string[]): boolean {
+  const own = new Set(names.map((name) => firstToken(name)));
+  const greeted = new RegExp(
+    `(?:^|${NOT_LETTER})(?:hi|hey|hello|welcome)\\s*,?\\s+(\\p{L}+)(?=\\s*(?:[,.!?]|$)|\\s+and\\s)`,
+    'gu',
   );
+  for (const match of text.matchAll(greeted)) {
+    const target = match[1]!;
+    if (!own.has(target) && !GROUP_WORDS.has(target)) return true;
+  }
+  return false;
+}
+
+function addressCue(text: string, names: string[]): 'intro' | 'greeting' | null {
+  if (greetsSomeoneElse(text, names)) return null;
+  for (const name of names) {
+    const word = escapeRegExp(name);
+    if (nameAfter(INTRO_CUES, name).test(text)) return 'intro';
+    if (nameAfter(GREETING_CUES, name).test(text)) return 'greeting';
+    if (
+      new RegExp(
+        `(?:^|${NOT_LETTER})(?:${alternatives(GREETING_CUES)}),\\s+${word}(?=\\s*(?:[,.!?]|$))`,
+        'u',
+      ).test(text)
+    ) {
+      return 'greeting';
+    }
+    if (new RegExp(`^${word}\\s*,\\s+\\p{L}`, 'u').test(text)) return 'greeting';
+    const vocativeEnd = new RegExp(`,\\s*${word}\\s*[.?!]?$`, 'u').exec(text);
+    if (vocativeEnd && !BARE_THANKS.test(text.slice(0, vocativeEnd.index).trim())) {
+      return 'greeting';
+    }
+  }
+  return null;
 }
 
 function stripSpeakerPrefix(evidence: string): string {
@@ -265,11 +300,20 @@ export function acceptSpeakerNames(
       firstToken(proposed.toLocaleLowerCase()),
     ]).map((form) => form.toLocaleLowerCase());
 
+    const otherNames = [
+      ...input.candidates,
+      ...proposals.map((other) => other.name ?? '').filter(Boolean),
+    ]
+      .map((other) => firstToken(normalizeName(other).toLocaleLowerCase()))
+      .filter((token) => token && token !== firstToken(nameKey));
+
     const supported = lines.some((line, lineIndex) => {
       if (line.cut || !line.text.includes(evidence)) return false;
       const spoken = spokenForms.filter((form) => containsWord(line.text, form));
       if (spoken.length === 0) return false;
+      if (!candidate && !containsWord(line.text, proposed.toLocaleLowerCase())) return false;
       if (line.label === proposal.label) return introducesSelf(line.text, spoken);
+      if (otherNames.some((other) => containsWord(line.text, other))) return false;
       let nextVoice: string | undefined;
       for (const next of lines.slice(lineIndex + 1, lineIndex + 1 + NEXT_VOICE_WINDOW_LINES)) {
         if (next.cut) break;
@@ -278,7 +322,12 @@ export function acceptSpeakerNames(
           break;
         }
       }
-      return nextVoice === proposal.label && addressesOrIntroduces(line.text, spoken);
+      if (nextVoice !== proposal.label) return false;
+      const cue = addressCue(line.text, spoken);
+      if (cue === 'intro') {
+        return !lines.slice(0, lineIndex).some((earlier) => earlier.label === proposal.label);
+      }
+      return cue === 'greeting';
     });
     if (!supported) continue;
 
