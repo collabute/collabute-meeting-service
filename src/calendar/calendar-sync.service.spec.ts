@@ -2,6 +2,7 @@ jest.mock('drizzle-orm', () => ({
   and: jest.fn((...args: unknown[]) => ({ type: 'and', args })),
   eq: jest.fn((...args: unknown[]) => ({ type: 'eq', args })),
   gte: jest.fn((...args: unknown[]) => ({ type: 'gte', args })),
+  inArray: jest.fn((...args: unknown[]) => ({ type: 'inArray', args })),
   isNotNull: jest.fn((...args: unknown[]) => ({ type: 'isNotNull', args })),
   lte: jest.fn((...args: unknown[]) => ({ type: 'lte', args })),
   or: jest.fn((...args: unknown[]) => ({ type: 'or', args })),
@@ -20,6 +21,12 @@ jest.mock('../database', () => ({
     startTime: 'start_time',
     endTime: 'end_time',
     isDismissed: 'is_dismissed',
+  },
+  calendarBookings: {
+    userId: 'booking_user_id',
+    matchedCalendarEventId: 'matched_calendar_event_id',
+    fallbackCalendarEventId: 'fallback_calendar_event_id',
+    externalBookingId: 'external_booking_id',
   },
   calendarSyncState: {
     $inferInsert: {},
@@ -539,12 +546,16 @@ describe('CalendarSyncService watch flow', () => {
     const orderBy = jest.fn().mockResolvedValue([inProgressEvent]);
     const where = jest.fn().mockReturnValue({ orderBy });
     const from = jest.fn().mockReturnValue({ where });
+    const bookingWhere = jest.fn().mockResolvedValue([]);
 
-    db.select.mockReturnValue({ from });
+    db.select
+      .mockReturnValueOnce({ from })
+      .mockReturnValueOnce({ from: jest.fn().mockReturnValue({ where: bookingWhere }) });
 
     const events = await service.getUpcomingEvents('user-1', 60);
 
     expect(events).toEqual([inProgressEvent]);
+    expect(bookingWhere).toHaveBeenCalledTimes(1);
     expect(gte).toHaveBeenCalledWith('end_time', expect.any(Date));
     expect(lte).toHaveBeenCalledWith('start_time', expect.any(Date));
   });

@@ -19,6 +19,8 @@ export interface OrganizationToolSettings {
   hasNotionConnected: boolean;
   hasInsightsFeature: boolean;
   hasVercelBillingAccess: boolean;
+  /** Booking tools the user has connected (Calendly / Cal.com). */
+  bookingProviders?: Array<'calendly' | 'calcom'>;
 }
 
 export interface ToolAuthorizationResult {
@@ -161,6 +163,15 @@ const COMPANY_BRAIN_WRITE_TOOLS = new Set([
   'prepareCompanyBrainIngestion',
   'prepareCompanyBrainCorrection',
   'prepareCompanyBrainRemoval',
+]);
+
+const BOOKING_TOOLS = new Set([
+  'listBookingEventTypes',
+  'getBookingAvailableTimes',
+  'prepareCreateSchedulingLink',
+  'prepareBookMeeting',
+  'prepareCancelBooking',
+  'prepareRescheduleBooking',
 ]);
 
 const ALWAYS_ALLOWED_TOOLS = new Set([
@@ -351,6 +362,12 @@ export function authorizeToolAccess(
 ): ToolAuthorizationResult {
   if (ALWAYS_ALLOWED_TOOLS.has(toolName)) {
     return { allowed: true };
+  }
+
+  if (BOOKING_TOOLS.has(toolName)) {
+    return orgSettings.bookingProviders?.length
+      ? { allowed: true }
+      : { allowed: false, reason: 'No booking tool (Calendly or Cal.com) is connected.' };
   }
 
   if (COMPANY_BRAIN_READ_TOOLS.has(toolName)) {

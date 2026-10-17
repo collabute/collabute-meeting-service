@@ -7,6 +7,7 @@ export * from './audio';
 export * from './transcriptions';
 export * from './summaries';
 export * from './calendar';
+export * from './calendar-connections';
 export * from './meeting-prep-reports';
 export * from './ai-behavior-preferences';
 export * from './conversations';

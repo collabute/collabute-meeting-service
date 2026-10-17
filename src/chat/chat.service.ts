@@ -18,6 +18,16 @@ import {
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
 import type { UpdateCalendarEventPayload } from '../calendar/calendar.types';
+import { CaldavWriteService } from '../calendar/providers/caldav/caldav-write.service';
+import {
+  caldavEditRefusal,
+  selectCalendarWriteTarget,
+} from '../calendar/providers/caldav/caldav-write-target';
+import {
+  BookingActionsService,
+  CALENDLY_PLAN_REQUIRED_MESSAGE,
+  slotIsAvailable,
+} from '../calendar/bookings/booking-actions.service';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import { mapSearchMeetingToArtifact } from './map-search-meeting-artifact';
@@ -166,6 +176,9 @@ import {
   type PendingCreateCalendarEvent,
   type PendingCreateSchedule,
   type PendingUpdateCalendarEvent,
+  type PendingDeleteCalendarEvent,
+  type PendingBookingAction,
+  type BookingActionKind,
   type PendingCreateEmail,
   type PendingSendSlackMessage,
   type PendingSendTeamsMessage,
@@ -353,6 +366,12 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
   'prepareImplementTask',
   'prepareCreateSchedule',
   'prepareCreateCalendarEvent',
+  'prepareUpdateCalendarEvent',
+  'prepareDeleteCalendarEvent',
+  'prepareCreateSchedulingLink',
+  'prepareBookMeeting',
+  'prepareCancelBooking',
+  'prepareRescheduleBooking',
   'prepareSendSlackMessage',
   'prepareCreateLinearSubIssue',
   'prepareUpdateLinearIssue',
@@ -423,6 +442,7 @@ const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
   'implementation_preview',
   'bulk_task_preview',
   'calendar_event_preview',
+  'booking_action_preview',
   'schedule_preview',
   'email_preview',
   'slack_message_preview',
@@ -441,6 +461,11 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'prepareCreateSchedule',
   'prepareCreateCalendarEvent',
   'prepareUpdateCalendarEvent',
+  'prepareDeleteCalendarEvent',
+  'prepareCreateSchedulingLink',
+  'prepareBookMeeting',
+  'prepareCancelBooking',
+  'prepareRescheduleBooking',
   'prepareCreateEmail',
   'prepareSendSlackMessage',
   'prepareCreateLinearSubIssue',
@@ -513,6 +538,8 @@ export class ChatService {
     private readonly browserProfile: BrowserProfileService,
     private readonly artifactGeneration: ArtifactGenerationService,
     private readonly chatArtifacts: ChatArtifactsService,
+    private readonly caldavWrites: CaldavWriteService,
+    private readonly bookingActions: BookingActionsService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -618,15 +645,20 @@ export class ChatService {
   private async resolveOrganizationToolSettings(
     userContext: UserContext,
   ): Promise<OrganizationToolSettings> {
-    const [taskProvider, slack, teams, vercel, posthog, notion] = await Promise.all([
-      this.getActiveTaskProvider(userContext.organizationId),
-      this.checkSlackConnection(userContext.organizationId),
-      this.checkTeamsConnection(userContext.organizationId),
-      this.checkVercelConnection(userContext.organizationId),
-      this.mcpToolBridge.getPosthogStatus(userContext.organizationId),
-      // Notion is a per-user connection, not org-wide.
-      this.mcpToolBridge.getNotionStatus(userContext.userId),
-    ]);
+    const [taskProvider, slack, teams, vercel, posthog, notion, bookingConnections] =
+      await Promise.all([
+        this.getActiveTaskProvider(userContext.organizationId),
+        this.checkSlackConnection(userContext.organizationId),
+        this.checkTeamsConnection(userContext.organizationId),
+        this.checkVercelConnection(userContext.organizationId),
+        this.mcpToolBridge.getPosthogStatus(userContext.organizationId),
+        // Notion is a per-user connection, not org-wide.
+        this.mcpToolBridge.getNotionStatus(userContext.userId),
+        // Calendly / Cal.com are per-user connections.
+        this.bookingActions
+          ? this.bookingActions.listConnections(userContext.userId).catch(() => [])
+          : Promise.resolve([]),
+      ]);
 
     return {
       activeTaskProvider: taskProvider.provider,
@@ -641,6 +673,7 @@ export class ChatService {
       hasNotionConnected: notion.isConnected,
       hasInsightsFeature: this.isProductInsightsChatEnabled(),
       hasVercelBillingAccess: this.isVercelBillingChatEnabled(),
+      bookingProviders: bookingConnections.map((connection) => connection.provider),
     };
   }
 
@@ -672,6 +705,10 @@ export class ChatService {
         return 'prepareCreateSchedule';
       case 'update_calendar_event':
         return 'prepareUpdateCalendarEvent';
+      case 'delete_calendar_event':
+        return 'prepareDeleteCalendarEvent';
+      case 'booking_action':
+        return 'prepareBookingAction';
       case 'create_email':
         return 'prepareCreateEmail';
       case 'create_notion_page':
@@ -719,6 +756,10 @@ export class ChatService {
         return 'createSchedule';
       case 'update_calendar_event':
         return 'updateCalendarEvent';
+      case 'delete_calendar_event':
+        return 'deleteCalendarEvent';
+      case 'booking_action':
+        return 'bookingAction';
       case 'create_email':
         return 'createEmail';
       case 'create_notion_page':
@@ -778,6 +819,8 @@ export class ChatService {
       fetchWorkspaceContext: 'Loading workspace context',
       getUpcomingCalendarEvents: 'Checking your calendar',
       getCalendarEventsForDate: 'Checking calendar events',
+      listBookingEventTypes: 'Checking your booking pages',
+      getBookingAvailableTimes: 'Checking open booking times',
       getRecentMeetings: 'Finding your meetings',
       getMeetingSummary: 'Loading meeting summary',
       getMeetingTranscript: 'Reading the transcript',
@@ -904,7 +947,7 @@ export class ChatService {
       hasCalendar:
         scopedHints.hasCalendar ||
         has(
-          /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b/,
+          /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b|\bcalendly\b|\bcal\.com\b|\bicloud calendar\b|\bscheduling link\b|\bbooking link\b|\bbook (?:a|the) (?:meeting|call)\b/,
         ),
       hasTask:
         hasTaskIdentifier ||
@@ -3774,7 +3817,7 @@ export class ChatService {
 
       prepareCreateCalendarEvent: {
         description:
-          'Prepare an Outlook calendar event for confirmation. Use for one-off meetings/calls with a concrete start and end time (e.g. "set up a call Friday at 2pm"). For recurring agent automations or reminders, use prepareCreateSchedule instead.',
+          'Prepare a calendar event for confirmation on a connected calendar: Outlook, or a CalDAV calendar (iCloud, Fastmail, Nextcloud and similar). Use for one-off meetings/calls with a concrete start and end time (e.g. "set up a call Friday at 2pm"). Pass provider or calendarName only when the user names a calendar or service; otherwise the default calendar is used. Google Calendar is read-only. For recurring agent automations or reminders, use prepareCreateSchedule instead. For letting someone else pick a time, use prepareCreateSchedulingLink.',
         inputSchema: z.object({
           title: z.string().min(1).max(200).describe('Event title'),
           startTime: z.string().describe('Start time in ISO 8601'),
@@ -3782,9 +3825,143 @@ export class ChatService {
           attendees: z.array(LLM_EMAIL_SCHEMA).optional().describe('Attendee emails'),
           description: z.string().optional(),
           location: z.string().optional(),
+          provider: z
+            .enum(['outlook', 'caldav', 'icloud', 'fastmail', 'nextcloud', 'google'])
+            .optional()
+            .describe('Only when the user names the calendar service'),
+          calendarName: z
+            .string()
+            .max(200)
+            .optional()
+            .describe('Only when the user names a specific calendar, e.g. "Work" or "Family"'),
+          timeZone: z
+            .string()
+            .max(64)
+            .optional()
+            .describe('IANA time zone of the user, e.g. Europe/Berlin'),
         }),
         execute: wrapWithSpan('prepareCreateCalendarEvent', (args: unknown) =>
           this.executePrepareCreateCalendarEvent(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareUpdateCalendarEvent: {
+        description:
+          'Prepare changes to an existing Outlook or CalDAV calendar event for confirmation. Pass the calendar event id from getUpcomingCalendarEvents/getCalendarEventsForDate. For one occurrence of a repeating CalDAV event, only the whole series\' title, description, location or attendees can change (set applyToSeries=true); times of a repeating series cannot be moved. Booked meetings from Calendly/Cal.com use prepareRescheduleBooking instead.',
+        inputSchema: z.object({
+          eventId: z.string().min(1).describe('Calendar event id'),
+          title: z.string().min(1).max(200).optional(),
+          startTime: z.string().optional().describe('New start time in ISO 8601'),
+          endTime: z.string().optional().describe('New end time in ISO 8601'),
+          attendees: z.array(LLM_EMAIL_SCHEMA).optional().describe('Full new attendee list'),
+          description: z.string().optional(),
+          location: z.string().optional(),
+          applyToSeries: z
+            .boolean()
+            .optional()
+            .describe('CalDAV repeating events: apply to the whole series'),
+        }),
+        execute: wrapWithSpan('prepareUpdateCalendarEvent', (args: unknown) =>
+          this.executePrepareUpdateCalendarEvent(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareDeleteCalendarEvent: {
+        description:
+          'Prepare deleting a CalDAV calendar event (iCloud, Fastmail, Nextcloud…) for confirmation. Pass the calendar event id. A single occurrence of a repeating event cannot be deleted; set applyToSeries=true only when the user wants the whole series deleted. Booked meetings from Calendly/Cal.com use prepareCancelBooking instead.',
+        inputSchema: z.object({
+          eventId: z.string().min(1).describe('Calendar event id'),
+          applyToSeries: z.boolean().optional().describe('Delete the whole repeating series'),
+        }),
+        execute: wrapWithSpan('prepareDeleteCalendarEvent', (args: unknown) =>
+          this.executePrepareDeleteCalendarEvent(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      listBookingEventTypes: {
+        description:
+          "List the user's Calendly / Cal.com event types (name, duration, booking page URL). Use before creating a scheduling link or booking someone in.",
+        inputSchema: z.object({
+          provider: z.enum(['calendly', 'calcom']).optional(),
+        }),
+        execute: wrapWithSpan('listBookingEventTypes', (args: unknown) =>
+          this.executeListBookingEventTypes(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      getBookingAvailableTimes: {
+        description:
+          "Get open booking slots for one of the user's Calendly / Cal.com event types within a time range (up to 28 days). Use before booking someone in.",
+        inputSchema: z.object({
+          provider: z.enum(['calendly', 'calcom']).optional(),
+          eventType: z.string().min(1).describe('Event type name, slug, or id from listBookingEventTypes'),
+          startTime: z.string().optional().describe('Range start in ISO 8601 (default now)'),
+          endTime: z.string().optional().describe('Range end in ISO 8601 (default +7 days)'),
+          timeZone: z.string().max(64).optional().describe('IANA time zone'),
+        }),
+        execute: wrapWithSpan('getBookingAvailableTimes', (args: unknown) =>
+          this.executeGetBookingAvailableTimes(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareCreateSchedulingLink: {
+        description:
+          'Prepare a scheduling link for one of the user\'s Calendly / Cal.com event types, for confirmation. Prefer this whenever the user wants someone else to "pick a time". Calendly links are single-use. For Cal.com set singleUse=true when the user asks for a one-time link; otherwise the public booking page is returned.',
+        inputSchema: z.object({
+          provider: z.enum(['calendly', 'calcom']).optional(),
+          eventType: z.string().min(1).describe('Event type name, slug, or id'),
+          singleUse: z.boolean().optional(),
+        }),
+        execute: wrapWithSpan('prepareCreateSchedulingLink', (args: unknown) =>
+          this.executePrepareCreateSchedulingLink(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareBookMeeting: {
+        description:
+          'Prepare booking an invitee into one of the user\'s Calendly / Cal.com event types at an open slot, for confirmation. Call getBookingAvailableTimes first and use one of its startTime values. Direct Calendly booking needs a paid Calendly plan; if it is unavailable, offer prepareCreateSchedulingLink instead.',
+        inputSchema: z.object({
+          provider: z.enum(['calendly', 'calcom']).optional(),
+          eventType: z.string().min(1).describe('Event type name, slug, or id'),
+          startTime: z.string().describe('Slot start in ISO 8601, from getBookingAvailableTimes'),
+          inviteeName: z.string().min(1).max(200),
+          inviteeEmail: LLM_EMAIL_SCHEMA,
+          timeZone: z.string().max(64).optional().describe("Invitee's IANA time zone"),
+          guests: z.array(LLM_EMAIL_SCHEMA).max(10).optional(),
+        }),
+        execute: wrapWithSpan('prepareBookMeeting', (args: unknown) =>
+          this.executePrepareBookMeeting(userContext, args as Record<string, unknown>),
+        ),
+      },
+
+      prepareCancelBooking: {
+        description:
+          'Prepare cancelling a Calendly / Cal.com booking, for confirmation. Pass the calendar event id of the booked meeting (or the booking id). The invitee is notified by the booking tool.',
+        inputSchema: z.object({
+          eventId: z.string().optional().describe('Calendar event id of the booked meeting'),
+          bookingId: z.string().optional().describe('Booking id, if known'),
+          reason: z.string().max(500).optional(),
+        }),
+        execute: wrapWithSpan('prepareCancelBooking', (args: unknown) =>
+          this.executePrepareBookingChange(userContext, args as Record<string, unknown>, 'cancel'),
+        ),
+      },
+
+      prepareRescheduleBooking: {
+        description:
+          'Reschedule a Calendly / Cal.com booking. Cal.com: prepares moving the booking to a new start time, for confirmation (check getBookingAvailableTimes first). Calendly has no reschedule API: this returns the booking\'s reschedule link to share with the invitee, with no confirmation.',
+        inputSchema: z.object({
+          eventId: z.string().optional().describe('Calendar event id of the booked meeting'),
+          bookingId: z.string().optional().describe('Booking id, if known'),
+          startTime: z.string().optional().describe('New start time in ISO 8601 (Cal.com)'),
+          reason: z.string().max(500).optional(),
+        }),
+        execute: wrapWithSpan('prepareRescheduleBooking', (args: unknown) =>
+          this.executePrepareBookingChange(
+            userContext,
+            args as Record<string, unknown>,
+            'reschedule',
+          ),
         ),
       },
 
@@ -6213,9 +6390,28 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkOutlookCalendarConnection(userContext.userId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
+    const [connectionStatus, caldavCalendars] = await Promise.all([
+      this.checkOutlookCalendarConnection(userContext.userId),
+      this.caldavWrites.listWritableCalendars(userContext.userId).catch((error: unknown) => {
+        this.logger.warn(`[Chat] CalDAV calendars unavailable: ${error}`);
+        return [];
+      }),
+    ]);
+    const selection = selectCalendarWriteTarget({
+      requestedProvider: typeof args.provider === 'string' ? args.provider : null,
+      calendarName: typeof args.calendarName === 'string' ? args.calendarName : null,
+      outlookConnected: connectionStatus.isConnected,
+      caldavCalendars,
+    });
+    if (!selection.ok) {
+      if (selection.reason === 'not_connected') {
+        return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
+      }
+      return {
+        type: 'calendar_event_preview',
+        error: selection.message,
+        ...(selection.calendars ? { calendars: selection.calendars } : {}),
+      };
     }
 
     const title = String(args.title ?? '').trim();
@@ -6258,15 +6454,24 @@ export class ChatService {
           .map((result) => result.data)
       : undefined;
 
+    const timeZone =
+      typeof args.timeZone === 'string' && args.timeZone.trim() ? args.timeZone.trim() : undefined;
     const pendingId = createId();
     const payload: PendingCreateCalendarEvent['payload'] = {
-      provider: 'outlook',
+      provider: selection.provider,
       title,
       startTime,
       endTime,
       attendees,
       description: (args.description as string) || undefined,
       location: (args.location as string) || undefined,
+      ...(selection.provider === 'caldav'
+        ? {
+            calendarId: selection.calendar.id,
+            calendarName: selection.calendar.name,
+            timeZone: timeZone ?? selection.calendar.timezone ?? undefined,
+          }
+        : {}),
     };
 
     const pending: PendingCreateCalendarEvent = {
@@ -6288,7 +6493,8 @@ export class ChatService {
     return {
       type: 'calendar_event_preview',
       action: 'create',
-      provider: 'outlook',
+      provider: payload.provider,
+      ...(payload.calendarName ? { calendarName: payload.calendarName } : {}),
       pendingId,
       event: {
         title: payload.title,
@@ -6297,6 +6503,7 @@ export class ChatService {
         attendees: payload.attendees,
         description: payload.description,
         location: payload.location,
+        ...(payload.timeZone ? { timeZone: payload.timeZone } : {}),
       },
       requiresConfirmation: true,
     };
@@ -6445,11 +6652,6 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkOutlookCalendarConnection(userContext.userId);
-    if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
-    }
-
     const eventId = String(args.eventId ?? '').trim();
     if (!eventId) {
       return {
@@ -6466,12 +6668,44 @@ export class ChatService {
       };
     }
 
-    if (event.provider !== 'outlook') {
+    if (event.provider === 'outlook') {
+      const connectionStatus = await this.checkOutlookCalendarConnection(userContext.userId);
+      if (!connectionStatus.isConnected) {
+        return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
+      }
+    } else if (event.provider !== 'caldav') {
       return {
         type: 'calendar_event_preview',
         provider: event.provider,
-        error: 'Calendar write actions are only enabled for Outlook events.',
+        error:
+          event.provider === 'calendly' || event.provider === 'calcom'
+            ? 'This meeting comes from a booking tool. Use the booking reschedule or cancel actions instead.'
+            : 'Calendar write actions are only enabled for Outlook and CalDAV events.',
       };
+    }
+
+    const applyToSeries = args.applyToSeries === true;
+    const caldavCalendar =
+      event.provider === 'caldav'
+        ? (await this.caldavWrites.listWritableCalendars(userContext.userId)).find(
+            (calendar) => calendar.id === event.externalCalendarId,
+          )
+        : undefined;
+    if (event.provider === 'caldav') {
+      if (!caldavCalendar) {
+        return {
+          type: 'calendar_event_preview',
+          provider: 'caldav',
+          error: 'That calendar is read-only or no longer connected.',
+        };
+      }
+      const refusal = caldavEditRefusal(event, {
+        changesTime: args.startTime !== undefined || args.endTime !== undefined,
+        applyToSeries,
+      });
+      if (refusal) {
+        return { type: 'calendar_event_preview', provider: 'caldav', error: refusal };
+      }
     }
 
     const proposedChanges: Record<string, unknown> = {};
@@ -6509,6 +6743,8 @@ export class ChatService {
         externalEventId: event.externalEventId,
         currentValues,
         proposedChanges,
+        calendarEventId: event.id,
+        ...(caldavCalendar ? { calendarName: caldavCalendar.name, applyToSeries } : {}),
       },
     };
 
@@ -6532,6 +6768,7 @@ export class ChatService {
       type: 'calendar_event_preview',
       action: 'update',
       provider: event.provider,
+      ...(caldavCalendar ? { calendarName: caldavCalendar.name, applyToSeries } : {}),
       pendingId,
       event: {
         title: (merged.title as string) ?? event.title,
@@ -6545,6 +6782,370 @@ export class ChatService {
       proposedChanges,
       requiresConfirmation: true,
     };
+  }
+
+  private async executePrepareDeleteCalendarEvent(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const eventId = String(args.eventId ?? '').trim();
+    if (!eventId) {
+      return { type: 'calendar_event_preview', error: 'Event ID is required' };
+    }
+    const event = await this.calendarService.getEventById(userContext.userId, eventId);
+    if (!event) {
+      return { type: 'calendar_event_preview', error: `Event "${eventId}" not found` };
+    }
+    if (event.provider !== 'caldav') {
+      return {
+        type: 'calendar_event_preview',
+        provider: event.provider,
+        error:
+          event.provider === 'calendly' || event.provider === 'calcom'
+            ? 'This meeting comes from a booking tool. Use the booking cancel action instead.'
+            : 'Deleting events is only enabled for CalDAV calendars.',
+      };
+    }
+    const calendar = (await this.caldavWrites.listWritableCalendars(userContext.userId)).find(
+      (candidate) => candidate.id === event.externalCalendarId,
+    );
+    if (!calendar) {
+      return {
+        type: 'calendar_event_preview',
+        provider: 'caldav',
+        error: 'That calendar is read-only or no longer connected.',
+      };
+    }
+    const applyToSeries = args.applyToSeries === true;
+    const refusal = caldavEditRefusal(event, {
+      changesTime: false,
+      applyToSeries,
+      deleting: true,
+    });
+    if (refusal) {
+      return { type: 'calendar_event_preview', provider: 'caldav', error: refusal };
+    }
+
+    const pendingId = createId();
+    const pending: PendingDeleteCalendarEvent = {
+      action: 'delete_calendar_event',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: {
+        provider: 'caldav',
+        calendarEventId: event.id,
+        externalEventId: event.externalEventId,
+        calendarName: calendar.name,
+        title: event.title,
+        startTime: event.startTime.toISOString(),
+        endTime: event.endTime.toISOString(),
+        applyToSeries,
+      },
+    };
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+    return {
+      type: 'calendar_event_preview',
+      action: 'delete',
+      provider: 'caldav',
+      calendarName: calendar.name,
+      applyToSeries,
+      pendingId,
+      destructive: true,
+      event: {
+        title: event.title,
+        startTime: pending.payload.startTime,
+        endTime: pending.payload.endTime,
+        location: event.location ?? undefined,
+        attendees: event.attendees ?? undefined,
+      },
+      requiresConfirmation: true,
+    };
+  }
+
+  private bookingProviderArg(value: unknown): 'calendly' | 'calcom' | undefined {
+    if (typeof value !== 'string') return undefined;
+    const normalized = value.trim().toLowerCase().replace(/[\s.]/g, '');
+    if (normalized === 'calendly') return 'calendly';
+    if (normalized === 'calcom' || normalized === 'cal') return 'calcom';
+    return undefined;
+  }
+
+  /** The requested booking provider, or the only connected one. */
+  private async resolveBookingProvider(
+    userContext: UserContext,
+    requested: unknown,
+  ): Promise<{ provider: 'calendly' | 'calcom'; canBookDirectly: boolean } | { error: string }> {
+    const connections = await this.bookingActions.listConnections(userContext.userId);
+    const wanted = this.bookingProviderArg(requested);
+    if (wanted) {
+      const match = connections.find((connection) => connection.provider === wanted);
+      return (
+        match ?? { error: `${wanted === 'calendly' ? 'Calendly' : 'Cal.com'} isn’t connected.` }
+      );
+    }
+    if (connections.length === 1) return connections[0];
+    if (connections.length === 0) {
+      return { error: 'No booking tool (Calendly or Cal.com) is connected.' };
+    }
+    return { error: 'Both Calendly and Cal.com are connected. Which one should I use?' };
+  }
+
+  private async executeListBookingEventTypes(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const result = await this.bookingActions.listEventTypes(
+      userContext.userId,
+      this.bookingProviderArg(args.provider),
+    );
+    if (!result.ok) return { type: 'booking_event_types', eventTypes: [], error: result.error };
+    return { type: 'booking_event_types', eventTypes: result.eventTypes };
+  }
+
+  private async executeGetBookingAvailableTimes(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const resolved = await this.resolveBookingProvider(userContext, args.provider);
+    if ('error' in resolved)
+      return { type: 'booking_available_times', slots: [], error: resolved.error };
+    const eventType = await this.bookingActions
+      .findEventType(userContext.userId, resolved.provider, String(args.eventType ?? ''))
+      .catch(() => null);
+    if (!eventType) {
+      return {
+        type: 'booking_available_times',
+        slots: [],
+        error: 'I couldn’t find that event type. Call listBookingEventTypes to see the options.',
+      };
+    }
+    const result = await this.bookingActions.getAvailableTimes(userContext.userId, {
+      provider: resolved.provider,
+      eventTypeId: eventType.eventTypeId,
+      startTime: String(args.startTime ?? new Date().toISOString()),
+      endTime: String(args.endTime ?? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()),
+      timeZone: typeof args.timeZone === 'string' ? args.timeZone : null,
+    });
+    if (!result.ok) return { type: 'booking_available_times', slots: [], error: result.error };
+    return {
+      type: 'booking_available_times',
+      provider: resolved.provider,
+      eventTypeName: eventType.name,
+      eventTypeId: eventType.eventTypeId,
+      slots: result.slots,
+      truncated: result.truncated,
+    };
+  }
+
+  private async storeBookingPending(
+    userContext: UserContext,
+    payload: PendingBookingAction['payload'],
+  ): Promise<Record<string, unknown>> {
+    const pendingId = createId();
+    const pending: PendingBookingAction = {
+      action: 'booking_action',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload,
+    };
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+    return {
+      type: 'booking_action_preview',
+      pendingId,
+      action: payload.kind,
+      provider: payload.provider,
+      ...(payload.eventTypeName ? { eventTypeName: payload.eventTypeName } : {}),
+      ...(payload.singleUse !== undefined ? { singleUse: payload.singleUse } : {}),
+      ...(payload.startTime ? { startTime: payload.startTime } : {}),
+      ...(payload.endTime ? { endTime: payload.endTime } : {}),
+      ...(payload.timeZone ? { timeZone: payload.timeZone } : {}),
+      ...(payload.invitee ? { invitee: payload.invitee } : {}),
+      ...(payload.guests?.length ? { guests: payload.guests } : {}),
+      ...(payload.bookingId ? { bookingId: payload.bookingId } : {}),
+      ...(payload.bookingTitle ? { bookingTitle: payload.bookingTitle } : {}),
+      ...(payload.currentStartTime ? { currentStartTime: payload.currentStartTime } : {}),
+      ...(payload.reason ? { reason: payload.reason } : {}),
+      destructive: payload.kind === 'cancel',
+      requiresConfirmation: true,
+    };
+  }
+
+  private async executePrepareCreateSchedulingLink(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const resolved = await this.resolveBookingProvider(userContext, args.provider);
+    if ('error' in resolved) return { type: 'booking_action_preview', error: resolved.error };
+    const eventType = await this.bookingActions
+      .findEventType(userContext.userId, resolved.provider, String(args.eventType ?? ''))
+      .catch(() => null);
+    if (!eventType) {
+      return {
+        type: 'booking_action_preview',
+        error: 'I couldn’t find that event type. Call listBookingEventTypes to see the options.',
+      };
+    }
+    return this.storeBookingPending(userContext, {
+      provider: resolved.provider,
+      kind: 'create_scheduling_link',
+      eventTypeId: eventType.eventTypeId,
+      eventTypeName: eventType.name,
+      // Calendly links are always single-use.
+      singleUse: resolved.provider === 'calendly' ? true : args.singleUse === true,
+    });
+  }
+
+  private async executePrepareBookMeeting(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const resolved = await this.resolveBookingProvider(userContext, args.provider);
+    if ('error' in resolved) return { type: 'booking_action_preview', error: resolved.error };
+    if (!resolved.canBookDirectly) {
+      return {
+        type: 'booking_action_preview',
+        provider: resolved.provider,
+        error: CALENDLY_PLAN_REQUIRED_MESSAGE,
+        fallback: 'create_scheduling_link',
+      };
+    }
+    const eventType = await this.bookingActions
+      .findEventType(userContext.userId, resolved.provider, String(args.eventType ?? ''))
+      .catch(() => null);
+    if (!eventType) {
+      return {
+        type: 'booking_action_preview',
+        error: 'I couldn’t find that event type. Call listBookingEventTypes to see the options.',
+      };
+    }
+    const inviteeEmail = RUNTIME_EMAIL_SCHEMA.safeParse(args.inviteeEmail);
+    const inviteeName = String(args.inviteeName ?? '').trim();
+    if (!inviteeEmail.success || !inviteeName) {
+      return {
+        type: 'booking_action_preview',
+        error: 'The invitee’s name and email are required.',
+      };
+    }
+    const startTime = String(args.startTime ?? '').trim();
+    const start = new Date(startTime);
+    if (!startTime || Number.isNaN(start.getTime())) {
+      return { type: 'booking_action_preview', error: 'A start time in ISO 8601 is required.' };
+    }
+    const timeZone = String(args.timeZone ?? '').trim() || 'UTC';
+    const availability = await this.bookingActions.getAvailableTimes(userContext.userId, {
+      provider: resolved.provider,
+      eventTypeId: eventType.eventTypeId,
+      startTime: new Date(start.getTime() - 60 * 60 * 1000).toISOString(),
+      endTime: new Date(start.getTime() + 60 * 60 * 1000).toISOString(),
+      timeZone,
+    });
+    if (!availability.ok) return { type: 'booking_action_preview', error: availability.error };
+    if (!slotIsAvailable(startTime, availability.slots)) {
+      return {
+        type: 'booking_action_preview',
+        error:
+          'That time isn’t available for this event type. Call getBookingAvailableTimes and pick an offered slot.',
+      };
+    }
+    const guests = Array.isArray(args.guests)
+      ? (args.guests as unknown[])
+          .map((email) => RUNTIME_EMAIL_SCHEMA.safeParse(email))
+          .filter((result): result is { success: true; data: string } => result.success)
+          .map((result) => result.data)
+      : undefined;
+    return this.storeBookingPending(userContext, {
+      provider: resolved.provider,
+      kind: 'book_meeting',
+      eventTypeId: eventType.eventTypeId,
+      eventTypeName: eventType.name,
+      startTime: start.toISOString(),
+      ...(eventType.durationMinutes
+        ? { endTime: new Date(start.getTime() + eventType.durationMinutes * 60_000).toISOString() }
+        : {}),
+      timeZone,
+      invitee: { name: inviteeName, email: inviteeEmail.data },
+      ...(guests?.length ? { guests } : {}),
+    });
+  }
+
+  private async executePrepareBookingChange(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    kind: Extract<BookingActionKind, 'cancel' | 'reschedule'>,
+  ): Promise<Record<string, unknown>> {
+    const reference = String(args.bookingId ?? args.eventId ?? '').trim();
+    const booking = reference
+      ? await this.bookingActions.resolveBooking(userContext.userId, reference)
+      : null;
+    if (!booking) {
+      return {
+        type: 'booking_action_preview',
+        error:
+          'I couldn’t find a Calendly or Cal.com booking for that meeting. Pass the calendar event id or booking id.',
+      };
+    }
+    if (booking.status === 'cancelled' || booking.status === 'rejected') {
+      return { type: 'booking_action_preview', error: 'That booking is already cancelled.' };
+    }
+    const reason =
+      typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : undefined;
+
+    if (kind === 'reschedule' && booking.provider === 'calendly') {
+      // Calendly has no reschedule API: share the invitee's reschedule link, no write needed.
+      return {
+        type: 'booking_reschedule_link',
+        provider: 'calendly',
+        bookingId: booking.id,
+        bookingTitle: booking.title,
+        currentStartTime: booking.startTime.toISOString(),
+        rescheduleUrl: booking.rescheduleUrl,
+        ...(booking.rescheduleUrl
+          ? {}
+          : { error: 'Calendly didn’t provide a reschedule link for this booking.' }),
+      };
+    }
+
+    let startTime: string | undefined;
+    let endTime: string | undefined;
+    if (kind === 'reschedule') {
+      const requested = String(args.startTime ?? '').trim();
+      const start = new Date(requested);
+      if (!requested || Number.isNaN(start.getTime())) {
+        return {
+          type: 'booking_action_preview',
+          error: 'A new start time in ISO 8601 is required.',
+        };
+      }
+      startTime = start.toISOString();
+      endTime = new Date(
+        start.getTime() + (booking.endTime.getTime() - booking.startTime.getTime()),
+      ).toISOString();
+    }
+
+    return this.storeBookingPending(userContext, {
+      provider: booking.provider,
+      kind,
+      bookingId: booking.id,
+      bookingTitle: booking.title,
+      eventTypeName: booking.eventTypeName ?? undefined,
+      currentStartTime: booking.startTime.toISOString(),
+      ...(startTime ? { startTime, endTime } : {}),
+      ...(reason ? { reason } : {}),
+    });
   }
 
   private async executePrepareCreateEmail(
@@ -8588,6 +9189,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
 
     const messagesByType: Record<string, string> = {
       calendar_executed: 'Calendar action completed.',
+      booking_executed: 'Booking action completed.',
       task_executed: 'Task action completed.',
       slack_message_sent: 'Slack message sent.',
       teams_message_sent: 'Teams message sent.',
@@ -8679,9 +9281,43 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       );
     }
 
+    if (pending.action === 'create_calendar_event' && pending.payload.provider === 'caldav') {
+      const payload = pending.payload;
+      if (!payload.calendarId) {
+        return {
+          type: 'calendar_executed',
+          action: 'create',
+          provider: 'caldav',
+          error: 'No calendar selected.',
+        };
+      }
+      await onBeforeMutation?.();
+      const written = await this.caldavWrites.createEvent(
+        userContext.userId,
+        userContext.organizationId,
+        {
+          calendarId: payload.calendarId,
+          title: payload.title,
+          startTime: payload.startTime,
+          endTime: payload.endTime,
+          timeZone: payload.timeZone,
+          description: payload.description,
+          location: payload.location,
+          attendees: payload.attendees,
+        },
+      );
+      return this.withOptionalAutonomyMetadata(
+        this.caldavExecutedResult('create', written, payload.calendarName),
+        autonomyDecision,
+        written.ok,
+      );
+    }
     if (pending.action === 'create_calendar_event') {
       await onBeforeMutation?.();
-      const created = await this.calendarService.createEvent(userContext.userId, pending.payload);
+      const created = await this.calendarService.createEvent(userContext.userId, {
+        ...pending.payload,
+        provider: 'outlook',
+      });
       return this.withOptionalAutonomyMetadata(
         {
           type: 'calendar_executed',
@@ -8710,6 +9346,88 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         },
         autonomyDecision,
         Boolean(created),
+      );
+    }
+    if (pending.action === 'update_calendar_event' && pending.payload.provider === 'caldav') {
+      const payload = pending.payload;
+      const event = payload.calendarEventId
+        ? await this.calendarService.getEventById(userContext.userId, payload.calendarEventId)
+        : null;
+      if (!event || event.provider !== 'caldav') {
+        return {
+          type: 'calendar_executed',
+          action: 'update',
+          provider: 'caldav',
+          disabled: true,
+          error: 'That event no longer exists.',
+        };
+      }
+      const changes = payload.proposedChanges;
+      await onBeforeMutation?.();
+      const written = await this.caldavWrites.updateEvent(
+        userContext.userId,
+        userContext.organizationId,
+        {
+          event,
+          applyToSeries: payload.applyToSeries === true,
+          changes: {
+            title: typeof changes.title === 'string' ? changes.title : undefined,
+            startTime: typeof changes.startTime === 'string' ? changes.startTime : undefined,
+            endTime: typeof changes.endTime === 'string' ? changes.endTime : undefined,
+            description: typeof changes.description === 'string' ? changes.description : undefined,
+            location: typeof changes.location === 'string' ? changes.location : undefined,
+            attendees: Array.isArray(changes.attendees)
+              ? (changes.attendees as unknown[]).filter(
+                  (email): email is string => typeof email === 'string',
+                )
+              : undefined,
+          },
+        },
+      );
+      return this.withOptionalAutonomyMetadata(
+        this.caldavExecutedResult('update', written, payload.calendarName),
+        autonomyDecision,
+        written.ok,
+      );
+    }
+    if (pending.action === 'delete_calendar_event') {
+      const payload = pending.payload;
+      const event = await this.calendarService.getEventById(
+        userContext.userId,
+        payload.calendarEventId,
+      );
+      if (!event || event.provider !== 'caldav') {
+        return {
+          type: 'calendar_executed',
+          action: 'delete',
+          provider: 'caldav',
+          disabled: true,
+          error: 'That event no longer exists.',
+        };
+      }
+      await onBeforeMutation?.();
+      const written = await this.caldavWrites.deleteEvent(
+        userContext.userId,
+        userContext.organizationId,
+        { event, applyToSeries: payload.applyToSeries },
+      );
+      return this.withOptionalAutonomyMetadata(
+        this.caldavExecutedResult('delete', written, payload.calendarName),
+        autonomyDecision,
+        written.ok,
+      );
+    }
+    if (pending.action === 'booking_action') {
+      await onBeforeMutation?.();
+      const result = await this.executeBookingAction(userContext, pending.payload);
+      if (result.error) return this.withOptionalAutonomyMetadata(result, autonomyDecision, false);
+      return this.finalizeConfirmedPendingAction(
+        userContext,
+        pending,
+        modifications,
+        autoExecuted,
+        autonomyDecision,
+        result,
       );
     }
     if (pending.action === 'update_calendar_event') {
@@ -9457,6 +10175,117 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     return decision ? this.withAutonomyMetadata(result, decision, requiresConfirmation) : result;
   }
 
+  private caldavExecutedResult(
+    action: 'create' | 'update' | 'delete',
+    written: Awaited<ReturnType<CaldavWriteService['createEvent']>>,
+    calendarName: string | undefined,
+  ): Record<string, unknown> {
+    if (!written.ok) {
+      return {
+        type: 'calendar_executed',
+        action,
+        provider: 'caldav',
+        ...(calendarName ? { calendarName } : {}),
+        // Refusals and auth/read-only problems will not succeed on retry.
+        ...(written.code === 'failed' ? {} : { disabled: true }),
+        code: written.code,
+        error: written.error,
+      };
+    }
+    const verb = action === 'create' ? 'Added' : action === 'update' ? 'Updated' : 'Deleted';
+    return {
+      type: 'calendar_executed',
+      action,
+      provider: 'caldav',
+      calendarName: written.event.calendar.name,
+      event: written.event,
+      message: `${verb} "${written.event.title}" ${action === 'delete' ? 'from' : 'in'} ${written.event.calendar.name}.`,
+    };
+  }
+
+  private async executeBookingAction(
+    userContext: UserContext,
+    payload: PendingBookingAction['payload'],
+  ): Promise<Record<string, unknown>> {
+    const base = { type: 'booking_executed', action: payload.kind, provider: payload.provider };
+    const failure = (result: { code: string; error: string; retryable: boolean }) => ({
+      ...base,
+      code: result.code,
+      error: result.error,
+      ...(result.retryable ? {} : { disabled: true }),
+      ...(result.code === 'plan_required' ? { fallback: 'create_scheduling_link' } : {}),
+    });
+
+    switch (payload.kind) {
+      case 'create_scheduling_link': {
+        const result = await this.bookingActions.createSchedulingLink(userContext.userId, {
+          provider: payload.provider,
+          eventTypeId: payload.eventTypeId ?? '',
+          singleUse: payload.singleUse === true,
+        });
+        if (!result.ok) return failure(result);
+        return {
+          ...base,
+          schedulingUrl: result.schedulingUrl,
+          singleUse: result.singleUse,
+          eventTypeName: payload.eventTypeName,
+          message: `Here is your ${result.singleUse ? 'one-time ' : ''}scheduling link: ${result.schedulingUrl}`,
+        };
+      }
+      case 'book_meeting': {
+        if (!payload.invitee || !payload.startTime || !payload.eventTypeId) {
+          return { ...base, disabled: true, error: 'The booking details are incomplete.' };
+        }
+        const result = await this.bookingActions.bookMeeting(userContext.userId, {
+          provider: payload.provider,
+          eventTypeId: payload.eventTypeId,
+          startTime: payload.startTime,
+          invitee: payload.invitee,
+          timeZone: payload.timeZone ?? 'UTC',
+          guests: payload.guests,
+        });
+        if (!result.ok) return failure(result);
+        return {
+          ...base,
+          booking: result.booking,
+          externalBookingId: result.externalBookingId,
+          message: `Booked ${payload.eventTypeName ?? 'the meeting'} with ${payload.invitee.name}.`,
+        };
+      }
+      case 'cancel': {
+        const result = await this.bookingActions.cancelBooking(userContext.userId, {
+          bookingId: payload.bookingId ?? '',
+          reason: payload.reason,
+        });
+        if (!result.ok) return failure(result);
+        return {
+          ...base,
+          cancelled: true,
+          booking: result.booking,
+          message: `Cancelled "${payload.bookingTitle ?? 'the booking'}".`,
+        };
+      }
+      case 'reschedule': {
+        const result = await this.bookingActions.rescheduleBooking(userContext.userId, {
+          bookingId: payload.bookingId ?? '',
+          startTime: payload.startTime,
+          reason: payload.reason,
+        });
+        if (!result.ok) return failure(result);
+        return {
+          ...base,
+          mode: result.mode,
+          booking: result.booking,
+          rescheduleUrl: result.rescheduleUrl,
+          message:
+            result.mode === 'link'
+              ? `Share this reschedule link: ${result.rescheduleUrl}`
+              : `Rescheduled "${payload.bookingTitle ?? 'the booking'}".`,
+        };
+      }
+    }
+  }
+
   private getTrustActionKind(pending: PendingAction): string {
     switch (pending.action) {
       case 'create':
@@ -9471,6 +10300,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'schedule.create';
       case 'update_calendar_event':
         return 'calendar.update_event';
+      case 'delete_calendar_event':
+        return 'calendar.delete_event';
+      case 'booking_action':
+        return `booking.${(pending as PendingBookingAction).payload.kind}`;
       case 'create_email':
         return 'email.create_draft';
       case 'send_slack_message':
@@ -9512,11 +10345,19 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'implement':
         return pending.payload.suggestedProvider ?? 'coding_agent';
       case 'create_calendar_event':
-        return 'outlook_calendar';
+        return pending.payload.provider === 'caldav' ? 'caldav_calendar' : 'outlook_calendar';
       case 'create_schedule':
         return 'collabute';
       case 'update_calendar_event':
-        return pending.payload.provider === 'outlook' ? 'outlook_calendar' : 'google_calendar';
+        return pending.payload.provider === 'outlook'
+          ? 'outlook_calendar'
+          : pending.payload.provider === 'caldav'
+            ? 'caldav_calendar'
+            : 'google_calendar';
+      case 'delete_calendar_event':
+        return 'caldav_calendar';
+      case 'booking_action':
+        return pending.payload.provider;
       case 'create_email':
         return 'gmail';
       case 'send_slack_message':
@@ -9552,7 +10393,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'correct_company_brain':
         return 'mutate_internal';
       case 'remove_company_brain':
+      case 'delete_calendar_event':
         return 'destructive';
+      case 'booking_action':
+        return pending.payload.kind === 'cancel' ? 'destructive' : 'mutate_external';
       default:
         return 'mutate_external';
     }
@@ -9571,7 +10415,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'schedule';
       case 'create_calendar_event':
       case 'update_calendar_event':
+      case 'delete_calendar_event':
         return 'calendar_event';
+      case 'booking_action':
+        return pending.payload.kind === 'create_scheduling_link' ? 'scheduling_link' : 'booking';
       case 'create_email':
         return 'email';
       case 'send_slack_message':
@@ -10384,6 +11231,16 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       this.hasAnyTool(toolNames, MEETING_TOOL_NAMES)
     ) {
       capabilities.push('- Calendar events and meetings');
+    }
+    if (
+      toolNames.includes('prepareCreateCalendarEvent') ||
+      toolNames.includes('listBookingEventTypes')
+    ) {
+      conditionalSections.push(`## Calendar & Booking Rules
+- Connected CalDAV calendars (iCloud, Fastmail, Nextcloud and similar) are real calendars, like Outlook. Create, update, or delete their events with prepareCreateCalendarEvent, prepareUpdateCalendarEvent, or prepareDeleteCalendarEvent. Google Calendar is read-only.
+- Calendly and Cal.com are booking tools, not calendars. When the user wants someone else to pick a time ("send them a link", "let them choose"), prefer prepareCreateSchedulingLink. Book someone in directly with prepareBookMeeting only when the user gives a specific slot and invitee; check getBookingAvailableTimes first.
+- Meetings booked through Calendly or Cal.com are cancelled or moved with prepareCancelBooking or prepareRescheduleBooking, not the calendar event tools.
+- Every prepare tool returns only a preview. Never claim an event was created, a meeting was booked, a booking was cancelled or rescheduled, or a link was created until the confirmation result reports success. If the result says a paid Calendly plan is needed, offer a scheduling link instead.`);
     }
     if (this.hasAnyTool(toolNames, MEETING_TOOL_NAMES)) {
       capabilities.push('- Meeting transcripts and summaries');
@@ -16310,7 +17167,7 @@ ${entries.join('\n')}`;
 Rules:
 - isCasual: true if it's a greeting (hey, hi, hello, wassup, what's up), acknowledgment (thanks, ok, sure), or casual chat (no work-related question)
 - intent: Only classify if NOT casual. Categories:
-  - calendar: Schedule, meetings today, upcoming events, free time
+  - calendar: Schedule, meetings today, upcoming events, free time, creating/changing calendar events, Calendly/Cal.com scheduling links and bookings
   - meeting: Meeting notes, transcripts, summaries, what was discussed, company-brain imports/search
   - task: Explicit tasks, todos, Linear/Jira issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign/implement tasks, fix code, add CI/typecheck, refactor, ship a change, or open a PR. Do NOT use task for broad org/workplace catch-up questions.
   - slack: Slack messages, channels, conversations

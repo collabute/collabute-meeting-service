@@ -41,6 +41,16 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   prepareImplementTask: 'mutate_external',
   prepareCreateSchedule: 'mutate_internal',
   prepareCreateCalendarEvent: 'mutate_external',
+  prepareUpdateCalendarEvent: 'mutate_external',
+  prepareDeleteCalendarEvent: 'destructive',
+
+  // Booking tools (Calendly / Cal.com)
+  listBookingEventTypes: 'read',
+  getBookingAvailableTimes: 'read',
+  prepareCreateSchedulingLink: 'mutate_external',
+  prepareBookMeeting: 'mutate_external',
+  prepareCancelBooking: 'destructive',
+  prepareRescheduleBooking: 'mutate_external',
   confirmAction: 'mutate_internal',
 
   // Slack (read)

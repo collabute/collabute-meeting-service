@@ -9,13 +9,18 @@ export interface PendingCreateCalendarEvent {
   organizationId: string;
   createdAt: string;
   payload: {
-    provider: 'outlook';
+    provider: 'outlook' | 'caldav';
     title: string;
     startTime: string;
     endTime: string;
     attendees?: string[];
     description?: string;
     location?: string;
+    /** CalDAV target: caldav_calendars.id and its display name. */
+    calendarId?: string;
+    calendarName?: string;
+    /** IANA zone the event is written in (CalDAV); UTC when absent. */
+    timeZone?: string;
   };
 }
 
@@ -48,10 +53,59 @@ export interface PendingUpdateCalendarEvent {
   organizationId: string;
   createdAt: string;
   payload: {
-    provider: 'google' | 'outlook';
+    provider: 'google' | 'outlook' | 'caldav';
     externalEventId: string;
     currentValues: Record<string, unknown>;
     proposedChanges: Record<string, unknown>;
+    /** calendar_events.id (CalDAV updates resolve the object from it). */
+    calendarEventId?: string;
+    calendarName?: string;
+    /** CalDAV: apply to the whole recurring series (basic fields only). */
+    applyToSeries?: boolean;
+  };
+}
+
+export interface PendingDeleteCalendarEvent {
+  action: 'delete_calendar_event';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    provider: 'caldav';
+    calendarEventId: string;
+    externalEventId: string;
+    calendarName: string;
+    title: string;
+    startTime: string;
+    endTime: string;
+    applyToSeries: boolean;
+  };
+}
+
+export type BookingActionKind = 'create_scheduling_link' | 'book_meeting' | 'cancel' | 'reschedule';
+
+export interface PendingBookingAction {
+  action: 'booking_action';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    provider: 'calendly' | 'calcom';
+    kind: BookingActionKind;
+    /** Calendly event type URI or Cal.com event type id. */
+    eventTypeId?: string;
+    eventTypeName?: string;
+    singleUse?: boolean;
+    startTime?: string;
+    endTime?: string;
+    timeZone?: string;
+    invitee?: { name: string; email: string };
+    guests?: string[];
+    /** calendar_bookings.id for cancel / reschedule. */
+    bookingId?: string;
+    bookingTitle?: string;
+    currentStartTime?: string;
+    reason?: string;
   };
 }
 
@@ -111,6 +165,8 @@ export type PendingAction =
   | PendingCreateCalendarEvent
   | PendingCreateSchedule
   | PendingUpdateCalendarEvent
+  | PendingDeleteCalendarEvent
+  | PendingBookingAction
   | PendingCreateEmail
   | PendingSendSlackMessage
   | PendingSendTeamsMessage
