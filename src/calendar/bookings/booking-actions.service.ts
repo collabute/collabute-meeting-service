@@ -235,14 +235,17 @@ export class BookingActionsService {
       return fail('not_connected', 'No booking tool (Calendly or Cal.com) is connected.');
     }
     const eventTypes: BookingEventTypeSummary[] = [];
+    let lastFailure: ReturnType<typeof fail> | null = null;
+    let succeeded = 0;
     for (const { provider: connected } of connections) {
       try {
         eventTypes.push(...(await this.providerEventTypes(userId, connected)));
+        succeeded += 1;
       } catch (error) {
-        const failure = this.toFailure(connected, error);
-        if (connections.length === 1) return failure;
+        lastFailure = this.toFailure(connected, error);
       }
     }
+    if (succeeded === 0 && lastFailure) return lastFailure;
     return { ok: true, eventTypes };
   }
 
@@ -285,6 +288,7 @@ export class BookingActionsService {
   ): Promise<BookingEventTypeSummary | null> {
     const types = await this.providerEventTypes(userId, provider);
     const wanted = reference.trim().toLowerCase();
+    if (!wanted) return null;
     return (
       types.find((type) => type.eventTypeId.toLowerCase() === wanted) ??
       types.find((type) => type.slug?.toLowerCase() === wanted) ??
@@ -406,6 +410,9 @@ export class BookingActionsService {
     if (!connection) return fail('not_connected', `${this.label(input.provider)} isn’t connected.`);
 
     const slotStart = new Date(input.startTime);
+    if (Number.isNaN(slotStart.getTime())) {
+      return fail('failed', 'Use an ISO 8601 start time for the booking.');
+    }
     const availability = await this.getAvailableTimes(userId, {
       provider: input.provider,
       eventTypeId: input.eventTypeId,

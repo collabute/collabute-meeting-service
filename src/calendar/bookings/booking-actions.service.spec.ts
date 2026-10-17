@@ -49,7 +49,10 @@ describe('pickBookingForReference', () => {
       updatedAt: new Date('2026-10-10T00:00:00Z'),
     });
     const live = booking({ id: 'bk_live', matchedCalendarEventId: 'evt_1' });
-    const fallback = booking({ id: 'bk_fallback', fallbackCalendarEventId: 'evt_2' });
+    const fallback = booking({
+      id: 'bk_fallback',
+      fallbackCalendarEventId: 'evt_2',
+    });
 
     expect(pickBookingForReference('bk_direct', [live, direct])).toBe(direct);
     expect(pickBookingForReference('evt_1', [cancelled, live])).toBe(live);
@@ -90,9 +93,10 @@ describe('BookingActionsService', () => {
       listAvailableTimes: jest
         .fn()
         .mockResolvedValue([{ status: 'available', start_time: slotStart.toISOString() }]),
-      getEventType: jest
-        .fn()
-        .mockResolvedValue({ uri: 'et', locations: [{ kind: 'zoom_conference' }] }),
+      getEventType: jest.fn().mockResolvedValue({
+        uri: 'et',
+        locations: [{ kind: 'zoom_conference' }],
+      }),
       createInvitee: jest.fn(),
     };
     const calcom = {};
@@ -156,5 +160,76 @@ describe('BookingActionsService', () => {
       }),
     );
     expect(bookingSync.refreshBooking).toHaveBeenCalledWith('user-1', 'calendly', 'EVT9');
+  });
+
+  it('returns a failure for an invalid start time instead of throwing', async () => {
+    const { service, calendly } = build();
+    await expect(
+      service.bookMeeting('user-1', { ...input, startTime: 'next tuesday' }),
+    ).resolves.toEqual(expect.objectContaining({ ok: false, code: 'failed' }));
+    expect(calendly.listAvailableTimes).not.toHaveBeenCalled();
+    expect(calendly.createInvitee).not.toHaveBeenCalled();
+  });
+
+  it('does not match an empty event type reference', async () => {
+    const { service } = build();
+    const providerEventTypes = jest
+      .spyOn(
+        service as unknown as { providerEventTypes: () => Promise<unknown> },
+        'providerEventTypes',
+      )
+      .mockResolvedValue([
+        {
+          provider: 'calendly',
+          eventTypeId: 'et-1',
+          name: 'Intro',
+          durationMinutes: 30,
+          slug: 'intro',
+          bookingUrl: null,
+        },
+      ]);
+    await expect(service.findEventType('user-1', 'calendly', '   ')).resolves.toBeNull();
+    await expect(service.findEventType('user-1', 'calendly', 'intro')).resolves.toEqual(
+      expect.objectContaining({ eventTypeId: 'et-1' }),
+    );
+    providerEventTypes.mockRestore();
+  });
+
+  it('reports a failure when every connected provider fails to list event types', async () => {
+    const { service } = build();
+    jest.spyOn(service, 'listConnections').mockResolvedValue([
+      { provider: 'calendly', webhookStatus: null },
+      { provider: 'calcom', webhookStatus: 'active' },
+    ] as never);
+    const providerEventTypes = jest
+      .spyOn(
+        service as unknown as { providerEventTypes: () => Promise<unknown> },
+        'providerEventTypes',
+      )
+      .mockRejectedValue(new BookingApiError('calcom', 500, '/v2/event-types'));
+
+    await expect(service.listEventTypes('user-1')).resolves.toEqual(
+      expect.objectContaining({ ok: false }),
+    );
+
+    providerEventTypes
+      .mockReset()
+      .mockRejectedValueOnce(new BookingApiError('calendly', 500, '/event_types'))
+      .mockResolvedValueOnce([
+        {
+          provider: 'calcom',
+          eventTypeId: '7',
+          name: 'Demo',
+          durationMinutes: 15,
+          slug: 'demo',
+          bookingUrl: null,
+        },
+      ]);
+    await expect(service.listEventTypes('user-1')).resolves.toEqual(
+      expect.objectContaining({
+        ok: true,
+        eventTypes: [expect.objectContaining({ eventTypeId: '7' })],
+      }),
+    );
   });
 });
