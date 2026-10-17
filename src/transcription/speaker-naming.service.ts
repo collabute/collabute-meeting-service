@@ -9,6 +9,7 @@ import type { StoredTranscriptChunk } from '../transcript-store/transcript-store
 import {
   acceptSpeakerNames,
   buildNamingTranscript,
+  dominantRemoteLabel,
   uniqueNames,
   unnamedRemoteLabels,
 } from './speaker-naming.util';
@@ -16,14 +17,16 @@ import {
 const NAMING_TRANSCRIPT_MAX_CHARS = 24_000;
 const NAMING_TIMEOUT_MS = 20_000;
 const CALENDAR_MATCH_SLACK_MS = 15 * 60 * 1000;
+const MIN_CALENDAR_OVERLAP_MS = 5 * 60 * 1000;
+const NON_PERSON_EMAIL = /@resource\.calendar\.google\.com$|^(?:room|rooms|conf)[-_.]/iu;
 
 const SPEAKER_NAMING_PROMPT = `You name the speakers in a meeting transcript.
 
 Lines start with a speaker label. "me" is the person who recorded the meeting; their name is given when known. Labels like "them-0" and "them-1" are other voices separated by diarization, so one person can appear under more than one label.
 
-For each label you are asked about, give the person's name only when the transcript shows who it is: they introduce themselves, someone greets or addresses them by name and they answer, or they are the only listed participant who fits. Use a listed participant's full name when one matches. Otherwise name is null.
+For each label you are asked about, give the person's name only when the transcript shows who it is: they introduce themselves, or someone greets, introduces, or addresses them by name and that label is the one who answers. A name mentioned in passing ("I talked to Kenny") is not evidence. Use a listed participant's full name when one matches. Otherwise name is null.
 
-evidence is one line copied exactly from the transcript that shows it, or null. confidence is 0 to 1. Do not guess from voice, topic, or job role alone.`;
+evidence is the text of one transcript line, copied exactly, that contains the name and shows it. Otherwise null. confidence is 0 to 1. Do not guess from voice, topic, or job role.`;
 
 const SpeakerNamesSchema = z.object({
   speakers: z
@@ -66,8 +69,8 @@ export class SpeakerNamingService {
       if (!context) return new Map();
 
       if (context.mode === 'STANDARD' && context.remoteCandidates.length === 1) {
-        const name = context.remoteCandidates[0]!;
-        return new Map(labels.map((label) => [label, name]));
+        const dominant = dominantRemoteLabel(chunks, labels);
+        if (dominant) return new Map([[dominant, context.remoteCandidates[0]!]]);
       }
 
       if (!this.aiService.isAvailable()) return new Map();
@@ -101,7 +104,12 @@ export class SpeakerNamingService {
       });
       if (!output) return new Map();
 
-      const names = acceptSpeakerNames(output.speakers, { labels, candidates, transcript });
+      const names = acceptSpeakerNames(output.speakers, {
+        labels,
+        candidates,
+        transcript,
+        excludedNames: context.mode === 'STANDARD' && context.ownerName ? [context.ownerName] : [],
+      });
       this.logger.log(
         `Named ${names.size}/${labels.length} speaker label(s) for meeting ${meetingId}`,
       );
@@ -208,7 +216,10 @@ export class SpeakerNamingService {
     const overlap = (event: { startTime: Date; endTime: Date }) =>
       Math.min(event.endTime.getTime(), end.getTime()) -
       Math.max(event.startTime.getTime(), start.getTime());
-    const best = [...events].sort((left, right) => overlap(right) - overlap(left))[0];
+    const required = Math.min(MIN_CALENDAR_OVERLAP_MS, (end.getTime() - start.getTime()) / 2);
+    const best = [...events]
+      .filter((event) => overlap(event) > 0 && overlap(event) >= required)
+      .sort((left, right) => overlap(right) - overlap(left))[0];
     if (!best) return [];
 
     const selfEmails = new Set(
@@ -216,7 +227,10 @@ export class SpeakerNamingService {
     );
     return [
       ...(best.attendeeProfiles ?? [])
-        .filter((profile) => !selfEmails.has(profile.email.toLocaleLowerCase()))
+        .filter((profile) => {
+          const email = profile.email.toLocaleLowerCase();
+          return !selfEmails.has(email) && !NON_PERSON_EMAIL.test(email);
+        })
         .map((profile) => profile.displayName),
       best.organizerEmail && !selfEmails.has(best.organizerEmail.toLocaleLowerCase())
         ? best.organizerDisplayName

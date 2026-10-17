@@ -1,8 +1,10 @@
+import { getTableName, type Table } from 'drizzle-orm';
 import type { StoredTranscriptChunk } from '../transcript-store/transcript-store.types';
 import {
   acceptSpeakerNames,
   applySpeakerNames,
   buildNamingTranscript,
+  dominantRemoteLabel,
   unnamedRemoteLabels,
 } from './speaker-naming.util';
 
@@ -25,15 +27,20 @@ function chunk(
   return { speaker, text, startTime: 0, endTime: 1, timestamp: 0, ...overrides };
 }
 
-function drizzleReturning(results: unknown[][]) {
-  const queue = [...results];
-  const select = jest.fn(() => {
-    const result = queue.shift() ?? [];
-    const where = () =>
-      Object.assign(Promise.resolve(result), { limit: () => Promise.resolve(result) });
-    return { from: () => ({ where }) };
-  });
-  return { db: { select } };
+function drizzleReturning(results: Record<string, unknown[]>) {
+  const tables: string[] = [];
+  const select = jest.fn(() => ({
+    from: (table: Table) => {
+      const name = getTableName(table);
+      tables.push(name);
+      const result = results[name] ?? [];
+      return {
+        where: () =>
+          Object.assign(Promise.resolve(result), { limit: () => Promise.resolve(result) }),
+      };
+    },
+  }));
+  return { drizzle: { db: { select } }, tables };
 }
 
 const meeting = {
@@ -47,12 +54,33 @@ const meeting = {
 };
 const owner = { name: 'Behrooz Evans', email: 'behrooz@collabute.ai' };
 
-function service(results: unknown[][], available = true) {
+function calendarEvent(overrides: Record<string, unknown> = {}) {
+  return {
+    startTime: new Date('2026-10-17T10:00:00Z'),
+    endTime: new Date('2026-10-17T10:30:00Z'),
+    attendeeProfiles: [
+      { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
+      { email: 'sarah@acme.com', displayName: 'Sarah Lopez', avatarUrl: null },
+      {
+        email: 'c_123@resource.calendar.google.com',
+        displayName: 'Boardroom',
+        avatarUrl: null,
+      },
+    ],
+    organizerEmail: 'behrooz@collabute.ai',
+    organizerDisplayName: 'Behrooz Evans',
+    selfAttendeeEmail: 'behrooz@collabute.ai',
+    ...overrides,
+  };
+}
+
+function service(results: Record<string, unknown[]>, available = true) {
   const ai = {
     isAvailable: jest.fn().mockReturnValue(available),
     getLanguageModel: jest.fn().mockReturnValue('model'),
   };
-  return new SpeakerNamingService(drizzleReturning(results) as never, ai as never);
+  const { drizzle, tables } = drizzleReturning(results);
+  return { naming: new SpeakerNamingService(drizzle as never, ai as never), tables };
 }
 
 describe('speaker naming utils', () => {
@@ -67,6 +95,21 @@ describe('speaker naming utils', () => {
     ).toEqual(['them-1']);
   });
 
+  it('finds a dominant remote voice only when it carries most of the speech', () => {
+    expect(
+      dominantRemoteLabel(
+        [chunk('them-0', 'a long answer about the roadmap and the launch'), chunk('them-1', 'ok')],
+        ['them-0', 'them-1'],
+      ),
+    ).toBe('them-0');
+    expect(
+      dominantRemoteLabel(
+        [chunk('them-0', 'an answer of some length'), chunk('them-1', 'another answer, as long')],
+        ['them-0', 'them-1'],
+      ),
+    ).toBeNull();
+  });
+
   it('keeps the start and end of long transcripts', () => {
     const chunks = Array.from({ length: 200 }, (_, index) => chunk('them-0', `line ${index}`));
     const transcript = buildNamingTranscript(chunks, null, 400);
@@ -76,13 +119,16 @@ describe('speaker naming utils', () => {
     expect(transcript.length).toBeLessThanOrEqual(420);
   });
 
-  it('accepts only names grounded in quoted transcript lines or known participants', () => {
-    const transcript = [
-      'me (Behrooz Evans): Thanks for joining, Sarah.',
-      'them-0: Happy to be here.',
-      'them-1: I am the CTO.',
-      'them-2: Hi everyone, this is Kenny from support.',
-    ].join('\n');
+  const transcript = [
+    'me (Behrooz Evans): Thanks for joining, Sarah.',
+    'them-0: Happy to be here.',
+    'them-1: I am the CTO.',
+    'them-2: Hi everyone, this is Kenny from support.',
+    'them-1: Kenny, can you share the numbers?',
+    'them-0: Sounds good.',
+  ].join('\n');
+
+  it('accepts self-introductions and the person who answers a greeting', () => {
     const names = acceptSpeakerNames(
       [
         {
@@ -91,14 +137,12 @@ describe('speaker naming utils', () => {
           evidence: 'me (Behrooz Evans): Thanks for joining, Sarah.',
           confidence: 0.9,
         },
-        { label: 'them-1', name: 'Alex', evidence: 'them-1: I am the CTO.', confidence: 0.95 },
         {
           label: 'them-2',
           name: 'Kenny',
           evidence: 'Hi everyone, this is Kenny from support',
           confidence: 0.9,
         },
-        { label: 'them-3', name: 'Nobody', evidence: 'invented line', confidence: 0.99 },
       ],
       {
         labels: ['them-0', 'them-1', 'them-2'],
@@ -109,15 +153,80 @@ describe('speaker naming utils', () => {
     expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez', 'them-2': 'Kenny Meyer' });
   });
 
-  it('rejects low-confidence and unquoted proposals', () => {
+  it('rejects evidence that does not contain the name, even for a listed participant', () => {
     const names = acceptSpeakerNames(
-      [
-        { label: 'them-0', name: 'Sarah', evidence: 'Thanks Sarah', confidence: 0.4 },
-        { label: 'them-1', name: 'Sarah', evidence: 'Sarah said this', confidence: 0.9 },
-      ],
-      { labels: ['them-0', 'them-1'], candidates: [], transcript: 'me: Thanks Sarah' },
+      [{ label: 'them-0', name: 'Sarah Lopez', evidence: 'Sounds good.', confidence: 0.95 }],
+      { labels: ['them-0'], candidates: ['Sarah Lopez'], transcript },
     );
     expect(names.size).toBe(0);
+  });
+
+  it('rejects a speaker who only addresses someone else by name', () => {
+    const names = acceptSpeakerNames(
+      [
+        {
+          label: 'them-1',
+          name: 'Kenny',
+          evidence: 'Kenny, can you share the numbers?',
+          confidence: 0.9,
+        },
+      ],
+      { labels: ['them-1'], candidates: [], transcript },
+    );
+    expect(names.size).toBe(0);
+  });
+
+  it('rejects names spoken in speaker prefixes, invented lines, low confidence and the recorder', () => {
+    const names = acceptSpeakerNames(
+      [
+        {
+          label: 'them-0',
+          name: 'Behrooz Evans',
+          evidence: 'me (Behrooz Evans): Thanks for joining',
+          confidence: 0.99,
+        },
+        { label: 'them-1', name: 'Alex', evidence: 'Alex said this earlier', confidence: 0.99 },
+        { label: 'them-2', name: 'Kenny', evidence: 'this is Kenny from support', confidence: 0.5 },
+      ],
+      {
+        labels: ['them-0', 'them-1', 'them-2'],
+        candidates: [],
+        transcript,
+        excludedNames: ['Behrooz Evans'],
+      },
+    );
+    expect(names.size).toBe(0);
+  });
+
+  it('does not guess between two participants who share a first name', () => {
+    const names = acceptSpeakerNames(
+      [
+        {
+          label: 'them-2',
+          name: 'Kenny',
+          evidence: 'this is Kenny from support',
+          confidence: 0.9,
+        },
+      ],
+      { labels: ['them-2'], candidates: ['Kenny Meyer', 'Kenny Ortiz'], transcript },
+    );
+    expect(Object.fromEntries(names)).toEqual({ 'them-2': 'Kenny' });
+  });
+
+  it('gives one name to one label only, keeping the most confident proposal', () => {
+    const names = acceptSpeakerNames(
+      [
+        { label: 'them-0', name: 'Kenny', evidence: 'this is Kenny from support', confidence: 0.8 },
+        {
+          label: 'them-2',
+          name: 'Kenny',
+          evidence: 'this is Kenny from support',
+          confidence: 0.95,
+        },
+      ],
+      { labels: ['them-0', 'them-2'], candidates: [], transcript },
+    );
+    expect(Object.fromEntries(names)).toEqual({ 'them-2': 'Kenny' });
   });
 
   it('never overwrites a name that browser attribution already found', () => {
@@ -140,37 +249,46 @@ describe('speaker naming utils', () => {
 describe('SpeakerNamingService', () => {
   beforeEach(() => generateText.mockReset());
 
-  it('names every remote label after the only other calendar attendee without a model call', async () => {
-    const naming = service([
-      [meeting],
-      [owner],
-      [],
-      [
-        {
-          startTime: new Date('2026-10-17T10:00:00Z'),
-          endTime: new Date('2026-10-17T10:30:00Z'),
-          attendeeProfiles: [
-            { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
-            { email: 'sarah@acme.com', displayName: 'Sarah Lopez', avatarUrl: null },
-          ],
-          organizerEmail: 'behrooz@collabute.ai',
-          organizerDisplayName: 'Behrooz Evans',
-          selfAttendeeEmail: 'behrooz@collabute.ai',
-        },
-      ],
-    ]);
+  it('names the one remote voice after the only other calendar attendee without a model call', async () => {
+    const { naming, tables } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [calendarEvent()],
+    });
 
     const names = await naming.nameSpeakers('meeting-1', 'org-1', [
       chunk('me', 'hi'),
-      chunk('them-0', 'hello'),
-      chunk('them-1', 'also me'),
+      chunk('them-0', 'hello there, thanks for having me today'),
+      chunk('them-1', 'ok'),
     ]);
 
-    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez', 'them-1': 'Sarah Lopez' });
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez' });
     expect(generateText).not.toHaveBeenCalled();
+    expect(tables).toEqual(['meetings', 'user', 'meeting_participants', 'calendar_events']);
   });
 
-  it('asks the model when there is more than one candidate and keeps grounded answers', async () => {
+  it('ignores a calendar event that does not really overlap the recording', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [
+        calendarEvent({
+          startTime: new Date('2026-10-17T10:28:00Z'),
+          endTime: new Date('2026-10-17T11:00:00Z'),
+        }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', [chunk('them-0', 'hello')]);
+
+    expect(names.size).toBe(0);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual([]);
+  });
+
+  it('asks the model when voices are evenly split and keeps grounded answers', async () => {
     generateText.mockResolvedValue({
       output: {
         speakers: [
@@ -180,19 +298,19 @@ describe('SpeakerNamingService', () => {
             evidence: 'them-0: Kenny here, I can take that.',
             confidence: 0.92,
           },
-          { label: 'them-1', name: 'Priya', evidence: null, confidence: 0.6 },
+          { label: 'them-1', name: 'Priya Shah', evidence: 'Sounds good.', confidence: 0.9 },
         ],
       },
     });
-    const naming = service([
-      [meeting],
-      [owner],
-      [
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [
         { displayName: 'Kenny Meyer', email: 'kenny@acme.com', matchedUserId: null },
         { displayName: 'Priya Shah', email: 'priya@acme.com', matchedUserId: null },
       ],
-      [],
-    ]);
+      calendar_events: [],
+    });
 
     const names = await naming.nameSpeakers('meeting-1', 'org-1', [
       chunk('me', 'Who can take the bug?'),
@@ -205,11 +323,12 @@ describe('SpeakerNamingService', () => {
     expect(request.labelsToName).toEqual(['them-0', 'them-1']);
     expect(request.recorder).toBe('Behrooz Evans');
     expect(request.participants).toEqual(['Kenny Meyer', 'Priya Shah']);
+    expect(generateText.mock.calls[0][0].model).toBe('model');
   });
 
   it('leaves labels unnamed when the model fails', async () => {
     generateText.mockRejectedValue(new Error('timeout'));
-    const naming = service([[meeting], [owner], [], []]);
+    const { naming } = service({ meetings: [meeting], user: [owner] });
 
     await expect(
       naming.nameSpeakers('meeting-1', 'org-1', [chunk('them-0', 'hello')]),
@@ -218,7 +337,7 @@ describe('SpeakerNamingService', () => {
 
   it('includes the recorder as a candidate in meeting-room mode', async () => {
     generateText.mockResolvedValue({ output: { speakers: [] } });
-    const naming = service([[{ ...meeting, mode: 'MEETING_ROOM' }], [owner], [], []]);
+    const { naming } = service({ meetings: [{ ...meeting, mode: 'MEETING_ROOM' }], user: [owner] });
 
     await naming.nameSpeakers('meeting-1', 'org-1', [chunk('them-0', 'hello')]);
 
@@ -228,10 +347,11 @@ describe('SpeakerNamingService', () => {
   });
 
   it('does nothing when every speaker is already named', async () => {
-    const naming = service([]);
-    await expect(
-      naming.nameSpeakers('meeting-1', 'org-1', [chunk('me', 'hi')]),
-    ).resolves.toEqual(new Map());
+    const { naming, tables } = service({});
+    await expect(naming.nameSpeakers('meeting-1', 'org-1', [chunk('me', 'hi')])).resolves.toEqual(
+      new Map(),
+    );
     expect(generateText).not.toHaveBeenCalled();
+    expect(tables).toEqual([]);
   });
 });

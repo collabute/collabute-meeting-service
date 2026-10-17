@@ -41,7 +41,7 @@ import { CaptureOwnershipService } from '../capture/ownership/ownership.service'
 const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
 export const CLOSE_LIVE_SESSIONS_EVENT = 'meeting-service:close-live-sessions';
-const REMOTE_CLOSE_TIMEOUT_MS = 8_000;
+const REMOTE_CLOSE_TIMEOUT_MS = 12_000;
 
 interface CloseLiveSessionsRequest {
   meetingId: string;

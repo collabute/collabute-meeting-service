@@ -104,7 +104,7 @@ describe('AppWebSocketGateway across replicas', () => {
     namespace.serverSideEmitWithAck.mockReturnValue(new Promise(() => {}));
 
     const closing = gateway.closeLiveSessionsEverywhere('meeting-1');
-    await jest.advanceTimersByTimeAsync(8_000);
+    await jest.advanceTimersByTimeAsync(12_000);
 
     await expect(closing).resolves.toBeUndefined();
   });

@@ -6,7 +6,7 @@ import type Redis from 'ioredis';
 import type { Server, ServerOptions } from 'socket.io';
 
 export const WS_ADAPTER_KEY = 'collabute:meeting-service:ws';
-export const WS_ADAPTER_REQUEST_TIMEOUT_MS = 5_000;
+export const WS_ADAPTER_REQUEST_TIMEOUT_MS = 10_000;
 
 export class RedisIoAdapter extends IoAdapter {
   private readonly logger = new Logger(RedisIoAdapter.name);
@@ -36,8 +36,8 @@ export class RedisIoAdapter extends IoAdapter {
     return server;
   }
 
-  async close(server: Server): Promise<void> {
-    await super.close(server);
+  async dispose(): Promise<void> {
+    await super.dispose();
     await Promise.all(
       [this.pubClient, this.subClient].map(async (client) => {
         try {

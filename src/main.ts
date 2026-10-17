@@ -71,9 +71,7 @@ async function bootstrap() {
   app.useLogger(new PinoLoggerService(logger));
 
   const redis = app.get(RedisService);
-  const wsPubClient = redis.createDedicatedConnection('meeting-ws-adapter-pub', {
-    maxRetriesPerRequest: null,
-  });
+  const wsPubClient = redis.createDedicatedConnection('meeting-ws-adapter-pub');
   const wsSubClient = redis.createDedicatedConnection('meeting-ws-adapter-sub', {
     maxRetriesPerRequest: null,
   });
