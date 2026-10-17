@@ -136,6 +136,7 @@ export interface LiveTranscriptionProvider {
   processAudioChunk(chunk: AudioChunkPayload): Promise<void>;
   closeSession(meetingId: string, source: 'system' | 'microphone', generation?: number): void;
   closeAllSessions(meetingId: string, generation?: number): Promise<void>;
+  closeAllActiveSessions?(): Promise<void>;
   getProviderName?(
     meetingId: string,
     generation?: number,

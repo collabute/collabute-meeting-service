@@ -4,11 +4,13 @@ import {
   SubscribeMessage,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  OnGatewayInit,
   ConnectedSocket,
   MessageBody,
 } from '@nestjs/websockets';
 import { Logger, Inject, forwardRef } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
+import type { Namespace } from 'socket.io';
 import { eq } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { createHash, createHmac, timingSafeEqual } from 'crypto';
@@ -38,6 +40,22 @@ import { CaptureOwnershipService } from '../capture/ownership/ownership.service'
 
 const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
+export const CLOSE_LIVE_SESSIONS_EVENT = 'meeting-service:close-live-sessions';
+const REMOTE_CLOSE_TIMEOUT_MS = 8_000;
+
+interface CloseLiveSessionsRequest {
+  meetingId: string;
+  generation: number;
+}
+
+function parseCloseLiveSessionsRequest(value: unknown): CloseLiveSessionsRequest | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { meetingId, generation } = value as Partial<CloseLiveSessionsRequest>;
+  if (typeof meetingId !== 'string' || !meetingId || !Number.isSafeInteger(generation)) {
+    return null;
+  }
+  return { meetingId, generation: generation! };
+}
 
 interface AuthenticatedSocket extends Socket {
   data: {
@@ -103,6 +121,7 @@ function getAllowedOrigins(): string[] {
 
 @WebSocketGateway({
   namespace: '/ws',
+  transports: ['websocket'],
   pingInterval: 20_000,
   pingTimeout: 45_000,
   cors: {
@@ -147,7 +166,9 @@ function getAllowedOrigins(): string[] {
     credentials: true,
   },
 })
-export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class AppWebSocketGateway
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+{
   private readonly logger = new Logger(AppWebSocketGateway.name);
   private readonly clientSpeechSessions = new Map<string, Set<string>>();
   private readonly firstAcceptedAudioChunkLoggedMeetings = new Set<string>();
@@ -160,6 +181,10 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
       throw new Error('WebSocket server not initialized');
     }
     return this._server;
+  }
+
+  private get namespace(): Namespace {
+    return this.server as unknown as Namespace;
   }
 
   constructor(
@@ -175,6 +200,79 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
     private readonly audioService: AudioService,
     private readonly ownership: CaptureOwnershipService,
   ) {}
+
+  afterInit(server: Namespace): void {
+    server.on(CLOSE_LIVE_SESSIONS_EVENT, (request: unknown, ack?: unknown) => {
+      const reply = typeof ack === 'function' ? (ack as (closed: boolean) => void) : () => {};
+      const parsed = parseCloseLiveSessionsRequest(request);
+      if (!parsed) {
+        reply(false);
+        return;
+      }
+      this.realtimeTranscription.closeAllSessions(parsed.meetingId, parsed.generation).then(
+        () => reply(true),
+        (error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(
+            `Failed to close live sessions for meeting ${parsed.meetingId} on request from another replica: ${message}`,
+          );
+          reply(false);
+        },
+      );
+    });
+  }
+
+  async closeLiveSessionsEverywhere(meetingId: string, generation = 0): Promise<void> {
+    await Promise.all([
+      this.realtimeTranscription.closeAllSessions(meetingId, generation),
+      this.closeRemoteLiveSessions(meetingId, generation),
+    ]);
+  }
+
+  async drain(): Promise<void> {
+    const namespace = this.namespace;
+    namespace.server.engine.opts.allowRequest = (_request, callback) =>
+      callback('Server is shutting down', false);
+    for (const socket of namespace.sockets.values()) {
+      socket.conn.close();
+    }
+    await this.realtimeTranscription.closeAllActiveSessions?.();
+  }
+
+  private async closeRemoteLiveSessions(meetingId: string, generation: number): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`timed out after ${REMOTE_CLOSE_TIMEOUT_MS}ms`)),
+        REMOTE_CLOSE_TIMEOUT_MS,
+      );
+    });
+    try {
+      await Promise.race([
+        (async () => {
+          const namespace = this.namespace;
+          if ((await namespace.adapter.serverCount()) <= 1) return;
+          const replies: unknown[] = await namespace.serverSideEmitWithAck(
+            CLOSE_LIVE_SESSIONS_EVENT,
+            { meetingId, generation } satisfies CloseLiveSessionsRequest,
+          );
+          if (replies.some((closed) => closed !== true)) {
+            this.logger.warn(
+              `A replica could not close live sessions for meeting ${meetingId}; its idle cleanup will close them`,
+            );
+          }
+        })(),
+        deadline,
+      ]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Could not close live sessions for meeting ${meetingId} on other replicas: ${message}`,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   async handleConnection(client: AuthenticatedSocket): Promise<void> {
     if (await this.authenticateClientFromInternalContext(client)) {
@@ -429,7 +527,7 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
       await this.assertSocketLocalOwnership(client, meeting, payload.ownership);
 
       if (meeting.captureOccurrenceId && client.data.captureProvenance && payload.ownership) {
-        await this.realtimeTranscription.closeAllSessions(meetingId, payload.ownership.generation);
+        await this.closeLiveSessionsEverywhere(meetingId, payload.ownership.generation);
         await this.ownership.finishLocalAudioEnd({
           provenance: client.data.captureProvenance,
           occurrenceId: meeting.captureOccurrenceId,
@@ -437,7 +535,7 @@ export class AppWebSocketGateway implements OnGatewayConnection, OnGatewayDiscon
           fence: payload.ownership,
         });
       } else {
-        await this.realtimeTranscription.closeAllSessions(meetingId);
+        await this.closeLiveSessionsEverywhere(meetingId);
         await this.meetingsService.endMeeting(meetingId, meeting.organizationId, {
           source: 'audio_end',
         });

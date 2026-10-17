@@ -22,6 +22,9 @@ import { MeetingAiService, PosthogAnalyticsService } from './ai';
 import { CalendarSyncService } from './calendar/calendar-sync.service';
 import { CalendarNotificationService } from './calendar/calendar-notification.service';
 import { WebSocketService } from './websocket/websocket.service';
+import { AppWebSocketGateway } from './websocket/websocket.gateway';
+import { RedisIoAdapter } from './websocket/redis-io.adapter';
+import { RedisService } from './redis/redis.service';
 import { ContextGraphPublisherService, DecisionExtractorService } from './context-graph';
 import { ActionDetectorService } from './context-graph/action-detector.service';
 import { QualityAnalyzerService } from './meetings/services/quality-analyzer.service';
@@ -32,6 +35,17 @@ import { GatewayScheduleClient } from './common/clients/gateway-schedule.client'
 import { CommunicationServiceClient } from './common/clients/communication-service.client';
 import { ScheduleAgentRunner } from './chat/schedule-agent-runner.service';
 import { PinoLoggerService } from './common/services/pino-logger.service';
+
+const WS_DRAIN_TIMEOUT_MS = 15_000;
+const SHUTDOWN_DEADLINE_MS = 25_000;
+
+function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
 
 async function bootstrap() {
   const logger = pino({
@@ -55,6 +69,22 @@ async function bootstrap() {
   });
 
   app.useLogger(new PinoLoggerService(logger));
+
+  const redis = app.get(RedisService);
+  const wsPubClient = redis.createDedicatedConnection('meeting-ws-adapter-pub', {
+    maxRetriesPerRequest: null,
+  });
+  const wsSubClient = redis.createDedicatedConnection('meeting-ws-adapter-sub', {
+    maxRetriesPerRequest: null,
+  });
+  if (wsPubClient && wsSubClient) {
+    app.useWebSocketAdapter(new RedisIoAdapter(app, wsPubClient, wsSubClient));
+  } else if (process.env.NODE_ENV === 'production') {
+    throw new Error('REDIS_URL is required in production so WebSocket events reach every replica');
+  } else {
+    logger.warn('REDIS_URL not configured; WebSocket events only reach clients on this instance');
+  }
+
   app.use(helmet());
   app.use(cookieParser());
   registerRecallWebhookRawBody(app, app.get<CaptureWebhookRuntimeConfig>(CAPTURE_WEBHOOK_CONFIG));
@@ -116,6 +146,36 @@ async function bootstrap() {
   await app.listen(port);
   logger.info(`Meeting Service listening on port ${port}`);
   logger.info(`Health check available at /health and /healthz`);
+
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info(`${signal} received; draining WebSocket clients before exit`);
+    setTimeout(() => {
+      logger.error(`Shutdown exceeded ${SHUTDOWN_DEADLINE_MS}ms; exiting`);
+      process.exit(1);
+    }, SHUTDOWN_DEADLINE_MS).unref();
+    void (async () => {
+      try {
+        await withDeadline(
+          app.get(AppWebSocketGateway).drain(),
+          WS_DRAIN_TIMEOUT_MS,
+          'WebSocket drain',
+        );
+      } catch (error) {
+        logger.warn({ err: error }, 'WebSocket drain did not finish cleanly');
+      }
+      try {
+        await app.close();
+      } catch (error) {
+        logger.error({ err: error }, 'Application shutdown failed');
+      }
+      process.exit(0);
+    })();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 
   // Fire-and-forget: a failed sync must never take the service down.
   void syncInngestApp({

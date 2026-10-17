@@ -180,7 +180,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
     );
 
     expect(result).toEqual({ success: true });
-    expect(realtimeTranscription.closeAllSessions).toHaveBeenCalledWith('meeting-1');
+    expect(realtimeTranscription.closeAllSessions).toHaveBeenCalledWith('meeting-1', 0);
     expect(meetingsService.endMeeting).toHaveBeenCalledWith('meeting-1', 'org-1', {
       source: 'audio_end',
     });

@@ -4,9 +4,13 @@
     "builder": "DOCKERFILE"
   },
   "deploy": {
+    "healthcheckPath": "/healthz",
+    "healthcheckTimeout": 120,
+    "overlapSeconds": 20,
+    "drainingSeconds": 30,
     "multiRegionConfig": {
       "us-east4-eqdc4a": {
-        "numReplicas": 1
+        "numReplicas": 2
       }
     },
     "sleepApplication": false,
