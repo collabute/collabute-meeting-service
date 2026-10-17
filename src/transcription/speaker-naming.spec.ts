@@ -322,6 +322,27 @@ describe('speaker naming utils', () => {
       'Hey Kenny.',
     ],
   ];
+  reject.push(
+    [
+      'me: Okay, thank you, Sarah.\nthem-1: Yesterday I fixed it.',
+      'them-1',
+      'Sarah',
+      'thank you, Sarah.',
+    ],
+    [
+      'me: Hey Sarah, hey Tom, thanks for joining.\nthem-1: Hey!',
+      'them-1',
+      'Sarah',
+      'Hey Sarah, hey Tom',
+    ],
+    [
+      'them-1: Welcome back everyone.\nthem-0: Joining us today is Andrew Skull.\nthem-1: Yeah, super excited.',
+      'them-1',
+      'Andrew Skull',
+      'Joining us today is Andrew Skull.',
+    ],
+    ["them-0: Hi, I'm Sarah.", 'them-0', 'Sarah Lopez', "Hi, I'm Sarah."],
+  );
   it.each(reject)('names nobody for %j', (lines, label, name, evidence) => {
     expect(
       acceptSpeakerNames([{ label, name, evidence, confidence: 0.9 }], {
@@ -355,6 +376,16 @@ describe('speaker naming utils', () => {
       'Thanks for joining, Sarah.',
     ],
   ];
+  accept.push(
+    [
+      'me: Hey, Sarah, good to see you.\nthem-1: You too.',
+      'them-1',
+      'Sarah',
+      'Hey, Sarah, good to see you.',
+    ],
+    ['me: Hi, Sarah! How are you?\nthem-1: Great.', 'them-1', 'Sarah', 'Hi, Sarah! How are you?'],
+    ["me: Go ahead, Kenny, you're up.\nthem-1: Thanks.", 'them-1', 'Kenny', 'Go ahead, Kenny'],
+  );
   it.each(accept)('names the speaker for %j', (lines, label, name, evidence) => {
     expect(
       acceptSpeakerNames([{ label, name, evidence, confidence: 0.9 }], {
