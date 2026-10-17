@@ -10,6 +10,8 @@ import {
 import { TranscriptStoreService } from '../transcript-store';
 import type { TranscriptionResult } from './transcription.types';
 import { resolveSpeakerUserId } from './speaker-attribution.util';
+import { SpeakerNamingService } from './speaker-naming.service';
+import { applySpeakerNames } from './speaker-naming.util';
 import type { StoredTranscriptChunk } from '../transcript-store/transcript-store.types';
 import {
   BROWSER_SPEAKER_ATTRIBUTION,
@@ -41,6 +43,8 @@ export class TranscriptionService {
     @Optional()
     @Inject(BROWSER_SPEAKER_ATTRIBUTION)
     private readonly browserSpeakerAttribution?: BrowserSpeakerAttribution,
+    @Optional()
+    private readonly speakerNaming?: SpeakerNamingService,
   ) {}
 
   async processMeeting(
@@ -94,7 +98,7 @@ export class TranscriptionService {
       throw new TranscriptSnapshotChangedError();
     }
 
-    const attributedChunks = await Promise.all(
+    const browserAttributedChunks = await Promise.all(
       structuredChunks.map(async (chunk) => ({
         ...chunk,
         speakerDisplayName:
@@ -107,6 +111,10 @@ export class TranscriptionService {
           })) ?? chunk.speakerDisplayName,
       })),
     );
+    const speakerNames = this.speakerNaming
+      ? await this.speakerNaming.nameSpeakers(meetingId, organizationId, browserAttributedChunks)
+      : new Map<string, string>();
+    const attributedChunks = applySpeakerNames(browserAttributedChunks, speakerNames);
     const finalTranscript = attributedChunks.some((chunk) => chunk.speakerDisplayName)
       ? this.buildAttributedTranscript(attributedChunks)
       : rawTranscript;

@@ -60,6 +60,27 @@ describe('OrganizationAwareRealtimeTranscriptionService', () => {
     expect(service.getProviderName('meeting-1')).toBe('deepgram');
   });
 
+  it('flushes every live route on this instance when draining', async () => {
+    const policy = {
+      resolve: jest.fn().mockResolvedValue({ provider: 'deepgram', source: 'default' }),
+    };
+    const deepgram = provider();
+    const service = new OrganizationAwareRealtimeTranscriptionService(
+      policy as never,
+      deepgram as never,
+      provider(false, 'soniox') as never,
+    );
+    await service.processAudioChunk(chunk());
+    await service.processAudioChunk(chunk({ meetingId: 'meeting-2', captureGeneration: 3 }));
+
+    await service.closeAllActiveSessions();
+
+    expect(deepgram.closeAllSessions).toHaveBeenCalledWith('meeting-1', 0);
+    expect(deepgram.closeAllSessions).toHaveBeenCalledWith('meeting-2', 3);
+    expect(service.getProviderName('meeting-1')).toBe('pending');
+    expect(service.getProviderName('meeting-2', 3)).toBe('pending');
+  });
+
   it('passes static Persian to Deepgram for a WorkOS-enabled organization', async () => {
     const policy = {
       resolve: jest.fn().mockResolvedValue({

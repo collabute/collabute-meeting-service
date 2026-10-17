@@ -14,6 +14,8 @@ import { SonioxRealtimeTranscriptionService } from './soniox-realtime-transcript
 
 interface ProviderRoute {
   provider: LiveTranscriptionProvider;
+  meetingId: string;
+  generation: number;
   organizationId: string;
   language?: XaiTranscriptionLanguage;
   languageHints?: string[];
@@ -159,6 +161,18 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
     }
   }
 
+  async closeAllActiveSessions(): Promise<void> {
+    const results = await Promise.allSettled(
+      [...this.routes.values()].map((route) =>
+        this.closeAllSessions(route.meetingId, route.generation),
+      ),
+    );
+    const failed = results.filter((result) => result.status === 'rejected').length;
+    if (failed > 0) {
+      this.logger.warn(`Failed to flush ${failed} live transcription route(s) during drain`);
+    }
+  }
+
   getProviderName(meetingId: string, generation = 0): 'deepgram' | 'xai' | 'soniox' | 'pending' {
     const providerName = this.routes.get(this.getCaptureKey(meetingId, generation))?.provider
       .providerName;
@@ -222,6 +236,8 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
 
     const route: ProviderRoute = {
       provider,
+      meetingId,
+      generation,
       organizationId,
       language,
       languageHints: provider.providerName === 'soniox' ? resolved.languageHints : undefined,

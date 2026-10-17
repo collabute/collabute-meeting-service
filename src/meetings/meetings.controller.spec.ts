@@ -61,7 +61,7 @@ describe('MeetingsController', () => {
     assertViewerCanAccessMeeting: jest.Mock;
   };
   let controller: MeetingsControllerType;
-  let realtimeTranscription: { closeAllSessions: jest.Mock };
+  let liveSessions: { closeLiveSessionsEverywhere: jest.Mock };
 
   beforeEach(() => {
     meetingsService = {
@@ -87,7 +87,7 @@ describe('MeetingsController', () => {
         canDelete: false,
       }),
     };
-    realtimeTranscription = { closeAllSessions: jest.fn().mockResolvedValue(undefined) };
+    liveSessions = { closeLiveSessionsEverywhere: jest.fn().mockResolvedValue(undefined) };
 
     controller = new MeetingsController(
       meetingsService as never,
@@ -98,7 +98,7 @@ describe('MeetingsController', () => {
       {} as never,
       {} as never,
       {} as never,
-      realtimeTranscription as never,
+      liveSessions as never,
       { findByMeeting: jest.fn() } as never,
     );
   });
@@ -158,7 +158,7 @@ describe('MeetingsController', () => {
     });
     expect(meetingsService.preflightEndMeeting).toHaveBeenCalledWith('meeting-1', 'org-1');
     expect(meetingsService.endMeeting).toHaveBeenCalledWith('meeting-1', 'org-1');
-    expect(realtimeTranscription.closeAllSessions).toHaveBeenCalledWith('meeting-1');
+    expect(liveSessions.closeLiveSessionsEverywhere).toHaveBeenCalledWith('meeting-1');
   });
 
   it('still blocks members without meeting write access', async () => {
@@ -174,7 +174,7 @@ describe('MeetingsController', () => {
       ForbiddenException,
     );
     expect(meetingsService.endMeeting).not.toHaveBeenCalled();
-    expect(realtimeTranscription.closeAllSessions).not.toHaveBeenCalled();
+    expect(liveSessions.closeLiveSessionsEverywhere).not.toHaveBeenCalled();
     await expect(controller.delete(memberUser, 'meeting-1')).rejects.toThrow(ForbiddenException);
     expect(meetingsService.delete).not.toHaveBeenCalled();
   });
@@ -205,13 +205,13 @@ describe('MeetingsController', () => {
     await expect(controller.endMeeting(adminUser, 'foreign-meeting')).rejects.toThrow(
       'Meeting not found',
     );
-    expect(realtimeTranscription.closeAllSessions).not.toHaveBeenCalled();
+    expect(liveSessions.closeLiveSessionsEverywhere).not.toHaveBeenCalled();
     expect(meetingsService.endMeeting).not.toHaveBeenCalled();
   });
 
   it('waits for the provider tail flush before starting final processing', async () => {
     let finishClose: (() => void) | undefined;
-    realtimeTranscription.closeAllSessions.mockReturnValue(
+    liveSessions.closeLiveSessionsEverywhere.mockReturnValue(
       new Promise<void>((resolve) => {
         finishClose = resolve;
       }),
@@ -234,7 +234,7 @@ describe('MeetingsController', () => {
     await expect(controller.endMeeting(memberUser, 'meeting-1')).rejects.toThrow(
       'Ownership-backed meetings must end through the fenced audio-end lifecycle',
     );
-    expect(realtimeTranscription.closeAllSessions).not.toHaveBeenCalled();
+    expect(liveSessions.closeLiveSessionsEverywhere).not.toHaveBeenCalled();
     expect(meetingsService.endMeeting).not.toHaveBeenCalled();
   });
 });
