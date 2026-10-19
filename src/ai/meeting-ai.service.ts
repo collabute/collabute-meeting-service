@@ -48,8 +48,47 @@ export interface BriefResult {
 
 export interface BriefStreamResult {
   textStream: AsyncGenerator<string>;
-  titlePromise: Promise<string>;
+  /** Titles the meeting from the finished summary; call once textStream is drained. */
+  generateTitle: (summary: string) => Promise<string>;
   aiModel: string;
+}
+
+/** What the title is generated from: the summary when there is one, else the transcript. */
+interface TitleSource {
+  summary?: string;
+  transcript: string;
+}
+
+const SUMMARY_FAILED_TEXT = 'Summary generation failed.';
+const MAX_TITLE_LENGTH = 100;
+const MAX_TITLE_WORDS = 12;
+
+/**
+ * Pulls a usable title out of raw model output. The model sometimes reasons
+ * before answering, so take the last line that looks like a title and reject
+ * anything that reads like a sentence. Returns '' when nothing qualifies.
+ */
+export function cleanGeneratedTitle(raw: string): string {
+  const lines = raw
+    .split('\n')
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^(?:[#>*\-\s]+)/, '')
+        .replace(/^title\s*\**\s*:\s*\**\s*/i, '')
+        .replace(/^["'“”‘’«»`]+|["'“”‘’«»`*]+$/g, '')
+        .replace(/[.。!?؟:]+$/, '')
+        .trim(),
+    )
+    .filter(Boolean);
+
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (line.length <= MAX_TITLE_LENGTH && line.split(/\s+/).length <= MAX_TITLE_WORDS) {
+      return line;
+    }
+  }
+  return '';
 }
 
 /** Result from background enrichment processing (Phase 2) */
@@ -165,29 +204,25 @@ export class MeetingAiService {
       ]);
 
       const summarySpan = trace?.span({ name: 'generate-summary' });
-      const titleSpan = trace?.span({ name: 'generate-title' });
 
-      const [summary, title] = await Promise.all([
-        this.generateSummary(
-          rawTranscript,
-          memoryContext.summary,
-          this.buildMeetingAnalyticsContext('brief_summary', meetingId, userId, organizationId),
-          overviewLanguage,
-        ).then((r) => {
-          summarySpan?.end({ output: { length: r.length } });
-          return r;
-        }),
-        this.generateTitle(
-          rawTranscript,
-          calendarEventTitle,
-          memoryContext.title,
-          this.buildMeetingAnalyticsContext('brief_title', meetingId, userId, organizationId),
-          overviewLanguage,
-        ).then((r) => {
-          titleSpan?.end({ output: { length: r.length } });
-          return r;
-        }),
-      ]);
+      // The title is written from the summary, which has read the whole meeting.
+      const summary = await this.generateSummary(
+        rawTranscript,
+        memoryContext.summary,
+        this.buildMeetingAnalyticsContext('brief_summary', meetingId, userId, organizationId),
+        overviewLanguage,
+      );
+      summarySpan?.end({ output: { length: summary.length } });
+
+      const titleSpan = trace?.span({ name: 'generate-title' });
+      const title = await this.generateTitle(
+        { summary, transcript: rawTranscript },
+        calendarEventTitle,
+        memoryContext.title,
+        this.buildMeetingAnalyticsContext('brief_title', meetingId, userId, organizationId),
+        overviewLanguage,
+      );
+      titleSpan?.end({ output: { length: title.length } });
 
       this.logger.log(`Brief generation complete: summary=${summary.length} chars`);
 
@@ -209,8 +244,8 @@ export class MeetingAiService {
   }
 
   /**
-   * Fast path streaming brief. Title generation is started in parallel and does
-   * not block the summary text stream.
+   * Fast path streaming brief. The title is generated from the finished summary
+   * via `generateTitle`, so it never blocks the summary text stream.
    */
   async streamBrief(
     rawTranscript: string,
@@ -227,13 +262,14 @@ export class MeetingAiService {
       this.getBriefMemoryContext(userId, organizationId, meetingId),
       this.getOverviewLanguage(organizationId),
     ]);
-    const titlePromise = this.generateTitle(
-      rawTranscript,
-      calendarEventTitle,
-      memoryContext.title,
-      this.buildMeetingAnalyticsContext('brief_title_stream', meetingId, userId, organizationId),
-      overviewLanguage,
-    );
+    const generateTitle = (summary: string) =>
+      this.generateTitle(
+        { summary, transcript: rawTranscript },
+        calendarEventTitle,
+        memoryContext.title,
+        this.buildMeetingAnalyticsContext('brief_title_stream', meetingId, userId, organizationId),
+        overviewLanguage,
+      );
 
     return {
       textStream: this.streamSummary(
@@ -242,7 +278,7 @@ export class MeetingAiService {
         this.buildMeetingAnalyticsContext('brief_summary_stream', meetingId, userId, organizationId),
         overviewLanguage,
       ),
-      titlePromise,
+      generateTitle,
       aiModel: this.model,
     };
   }
@@ -475,13 +511,12 @@ export class MeetingAiService {
         memoryContext.topics = topicsMem.systemPromptAddendum;
       }
 
-      // Run cleaning, summary, title, and topic extraction in parallel with spans
+      // Run cleaning, summary (then title), and topic extraction in parallel with spans
       const cleanSpan = trace?.span({ name: 'clean-transcript' });
       const summarySpan = trace?.span({ name: 'generate-summary' });
-      const titleSpan = trace?.span({ name: 'generate-title' });
       const topicsSpan = trace?.span({ name: 'extract-topics' });
 
-      const [cleanedText, summary, title, topics] = await Promise.all([
+      const [cleanedText, { summary, title }, topics] = await Promise.all([
         this.cleanTranscript(
           rawTranscript,
           this.buildMeetingAnalyticsContext('transcript_clean', meetingId, userId, organizationId),
@@ -499,19 +534,23 @@ export class MeetingAiService {
             organizationId,
           ),
           overviewLanguage,
-        ).then((r) => {
-          summarySpan?.end({ output: { length: r.length } });
-          return r;
-        }),
-        this.generateTitle(
-          rawTranscript,
-          calendarEventTitle,
-          memoryContext.title,
-          this.buildMeetingAnalyticsContext('transcript_title', meetingId, userId, organizationId),
-          overviewLanguage,
-        ).then((r) => {
-          titleSpan?.end({ output: { length: r.length } });
-          return r;
+        ).then(async (summary) => {
+          summarySpan?.end({ output: { length: summary.length } });
+          const titleSpan = trace?.span({ name: 'generate-title' });
+          const title = await this.generateTitle(
+            { summary, transcript: rawTranscript },
+            calendarEventTitle,
+            memoryContext.title,
+            this.buildMeetingAnalyticsContext(
+              'transcript_title',
+              meetingId,
+              userId,
+              organizationId,
+            ),
+            overviewLanguage,
+          );
+          titleSpan?.end({ output: { length: title.length } });
+          return { summary, title };
         }),
         this.extractTopics(
           rawTranscript,
@@ -625,7 +664,7 @@ ${rawTranscript}`;
       this.logger.error(
         `Failed to generate summary (${category.errorName}/${category.errorCode})`,
       );
-      return 'Summary generation failed.';
+      return SUMMARY_FAILED_TEXT;
     }
   }
 
@@ -648,18 +687,13 @@ ${rawTranscript}`;
   }
 
   private async generateTitle(
-    rawTranscript: string,
+    source: TitleSource,
     calendarEventTitle?: string,
     memoryAddendum?: string,
     analytics?: LlmAnalyticsContext,
     language?: 'fa' | null,
   ): Promise<string> {
-    const prompt = this.buildTitlePrompt(
-      rawTranscript,
-      calendarEventTitle,
-      memoryAddendum,
-      language,
-    );
+    const prompt = this.buildTitlePrompt(source, calendarEventTitle, memoryAddendum, language);
 
     try {
       const title = await this.aiService.generateChatText({
@@ -667,12 +701,7 @@ ${rawTranscript}`;
         messages: [{ role: 'user', content: prompt }],
         analytics,
       });
-      // Clean up: remove quotes, trim, ensure reasonable length
-      const cleanedTitle = title
-        .replace(/^["']|["']$/g, '')
-        .trim()
-        .slice(0, 100);
-      return cleanedTitle || calendarEventTitle || 'Untitled Meeting';
+      return cleanGeneratedTitle(title) || calendarEventTitle || 'Untitled Meeting';
     } catch (error) {
       const category = meetingAiErrorMetadata(error);
       this.logger.error(
@@ -732,21 +761,29 @@ ${rawTranscript}`;
   }
 
   private buildTitlePrompt(
-    rawTranscript: string,
+    source: TitleSource,
     calendarEventTitle?: string,
     memoryAddendum?: string,
     language?: 'fa' | null,
   ): string {
+    // The summary covers the whole meeting in a few hundred words; the
+    // transcript is only used when there is no usable summary.
+    const summary = source.summary?.trim();
+    const content =
+      summary && summary !== SUMMARY_FAILED_TEXT
+        ? `Meeting summary:\n${summary}`
+        : `Transcript:\n${source.transcript}`;
+
     let contextSection = '';
     if (memoryAddendum) {
-      contextSection = `\nRECENT MEETING TITLES (maintain naming consistency):\n${memoryAddendum}\n`;
+      contextSection = `\nNAMING STYLE REFERENCE:\n${memoryAddendum}\nUse these only to match language, casing, and terminology. They describe OTHER meetings: do not reuse their topics, words, or framing unless this meeting is clearly about the same subject.\n`;
     }
 
     return `Generate a concise, descriptive title for this meeting.
 
 RULES:
 1. 3-6 words maximum
-2. Capture the PRIMARY topic or decision, not the meeting type
+2. Capture the PRIMARY topic or decision of the meeting as a whole, not the meeting type and not a remark from the opening minutes
 3. Good examples: "Q4 Revenue Forecast Review", "API Auth Architecture Decision", "Sprint 12 Kickoff Planning"
 4. Bad examples: "Team Meeting", "Weekly Sync", "Discussion About Things", "Meeting Notes"
 ${
@@ -754,13 +791,12 @@ ${
         ? '5. Write the title in Persian (Farsi), whatever language the transcript or calendar title is in. Keep names, product names, and technical terms as spoken.'
         : '5. Title Case capitalization'
     }
-6. If transcript is too short/unclear AND a calendar title exists, refine the calendar title to be more specific
+6. If the content is too short/unclear AND a calendar title exists, refine the calendar title to be more specific
 ${calendarEventTitle ? `\nCALENDAR EVENT TITLE (use as fallback or refinement source): ${calendarEventTitle}` : ''}${contextSection}
 
-OUTPUT: Only the title. No quotes, no explanation, no punctuation at the end.
+OUTPUT: Only the title on a single line. No quotes, no explanation, no punctuation at the end.
 
-Transcript:
-${rawTranscript.slice(0, 8000)}`;
+${content}`;
   }
 
   private async generateEmbedding(
