@@ -599,7 +599,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 });
               }
 
-              const title = await stream.titlePromise;
+              const title = await stream.generateTitle(summary);
               const result: BriefResult = {
                 title,
                 summary,

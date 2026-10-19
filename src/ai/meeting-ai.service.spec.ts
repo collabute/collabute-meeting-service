@@ -13,7 +13,7 @@ jest.mock('ai', () => ({
 }));
 
 import type { GatewayMemoryClient, MemoryInjectionResponse } from '../common';
-import { MeetingAiService } from './meeting-ai.service';
+import { cleanGeneratedTitle, MeetingAiService } from './meeting-ai.service';
 import type { PosthogAnalyticsService, PosthogTraceHandle } from './posthog-analytics.service';
 import type { VercelAiService } from './vercel-ai.service';
 import type { OrganizationTranscriptionPolicyService } from '../transcription/organization-transcription-policy.service';
@@ -285,5 +285,120 @@ describe('MeetingAiService overview language', () => {
     expect(summaryPrompt()).not.toContain('Persian');
     expect(titlePrompt()).toContain('Title Case capitalization');
     expect(titlePrompt()).not.toContain('Persian');
+  });
+});
+
+describe('MeetingAiService title generation', () => {
+  function createService(summary: string | Error, titleMemory = '') {
+    const generateChatText = jest.fn(
+      async (request: Parameters<VercelAiService['generateChatText']>[0]): Promise<string> => {
+        const prompt = request.messages[0]?.content;
+        if (typeof prompt === 'string' && prompt.startsWith('Generate a concise')) {
+          return 'HR Platform Review';
+        }
+        if (summary instanceof Error) throw summary;
+        return summary;
+      },
+    );
+    const aiService = {
+      isAvailable: jest.fn(() => true),
+      generateChatText,
+    } as Pick<VercelAiService, 'isAvailable' | 'generateChatText'>;
+    const service = new MeetingAiService(
+      aiService as VercelAiService,
+      createAnalyticsFake().analytics as PosthogAnalyticsService,
+      createMemoryFake(async ({ intentType }) => ({
+        ...EMPTY_MEMORY,
+        systemPromptAddendum: intentType === 'title' ? titleMemory : '',
+      })) as GatewayMemoryClient,
+    );
+    const titlePrompt = () =>
+      generateChatText.mock.calls
+        .map(([request]) => request.messages[0]?.content)
+        .find(
+          (content): content is string =>
+            typeof content === 'string' && content.startsWith('Generate a concise'),
+        );
+    return { service, titlePrompt };
+  }
+
+  const opening = 'Quick note: we moved PFM out of the business lines. ';
+  const transcript = opening + 'Attendance and leave rules for the HR platform. '.repeat(400);
+
+  it('titles the meeting from its summary instead of the transcript opening', async () => {
+    const { service, titlePrompt } = createService('## Overview\nReview of the HR platform.');
+
+    await service.generateBrief(transcript, undefined, 'meeting-1', 'user-1', 'organization-1');
+
+    expect(titlePrompt()).toContain('Meeting summary:\n## Overview\nReview of the HR platform.');
+    expect(titlePrompt()).not.toContain(opening);
+  });
+
+  it('falls back to the whole transcript when the summary failed', async () => {
+    const { service, titlePrompt } = createService(new Error('provider down'));
+
+    await service.generateBrief(transcript, undefined, 'meeting-1', 'user-1', 'organization-1');
+
+    expect(titlePrompt()).toContain(`Transcript:\n${transcript}`);
+  });
+
+  it('titles the streamed brief from the summary it is given', async () => {
+    const { service, titlePrompt } = createService('unused');
+
+    const stream = await service.streamBrief(
+      transcript,
+      undefined,
+      'meeting-1',
+      'user-1',
+      'organization-1',
+    );
+    await expect(stream.generateTitle('Streamed HR platform summary')).resolves.toBe(
+      'HR Platform Review',
+    );
+
+    expect(titlePrompt()).toContain('Meeting summary:\nStreamed HR platform summary');
+  });
+
+  it('treats recent titles as a style reference, not topics to reuse', async () => {
+    const { service, titlePrompt } = createService(
+      'Summary',
+      'Titles of other recent meetings (style reference only):\n- Business Line 2 Checkpoint Review',
+    );
+
+    await service.generateBrief(transcript, undefined, 'meeting-1', 'user-1', 'organization-1');
+
+    expect(titlePrompt()).toContain('NAMING STYLE REFERENCE:');
+    expect(titlePrompt()).toContain('do not reuse their topics, words, or framing');
+    expect(titlePrompt()).not.toContain('maintain naming consistency');
+  });
+});
+
+describe('cleanGeneratedTitle', () => {
+  it('strips quotes, labels, and trailing punctuation', () => {
+    expect(cleanGeneratedTitle('"Q4 Revenue Forecast Review."')).toBe('Q4 Revenue Forecast Review');
+    expect(cleanGeneratedTitle('**Title:** API Auth Decision')).toBe('API Auth Decision');
+    expect(cleanGeneratedTitle('«مرور پلتفرم منابع انسانی دفتر»')).toBe(
+      'مرور پلتفرم منابع انسانی دفتر',
+    );
+  });
+
+  it('keeps the title line when the model reasons first', () => {
+    const raw = [
+      'Here the transcript is messy, but the main topics are the PFM handover, HR culture content, and the journal tool.',
+      '',
+      'Title in Persian:',
+      '',
+      'ارزیابی روزانه عملکرد و مدیریت ژورنال',
+    ].join('\n');
+
+    expect(cleanGeneratedTitle(raw)).toBe('ارزیابی روزانه عملکرد و مدیریت ژورنال');
+  });
+
+  it('returns empty when the output is only prose', () => {
+    expect(
+      cleanGeneratedTitle(
+        'The meeting covered many different subjects and it is hard to pick one clear primary topic for it.',
+      ),
+    ).toBe('');
   });
 });
