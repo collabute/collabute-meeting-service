@@ -1488,10 +1488,14 @@ export class MeetingsService {
 
     this.logger.log(`Regenerating summary for meeting ${meetingId}`);
 
-    // Generate new summary and title (pass current title as fallback)
+    // Generate new summary and title (pass current title as fallback), in the
+    // language of the user who recorded the meeting
     const result = await this.meetingAi.processTranscript(
       transcription.fullText,
       meeting.title || undefined,
+      meetingId,
+      meeting.createdBy ?? undefined,
+      organizationId,
     );
 
     const topicsForSummary = result.topics.map((topic) => ({

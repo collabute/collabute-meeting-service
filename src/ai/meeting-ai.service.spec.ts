@@ -52,8 +52,9 @@ function createAnalyticsFake() {
 
 function createMemoryFake(
   getMemory: GatewayMemoryClient['getMemory'] = async () => EMPTY_MEMORY,
-): Pick<GatewayMemoryClient, 'getMemory'> {
-  return { getMemory };
+  getUserLanguage: GatewayMemoryClient['getUserLanguage'] = async () => null,
+): Pick<GatewayMemoryClient, 'getMemory' | 'getUserLanguage'> {
+  return { getMemory, getUserLanguage };
 }
 
 describe('MeetingAiService analytics privacy', () => {
@@ -236,7 +237,7 @@ describe('MeetingAiService analytics privacy', () => {
 });
 
 describe('MeetingAiService overview language', () => {
-  function createService(language: 'fa' | null) {
+  function createService(language: 'fa' | null, savedLanguage: string | null = null) {
     const generateChatText = jest.fn(
       async (_request: Parameters<VercelAiService['generateChatText']>[0]): Promise<string> =>
         'Generated',
@@ -246,10 +247,11 @@ describe('MeetingAiService overview language', () => {
       generateChatText,
     } as Pick<VercelAiService, 'isAvailable' | 'generateChatText'>;
     const overviewLanguage = jest.fn(async (_organizationId: string) => language);
+    const getUserLanguage = jest.fn(async (_userId: string) => savedLanguage);
     const service = new MeetingAiService(
       aiService as VercelAiService,
       createAnalyticsFake().analytics as PosthogAnalyticsService,
-      createMemoryFake() as GatewayMemoryClient,
+      createMemoryFake(undefined, getUserLanguage) as GatewayMemoryClient,
       { overviewLanguage } as Pick<
         OrganizationTranscriptionPolicyService,
         'overviewLanguage'
@@ -264,14 +266,16 @@ describe('MeetingAiService overview language', () => {
         );
     const summaryPrompt = () => promptStartingWith('Summarize this meeting');
     const titlePrompt = () => promptStartingWith('Generate a concise');
-    return { service, overviewLanguage, summaryPrompt, titlePrompt };
+    return { service, overviewLanguage, getUserLanguage, summaryPrompt, titlePrompt };
   }
 
   it('asks for a Persian overview and title when the organization transcribes in Persian', async () => {
-    const { service, overviewLanguage, summaryPrompt, titlePrompt } = createService('fa');
+    const { service, overviewLanguage, getUserLanguage, summaryPrompt, titlePrompt } =
+      createService('fa');
 
     await service.generateBrief('Transcript', undefined, 'meeting-1', 'user-1', 'organization-1');
 
+    expect(getUserLanguage).toHaveBeenCalledWith('user-1');
     expect(overviewLanguage).toHaveBeenCalledWith('organization-1');
     expect(summaryPrompt()).toContain('Write the entire brief in Persian (Farsi)');
     expect(titlePrompt()).toContain('Write the title in Persian (Farsi)');
@@ -285,6 +289,35 @@ describe('MeetingAiService overview language', () => {
     expect(summaryPrompt()).not.toContain('Persian');
     expect(titlePrompt()).toContain('Title Case capitalization');
     expect(titlePrompt()).not.toContain('Persian');
+  });
+
+  it('keeps English when the owner chose it, even in a Persian organization', async () => {
+    const { service, overviewLanguage, summaryPrompt, titlePrompt } = createService('fa', 'en');
+
+    await service.generateBrief('Transcript', undefined, 'meeting-1', 'user-1', 'organization-1');
+
+    expect(overviewLanguage).not.toHaveBeenCalled();
+    expect(summaryPrompt()).not.toContain('Persian');
+    expect(titlePrompt()).toContain('Title Case capitalization');
+    expect(titlePrompt()).not.toContain('Persian');
+  });
+
+  it("writes in the owner's language when the organization has no default", async () => {
+    const { service, summaryPrompt, titlePrompt } = createService(null, 'ar');
+
+    await service.generateBrief('Transcript', undefined, 'meeting-1', 'user-1', 'organization-1');
+
+    expect(summaryPrompt()).toContain('Write the entire brief in Arabic');
+    expect(titlePrompt()).toContain('Write the title in Arabic');
+  });
+
+  it('falls back to the organization when the saved language is not one the app offers', async () => {
+    const { service, overviewLanguage, summaryPrompt } = createService('fa', 'de');
+
+    await service.generateBrief('Transcript', undefined, 'meeting-1', 'user-1', 'organization-1');
+
+    expect(overviewLanguage).toHaveBeenCalledWith('organization-1');
+    expect(summaryPrompt()).toContain('Write the entire brief in Persian (Farsi)');
   });
 });
 
