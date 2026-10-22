@@ -164,6 +164,8 @@ export interface TrustEvaluationRequest {
 const TIMEOUT = 5000;
 /** Company-brain reads embed the query and run a vector search; 5s timed out in production. */
 const COMPANY_BRAIN_READ_TIMEOUT = 12_000;
+/** Read before every meeting overview; a slow gateway falls back to the organization default. */
+const USER_LANGUAGE_TIMEOUT = 1500;
 
 const TRUST_UNAVAILABLE_PROFILE: TrustProfile = {
   score: 54,
@@ -218,6 +220,21 @@ export class GatewayMemoryClient {
     } catch (error) {
       this.logger.warn('Folder instructions lookup failed', error);
       return [];
+    }
+  }
+
+  /** The language the user's app is set to, or null when never saved or the gateway can't say. */
+  async getUserLanguage(userId: string): Promise<string | null> {
+    try {
+      const response = await this.post<{ language?: string | null }>(
+        '/internal/context/user-language',
+        { userId },
+        USER_LANGUAGE_TIMEOUT,
+      );
+      return response.language ?? null;
+    } catch (error) {
+      this.logger.warn(`User language lookup failed for user ${userId}`, error);
+      return null;
     }
   }
 
