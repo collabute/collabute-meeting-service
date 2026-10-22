@@ -127,6 +127,8 @@ export const EnvSchema = z
       .default(DEFAULT_INNGEST_SERVE_PATH),
     INNGEST_CHECKPOINTING_ENABLED: z.enum(['true', 'false']).default('false'),
     INNGEST_STREAMING_ENABLED: z.enum(['true', 'false']).default('false'),
+    /** Chat model reasoning depth; lower streams faster. Unset keeps `high`. */
+    CHAT_REASONING_EFFORT: z.enum(['low', 'medium', 'high']).optional(),
     MEETING_PROCESSING_OUTBOX_MODE: z.enum(['direct', 'dual', 'outbox']).optional(),
     MEETING_PROCESSING_DISPATCH_MODE: z.enum(['direct', 'dual', 'outbox']).optional(),
 
