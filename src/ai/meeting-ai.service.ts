@@ -60,6 +60,27 @@ interface TitleSource {
 }
 
 const SUMMARY_FAILED_TEXT = 'Summary generation failed.';
+
+/**
+ * Languages the desktop app can be set to (collabute-desktop
+ * src/shared/i18n/languages.ts), named as the prompts should write them.
+ */
+const OVERVIEW_LANGUAGE_NAMES = {
+  en: 'English',
+  fa: 'Persian (Farsi)',
+  ar: 'Arabic',
+} as const;
+
+export type OverviewLanguage = keyof typeof OVERVIEW_LANGUAGE_NAMES;
+
+function isOverviewLanguage(value: unknown): value is OverviewLanguage {
+  return typeof value === 'string' && Object.hasOwn(OVERVIEW_LANGUAGE_NAMES, value);
+}
+
+/** The language to ask for in prompts; null for English, which the prompts already use. */
+function overviewLanguageName(language?: OverviewLanguage | null): string | null {
+  return language && language !== 'en' ? OVERVIEW_LANGUAGE_NAMES[language] : null;
+}
 const MAX_TITLE_LENGTH = 100;
 const MAX_TITLE_WORDS = 12;
 
@@ -136,8 +157,18 @@ export class MeetingAiService {
     private readonly transcriptionPolicy?: OrganizationTranscriptionPolicyService,
   ) {}
 
-  /** Persian for organizations transcribed in Persian; null (English) otherwise or on failure. */
-  private async getOverviewLanguage(organizationId?: string): Promise<'fa' | null> {
+  /**
+   * The meeting owner's app language. The organization's Persian transcription
+   * flags only decide when the owner has never saved one. Null means English.
+   */
+  private async getOverviewLanguage(
+    ownerId?: string,
+    organizationId?: string,
+  ): Promise<OverviewLanguage | null> {
+    if (ownerId) {
+      const saved = await this.gatewayMemory.getUserLanguage(ownerId);
+      if (isOverviewLanguage(saved)) return saved;
+    }
     if (!organizationId || !this.transcriptionPolicy) return null;
     try {
       return await this.transcriptionPolicy.overviewLanguage(organizationId);
@@ -200,7 +231,7 @@ export class MeetingAiService {
     try {
       const [memoryContext, overviewLanguage] = await Promise.all([
         this.getBriefMemoryContext(userId, organizationId, meetingId),
-        this.getOverviewLanguage(organizationId),
+        this.getOverviewLanguage(userId, organizationId),
       ]);
 
       const summarySpan = trace?.span({ name: 'generate-summary' });
@@ -260,7 +291,7 @@ export class MeetingAiService {
 
     const [memoryContext, overviewLanguage] = await Promise.all([
       this.getBriefMemoryContext(userId, organizationId, meetingId),
-      this.getOverviewLanguage(organizationId),
+      this.getOverviewLanguage(userId, organizationId),
     ]);
     const generateTitle = (summary: string) =>
       this.generateTitle(
@@ -484,7 +515,7 @@ export class MeetingAiService {
     try {
       // Fetch memory context for summary, title, and topic extraction in parallel
       const memoryContext = { summary: '', title: '', topics: '' };
-      const overviewLanguage = await this.getOverviewLanguage(organizationId);
+      const overviewLanguage = await this.getOverviewLanguage(userId, organizationId);
       if (userId && organizationId) {
         const [summaryMem, titleMem, topicsMem] = await Promise.all([
           this.gatewayMemory.getMemory({
@@ -648,7 +679,7 @@ ${rawTranscript}`;
     rawTranscript: string,
     memoryAddendum?: string,
     analytics?: LlmAnalyticsContext,
-    language?: 'fa' | null,
+    language?: OverviewLanguage | null,
   ): Promise<string> {
     const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum, language);
 
@@ -672,7 +703,7 @@ ${rawTranscript}`;
     rawTranscript: string,
     memoryAddendum?: string,
     analytics?: LlmAnalyticsContext,
-    language?: 'fa' | null,
+    language?: OverviewLanguage | null,
   ): AsyncGenerator<string> {
     const prompt = this.buildSummaryPrompt(rawTranscript, memoryAddendum, language);
     const stream = this.aiService.streamChatText({
@@ -691,7 +722,7 @@ ${rawTranscript}`;
     calendarEventTitle?: string,
     memoryAddendum?: string,
     analytics?: LlmAnalyticsContext,
-    language?: 'fa' | null,
+    language?: OverviewLanguage | null,
   ): Promise<string> {
     const prompt = this.buildTitlePrompt(source, calendarEventTitle, memoryAddendum, language);
 
@@ -714,8 +745,9 @@ ${rawTranscript}`;
   private buildSummaryPrompt(
     rawTranscript: string,
     memoryAddendum?: string,
-    language?: 'fa' | null,
+    language?: OverviewLanguage | null,
   ): string {
+    const languageName = overviewLanguageName(language);
     let contextSection = '';
     if (memoryAddendum) {
       contextSection = `\n\nORGANIZATIONAL CONTEXT (use to align terminology and reference past meetings):\n${memoryAddendum}\n`;
@@ -750,9 +782,9 @@ RULES:
 3. Scale length to meeting: short (<15 min) ~100 words, medium ~200 words, long (>45 min) ~300 words
 4. Use specific language: "Agreed to use PostgreSQL" not "Discussed database options"
 5. No preamble ("Here's a summary of...") — start directly with the Overview${
-      language === 'fa'
+      languageName
         ? `
-6. Write the entire brief in Persian (Farsi), including every section heading, whatever language the transcript is in. Keep people's names, product names, and technical terms as spoken.`
+6. Write the entire brief in ${languageName}, including every section heading, whatever language the transcript is in. Keep people's names, product names, and technical terms as spoken.`
         : ''
     }
 
@@ -764,7 +796,7 @@ ${rawTranscript}`;
     source: TitleSource,
     calendarEventTitle?: string,
     memoryAddendum?: string,
-    language?: 'fa' | null,
+    language?: OverviewLanguage | null,
   ): string {
     // The summary covers the whole meeting in a few hundred words; the
     // transcript is only used when there is no usable summary.
@@ -774,6 +806,7 @@ ${rawTranscript}`;
         ? `Meeting summary:\n${summary}`
         : `Transcript:\n${source.transcript}`;
 
+    const languageName = overviewLanguageName(language);
     let contextSection = '';
     if (memoryAddendum) {
       contextSection = `\nNAMING STYLE REFERENCE:\n${memoryAddendum}\nUse these only to match language, casing, and terminology. They describe OTHER meetings: do not reuse their topics, words, or framing unless this meeting is clearly about the same subject.\n`;
@@ -787,8 +820,8 @@ RULES:
 3. Good examples: "Q4 Revenue Forecast Review", "API Auth Architecture Decision", "Sprint 12 Kickoff Planning"
 4. Bad examples: "Team Meeting", "Weekly Sync", "Discussion About Things", "Meeting Notes"
 ${
-      language === 'fa'
-        ? '5. Write the title in Persian (Farsi), whatever language the transcript or calendar title is in. Keep names, product names, and technical terms as spoken.'
+      languageName
+        ? `5. Write the title in ${languageName}, whatever language the transcript or calendar title is in. Keep names, product names, and technical terms as spoken.`
         : '5. Title Case capitalization'
     }
 6. If the content is too short/unclear AND a calendar title exists, refine the calendar title to be more specific
