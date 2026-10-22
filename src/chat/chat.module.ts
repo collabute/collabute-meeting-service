@@ -3,6 +3,7 @@ import { ChatController } from './chat.controller';
 import { BlockerEscalationInternalController } from './blocker-escalation.internal.controller';
 import { ChatService } from './chat.service';
 import { ScheduleAgentRunner } from './schedule-agent-runner.service';
+import { VoiceTurnService } from './voice-turn.service';
 import { HomeChatHistoryService } from './home-chat-history.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { RunService } from './run.service';
@@ -45,6 +46,7 @@ import { TaskDestinationService } from '../task-destination';
   providers: [
     ChatService,
     ScheduleAgentRunner,
+    VoiceTurnService,
     HomeChatHistoryService,
     EvalFailureService,
     RunService,

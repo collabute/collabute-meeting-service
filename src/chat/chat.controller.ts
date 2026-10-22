@@ -18,6 +18,7 @@ import {
 import type { Response } from 'express';
 import { z } from 'zod';
 import { CurrentUser, type RequestUser, InternalAuthGuard, ZodValidationPipe } from '../common';
+import { VoiceTurnSchema, VoiceTurnService, type VoiceTurnInput } from './voice-turn.service';
 import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { ChatService } from './chat.service';
@@ -239,7 +240,58 @@ export class ChatController {
     private readonly evalFailureService: EvalFailureService,
     private readonly clientToolBridge: ClientToolBridge,
     private readonly chatArtifacts: ChatArtifactsService,
+    private readonly voiceTurns: VoiceTurnService,
   ) {}
+
+  /**
+   * One spoken turn: the normal agent, answered as a short spoken reply.
+   * POST /api/chat/voice-turn (SSE: conversation, status, reply | error)
+   */
+  @Post('voice-turn')
+  async voiceTurn(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(VoiceTurnSchema)) input: VoiceTurnInput,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const abortController = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+    res.socket?.setNoDelay(true);
+
+    const userContext = {
+      userId: user.id,
+      userName: user.name ?? null,
+      userEmail: user.email ?? 'unknown@example.com',
+      organizationId: user.organizationId,
+      organizationName: user.organizationName ?? null,
+      role: user.role,
+      permissions: user.permissions,
+    };
+
+    try {
+      for await (const event of this.voiceTurns.run(input, userContext, abortController.signal)) {
+        if (abortController.signal.aborted || res.destroyed) break;
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      }
+    } catch (error) {
+      this.logger.error(`Voice turn failed: ${String(error)}`);
+      if (!res.destroyed) {
+        res.write(`data: ${JSON.stringify({ type: 'error', error: 'The agent could not answer' })}\n\n`);
+      }
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  }
 
   /**
    * Stream chat response via Server-Sent Events

@@ -1,0 +1,118 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { generateText, Output } from 'ai';
+import type { z } from 'zod';
+import { VercelAiService } from '../ai/vercel-ai.service';
+import { OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
+import { ChatService } from './chat.service';
+import type { UserContext } from './chat.types';
+import {
+  buildVoiceMessage,
+  fallbackSpokenReply,
+  pendingConfirmationFrom,
+  SpokenReplySchema,
+  type VoicePendingConfirmation,
+  type VoiceTurnEvent,
+  type VoiceTurnInput,
+} from './voice-turn.helpers';
+
+export { VoiceTurnSchema, type VoiceTurnInput } from './voice-turn.helpers';
+
+const SPOKEN_REPLY_PROMPT = `You turn an assistant's written answer into what a voice assistant says out loud.
+
+Rules:
+- "spoken": one or two short sentences, at most 30 words. Lead with the result. Add one key detail. End with a short offer only if there is an obvious next step.
+- Never read out lists, URLs, IDs, email addresses, code or markdown. Say "it's in your email" or "I've put the details in the app" instead.
+- If the answer asks the user to confirm an action, the spoken reply must end with a yes/no question, e.g. "Should I send it?".
+- "title": the result in at most 6 words, e.g. "Sent to Ali" or "3 meetings tomorrow".
+- "detail": one short line with the key detail, at most 12 words, may be empty.
+- Write in the same language the user spoke.`;
+
+/**
+ * One spoken turn with the agent: runs the normal chat agent headlessly
+ * (same tools, routing and memory as typed chat), then condenses the answer
+ * into a short spoken reply for the notch and text-to-speech.
+ */
+@Injectable()
+export class VoiceTurnService {
+  private readonly logger = new Logger(VoiceTurnService.name);
+
+  constructor(
+    private readonly chatService: ChatService,
+    private readonly aiService: VercelAiService,
+  ) {}
+
+  async *run(
+    input: VoiceTurnInput,
+    userContext: UserContext,
+    abortSignal?: AbortSignal,
+  ): AsyncGenerator<VoiceTurnEvent> {
+    let conversationId = input.conversationId ?? '';
+    let text = '';
+    let confirmation: VoicePendingConfirmation | null = null;
+
+    for await (const event of this.chatService.streamChat(
+      {
+        message: buildVoiceMessage(input),
+        conversationId: input.conversationId,
+      },
+      userContext,
+      undefined,
+      abortSignal,
+    )) {
+      if (event.type === 'conversation_id' && event.content) {
+        conversationId = event.content;
+        yield { type: 'conversation', conversationId };
+      } else if (event.type === 'chunk' && event.content) {
+        text += event.content;
+      } else if (event.type === 'step' && event.step?.status === 'started') {
+        const label = event.step.label?.trim();
+        if (label) yield { type: 'status', text: label };
+      } else if (event.type === 'tool_result') {
+        confirmation = pendingConfirmationFrom(event.toolResult) ?? confirmation;
+      } else if (event.type === 'done' && event.content) {
+        conversationId = event.content;
+      } else if (event.type === 'error') {
+        yield { type: 'error', error: event.error || 'The agent could not answer' };
+        return;
+      }
+    }
+
+    const reply = await this.spokenReply(input.transcript, text, confirmation !== null);
+    yield { type: 'reply', conversationId, text, confirmation, ...reply };
+  }
+
+  private async spokenReply(
+    transcript: string,
+    answer: string,
+    needsConfirmation: boolean,
+  ): Promise<z.infer<typeof SpokenReplySchema>> {
+    const fallback = fallbackSpokenReply(answer, needsConfirmation);
+    if (!answer.trim()) return fallback;
+    try {
+      const { output } = await generateText({
+        model: this.aiService.getLanguageModel(OPENROUTER_CHAT_MODEL),
+        system: SPOKEN_REPLY_PROMPT,
+        messages: [
+          {
+            role: 'user',
+            content: `The user said: ${JSON.stringify(transcript)}\n\nThe assistant answered:\n${answer.slice(0, 6_000)}${
+              needsConfirmation
+                ? '\n\n(The action is prepared and waits for the user to confirm.)'
+                : ''
+            }`,
+          },
+        ],
+        output: Output.object({ schema: SpokenReplySchema }),
+      });
+      if (!output?.spoken?.trim()) return fallback;
+      return {
+        spoken: output.spoken.trim(),
+        title: output.title.trim() || fallback.title,
+        detail: output.detail.trim(),
+      };
+    } catch (error) {
+      this.logger.warn(`Spoken reply failed, using fallback: ${String(error)}`);
+      return fallback;
+    }
+  }
+}
