@@ -200,9 +200,9 @@ export class CalendarNotificationService {
   }
 
   /**
-   * Pre-Meeting Briefing dispatch — driven by the Railway cron runner
-   * (src/jobs/cron-runner.job.ts), NOT by the Inngest reminder cron. Railway
-   * cron runs at a ~5-minute floor, so rather than a tight 10–11 min window we
+   * Pre-Meeting Briefing dispatch — driven by the scheduled cron runner
+   * (src/jobs/cron-runner.job.ts), NOT by the Inngest reminder cron. The cron
+   * runs every 5 minutes, so rather than a tight 10–11 min window we
    * scan every upcoming event within a lead window (default 15 min) that hasn't
    * been briefed yet, and rely on `briefingSentAt` to brief each event exactly
    * once. Lead time therefore lands roughly 5–15 minutes before start.

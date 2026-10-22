@@ -10,7 +10,7 @@ import { CaptureModule } from '../capture/capture.module';
   imports: [
     // These two branches reach Capture -> Calendar -> WebSocket.  They must
     // stay lazy at the module boundary; evaluating either eagerly recreates
-    // the Railway bootstrap cycle before Nest has a chance to resolve it.
+    // the production bootstrap cycle before Nest has a chance to resolve it.
     forwardRef(() => TranscriptionModule),
     forwardRef(() => AudioModule),
     forwardRef(() => CaptureModule),

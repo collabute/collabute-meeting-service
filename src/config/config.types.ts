@@ -146,7 +146,7 @@ export const EnvSchema = z
     S3_ARTIFACTS_ACCESS_KEY: z.string().optional(),
     S3_ARTIFACTS_SECRET_KEY: z.string().optional(),
     S3_ARTIFACTS_REGION: z.string().optional(),
-    // 'virtual-host' for stores that reject path-style URLs (Railway buckets).
+    // 'virtual-host' for stores that reject path-style URLs.
     S3_ARTIFACTS_URL_STYLE: z.enum(['path', 'virtual-host']).optional(),
     // Gotenberg HTML → PDF. Unset: PDFs keep only their HTML and the desktop prints them.
     GOTENBERG_URL: optionalUrlString,
