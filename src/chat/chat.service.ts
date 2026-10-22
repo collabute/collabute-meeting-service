@@ -355,6 +355,8 @@ interface ReplayChatOptions {
   model?: string;
   intent?: ChatIntent;
   replayOfRunId?: string;
+  /** Overrides the chat model's thinking depth for this turn (voice turns use low). */
+  reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
 const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
@@ -2535,7 +2537,13 @@ export class ChatService {
               }
             : artifactRun
               ? { timeout: ARTIFACT_STREAM_TIMEOUT }
-              : {}),
+              : replayOptions?.reasoningEffort
+                ? {
+                    providerOptions: {
+                      openrouter: { reasoning: { effort: replayOptions.reasoningEffort } },
+                    },
+                  }
+                : {}),
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
             surface: 'homepage-chat',

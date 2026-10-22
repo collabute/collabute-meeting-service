@@ -7,6 +7,7 @@ import { ChatService } from './chat.service';
 import type { UserContext } from './chat.types';
 import {
   buildVoiceMessage,
+  directSpokenReply,
   fallbackSpokenReply,
   pendingConfirmationFrom,
   SpokenReplySchema,
@@ -56,7 +57,8 @@ export class VoiceTurnService {
         conversationId: input.conversationId,
       },
       userContext,
-      undefined,
+      // A spoken turn is a conversation: answer fast rather than think long.
+      { reasoningEffort: 'low' },
       abortSignal,
     )) {
       if (event.type === 'conversation_id' && event.content) {
@@ -88,6 +90,9 @@ export class VoiceTurnService {
   ): Promise<z.infer<typeof SpokenReplySchema>> {
     const fallback = fallbackSpokenReply(answer, needsConfirmation);
     if (!answer.trim()) return fallback;
+    // A short plain answer can be spoken as is; skip the extra model call.
+    const direct = directSpokenReply(answer, needsConfirmation);
+    if (direct) return direct;
     try {
       const { output } = await generateText({
         model: this.aiService.getLanguageModel(OPENROUTER_CHAT_MODEL),

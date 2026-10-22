@@ -98,3 +98,20 @@ export function fallbackSpokenReply(
     detail: '',
   };
 }
+
+/**
+ * Speaks a short, plain answer word for word: one paragraph with no markdown,
+ * links or code, at most 30 words. Returns null when it needs condensing.
+ */
+export function directSpokenReply(
+  answer: string,
+  needsConfirmation: boolean,
+): z.infer<typeof SpokenReplySchema> | null {
+  const text = answer.trim();
+  if (!text || needsConfirmation) return null;
+  // One plain paragraph only: no line breaks (lists), markdown, links or code.
+  if (/\n|[*_#>`|[\]]|https?:\/\//.test(text)) return null;
+  if (text.split(/\s+/).length > 30) return null;
+  const firstSentence = text.match(/^.{1,120}?[.!?](\s|$)/)?.[0]?.trim() ?? text;
+  return { spoken: text, title: firstSentence.replace(/[.!?]$/, '').slice(0, 60), detail: '' };
+}
