@@ -35,13 +35,13 @@ export class ArtifactStorageService {
     this.bucket = setting('BUCKET') || 'audio-chunks';
 
     if (endpoint) {
+      const accessKeyId = setting('ACCESS_KEY');
+      const secretAccessKey = setting('SECRET_KEY');
       this.s3Client = new S3Client({
         endpoint,
         region: setting('REGION') || 'auto',
-        credentials: {
-          accessKeyId: setting('ACCESS_KEY') || '',
-          secretAccessKey: setting('SECRET_KEY') || '',
-        },
+        // Without static keys the SDK uses its default chain (the ECS task or EC2 instance role).
+        ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
         forcePathStyle:
           this.configService.get<string>('S3_ARTIFACTS_URL_STYLE') !== 'virtual-host',
       });

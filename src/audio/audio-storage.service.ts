@@ -21,13 +21,13 @@ export class AudioStorageService {
     this.bucket = this.configService.get<string>('S3_BUCKET') || 'audio-chunks';
 
     if (endpoint) {
+      const accessKeyId = this.configService.get<string>('S3_ACCESS_KEY');
+      const secretAccessKey = this.configService.get<string>('S3_SECRET_KEY');
       this.s3Client = new S3Client({
         endpoint,
         region: this.configService.get<string>('S3_REGION') || 'auto',
-        credentials: {
-          accessKeyId: this.configService.get<string>('S3_ACCESS_KEY') || '',
-          secretAccessKey: this.configService.get<string>('S3_SECRET_KEY') || '',
-        },
+        // Without static keys the SDK uses its default chain (the ECS task or EC2 instance role).
+        ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
         forcePathStyle: true,
       });
       this.enabled = true;
