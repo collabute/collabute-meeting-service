@@ -1,5 +1,6 @@
 import {
   buildVoiceMessage,
+  directSpokenReply,
   fallbackSpokenReply,
   pendingConfirmationFrom,
 } from './voice-turn.helpers';
@@ -45,5 +46,20 @@ describe('voice turn helpers', () => {
     expect(fallbackSpokenReply('I drafted the message.', true).spoken).toBe(
       'I drafted the message. Should I go ahead?',
     );
+  });
+
+  it('speaks a short plain answer as is', () => {
+    expect(directSpokenReply("It's 4:25 AM in Tokyo.", false)).toEqual({
+      spoken: "It's 4:25 AM in Tokyo.",
+      title: "It's 4:25 AM in Tokyo",
+      detail: '',
+    });
+  });
+
+  it('condenses markdown, links, lists, long answers and confirmations', () => {
+    expect(directSpokenReply('**Done.** See [link](https://x.y)', false)).toBeNull();
+    expect(directSpokenReply('Here you go:\n- one\n- two', false)).toBeNull();
+    expect(directSpokenReply(Array(40).fill('word').join(' '), false)).toBeNull();
+    expect(directSpokenReply('Drafted it.', true)).toBeNull();
   });
 });
