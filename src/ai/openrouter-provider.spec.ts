@@ -1,5 +1,6 @@
 import type { ConfigService } from '@nestjs/config';
 import {
+  chatReasoning,
   createOpenRouterFetch,
   createOpenRouterProvider,
   OPENROUTER_CHAT_MODEL,
@@ -111,5 +112,30 @@ describe('OpenRouter provider', () => {
 
     expect(JSON.parse(calls[0]).reasoning).toEqual({ effort: 'high' });
     expect(JSON.parse(calls[1]).reasoning).toEqual({ effort: 'low' });
+  });
+
+  it('takes the chat reasoning effort from CHAT_REASONING_EFFORT', async () => {
+    const calls: string[] = [];
+    const baseFetch = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(typeof init?.body === 'string' ? init.body : '');
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+    const previous = process.env.CHAT_REASONING_EFFORT;
+
+    try {
+      process.env.CHAT_REASONING_EFFORT = 'medium';
+      await createOpenRouterFetch(baseFetch)('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        body: JSON.stringify({ model: OPENROUTER_CHAT_MODEL, messages: [] }),
+      });
+    } finally {
+      if (previous === undefined) delete process.env.CHAT_REASONING_EFFORT;
+      else process.env.CHAT_REASONING_EFFORT = previous;
+    }
+
+    expect(JSON.parse(calls[0]).reasoning).toEqual({ effort: 'medium' });
+    expect(chatReasoning({ CHAT_REASONING_EFFORT: 'LOW' })).toEqual({ effort: 'low' });
+    expect(chatReasoning({ CHAT_REASONING_EFFORT: 'extreme' })).toEqual({ effort: 'high' });
+    expect(chatReasoning({})).toEqual({ effort: 'high' });
   });
 });
