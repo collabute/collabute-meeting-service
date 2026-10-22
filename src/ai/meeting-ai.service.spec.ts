@@ -287,8 +287,9 @@ describe('MeetingAiService overview language', () => {
     await service.generateBrief('Transcript', undefined, 'meeting-1', 'user-1', 'organization-1');
 
     expect(summaryPrompt()).not.toContain('Persian');
+    expect(summaryPrompt()).not.toContain('Write the entire brief in');
     expect(titlePrompt()).toContain('Title Case capitalization');
-    expect(titlePrompt()).not.toContain('Persian');
+    expect(titlePrompt()).not.toContain('Write the title in');
   });
 
   it('keeps English when the owner chose it, even in a Persian organization', async () => {
@@ -297,6 +298,8 @@ describe('MeetingAiService overview language', () => {
     await service.generateBrief('Transcript', undefined, 'meeting-1', 'user-1', 'organization-1');
 
     expect(overviewLanguage).not.toHaveBeenCalled();
+    expect(summaryPrompt()).toContain('Write the entire brief in English');
+    expect(titlePrompt()).toContain('Write the title in English');
     expect(summaryPrompt()).not.toContain('Persian');
     expect(titlePrompt()).toContain('Title Case capitalization');
     expect(titlePrompt()).not.toContain('Persian');
