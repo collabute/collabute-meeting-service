@@ -5,10 +5,11 @@ import { AppModule } from '../app.module';
 import { CalendarNotificationService } from '../calendar/calendar-notification.service';
 
 /**
- * Railway cron entrypoint for the meeting-service.
+ * Cron entrypoint for the meeting-service.
  *
- * Deployed as a separate Railway service via `railway.cron.json` with a cron
- * schedule (every 5 minutes). Each run boots a standalone Nest application
+ * Runs every 5 minutes as its own container with this command: an EventBridge
+ * Scheduler task in PROD, a systemd timer on the DEV host (collabute-infra,
+ * process `meeting-cron`). Each run boots a standalone Nest application
  * context (no HTTP server, no Inngest), dispatches the enabled task(s), and
  * exits. This intentionally takes the pre-meeting briefing off the Inngest cron.
  *
