@@ -77,9 +77,13 @@ function isOverviewLanguage(value: unknown): value is OverviewLanguage {
   return typeof value === 'string' && Object.hasOwn(OVERVIEW_LANGUAGE_NAMES, value);
 }
 
-/** The language to ask for in prompts; null for English, which the prompts already use. */
+/**
+ * The language to ask for in prompts. Null (nothing saved, no organization
+ * default) adds no instruction; a saved English is asked for explicitly so a
+ * Persian transcript still gets an English overview.
+ */
 function overviewLanguageName(language?: OverviewLanguage | null): string | null {
-  return language && language !== 'en' ? OVERVIEW_LANGUAGE_NAMES[language] : null;
+  return language ? OVERVIEW_LANGUAGE_NAMES[language] : null;
 }
 const MAX_TITLE_LENGTH = 100;
 const MAX_TITLE_WORDS = 12;
@@ -159,7 +163,8 @@ export class MeetingAiService {
 
   /**
    * The meeting owner's app language. The organization's Persian transcription
-   * flags only decide when the owner has never saved one. Null means English.
+   * flags only decide when the owner has never saved one. Null means no
+   * instruction, so the prompts' English default applies.
    */
   private async getOverviewLanguage(
     ownerId?: string,
@@ -821,7 +826,7 @@ RULES:
 4. Bad examples: "Team Meeting", "Weekly Sync", "Discussion About Things", "Meeting Notes"
 ${
       languageName
-        ? `5. Write the title in ${languageName}, whatever language the transcript or calendar title is in. Keep names, product names, and technical terms as spoken.`
+        ? `5. Write the title in ${languageName}${language === 'en' ? ' using Title Case capitalization' : ''}, whatever language the transcript or calendar title is in. Keep names, product names, and technical terms as spoken.`
         : '5. Title Case capitalization'
     }
 6. If the content is too short/unclear AND a calendar title exists, refine the calendar title to be more specific
