@@ -28,6 +28,21 @@ const CHAT_MODEL_UNSUPPORTED_PARAMS = ['temperature', 'top_p', 'top_k'] as const
 /** Let the chat model think as much as it needs. Callers can still override per request. */
 export const OPENROUTER_CHAT_REASONING = { effort: 'high' } as const;
 
+export const CHAT_REASONING_EFFORTS = ['low', 'medium', 'high'] as const;
+export type ChatReasoningEffort = (typeof CHAT_REASONING_EFFORTS)[number];
+
+/**
+ * Chat reasoning effort, read per request so CHAT_REASONING_EFFORT can trade
+ * thinking depth for streaming speed without a code change. Unset or unknown
+ * values keep OPENROUTER_CHAT_REASONING.
+ */
+export function chatReasoning(env: NodeJS.ProcessEnv = process.env): { effort: ChatReasoningEffort } {
+  const effort = env.CHAT_REASONING_EFFORT?.trim().toLowerCase();
+  return CHAT_REASONING_EFFORTS.includes(effort as ChatReasoningEffort)
+    ? { effort: effort as ChatReasoningEffort }
+    : OPENROUTER_CHAT_REASONING;
+}
+
 const openRouterHeaders = {
   'HTTP-Referer': 'https://collabute.ai',
   'X-Title': 'Collabute',
@@ -63,7 +78,7 @@ export function createOpenRouterFetch(baseFetch: typeof fetch = fetch): typeof f
       if (isChatModel) {
         for (const param of CHAT_MODEL_UNSUPPORTED_PARAMS) delete request[param];
         request.reasoning = {
-          ...OPENROUTER_CHAT_REASONING,
+          ...chatReasoning(),
           ...(isJsonObject(parsed.reasoning) ? parsed.reasoning : {}),
         };
       }
