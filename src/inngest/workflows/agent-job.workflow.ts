@@ -145,13 +145,17 @@ export function createAgentJobWorkflow(deps: AgentJobWorkflowDeps) {
 
         await step.run('finish', async () => {
           const text = answers.join('\n\n');
-          const last = answers.at(-1) ?? '';
-          const spoken = await deps.voice.spokenReply(job.instructions, last, false);
+          const line = await deps.voice.jobDoneLine(
+            job.instructions,
+            answers.at(-1) ?? '',
+            false,
+            job.title,
+          );
           await finish(deps, data.jobId, {
             status: 'done',
             text,
-            spoken: spoken.spoken,
-            detail: spoken.title || 'Done',
+            spoken: line.spoken,
+            detail: line.detail || line.title || 'Done',
           });
         });
         return { ok: true };
