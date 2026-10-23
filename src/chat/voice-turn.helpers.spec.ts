@@ -60,6 +60,18 @@ describe('voice turn helpers', () => {
     });
   });
 
+  it('speaks short answers across line breaks and light emphasis', () => {
+    expect(
+      directSpokenReply('Your task list is empty.\n\nNothing is **overdue**.', false)?.spoken,
+    ).toBe('Your task list is empty. Nothing is overdue.');
+  });
+
+  it('speaks a prepared action as is when it already asks', () => {
+    expect(directSpokenReply('I drafted it for Ali. Should I send it?', true)?.spoken).toBe(
+      'I drafted it for Ali. Should I send it?',
+    );
+  });
+
   it('condenses markdown, links, lists, long answers and confirmations', () => {
     expect(directSpokenReply('**Done.** See [link](https://x.y)', false)).toBeNull();
     expect(directSpokenReply('Here you go:\n- one\n- two', false)).toBeNull();
