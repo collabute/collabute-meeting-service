@@ -8,6 +8,7 @@ import {
   Logger,
   NotFoundException,
   ConflictException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -29,6 +30,7 @@ import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { ChatService } from './chat.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { ClientToolBridge } from './client-tools/client-tool-bridge.service';
+import { BrowserExtensionService } from './client-tools/browser-extension.service';
 import {
   ClientToolResultBodySchema,
   getSupportedBrowserCapability,
@@ -246,7 +248,18 @@ export class ChatController {
     private readonly clientToolBridge: ClientToolBridge,
     private readonly chatArtifacts: ChatArtifactsService,
     private readonly voiceTurns: VoiceTurnService,
+    @Optional() private readonly browserExtension?: BrowserExtensionService,
   ) {}
+
+  /**
+   * Whether the user's Chrome (Flow in Chrome) is connected right now.
+   * GET /api/chat/browser-status
+   */
+  @Get('browser-status')
+  async browserStatus(@CurrentUser() user: RequestUser): Promise<{ chrome: { online: boolean } }> {
+    const online = (await this.browserExtension?.isOnline(user.id).catch(() => false)) ?? false;
+    return { chrome: { online } };
+  }
 
   /**
    * One spoken turn: the normal agent, answered as a short spoken reply.
