@@ -38,6 +38,7 @@ import { ChatService } from './chat/chat.service';
 import { VoiceTurnService } from './chat/voice-turn.service';
 import { AgentJobsStore } from './agent-jobs/agent-jobs.store';
 import { AgentJobRunner } from './agent-jobs/agent-job-runner.service';
+import { AgentSandboxService } from './agent-sandbox/agent-sandbox.service';
 import { PinoLoggerService } from './common/services/pino-logger.service';
 
 const WS_DRAIN_TIMEOUT_MS = 15_000;
@@ -130,6 +131,7 @@ async function bootstrap() {
       runner: app.get(AgentJobRunner),
       chat: app.get(ChatService),
       voice: app.get(VoiceTurnService),
+      sandbox: app.get(AgentSandboxService),
     },
   });
 
