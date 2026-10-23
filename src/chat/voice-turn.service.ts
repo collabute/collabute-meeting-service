@@ -60,6 +60,12 @@ export class VoiceTurnService {
     let connect: VoiceConnectPrompt | null = null;
     let progressSpoken = 0;
     let lastProgressAt = 0;
+    // Where the time goes, logged once per turn: step keys and offsets only.
+    const startedAt = Date.now();
+    const timeline: string[] = [];
+    const mark = (label: string) => timeline.push(`${label}@${Date.now() - startedAt}`);
+    let sawText = false;
+    let sawReasoning = false;
 
     for await (const event of this.chatService.streamChat(
       {
@@ -79,8 +85,14 @@ export class VoiceTurnService {
           yield { type: 'conversation', conversationId };
         }
       } else if (event.type === 'chunk' && event.content) {
+        if (!sawText) mark('first_text');
+        sawText = true;
         text += event.content;
+      } else if (event.type === 'reasoning') {
+        if (!sawReasoning) mark('first_reasoning');
+        sawReasoning = true;
       } else if (event.type === 'step' && event.step) {
+        mark(`${event.step.key}:${event.step.status}`);
         const status = stepStatus(event.step);
         if (!status) continue;
         yield { type: 'status', text: status };
@@ -101,8 +113,11 @@ export class VoiceTurnService {
         confirmation = pendingConfirmationFrom(event.toolResult) ?? confirmation;
         connect = connectPromptFrom(event.toolResult) ?? connect;
       } else if (event.type === 'done' && event.content) {
+        mark('done');
         conversationId = event.content;
       } else if (event.type === 'error') {
+        mark('error');
+        this.logTimeline(timeline, startedAt);
         yield { type: 'error', error: event.error || 'The agent could not answer' };
         return;
       }
@@ -113,7 +128,13 @@ export class VoiceTurnService {
     const reply = connect
       ? connectSpokenReply(connect)
       : await this.spokenReply(input.transcript, text, confirmation !== null);
+    mark('reply');
+    this.logTimeline(timeline, startedAt);
     yield { type: 'reply', conversationId, text, confirmation, connect, ...reply };
+  }
+
+  private logTimeline(timeline: string[], startedAt: number): void {
+    this.logger.log(`Voice turn ${Date.now() - startedAt}ms: ${timeline.join(' ')}`);
   }
 
   private async spokenReply(
