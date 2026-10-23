@@ -35,6 +35,15 @@ Rules:
 - "detail": one short line with the key detail, at most 12 words, may be empty.
 - Write in the same language the user spoke.`;
 
+const JOB_DONE_PROMPT = `A background job you ran for the user just ended. Write what a voice assistant says to tell them.
+
+Rules:
+- "spoken": one or two short sentences, at most 25 words. Lead with what's ready or done in plain words ("Your status summary is ready", "I drafted three replies"), then the single most useful finding. If it didn't work, say so kindly and that the details are in the app.
+- Never read out lists, links, IDs or markdown. Never say "job", "task completed" or "posted here".
+- "title": at most 6 words, e.g. "3 replies drafted" or "Status summary ready".
+- "detail": at most 12 words with the key finding; may be empty.
+- Write in the same language as the request.`;
+
 /**
  * One spoken turn with the agent: runs the normal chat agent headlessly
  * (same tools, routing and memory as typed chat), then condenses the answer
@@ -141,6 +150,47 @@ export class VoiceTurnService {
 
   private logTimeline(timeline: string[], startedAt: number): void {
     this.logger.log(`Voice turn ${Date.now() - startedAt}ms: ${timeline.join(' ')}`);
+  }
+
+  /** What Sarah says when a background job ends, from its request and final answer. */
+  async jobDoneLine(
+    request: string,
+    answer: string,
+    failed: boolean,
+    fallbackTitle: string,
+  ): Promise<z.infer<typeof SpokenReplySchema>> {
+    const fallback = {
+      spoken: failed
+        ? `${fallbackTitle} didn't work out. It's in the app.`
+        : `${fallbackTitle} is done. It's in the app.`,
+      title: fallbackTitle.slice(0, 60),
+      detail: '',
+    };
+    try {
+      const { output } = await generateText({
+        model: this.aiService.getLanguageModel(OPENROUTER_CHAT_MODEL),
+        system: JOB_DONE_PROMPT,
+        messages: [
+          {
+            role: 'user',
+            content: `The request: ${JSON.stringify(request.slice(0, 2_000))}\n\n${
+              failed ? 'It did not finish.' : 'It finished.'
+            } The final answer:\n${answer.slice(0, 6_000) || '(none)'}`,
+          },
+        ],
+        output: Output.object({ schema: SpokenReplySchema }),
+        providerOptions: FAST_REASONING_OPTIONS,
+      });
+      if (!output?.spoken?.trim()) return fallback;
+      return {
+        spoken: output.spoken.trim(),
+        title: output.title.trim() || fallback.title,
+        detail: output.detail.trim(),
+      };
+    } catch (error) {
+      this.logger.warn(`Job done line failed, using fallback: ${String(error)}`);
+      return fallback;
+    }
   }
 
   /** A short line to say for a written answer: as is when it's short, else condensed. */
