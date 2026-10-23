@@ -44,6 +44,7 @@ const TASK_WRITE_TOOLS = new Set([
   'prepareCreateTask',
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
+  'prepareBulkUpdateTasks',
   'prepareAssignTask',
   'prepareImplementTask',
 ]);

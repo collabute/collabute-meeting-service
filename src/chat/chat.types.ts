@@ -340,6 +340,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareCreateTask',
     'prepareBulkCreateTasks',
     'prepareUpdateTask',
+    'prepareBulkUpdateTasks',
     'prepareAssignTask',
     'prepareImplementTask',
     'prepareCreateSchedule',

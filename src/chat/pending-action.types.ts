@@ -127,6 +127,7 @@ export type PendingTaskAction =
   | PendingCreateTask
   | PendingBulkCreateTasks
   | PendingUpdateTask
+  | PendingBulkUpdateTasks
   | PendingAssignTask;
 
 /** Cloud coding agents that can implement a task. Order matches the gateway. */
@@ -394,6 +395,19 @@ export interface PendingUpdateTask {
     taskId: string;
     taskKey?: string;
     currentValues: Record<string, unknown>;
+    proposedChanges: Record<string, unknown>;
+  };
+}
+
+/** One change (status, priority, due date) applied to many tasks at once. */
+export interface PendingBulkUpdateTasks {
+  action: 'bulk_update';
+  userId: string;
+  organizationId: string;
+  providerType: TaskProviderType;
+  createdAt: string;
+  payload: {
+    tasks: Array<{ taskId: string; taskKey?: string; title?: string }>;
     proposedChanges: Record<string, unknown>;
   };
 }

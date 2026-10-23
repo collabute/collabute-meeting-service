@@ -21,9 +21,10 @@ import {
   type VoicePendingConfirmation,
   type VoiceTurnEvent,
   type VoiceTurnInput,
+  VoiceDecisionAnswerSchema,
 } from './voice-turn.helpers';
 
-export { VoiceTurnSchema, type VoiceTurnInput } from './voice-turn.helpers';
+export { VoiceTurnSchema, VoiceDecisionSchema, type VoiceTurnInput } from './voice-turn.helpers';
 
 const SPOKEN_REPLY_PROMPT = `You turn an assistant's written answer into what a voice assistant says out loud.
 
@@ -34,6 +35,12 @@ Rules:
 - "title": the result in at most 6 words, e.g. "Sent to Ali" or "3 meetings tomorrow".
 - "detail": one short line with the key detail, at most 12 words, may be empty.
 - Write in the same language the user spoke.`;
+
+const DECISION_PROMPT = `A voice assistant asked the user to approve something and they answered out loud. Classify the answer.
+- "yes": they clearly want it done, even with extra words ("yeah go ahead, they're all old anyway", "sure, cancel them all").
+- "no": they clearly don't ("no", "don't", "hold on", "not now", "leave them").
+- "other": anything else: a new request, a change to what should happen ("only the first five"), a question, or unclear speech.
+Only answer "yes" when it is unambiguous. Their words are speech-to-text and may have small errors.`;
 
 const JOB_DONE_PROMPT = `A background job you ran for the user just ended. Write what a voice assistant says to tell them.
 
@@ -150,6 +157,32 @@ export class VoiceTurnService {
 
   private logTimeline(timeline: string[], startedAt: number): void {
     this.logger.log(`Voice turn ${Date.now() - startedAt}ms: ${timeline.join(' ')}`);
+  }
+
+  /**
+   * Reads a spoken answer to a yes/no question ("Should I cancel these 50
+   * tasks?"). Short stock answers are matched on the desktop; this handles
+   * natural ones. "other" means treat it as a new request.
+   */
+  async classifyDecision(question: string, transcript: string): Promise<'yes' | 'no' | 'other'> {
+    try {
+      const { output } = await generateText({
+        model: this.aiService.getLanguageModel(OPENROUTER_CHAT_MODEL),
+        system: DECISION_PROMPT,
+        messages: [
+          {
+            role: 'user',
+            content: `The assistant asked: ${JSON.stringify(question)}\nThe user answered: ${JSON.stringify(transcript)}`,
+          },
+        ],
+        output: Output.object({ schema: VoiceDecisionAnswerSchema }),
+        providerOptions: FAST_REASONING_OPTIONS,
+      });
+      return output?.answer ?? 'other';
+    } catch (error) {
+      this.logger.warn(`Decision check failed: ${String(error)}`);
+      return 'other';
+    }
   }
 
   /** What Sarah says when a background job ends, from its request and final answer. */
