@@ -150,6 +150,13 @@ export const CLIENT_TOOL_STREAM_TIMEOUT: StreamTimeoutConfig = {
  * rendering inside one tool call, and the chunk timer keeps running meanwhile.
  * The total stays under the gateway's 15-minute chat stream budget.
  */
+/** Background jobs run unattended and take many tool steps; nobody waits on them. */
+export const BACKGROUND_JOB_STREAM_TIMEOUT: StreamTimeoutConfig = {
+  totalMs: 10 * 60 * 1000,
+  stepMs: 3 * 60 * 1000,
+  chunkMs: 2 * 60 * 1000,
+};
+
 export const ARTIFACT_STREAM_TIMEOUT: StreamTimeoutConfig = {
   totalMs: 8 * 60 * 1000,
   stepMs: 5 * 60 * 1000,
