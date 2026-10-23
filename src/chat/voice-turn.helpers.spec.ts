@@ -113,6 +113,23 @@ describe('voice turn helpers', () => {
     );
   });
 
+  it('names the choice when several providers would do', () => {
+    expect(
+      connectSpokenReply({
+        provider: 'outlook_calendar',
+        name: 'Outlook Calendar',
+        action: 'connect',
+        reason: 'not_connected',
+        options: [
+          { provider: 'google_calendar', name: 'Google Calendar' },
+          { provider: 'outlook_calendar', name: 'Outlook Calendar' },
+        ],
+      }).spoken,
+    ).toBe(
+      'I need Google Calendar or Outlook Calendar for that. Should I connect Google Calendar?',
+    );
+  });
+
   it('asks to connect, or points to Settings when it cannot', () => {
     const base = { provider: 'linear', name: 'Linear', reason: 'not_connected', options: [] };
     expect(connectSpokenReply({ ...base, action: 'connect' })).toMatchObject({

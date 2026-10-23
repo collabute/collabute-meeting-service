@@ -174,10 +174,16 @@ export function connectSpokenReply(prompt: VoiceConnectPrompt): z.infer<typeof S
     };
   }
   const reconnect = prompt.action === 'reconnect';
+  // With a choice ("Google Calendar or Outlook Calendar"), name the choice
+  // rather than whichever provider the tool happened to check first.
+  const missing =
+    prompt.options.length > 1
+      ? `I need ${prompt.options.map((option) => option.name).join(' or ')} for that.`
+      : `${prompt.name} isn't connected yet.`;
   return {
     spoken: reconnect
       ? `${target} needs reconnecting. Should I reconnect it?`
-      : `${prompt.name} isn't connected yet. Should I connect ${target}?`,
+      : `${missing} Should I connect ${target}?`,
     title: reconnect ? `Reconnect ${target}` : `Connect ${target}`,
     detail: 'Signs in through your browser, then I carry on',
   };
