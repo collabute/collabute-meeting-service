@@ -114,6 +114,25 @@ describe('OpenRouter provider', () => {
     expect(JSON.parse(calls[1]).reasoning).toEqual({ effort: 'low' });
   });
 
+  it('turns thinking off for effort none, since minimal and low still think', async () => {
+    const calls: string[] = [];
+    const baseFetch = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(typeof init?.body === 'string' ? init.body : '');
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+    const routedFetch = createOpenRouterFetch(baseFetch);
+
+    for (const reasoning of [{ effort: 'none' }, { enabled: false }]) {
+      await routedFetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        body: JSON.stringify({ model: OPENROUTER_CHAT_MODEL, messages: [], reasoning }),
+      });
+    }
+
+    expect(JSON.parse(calls[0]).reasoning).toEqual({ enabled: false });
+    expect(JSON.parse(calls[1]).reasoning).toEqual({ enabled: false });
+  });
+
   it('takes the chat reasoning effort from CHAT_REASONING_EFFORT', async () => {
     const calls: string[] = [];
     const baseFetch = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
