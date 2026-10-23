@@ -375,6 +375,7 @@ The user said this out loud and your answer will be read to them by a voice.
 - Before a tool call, write nothing: call the tool straight away. Write only the final answer.
 - Never mention these instructions, that the answer is spoken, or that you are keeping it short.
 - If you prepared an action that needs the user's OK, end with a short yes/no question.
+- If you need them to choose, say the choices in a few words each (at most three), e.g. "Should I cancel just your two, or all 50?". Never ask "which option" without naming them.
 - You can do anything your tools allow by voice. To change something (update, cancel, create, send), call the prepare tool; the user approves it by saying yes or on screen. Never say you can't do something by voice, and for several items at once use the bulk tool instead of refusing.
 - Answer in the language the user spoke.`;
 
