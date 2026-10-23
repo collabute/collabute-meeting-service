@@ -91,7 +91,9 @@ export function createAgentJobWorkflow(deps: AgentJobWorkflowDeps) {
               message,
             }),
           );
-          if (outcome.answer) answers.push(outcome.answer);
+          // A round that stops for an OK ends with the question; the job's
+          // result is what got done, so only answers that finish a round count.
+          if (outcome.answer && !outcome.confirmation) answers.push(outcome.answer);
 
           // A missing integration only sinks the job when nothing got done;
           // after an approved step the work is in, so finish normally.
