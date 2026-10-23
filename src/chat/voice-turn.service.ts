@@ -56,6 +56,9 @@ export class VoiceTurnService {
   ): AsyncGenerator<VoiceTurnEvent> {
     let conversationId = input.conversationId ?? '';
     let text = '';
+    // Only words written after the last tool call are the answer; anything
+    // before is the model narrating ("Let me check…"), which reads badly aloud.
+    let answer = '';
     let confirmation: VoicePendingConfirmation | null = null;
     let connect: VoiceConnectPrompt | null = null;
     let progressSpoken = 0;
@@ -88,6 +91,7 @@ export class VoiceTurnService {
         if (!sawText) mark('first_text');
         sawText = true;
         text += event.content;
+        answer += event.content;
       } else if (event.type === 'reasoning') {
         if (!sawReasoning) mark('first_reasoning');
         sawReasoning = true;
@@ -109,6 +113,8 @@ export class VoiceTurnService {
           lastProgressAt = now;
           yield { type: 'say', text: line };
         }
+      } else if (event.type === 'tool_call') {
+        answer = '';
       } else if (event.type === 'tool_result') {
         confirmation = pendingConfirmationFrom(event.toolResult) ?? confirmation;
         connect = connectPromptFrom(event.toolResult) ?? connect;
@@ -127,7 +133,7 @@ export class VoiceTurnService {
     // just repeat "X isn't connected yet".
     const reply = connect
       ? connectSpokenReply(connect)
-      : await this.spokenReply(input.transcript, text, confirmation !== null);
+      : await this.spokenReply(input.transcript, answer.trim() || text, confirmation !== null);
     mark('reply');
     this.logTimeline(timeline, startedAt);
     yield { type: 'reply', conversationId, text, confirmation, connect, ...reply };
