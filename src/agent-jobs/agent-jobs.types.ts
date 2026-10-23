@@ -49,18 +49,23 @@ export function jobConversationId(jobId: string): string {
   return `job_${jobId}`;
 }
 
-/** The job's first message to the agent, wrapping what it was asked to do. */
+/**
+ * Added to the system prompt of every round of a background job. It lives
+ * there, not in the user's message, so the job's chat reads as their
+ * request and your answer.
+ */
+export const BACKGROUND_JOB_PROMPT = [
+  '## Background job',
+  "You're doing this on your own while the user gets on with other things; they aren't watching.",
+  '- Do the whole task with your tools, without asking questions. If something is ambiguous, make a sensible choice and say what you chose.',
+  '- If a step needs their OK (sending, posting, booking, creating, deleting), prepare it and stop: they will approve it, then you carry on.',
+  '- Finish with the result itself (the findings, the list, the draft), then one line on what you changed and where. This chat is where they read it.',
+  "- The user is told automatically when you finish, in the app and by voice. Don't message them about it on Slack, Teams, email or anywhere else unless the task itself is to send a message.",
+].join('\n');
+
+/** The job's first message: what it was asked to do, as the user's request. */
 export function buildJobPrompt(instructions: string): string {
-  return [
-    "[Background job] You're doing this on your own while the user gets on with other things; they aren't watching this chat.",
-    'Do the whole task with your tools, without asking questions. If something is ambiguous, make a sensible choice and say what you chose.',
-    'If a step needs their OK (sending, posting, booking, creating, deleting), prepare it and stop: they will approve it, then you carry on.',
-    'Finish with a short summary of what you did and where to find it, plain text, a few sentences at most.',
-    "The user is told automatically when you finish, in the app and by voice. Don't message them about it on Slack, Teams, email or anywhere else unless the task itself is to send a message.",
-    '',
-    'The task:',
-    instructions.trim(),
-  ].join('\n');
+  return instructions.trim();
 }
 
 /** The message that resumes a job after the user answered its approval. */

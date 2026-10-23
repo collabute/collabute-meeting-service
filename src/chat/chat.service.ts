@@ -52,6 +52,7 @@ import {
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
 import { FAST_REASONING_OPTIONS, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
+import { BACKGROUND_JOB_PROMPT } from '../agent-jobs/agent-jobs.types';
 import {
   ContextGraphPublisherService,
   type ToolCallData,
@@ -2533,7 +2534,7 @@ export class ChatService {
           evidenceSection,
         )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
-        }`;
+        }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
           conversationSummary,

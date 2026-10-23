@@ -1,4 +1,5 @@
 import {
+  BACKGROUND_JOB_PROMPT,
   buildJobPrompt,
   buildResumePrompt,
   isActiveJob,
@@ -53,12 +54,12 @@ describe('agent job helpers', () => {
     expect(jobConversationId('abc')).toBe('job_abc');
   });
 
-  it('frames the task as unattended work that stops for approval', () => {
-    const prompt = buildJobPrompt('  Draft replies to unread email  ');
-    expect(prompt).toContain('[Background job]');
-    expect(prompt).toContain('prepare it and stop');
-    expect(prompt).toContain('told automatically when you finish');
-    expect(prompt.endsWith('Draft replies to unread email')).toBe(true);
+  it('sends the request as is and frames the job in the system prompt', () => {
+    expect(buildJobPrompt('  Draft replies to unread email  ')).toBe(
+      'Draft replies to unread email',
+    );
+    expect(BACKGROUND_JOB_PROMPT).toContain('prepare it and stop');
+    expect(BACKGROUND_JOB_PROMPT).toContain('told automatically when you finish');
   });
 
   it('resumes after an answer', () => {

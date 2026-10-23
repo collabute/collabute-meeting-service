@@ -100,6 +100,28 @@ export class HomeChatHistoryService {
 
   constructor(private readonly drizzle: DrizzleService) {}
 
+  /**
+   * Creates an empty session with a chosen title, e.g. a background job's
+   * chat, so it isn't named after its first message. No-op if it exists.
+   */
+  async ensureSession(input: {
+    sessionId: string;
+    userId: string;
+    organizationId: string;
+    title: string;
+  }): Promise<void> {
+    await this.drizzle.db
+      .insert(homeChatSessions)
+      .values({
+        id: input.sessionId,
+        userId: input.userId,
+        organizationId: input.organizationId,
+        title: this.truncate(input.title, MAX_TITLE_LENGTH),
+        preview: '',
+      })
+      .onConflictDoNothing();
+  }
+
   async appendTurn(input: AppendHomeChatTurnInput): Promise<void> {
     const userContent = this.capContent(input.userContent);
     if (!userContent.trim()) {
