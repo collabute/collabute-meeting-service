@@ -29,6 +29,7 @@ export const ServerEvents = {
   MEETING_SHARE_READY: 'meeting:share-ready',
   MEETING_PREP_READY: 'meeting:prep-ready',
   INBOX_NOTIFICATION: 'inbox:notification',
+  AGENT_JOB_UPDATED: 'agent-job:updated',
   ERROR: 'error',
 } as const;
 

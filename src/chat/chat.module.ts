@@ -30,6 +30,7 @@ import {
   WebSearchClient,
 } from '../common';
 import { TaskDestinationService } from '../task-destination';
+import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 
 @Module({
   imports: [
@@ -63,9 +64,12 @@ import { TaskDestinationService } from '../task-destination';
     VercelMcpClient,
     WebSearchClient,
     TaskDestinationService,
+    AgentJobsStore,
   ],
   exports: [
     ChatService,
+    VoiceTurnService,
+    AgentJobsStore,
     ScheduleAgentRunner,
     GatewayScheduleClient,
     HomeChatHistoryService,

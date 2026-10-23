@@ -34,6 +34,10 @@ import { InboxClient } from './common/clients/inbox.client';
 import { GatewayScheduleClient } from './common/clients/gateway-schedule.client';
 import { CommunicationServiceClient } from './common/clients/communication-service.client';
 import { ScheduleAgentRunner } from './chat/schedule-agent-runner.service';
+import { ChatService } from './chat/chat.service';
+import { VoiceTurnService } from './chat/voice-turn.service';
+import { AgentJobsStore } from './agent-jobs/agent-jobs.store';
+import { AgentJobRunner } from './agent-jobs/agent-job-runner.service';
 import { PinoLoggerService } from './common/services/pino-logger.service';
 
 const WS_DRAIN_TIMEOUT_MS = 15_000;
@@ -121,6 +125,12 @@ async function bootstrap() {
     scheduleClient: app.get(GatewayScheduleClient),
     scheduleAgentRunner: app.get(ScheduleAgentRunner),
     commsClient: app.get(CommunicationServiceClient),
+    agentJobs: {
+      store: app.get(AgentJobsStore),
+      runner: app.get(AgentJobRunner),
+      chat: app.get(ChatService),
+      voice: app.get(VoiceTurnService),
+    },
   });
 
   // Only the methods Inngest's serve API actually handles (GET/POST/PUT) may
