@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output } from 'ai';
 import type { z } from 'zod';
 import { VercelAiService } from '../ai/vercel-ai.service';
-import { OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
+import { FAST_REASONING_OPTIONS, OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
 import { ChatService } from './chat.service';
 import type { UserContext } from './chat.types';
 import {
@@ -67,8 +67,9 @@ export class VoiceTurnService {
         conversationId: input.conversationId,
       },
       userContext,
-      // A spoken turn is a conversation: answer fast rather than think long.
-      { reasoningEffort: 'low' },
+      // A spoken turn is a conversation: answer fast rather than think long,
+      // in sentences that can be read out as they are.
+      { reasoningEffort: 'minimal', spoken: true },
       abortSignal,
     )) {
       if (event.type === 'conversation_id') {
@@ -140,6 +141,7 @@ export class VoiceTurnService {
           },
         ],
         output: Output.object({ schema: SpokenReplySchema }),
+        providerOptions: FAST_REASONING_OPTIONS,
       });
       if (!output?.spoken?.trim()) return fallback;
       return {

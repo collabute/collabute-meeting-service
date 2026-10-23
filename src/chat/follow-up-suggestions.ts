@@ -1,6 +1,6 @@
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
+import { FAST_REASONING_OPTIONS, OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
 
 export const FOLLOW_UP_SUGGESTION_MAX_CHARS = 48;
 export const FOLLOW_UP_SUGGESTION_MIN = 2;
@@ -32,10 +32,7 @@ export function normalizeFollowUpSuggestions(input: unknown): string[] {
   const cleaned: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') continue;
-    const text = item
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, FOLLOW_UP_SUGGESTION_MAX_CHARS);
+    const text = item.replace(/\s+/g, ' ').trim().slice(0, FOLLOW_UP_SUGGESTION_MAX_CHARS);
     if (!text || seen.has(text.toLowerCase())) continue;
     seen.add(text.toLowerCase());
     cleaned.push(text);
@@ -87,13 +84,11 @@ export async function generateFollowUpSuggestions(params: {
       messages: [
         {
           role: 'user',
-          content: buildFollowUpSuggestionsPrompt(
-            assistantReply,
-            params.userMessage,
-          ),
+          content: buildFollowUpSuggestionsPrompt(assistantReply, params.userMessage),
         },
       ],
       output: Output.object({ schema: FollowUpSuggestionsSchema }),
+      providerOptions: FAST_REASONING_OPTIONS,
       abortSignal,
     });
 

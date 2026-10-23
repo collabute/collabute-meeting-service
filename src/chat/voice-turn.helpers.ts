@@ -116,7 +116,7 @@ export function fallbackSpokenReply(
 
 /**
  * Speaks a short, plain answer word for word: one paragraph with no markdown,
- * links or code, at most 30 words. Returns null when it needs condensing.
+ * links or code, at most 40 words. Returns null when it needs condensing.
  */
 export function directSpokenReply(
   answer: string,
@@ -126,7 +126,8 @@ export function directSpokenReply(
   if (!text || needsConfirmation) return null;
   // One plain paragraph only: no line breaks (lists), markdown, links or code.
   if (/\n|[*_#>`|[\]]|https?:\/\//.test(text)) return null;
-  if (text.split(/\s+/).length > 30) return null;
+  // The agent is asked for at most 35 words; allow a little slack.
+  if (text.split(/\s+/).length > 40) return null;
   const firstSentence = text.match(/^.{1,120}?[.!?](\s|$)/)?.[0]?.trim() ?? text;
   return { spoken: text, title: firstSentence.replace(/[.!?]$/, '').slice(0, 60), detail: '' };
 }
