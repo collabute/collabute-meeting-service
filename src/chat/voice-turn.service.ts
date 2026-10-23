@@ -75,7 +75,7 @@ export class VoiceTurnService {
       userContext,
       // A spoken turn is a conversation: answer fast rather than think long,
       // in sentences that can be read out as they are.
-      { reasoningEffort: 'minimal', spoken: true },
+      { reasoningEffort: 'none', spoken: true },
       abortSignal,
     )) {
       if (event.type === 'conversation_id') {

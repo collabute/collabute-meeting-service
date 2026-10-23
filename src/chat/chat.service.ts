@@ -49,7 +49,7 @@ import {
   WebSearchClient,
 } from '../common';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
-import { FAST_REASONING_OPTIONS } from '../ai/openrouter-provider';
+import { FAST_REASONING_OPTIONS, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
 import {
   ContextGraphPublisherService,
   type ToolCallData,
@@ -365,8 +365,8 @@ interface ReplayChatOptions {
   model?: string;
   intent?: ChatIntent;
   replayOfRunId?: string;
-  /** Overrides the chat model's thinking depth for this turn (voice turns use minimal). */
-  reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
+  /** Overrides the chat model's thinking depth for this turn (voice turns use none). */
+  reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
   /**
    * The answer will be read aloud: ask for short plain sentences, and skip
    * follow-up suggestion chips nobody will see (they held the stream ~3s).
@@ -2518,7 +2518,11 @@ export class ChatService {
           input.scheduleId,
         )}${artifactsPromptSection ? `\n\n${artifactsPromptSection}` : ''}${currentRetryCount > 0 && currentUnavailableToolName ? this.buildRetrySystemNote(currentUnavailableToolName) : ''}`;
         const messages = [
-          { role: 'system' as const, content: attemptSystemPrompt },
+          {
+            role: 'system' as const,
+            content: attemptSystemPrompt,
+            providerOptions: PROMPT_CACHE_BREAKPOINT,
+          },
           ...historyMessages,
           { role: 'user' as const, content: userMessageContent },
         ];

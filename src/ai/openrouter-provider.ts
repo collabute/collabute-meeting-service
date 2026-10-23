@@ -28,7 +28,7 @@ const CHAT_MODEL_UNSUPPORTED_PARAMS = ['temperature', 'top_p', 'top_k'] as const
 /** Let the chat model think as much as it needs. Callers can still override per request. */
 export const OPENROUTER_CHAT_REASONING = { effort: 'high' } as const;
 
-export const CHAT_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const;
+export const CHAT_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high'] as const;
 export type ChatReasoningEffort = (typeof CHAT_REASONING_EFFORTS)[number];
 
 /**
@@ -47,12 +47,23 @@ export function chatReasoning(env: NodeJS.ProcessEnv = process.env): {
 
 /**
  * For small, latency-bound calls (intent routing, follow-up chips, the spoken
- * summary) and voice turns: no thinking. Measured on Haiku 5.5 via
- * OpenRouter, first token arrives in ~0.45s instead of ~1.6s at "high",
- * which every chat-model call otherwise gets by default.
+ * summary) and voice turns: thinking off. Only `effort: 'none'` (sent as
+ * `enabled: false`) turns it off. Measured on Haiku 5.5 via OpenRouter with
+ * tools and a 9k-token prompt: first output ~0.8s, against ~1.9–2.9s at
+ * "minimal" or "low", which still think when max_tokens is large.
  */
 export const FAST_REASONING_OPTIONS = {
-  openrouter: { reasoning: { effort: 'minimal' } },
+  openrouter: { reasoning: { effort: 'none' } },
+} as const;
+
+/**
+ * Marks a message as a prompt-cache breakpoint. On the agent's system prompt
+ * (with the tools before it), later steps of the same turn read it from
+ * cache: measured with a 30k-token prompt, first output 0.90s → 0.65s, and
+ * cached tokens are billed at a fraction of the price.
+ */
+export const PROMPT_CACHE_BREAKPOINT = {
+  openrouter: { cacheControl: { type: 'ephemeral' } },
 } as const;
 
 const openRouterHeaders = {
@@ -89,10 +100,14 @@ export function createOpenRouterFetch(baseFetch: typeof fetch = fetch): typeof f
       const request = { ...parsed };
       if (isChatModel) {
         for (const param of CHAT_MODEL_UNSUPPORTED_PARAMS) delete request[param];
-        request.reasoning = {
+        const reasoning: Record<string, unknown> = {
           ...chatReasoning(),
           ...(isJsonObject(parsed.reasoning) ? parsed.reasoning : {}),
         };
+        request.reasoning =
+          reasoning.effort === 'none' || reasoning.enabled === false
+            ? { enabled: false }
+            : reasoning;
       }
       return baseFetch(input, {
         ...init,

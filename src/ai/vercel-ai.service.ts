@@ -42,6 +42,8 @@ export interface ChatCompletionRequest {
   messages: Array<{
     role: 'system' | 'user' | 'assistant';
     content: MessageContent;
+    /** Per-message provider settings, e.g. a prompt-cache breakpoint. */
+    providerOptions?: Record<string, JsonObject>;
   }>;
   maxOutputTokens?: number;
   instructions?: string;
@@ -478,9 +480,7 @@ export class VercelAiService implements OnModuleDestroy {
         // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
         // re-expands the visible set on later steps (e.g. after load_tools runs).
         ...(request.activeTools ? { activeTools: request.activeTools } : {}),
-        ...(prepareStep
-          ? { prepareStep: prepareStep as PrepareStepFunction<typeof aiTools> }
-          : {}),
+        ...(prepareStep ? { prepareStep: prepareStep as PrepareStepFunction<typeof aiTools> } : {}),
         abortSignal: request.abortSignal,
         timeout: request.timeout ?? OPENROUTER_STREAM_TIMEOUT,
       });
