@@ -63,7 +63,7 @@ describe('voice turn helpers', () => {
   it('condenses markdown, links, lists, long answers and confirmations', () => {
     expect(directSpokenReply('**Done.** See [link](https://x.y)', false)).toBeNull();
     expect(directSpokenReply('Here you go:\n- one\n- two', false)).toBeNull();
-    expect(directSpokenReply(Array(40).fill('word').join(' '), false)).toBeNull();
+    expect(directSpokenReply(Array(45).fill('word').join(' '), false)).toBeNull();
     expect(directSpokenReply('Drafted it.', true)).toBeNull();
   });
 

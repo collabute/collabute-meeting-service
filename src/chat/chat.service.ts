@@ -49,6 +49,7 @@ import {
   WebSearchClient,
 } from '../common';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
+import { FAST_REASONING_OPTIONS } from '../ai/openrouter-provider';
 import {
   ContextGraphPublisherService,
   type ToolCallData,
@@ -351,12 +352,26 @@ interface ChatToolSessionContext {
   }>;
 }
 
+/** Added to the system prompt when the answer will be read aloud. */
+const SPOKEN_ANSWER_PROMPT = `## Spoken answer
+The user said this out loud and your answer will be read to them by a voice.
+- Answer in one or two short, plain sentences, at most 35 words, result first.
+- No markdown, lists, headings, links, URLs, IDs, code or emoji. Say "it's in the app" instead of reading details out.
+- Do not narrate what you are doing; call tools straight away.
+- If you prepared an action that needs the user's OK, end with a short yes/no question.
+- Answer in the language the user spoke.`;
+
 interface ReplayChatOptions {
   model?: string;
   intent?: ChatIntent;
   replayOfRunId?: string;
-  /** Overrides the chat model's thinking depth for this turn (voice turns use low). */
-  reasoningEffort?: 'low' | 'medium' | 'high';
+  /** Overrides the chat model's thinking depth for this turn (voice turns use minimal). */
+  reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
+  /**
+   * The answer will be read aloud: ask for short plain sentences, and skip
+   * follow-up suggestion chips nobody will see (they held the stream ~3s).
+   */
+  spoken?: boolean;
 }
 
 const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
@@ -2491,7 +2506,9 @@ export class ChatService {
           userContext,
           dynamicTooling.warmStartTools,
           evidenceSection,
-        )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}`;
+        )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
+          replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
+        }`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
           conversationSummary,
@@ -2928,13 +2945,15 @@ export class ChatService {
             );
             this.schedulePostStreamFinalization('response', finalizeSuccessfulResponse);
 
-            const followUps = await this.tryGenerateFollowUpSuggestions(
-              fullResponse,
-              textContent,
-              userContext,
-              conversationId,
-              abortSignal,
-            );
+            const followUps = replayOptions?.spoken
+              ? []
+              : await this.tryGenerateFollowUpSuggestions(
+                  fullResponse,
+                  textContent,
+                  userContext,
+                  conversationId,
+                  abortSignal,
+                );
             if (followUps.length > 0) {
               yield { type: 'follow_up_suggestions', suggestions: followUps };
             }
@@ -17199,6 +17218,9 @@ Respond with ONLY valid JSON:`;
       const response = await this.aiService.generateChatText({
         model: FAST_CLASSIFY_MODEL,
         messages: [{ role: 'user', content: classifyPrompt }],
+        // A one-word label needs no thinking; at the default effort this call
+        // alone took ~3s before every unmatched request.
+        providerOptions: FAST_REASONING_OPTIONS,
       });
 
       // Parse JSON response - handle markdown code blocks if present
