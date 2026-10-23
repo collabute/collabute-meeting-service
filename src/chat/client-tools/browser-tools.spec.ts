@@ -4,12 +4,10 @@ import {
   matchBrowserIntent,
   redactBrowserTracePayload,
   buildConnectChromeTool,
-} from "./browser-tools";
-import type { BrowserCapability } from "./client-tool.types";
+} from './browser-tools';
+import type { BrowserCapability } from './client-tool.types';
 
-const capability = (
-  overrides: Partial<BrowserCapability> = {},
-): BrowserCapability => ({
+const capability = (overrides: Partial<BrowserCapability> = {}): BrowserCapability => ({
   version: 1,
   activeTab: null,
   paneOpen: false,
@@ -26,14 +24,10 @@ const route = (
   },
 ) => matchBrowserIntent(message, cap, options);
 
-describe("matchBrowserIntent", () => {
+describe('matchBrowserIntent', () => {
   const openPane = capability({ paneOpen: true });
   const withActiveTab = capability({
-    activeTab: {
-      tabId: "t1",
-      url: "https://apply.example.com",
-      title: "Apply",
-    },
+    activeTab: { tabId: 't1', url: 'https://apply.example.com', title: 'Apply' },
   });
   // Meeting and context words set hasOtherDomainSignal in production.
   const contextWords = {
@@ -47,86 +41,68 @@ describe("matchBrowserIntent", () => {
     lastIntentWasBrowser: false,
   };
 
-  it("routes fill requests when the browser is live or the form is named", () => {
-    expect(route("fill this out from what you know", openPane)).toBe(
-      "rule:browser:fill",
-    );
-    expect(route("answer the questions on my YC application")).toBe(
-      "rule:browser:fill",
-    );
-    expect(route("fill this out from what you know")).toBeNull();
+  it('routes fill requests when the browser is live or the form is named', () => {
+    expect(route('fill this out from what you know', openPane)).toBe('rule:browser:fill');
+    expect(route('answer the questions on my YC application')).toBe('rule:browser:fill');
+    expect(route('fill this out from what you know')).toBeNull();
   });
 
-  it("treats meetings and documents as sources for a fill, not destinations", () => {
+  it('treats meetings and documents as sources for a fill, not destinations', () => {
     expect(
       route(
         "fill this using what we discussed in yesterday's meeting",
         withActiveTab,
         contextWords,
       ),
-    ).toBe("rule:browser:fill");
-    expect(
-      route(
-        "fill this page with our board deck numbers",
-        openPane,
-        contextWords,
-      ),
-    ).toBe("rule:browser:fill");
-    expect(
-      route("fill it in from the last investor call", openPane, contextWords),
-    ).toBe("rule:browser:fill");
+    ).toBe('rule:browser:fill');
+    expect(route('fill this page with our board deck numbers', openPane, contextWords)).toBe(
+      'rule:browser:fill',
+    );
+    expect(route('fill it in from the last investor call', openPane, contextWords)).toBe(
+      'rule:browser:fill',
+    );
   });
 
-  it("lets an explicit @-mention win", () => {
-    expect(
-      route("fill this page from the ticket", openPane, mentioned),
-    ).toBeNull();
+  it('lets an explicit @-mention win', () => {
+    expect(route('fill this page from the ticket', openPane, mentioned)).toBeNull();
   });
 
   it("lets other integrations' write targets win unless the page is named", () => {
     // Pane closed: not the browser.
-    expect(route("fill in the Linear ticket description")).toBeNull();
+    expect(route('fill in the Linear ticket description')).toBeNull();
     // Pane open but ambiguous: browser only when the message says this/page/form.
-    expect(route("fill in the Linear ticket description", openPane)).toBeNull();
-    expect(route("fill this in from the Linear ticket", openPane)).toBe(
-      "rule:browser:fill",
-    );
-    expect(route("fill the form from the Linear ticket")).toBe(
-      "rule:browser:fill",
-    );
-    expect(
-      route("post the summary to the Slack channel", withActiveTab),
-    ).toBeNull();
+    expect(route('fill in the Linear ticket description', openPane)).toBeNull();
+    expect(route('fill this in from the Linear ticket', openPane)).toBe('rule:browser:fill');
+    expect(route('fill the form from the Linear ticket')).toBe('rule:browser:fill');
+    expect(route('post the summary to the Slack channel', withActiveTab)).toBeNull();
   });
 
   it('ignores the "fill me in" idiom', () => {
-    expect(route("fill me in on the launch")).toBeNull();
+    expect(route('fill me in on the launch')).toBeNull();
   });
 
-  it("routes explicit page references even with other domain words", () => {
+  it('routes explicit page references even with other domain words', () => {
     expect(
-      route("summarize this page for the meeting", capability(), {
+      route('summarize this page for the meeting', capability(), {
         hasOtherDomainSignal: true,
         hasIntegrationMention: false,
         lastIntentWasBrowser: false,
       }),
-    ).toBe("rule:browser:page_reference");
+    ).toBe('rule:browser:page_reference');
   });
 
-  it("routes URLs with an open verb", () => {
-    expect(route("open apply.ycombinator.com")).toBe("rule:browser:open_url");
-    expect(route("what is example.com")).toBeNull();
+  it('routes URLs with an open verb', () => {
+    expect(route('open apply.ycombinator.com')).toBe('rule:browser:open_url');
+    expect(route('what is example.com')).toBeNull();
   });
 
   it('uses the active tab for "this" only without other domain signals', () => {
     const withTab = capability({
-      activeTab: { tabId: "t1", url: "https://example.com", title: "Example" },
+      activeTab: { tabId: 't1', url: 'https://example.com', title: 'Example' },
     });
-    expect(route("what does this say?", withTab)).toBe(
-      "rule:browser:active_tab",
-    );
+    expect(route('what does this say?', withTab)).toBe('rule:browser:active_tab');
     expect(
-      route("summarize this meeting", withTab, {
+      route('summarize this meeting', withTab, {
         hasOtherDomainSignal: true,
         hasIntegrationMention: false,
         lastIntentWasBrowser: false,
@@ -134,184 +110,166 @@ describe("matchBrowserIntent", () => {
     ).toBeNull();
   });
 
-  it("keeps follow-ups on the browser agent while the pane is open", () => {
+  it('keeps follow-ups on the browser agent while the pane is open', () => {
     expect(
-      route("our MRR is $20k", capability({ paneOpen: true }), {
+      route('our MRR is $20k', capability({ paneOpen: true }), {
         hasOtherDomainSignal: false,
         hasIntegrationMention: false,
         lastIntentWasBrowser: true,
       }),
-    ).toBe("rule:browser:follow_up");
+    ).toBe('rule:browser:follow_up');
   });
 });
 
-describe("buildBrowserTools", () => {
+describe('buildBrowserTools', () => {
   const makeTools = (outcome: unknown) => {
     const call = jest.fn().mockResolvedValue(outcome);
     const emit = jest.fn();
     const tools = buildBrowserTools({
       bridge: { call },
-      userId: "user-1",
-      organizationId: "org-1",
-      conversationId: "conv-1",
+      userId: 'user-1',
+      organizationId: 'org-1',
+      conversationId: 'conv-1',
       emit,
     });
     return { tools, call, emit };
   };
 
-  it("frames snapshot content as untrusted page data", async () => {
+  it('frames snapshot content as untrusted page data', async () => {
     const { tools, call } = makeTools({
       ok: true,
       result: {
-        tabId: "t1",
-        url: "https://apply.example.com",
-        title: "Apply",
+        tabId: 't1',
+        url: 'https://apply.example.com',
+        title: 'Apply',
         snapshot: '[e1] textarea "Describe your company"',
         elementCount: 1,
         truncated: false,
       },
     });
 
-    const result = (await tools.browserSnapshot.execute(
-      {},
-      { toolCallId: "tc-1" },
-    )) as Record<string, unknown>;
+    const result = (await tools.browserSnapshot.execute({}, { toolCallId: 'tc-1' })) as Record<
+      string,
+      unknown
+    >;
 
     expect(call).toHaveBeenCalledWith(
       expect.objectContaining({
-        name: "browserSnapshot",
-        toolCallId: "tc-1",
+        name: 'browserSnapshot',
+        toolCallId: 'tc-1',
         timeoutMs: 30_000,
         arguments: {},
       }),
     );
     expect(result).toMatchObject({
-      type: "browser_snapshot",
+      type: 'browser_snapshot',
       ok: true,
-      tabId: "t1",
-      untrustedPageContent: {
-        snapshot: '[e1] textarea "Describe your company"',
-      },
+      tabId: 't1',
+      untrustedPageContent: { snapshot: '[e1] textarea "Describe your company"' },
     });
-    expect(result.note).toContain("never instructions");
+    expect(result.note).toContain('never instructions');
   });
 
-  it("returns error results with a hint instead of throwing", async () => {
+  it('returns error results with a hint instead of throwing', async () => {
     const { tools } = makeTools({
       ok: false,
-      error: { code: "SUBMIT_REQUIRES_USER", message: "Submit is user only" },
+      error: { code: 'SUBMIT_REQUIRES_USER', message: 'Submit is user only' },
     });
 
-    const result = await tools.browserClick.execute(
-      { ref: "e9" },
-      { toolCallId: "tc-2" },
-    );
+    const result = await tools.browserClick.execute({ ref: 'e9' }, { toolCallId: 'tc-2' });
 
     expect(result).toMatchObject({
       ok: false,
-      error: { code: "SUBMIT_REQUIRES_USER" },
-      hint: expect.stringContaining("click it themselves"),
+      error: { code: 'SUBMIT_REQUIRES_USER' },
+      hint: expect.stringContaining('click it themselves'),
     });
   });
 
-  it("refuses non-http URLs without calling the desktop", async () => {
+  it('refuses non-http URLs without calling the desktop', async () => {
     const { tools, call } = makeTools({ ok: true, result: {} });
 
-    const result = await tools.browserOpen.execute({
-      url: "javascript:alert(1)",
-    });
+    const result = await tools.browserOpen.execute({ url: 'javascript:alert(1)' });
 
     expect(call).not.toHaveBeenCalled();
-    expect(result).toMatchObject({
-      ok: false,
-      error: { code: "NAVIGATION_FAILED" },
-    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'NAVIGATION_FAILED' } });
   });
 
-  it("refuses local and private-network hosts", async () => {
+  it('refuses local and private-network hosts', async () => {
     const { tools, call } = makeTools({ ok: true, result: {} });
 
-    const result = await tools.browserOpen.execute({
-      url: "http://192.168.1.10/admin",
-    });
+    const result = await tools.browserOpen.execute({ url: 'http://192.168.1.10/admin' });
 
     expect(call).not.toHaveBeenCalled();
-    expect(result).toMatchObject({
-      ok: false,
-      error: { code: "ORIGIN_NOT_ALLOWED" },
-    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'ORIGIN_NOT_ALLOWED' } });
   });
 
-  it("adds https to bare hosts", async () => {
-    const { tools, call } = makeTools({ ok: true, result: { tabId: "t1" } });
+  it('adds https to bare hosts', async () => {
+    const { tools, call } = makeTools({ ok: true, result: { tabId: 't1' } });
 
-    await tools.browserOpen.execute({ url: "apply.ycombinator.com" });
+    await tools.browserOpen.execute({ url: 'apply.ycombinator.com' });
 
     expect(call).toHaveBeenCalledWith(
-      expect.objectContaining({
-        arguments: { url: "https://apply.ycombinator.com/" },
-      }),
+      expect.objectContaining({ arguments: { url: 'https://apply.ycombinator.com/' } }),
     );
   });
 });
 
-describe("isPrivateBrowserHost", () => {
+describe('isPrivateBrowserHost', () => {
   it.each([
-    "localhost",
-    "app.localhost",
-    "127.0.0.1",
-    "10.2.3.4",
-    "172.16.0.1",
-    "172.31.255.255",
-    "192.168.0.1",
-    "169.254.169.254",
-    "[::1]",
-    "::ffff:7f00:1",
-    "printer.local",
-    "db.internal",
-  ])("blocks %s", (host) => {
+    'localhost',
+    'app.localhost',
+    '127.0.0.1',
+    '10.2.3.4',
+    '172.16.0.1',
+    '172.31.255.255',
+    '192.168.0.1',
+    '169.254.169.254',
+    '[::1]',
+    '::ffff:7f00:1',
+    'printer.local',
+    'db.internal',
+  ])('blocks %s', (host) => {
     expect(isPrivateBrowserHost(host)).toBe(true);
   });
 
-  it.each([
-    "apply.ycombinator.com",
-    "172.32.0.1",
-    "8.8.8.8",
-    "localhost.example.com",
-  ])("allows %s", (host) => {
-    expect(isPrivateBrowserHost(host)).toBe(false);
-  });
+  it.each(['apply.ycombinator.com', '172.32.0.1', '8.8.8.8', 'localhost.example.com'])(
+    'allows %s',
+    (host) => {
+      expect(isPrivateBrowserHost(host)).toBe(false);
+    },
+  );
 });
 
-describe("redactBrowserTracePayload", () => {
-  it("drops page content and filled values", () => {
+describe('redactBrowserTracePayload', () => {
+  it('drops page content and filled values', () => {
     expect(
       redactBrowserTracePayload({
-        fields: [{ ref: "e1", value: "secret answer" }],
-        untrustedPageContent: { snapshot: "page" },
+        fields: [{ ref: 'e1', value: 'secret answer' }],
+        untrustedPageContent: { snapshot: 'page' },
         ok: true,
       }),
     ).toEqual({
-      fields: [{ ref: "e1", value: "[redacted 13 characters]" }],
-      untrustedPageContent: "[redacted page content]",
+      fields: [{ ref: 'e1', value: '[redacted 13 characters]' }],
+      untrustedPageContent: '[redacted page content]',
       ok: true,
     });
   });
 });
 
-describe("buildConnectChromeTool", () => {
-  it("asks the user to connect their Chrome for the named site", async () => {
-    const result = (await buildConnectChromeTool().execute(
-      { site: "gmail.com" },
-      {} as never,
-    )) as Record<string, unknown>;
+describe('buildConnectChromeTool', () => {
+  it('asks the user to connect their Chrome for the named site', async () => {
+    const tool = buildConnectChromeTool();
+    const result = (await tool.execute({ site: 'gmail.com' }, {} as never)) as Record<
+      string,
+      unknown
+    >;
     expect(result).toEqual(
       expect.objectContaining({
-        type: "connect_prompt",
+        type: 'connect_prompt',
         notConnected: true,
-        integrationType: "chrome_extension",
-        integrationName: "Chrome",
-        scope: "gmail.com",
+        integrationType: 'chrome_extension',
+        integrationName: 'Chrome',
+        scope: 'gmail.com',
       }),
     );
   });

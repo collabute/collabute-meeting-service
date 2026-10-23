@@ -7,15 +7,15 @@ import {
   OnGatewayInit,
   ConnectedSocket,
   MessageBody,
-} from "@nestjs/websockets";
-import { Logger, Inject, forwardRef } from "@nestjs/common";
-import { Server, Socket } from "socket.io";
-import type { Namespace } from "socket.io";
-import { eq } from "drizzle-orm";
-import { createId } from "@paralleldrive/cuid2";
-import { createHash, createHmac, timingSafeEqual } from "crypto";
-import { DrizzleService, meetings } from "../database";
-import { ConfigService } from "@nestjs/config";
+} from '@nestjs/websockets';
+import { Logger, Inject, forwardRef } from '@nestjs/common';
+import { Server, Socket } from 'socket.io';
+import type { Namespace } from 'socket.io';
+import { eq } from 'drizzle-orm';
+import { createId } from '@paralleldrive/cuid2';
+import { createHash, createHmac, timingSafeEqual } from 'crypto';
+import { DrizzleService, meetings } from '../database';
+import { ConfigService } from '@nestjs/config';
 import {
   ClientEvents,
   MeetingJoinSchema,
@@ -27,27 +27,27 @@ import {
   SpeechInputStartSchema,
   SpeechInputChunkSchema,
   SpeechInputStopSchema,
-} from "./websocket.types";
-import { SpeechInputTranscriptionService } from "../transcription/speech-input-transcription.service";
+} from './websocket.types';
+import { SpeechInputTranscriptionService } from '../transcription/speech-input-transcription.service';
 import {
   REALTIME_TRANSCRIPTION_ACTIVE,
   type LiveTranscriptionProvider,
-} from "../transcription/transcription.types";
-import { WebSocketService } from "./websocket.service";
-import { MeetingsService } from "../meetings/meetings.service";
-import { AudioService } from "../audio/audio.service";
-import { CaptureOwnershipService } from "../capture/ownership/ownership.service";
-import { ClientToolBridge } from "../chat/client-tools/client-tool-bridge.service";
+} from '../transcription/transcription.types';
+import { WebSocketService } from './websocket.service';
+import { MeetingsService } from '../meetings/meetings.service';
+import { AudioService } from '../audio/audio.service';
+import { CaptureOwnershipService } from '../capture/ownership/ownership.service';
+import { ClientToolBridge } from '../chat/client-tools/client-tool-bridge.service';
 import {
   BROWSER_EXTENSION_RESULT_EVENT,
   BrowserExtensionService,
   PRESENCE_REFRESH_MS,
-} from "../chat/client-tools/browser-extension.service";
-import { ClientToolResultBodySchema } from "../chat/client-tools/client-tool.types";
+} from '../chat/client-tools/browser-extension.service';
+import { ClientToolResultBodySchema } from '../chat/client-tools/client-tool.types';
 
-const INTERNAL_CONTEXT_HEADER = "x-collabute-internal-context";
+const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
-export const CLOSE_LIVE_SESSIONS_EVENT = "meeting-service:close-live-sessions";
+export const CLOSE_LIVE_SESSIONS_EVENT = 'meeting-service:close-live-sessions';
 const REMOTE_CLOSE_TIMEOUT_MS = 12_000;
 
 interface CloseLiveSessionsRequest {
@@ -55,16 +55,10 @@ interface CloseLiveSessionsRequest {
   generation: number;
 }
 
-function parseCloseLiveSessionsRequest(
-  value: unknown,
-): CloseLiveSessionsRequest | null {
-  if (typeof value !== "object" || value === null) return null;
+function parseCloseLiveSessionsRequest(value: unknown): CloseLiveSessionsRequest | null {
+  if (typeof value !== 'object' || value === null) return null;
   const { meetingId, generation } = value as Partial<CloseLiveSessionsRequest>;
-  if (
-    typeof meetingId !== "string" ||
-    !meetingId ||
-    !Number.isSafeInteger(generation)
-  ) {
+  if (typeof meetingId !== 'string' || !meetingId || !Number.isSafeInteger(generation)) {
     return null;
   }
   return { meetingId, generation: generation! };
@@ -84,7 +78,7 @@ interface AuthenticatedSocket extends Socket {
       trusted: true;
       organizationId: string;
       userId: string;
-      surface: "WEB" | "DESKTOP";
+      surface: 'WEB' | 'DESKTOP';
       clientSessionId: string;
       installationIdSha256: string | null;
       membershipId: string;
@@ -105,14 +99,14 @@ interface SignedInternalContext {
   organizationId?: string;
   iat?: number;
   exp?: number;
-  captureSurface?: "WEB" | "DESKTOP" | "LEGACY";
+  captureSurface?: 'WEB' | 'DESKTOP' | 'LEGACY';
   captureClientSessionId?: string;
   captureInstallationIdSha256?: string;
   captureMembershipId?: string;
   captureProvenanceVersion?: number;
   captureProvenanceExpiresAt?: number;
   captureBinding?: string;
-  clientSurface?: "browser-extension";
+  clientSurface?: 'browser-extension';
   browserInstallationId?: string;
   requestId?: string;
 }
@@ -127,21 +121,21 @@ function getAllowedOrigins(): string[] {
     origins.push(process.env.APP_URL);
   }
 
-  if (process.env.NODE_ENV === "development") {
-    origins.push("http://localhost:3000");
-    origins.push("http://localhost:3001");
-    origins.push("http://127.0.0.1:3000");
-    origins.push("http://127.0.0.1:3001");
+  if (process.env.NODE_ENV === 'development') {
+    origins.push('http://localhost:3000');
+    origins.push('http://localhost:3001');
+    origins.push('http://127.0.0.1:3000');
+    origins.push('http://127.0.0.1:3001');
     // Electron apps may have file:// or no origin
-    origins.push("file://");
+    origins.push('file://');
   }
 
   return origins;
 }
 
 @WebSocketGateway({
-  namespace: "/ws",
-  transports: ["websocket"],
+  namespace: '/ws',
+  transports: ['websocket'],
   pingInterval: 20_000,
   pingTimeout: 45_000,
   cors: {
@@ -163,25 +157,25 @@ function getAllowedOrigins(): string[] {
       }
 
       // Allow Electron file:// origins
-      if (origin.startsWith("file://")) {
+      if (origin.startsWith('file://')) {
         callback(null, true);
         return;
       }
 
       // Allow custom app schemes
-      if (origin.startsWith("collabute://")) {
+      if (origin.startsWith('collabute://')) {
         callback(null, true);
         return;
       }
 
       // In development, be more permissive
-      if (process.env.NODE_ENV === "development") {
+      if (process.env.NODE_ENV === 'development') {
         console.log(`[WebSocket] Allowing origin in dev mode: ${origin}`);
         callback(null, true);
         return;
       }
 
-      callback(new Error("CORS origin not allowed"));
+      callback(new Error('CORS origin not allowed'));
     },
     credentials: true,
   },
@@ -198,7 +192,7 @@ export class AppWebSocketGateway
 
   get server(): Server {
     if (!this._server) {
-      throw new Error("WebSocket server not initialized");
+      throw new Error('WebSocket server not initialized');
     }
     return this._server;
   }
@@ -226,35 +220,26 @@ export class AppWebSocketGateway
   afterInit(server: Namespace): void {
     this.browserExtension.attach(server);
     server.on(CLOSE_LIVE_SESSIONS_EVENT, (request: unknown, ack?: unknown) => {
-      const reply =
-        typeof ack === "function"
-          ? (ack as (closed: boolean) => void)
-          : () => {};
+      const reply = typeof ack === 'function' ? (ack as (closed: boolean) => void) : () => {};
       const parsed = parseCloseLiveSessionsRequest(request);
       if (!parsed) {
         reply(false);
         return;
       }
-      this.realtimeTranscription
-        .closeAllSessions(parsed.meetingId, parsed.generation)
-        .then(
-          () => reply(true),
-          (error: unknown) => {
-            const message =
-              error instanceof Error ? error.message : String(error);
-            this.logger.warn(
-              `Failed to close live sessions for meeting ${parsed.meetingId} on request from another replica: ${message}`,
-            );
-            reply(false);
-          },
-        );
+      this.realtimeTranscription.closeAllSessions(parsed.meetingId, parsed.generation).then(
+        () => reply(true),
+        (error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(
+            `Failed to close live sessions for meeting ${parsed.meetingId} on request from another replica: ${message}`,
+          );
+          reply(false);
+        },
+      );
     });
   }
 
-  async closeLiveSessionsEverywhere(
-    meetingId: string,
-    generation = 0,
-  ): Promise<void> {
+  async closeLiveSessionsEverywhere(meetingId: string, generation = 0): Promise<void> {
     await Promise.all([
       this.realtimeTranscription.closeAllSessions(meetingId, generation),
       this.closeRemoteLiveSessions(meetingId, generation),
@@ -264,17 +249,14 @@ export class AppWebSocketGateway
   async drain(): Promise<void> {
     const namespace = this.namespace;
     namespace.server.engine.opts.allowRequest = (_request, callback) =>
-      callback("Server is shutting down", false);
+      callback('Server is shutting down', false);
     for (const socket of namespace.sockets.values()) {
       socket.conn.close();
     }
     await this.realtimeTranscription.closeAllActiveSessions?.();
   }
 
-  private async closeRemoteLiveSessions(
-    meetingId: string,
-    generation: number,
-  ): Promise<void> {
+  private async closeRemoteLiveSessions(meetingId: string, generation: number): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(
@@ -322,7 +304,7 @@ export class AppWebSocketGateway
 
   handleDisconnect(client: AuthenticatedSocket): void {
     for (const room of client.rooms) {
-      if (room.startsWith("meeting:")) {
+      if (room.startsWith('meeting:')) {
         void client.leave(room);
       }
     }
@@ -346,7 +328,7 @@ export class AppWebSocketGateway
       const success = await this.authenticateClient(client, token);
       return { success };
     } catch {
-      return { success: false, error: "Invalid authentication data" };
+      return { success: false, error: 'Invalid authentication data' };
     }
   }
 
@@ -356,7 +338,7 @@ export class AppWebSocketGateway
     @MessageBody() data: unknown,
   ): Promise<{ success: boolean; error?: string }> {
     if (!client.data.authenticated) {
-      return { success: false, error: "Not authenticated" };
+      return { success: false, error: 'Not authenticated' };
     }
 
     try {
@@ -369,7 +351,7 @@ export class AppWebSocketGateway
         .limit(1);
 
       if (!meeting || meeting.organizationId !== client.data.organizationId) {
-        return { success: false, error: "Meeting not found" };
+        return { success: false, error: 'Meeting not found' };
       }
 
       await client.join(`meeting:${meetingId}`);
@@ -378,7 +360,7 @@ export class AppWebSocketGateway
 
       return { success: true };
     } catch {
-      return { success: false, error: "Invalid meeting data" };
+      return { success: false, error: 'Invalid meeting data' };
     }
   }
 
@@ -403,17 +385,15 @@ export class AppWebSocketGateway
     @MessageBody() data: unknown,
   ): Promise<{ success: boolean; error?: string }> {
     if (!client.data.authenticated) {
-      this.logger.warn(
-        `Audio chunk rejected: unauthenticated client ${client.id}`,
-      );
-      return { success: false, error: "Not authenticated" };
+      this.logger.warn(`Audio chunk rejected: unauthenticated client ${client.id}`);
+      return { success: false, error: 'Not authenticated' };
     }
 
     if (!this.realtimeTranscription.isAvailable()) {
       this.logger.error(
         `Audio chunk rejected: realtime transcription provider ${this.realtimeTranscription.providerName} is unavailable`,
       );
-      return { success: false, error: "Real-time transcription not available" };
+      return { success: false, error: 'Real-time transcription not available' };
     }
 
     try {
@@ -429,14 +409,14 @@ export class AppWebSocketGateway
         this.logger.warn(
           `Audio chunk rejected for meeting ${chunk.meetingId}: meeting not found or organization mismatch`,
         );
-        return { success: false, error: "Meeting not found" };
+        return { success: false, error: 'Meeting not found' };
       }
 
-      if (meeting.status !== "IN_PROGRESS") {
+      if (meeting.status !== 'IN_PROGRESS') {
         this.logger.warn(
           `Audio chunk rejected for meeting ${chunk.meetingId}: status is ${meeting.status}`,
         );
-        return { success: false, error: "Meeting is not in progress" };
+        return { success: false, error: 'Meeting is not in progress' };
       }
 
       await this.assertSocketLocalOwnership(client, meeting, chunk.ownership);
@@ -444,17 +424,13 @@ export class AppWebSocketGateway
       const meetingRoom = `meeting:${chunk.meetingId}`;
       if (!client.rooms.has(meetingRoom)) {
         await client.join(meetingRoom);
-        this.logger.log(
-          `Client ${client.id} auto-joined meeting ${chunk.meetingId}`,
-        );
+        this.logger.log(`Client ${client.id} auto-joined meeting ${chunk.meetingId}`);
       }
 
       this.ensureCallbackRegistered(
         chunk.meetingId,
         chunk.ownership?.generation ?? 0,
-        meeting.captureOccurrenceId &&
-          client.data.captureProvenance &&
-          chunk.ownership
+        meeting.captureOccurrenceId && client.data.captureProvenance && chunk.ownership
           ? {
               provenance: client.data.captureProvenance,
               occurrenceId: meeting.captureOccurrenceId,
@@ -472,7 +448,7 @@ export class AppWebSocketGateway
           {
             sequenceNumber: chunk.sequenceNumber,
             data: chunk.data,
-            mimeType: "audio/x-float32",
+            mimeType: 'audio/x-float32',
             duration: chunk.duration,
             startTime,
             endTime: startTime + chunk.duration,
@@ -482,10 +458,9 @@ export class AppWebSocketGateway
             channels: chunk.channels,
             samples: chunk.samples,
           },
-          () =>
-            this.assertSocketLocalOwnership(client, meeting, chunk.ownership),
+          () => this.assertSocketLocalOwnership(client, meeting, chunk.ownership),
         );
-        if (uploaded.status === "TRANSCRIBED") {
+        if (uploaded.status === 'TRANSCRIBED') {
           return { success: true };
         }
         durableClaimed = await this.audioService.claimForRealtime(
@@ -493,7 +468,7 @@ export class AppWebSocketGateway
           chunk.sequenceNumber,
         );
         if (!durableClaimed) {
-          return { success: false, error: "Audio chunk is awaiting retry" };
+          return { success: false, error: 'Audio chunk is awaiting retry' };
         }
       }
       try {
@@ -503,17 +478,11 @@ export class AppWebSocketGateway
           organizationId: meeting.organizationId,
         });
         if (durableClaimed) {
-          await this.audioService.markRealtimeTranscribed(
-            chunk.meetingId,
-            chunk.sequenceNumber,
-          );
+          await this.audioService.markRealtimeTranscribed(chunk.meetingId, chunk.sequenceNumber);
         }
       } catch (error) {
         if (durableClaimed) {
-          await this.audioService.releaseRealtimeClaim(
-            chunk.meetingId,
-            chunk.sequenceNumber,
-          );
+          await this.audioService.releaseRealtimeClaim(chunk.meetingId, chunk.sequenceNumber);
         }
         throw error;
       }
@@ -522,10 +491,8 @@ export class AppWebSocketGateway
         this.firstAcceptedAudioChunkLoggedMeetings.add(chunk.meetingId);
         const generation = chunk.ownership?.generation ?? 0;
         const providerName =
-          this.realtimeTranscription.getProviderName?.(
-            chunk.meetingId,
-            generation,
-          ) ?? this.realtimeTranscription.providerName;
+          this.realtimeTranscription.getProviderName?.(chunk.meetingId, generation) ??
+          this.realtimeTranscription.providerName;
         this.logger.log(
           `Accepted first audio chunk for meeting ${chunk.meetingId} via ${providerName} (source=${chunk.source}, sequence=${chunk.sequenceNumber})`,
         );
@@ -533,9 +500,7 @@ export class AppWebSocketGateway
 
       // Calculate elapsed seconds from meeting actualStart
       const totalDuration = meeting.actualStart
-        ? Math.floor(
-            (Date.now() - new Date(meeting.actualStart).getTime()) / 1000,
-          )
+        ? Math.floor((Date.now() - new Date(meeting.actualStart).getTime()) / 1000)
         : 0;
 
       this.wsService.emitAudioChunkReceived(chunk.meetingId, {
@@ -547,9 +512,9 @@ export class AppWebSocketGateway
 
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Invalid data";
+      const message = error instanceof Error ? error.message : 'Invalid data';
       this.logger.error(`Failed to process audio chunk: ${message}`);
-      return { success: false, error: "Invalid audio chunk data" };
+      return { success: false, error: 'Invalid audio chunk data' };
     }
   }
 
@@ -559,7 +524,7 @@ export class AppWebSocketGateway
     @MessageBody() data: unknown,
   ): Promise<{ success: boolean; error?: string }> {
     if (!client.data.authenticated) {
-      return { success: false, error: "Not authenticated" };
+      return { success: false, error: 'Not authenticated' };
     }
 
     try {
@@ -573,20 +538,13 @@ export class AppWebSocketGateway
         .limit(1);
 
       if (!meeting || meeting.organizationId !== client.data.organizationId) {
-        return { success: false, error: "Meeting not found" };
+        return { success: false, error: 'Meeting not found' };
       }
 
       await this.assertSocketLocalOwnership(client, meeting, payload.ownership);
 
-      if (
-        meeting.captureOccurrenceId &&
-        client.data.captureProvenance &&
-        payload.ownership
-      ) {
-        await this.closeLiveSessionsEverywhere(
-          meetingId,
-          payload.ownership.generation,
-        );
+      if (meeting.captureOccurrenceId && client.data.captureProvenance && payload.ownership) {
+        await this.closeLiveSessionsEverywhere(meetingId, payload.ownership.generation);
         await this.ownership.finishLocalAudioEnd({
           provenance: client.data.captureProvenance,
           occurrenceId: meeting.captureOccurrenceId,
@@ -595,21 +553,17 @@ export class AppWebSocketGateway
         });
       } else {
         await this.closeLiveSessionsEverywhere(meetingId);
-        await this.meetingsService.endMeeting(
-          meetingId,
-          meeting.organizationId,
-          {
-            source: "audio_end",
-          },
-        );
+        await this.meetingsService.endMeeting(meetingId, meeting.organizationId, {
+          source: 'audio_end',
+        });
       }
 
       this.logger.log(`Audio stream ended for meeting ${meetingId}`);
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Invalid data";
+      const message = error instanceof Error ? error.message : 'Invalid data';
       this.logger.error(`Failed to handle audio end: ${message}`);
-      return { success: false, error: "Invalid data" };
+      return { success: false, error: 'Invalid data' };
     }
   }
 
@@ -619,7 +573,7 @@ export class AppWebSocketGateway
     @MessageBody() data: unknown,
   ): Promise<{ success: boolean; error?: string }> {
     if (!client.data.authenticated) {
-      return { success: false, error: "Not authenticated" };
+      return { success: false, error: 'Not authenticated' };
     }
 
     try {
@@ -632,7 +586,7 @@ export class AppWebSocketGateway
         .limit(1);
 
       if (!meeting || meeting.organizationId !== client.data.organizationId) {
-        return { success: false, error: "Meeting not found" };
+        return { success: false, error: 'Meeting not found' };
       }
 
       if (meeting.mode === payload.mode) {
@@ -650,20 +604,17 @@ export class AppWebSocketGateway
       );
 
       // Close any in-flight system Deepgram session the moment we flip to MEETING_ROOM.
-      if (payload.mode === "MEETING_ROOM") {
-        this.realtimeTranscription.closeSession(payload.meetingId, "system");
-        this.realtimeTranscription.setMeetingMode(
-          payload.meetingId,
-          payload.mode,
-        );
+      if (payload.mode === 'MEETING_ROOM') {
+        this.realtimeTranscription.closeSession(payload.meetingId, 'system');
+        this.realtimeTranscription.setMeetingMode(payload.meetingId, payload.mode);
       }
 
       this.wsService.emitMeetingModeChanged(payload.meetingId, payload);
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Invalid data";
+      const message = error instanceof Error ? error.message : 'Invalid data';
       this.logger.error(`Failed to handle mode-detected: ${message}`);
-      return { success: false, error: "Invalid mode-detected payload" };
+      return { success: false, error: 'Invalid mode-detected payload' };
     }
   }
 
@@ -673,14 +624,11 @@ export class AppWebSocketGateway
     @MessageBody() data: unknown,
   ): Promise<{ success: boolean; sessionId?: string; error?: string }> {
     if (!client.data.authenticated) {
-      return { success: false, error: "Not authenticated" };
+      return { success: false, error: 'Not authenticated' };
     }
 
     if (!this.speechInputTranscription.isAvailable()) {
-      return {
-        success: false,
-        error: "Speech input transcription not available",
-      };
+      return { success: false, error: 'Speech input transcription not available' };
     }
 
     try {
@@ -693,12 +641,9 @@ export class AppWebSocketGateway
       this.speechInputTranscription.registerCallback(sessionId, (payload) => {
         this.wsService.emitSpeechInputTranscript(sessionId, payload);
       });
-      this.speechInputTranscription.registerErrorCallback(
-        sessionId,
-        (payload) => {
-          this.wsService.emitSpeechInputError(sessionId, payload);
-        },
-      );
+      this.speechInputTranscription.registerErrorCallback(sessionId, (payload) => {
+        this.wsService.emitSpeechInputError(sessionId, payload);
+      });
 
       const started = this.speechInputTranscription.startSession(sessionId);
       if (!started) {
@@ -706,21 +651,20 @@ export class AppWebSocketGateway
         await client.leave(room);
         return {
           success: false,
-          error: "Speech input transcription not available",
+          error: 'Speech input transcription not available',
         };
       }
 
-      const sessions =
-        this.clientSpeechSessions.get(client.id) ?? new Set<string>();
+      const sessions = this.clientSpeechSessions.get(client.id) ?? new Set<string>();
       sessions.add(sessionId);
       this.clientSpeechSessions.set(client.id, sessions);
 
       this.wsService.emitSpeechInputStarted(sessionId, { sessionId });
       return { success: true, sessionId };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Invalid data";
+      const message = error instanceof Error ? error.message : 'Invalid data';
       this.logger.error(`Failed to start speech input: ${message}`);
-      return { success: false, error: "Invalid speech input start payload" };
+      return { success: false, error: 'Invalid speech input start payload' };
     }
   }
 
@@ -730,7 +674,7 @@ export class AppWebSocketGateway
     @MessageBody() data: unknown,
   ): Promise<{ success: boolean; error?: string }> {
     if (!client.data.authenticated) {
-      return { success: false, error: "Not authenticated" };
+      return { success: false, error: 'Not authenticated' };
     }
 
     try {
@@ -741,22 +685,22 @@ export class AppWebSocketGateway
         this.logger.warn(
           `Speech input chunk rejected for client ${client.id}: unknown session ${chunk.sessionId}`,
         );
-        return { success: false, error: "Speech input session not found" };
+        return { success: false, error: 'Speech input session not found' };
       }
 
       if (!this.speechInputTranscription.hasSession(chunk.sessionId)) {
         this.logger.warn(
           `Speech input chunk rejected for client ${client.id}: inactive session ${chunk.sessionId}`,
         );
-        return { success: false, error: "Speech input session inactive" };
+        return { success: false, error: 'Speech input session inactive' };
       }
 
       this.speechInputTranscription.processAudioChunk(chunk);
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Invalid data";
+      const message = error instanceof Error ? error.message : 'Invalid data';
       this.logger.error(`Failed to process speech input chunk: ${message}`);
-      return { success: false, error: "Invalid speech input chunk data" };
+      return { success: false, error: 'Invalid speech input chunk data' };
     }
   }
 
@@ -766,7 +710,7 @@ export class AppWebSocketGateway
     @MessageBody() data: unknown,
   ): Promise<{ success: boolean; error?: string }> {
     if (!client.data.authenticated) {
-      return { success: false, error: "Not authenticated" };
+      return { success: false, error: 'Not authenticated' };
     }
 
     try {
@@ -774,7 +718,7 @@ export class AppWebSocketGateway
       const sessions = this.clientSpeechSessions.get(client.id);
 
       if (!sessions?.has(sessionId)) {
-        return { success: false, error: "Speech input session not found" };
+        return { success: false, error: 'Speech input session not found' };
       }
 
       await this.speechInputTranscription.stopSession(sessionId);
@@ -787,9 +731,9 @@ export class AppWebSocketGateway
       await client.leave(`speech-input:${sessionId}`);
       return { success: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Invalid data";
+      const message = error instanceof Error ? error.message : 'Invalid data';
       this.logger.error(`Failed to stop speech input: ${message}`);
-      return { success: false, error: "Invalid speech input stop payload" };
+      return { success: false, error: 'Invalid speech input stop payload' };
     }
   }
 
@@ -797,12 +741,10 @@ export class AppWebSocketGateway
     meetingId: string,
     generation = 0,
     fence?: {
-      provenance: NonNullable<AuthenticatedSocket["data"]["captureProvenance"]>;
+      provenance: NonNullable<AuthenticatedSocket['data']['captureProvenance']>;
       occurrenceId: string;
       meetingId: string;
-      fence: NonNullable<
-        ReturnType<typeof AudioChunkSchema.parse>["ownership"]
-      >;
+      fence: NonNullable<ReturnType<typeof AudioChunkSchema.parse>['ownership']>;
     },
   ): void {
     if (this.realtimeTranscription.hasCallback(meetingId, generation)) {
@@ -842,35 +784,26 @@ export class AppWebSocketGateway
    * Authenticate client using API Gateway session validation
    * In microservice architecture, we validate via API Gateway internal endpoint
    */
-  private async authenticateClient(
-    client: AuthenticatedSocket,
-    token: string,
-  ): Promise<boolean> {
+  private async authenticateClient(client: AuthenticatedSocket, token: string): Promise<boolean> {
     try {
-      const apiGatewayUrl = this.configService.get<string>("API_GATEWAY_URL");
-      const internalKey = this.configService.get<string>(
-        "INTERNAL_SERVICE_KEY",
-      );
+      const apiGatewayUrl = this.configService.get<string>('API_GATEWAY_URL');
+      const internalKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
 
       if (!apiGatewayUrl) {
         // This deliberately requires an explicit, non-production opt-in. A
         // missing gateway URL must never turn arbitrary base64 JSON into a
         // production identity.
         const insecureDirectAuthEnabled =
-          process.env.NODE_ENV !== "production" &&
-          process.env.ALLOW_INSECURE_WS_DIRECT_AUTH === "true";
+          process.env.NODE_ENV !== 'production' &&
+          process.env.ALLOW_INSECURE_WS_DIRECT_AUTH === 'true';
         if (!insecureDirectAuthEnabled) {
-          this.logger.error(
-            "API_GATEWAY_URL is required for WebSocket authentication",
-          );
+          this.logger.error('API_GATEWAY_URL is required for WebSocket authentication');
           return false;
         }
-        this.logger.warn(
-          "Using explicitly enabled insecure direct WebSocket auth",
-        );
+        this.logger.warn('Using explicitly enabled insecure direct WebSocket auth');
         // Test/development-only fallback.
         try {
-          const userInfo = JSON.parse(Buffer.from(token, "base64").toString());
+          const userInfo = JSON.parse(Buffer.from(token, 'base64').toString());
           if (userInfo.userId && userInfo.organizationId) {
             client.data.userId = userInfo.userId;
             client.data.organizationId = userInfo.organizationId;
@@ -879,9 +812,7 @@ export class AppWebSocketGateway
             await client.join(`user:${userInfo.userId}`);
             await client.join(`org:${userInfo.organizationId}`);
 
-            this.logger.log(
-              `Client ${client.id} authenticated as user ${userInfo.userId}`,
-            );
+            this.logger.log(`Client ${client.id} authenticated as user ${userInfo.userId}`);
             return true;
           }
         } catch {
@@ -892,10 +823,10 @@ export class AppWebSocketGateway
 
       // Validate session via API Gateway
       const response = await fetch(`${apiGatewayUrl}/internal/auth/validate`, {
-        method: "POST",
+        method: 'POST',
         headers: {
-          "Content-Type": "application/json",
-          "x-internal-key": internalKey || "",
+          'Content-Type': 'application/json',
+          'x-internal-key': internalKey || '',
         },
         body: JSON.stringify({ token }),
       });
@@ -934,11 +865,9 @@ export class AppWebSocketGateway
       return false;
     }
 
-    const secret = this.configService.get<string>("INTERNAL_SERVICE_KEY");
+    const secret = this.configService.get<string>('INTERNAL_SERVICE_KEY');
     if (!secret) {
-      this.logger.warn(
-        "INTERNAL_SERVICE_KEY not configured for proxied WebSocket auth",
-      );
+      this.logger.warn('INTERNAL_SERVICE_KEY not configured for proxied WebSocket auth');
       return false;
     }
 
@@ -946,18 +875,14 @@ export class AppWebSocketGateway
     if (!context?.userId || !context.organizationId) {
       return false;
     }
-    if (context.clientSurface === "browser-extension") {
+    if (context.clientSurface === 'browser-extension') {
       return this.authenticateBrowserExtension(client, context);
     }
 
     client.data.userId = context.userId;
     client.data.organizationId = context.organizationId;
     const capture = this.captureProvenanceFromContext(context);
-    if (
-      context.captureSurface &&
-      context.captureSurface !== "LEGACY" &&
-      !capture
-    ) {
+    if (context.captureSurface && context.captureSurface !== 'LEGACY' && !capture) {
       return false;
     }
     if (capture) client.data.captureProvenance = capture;
@@ -968,12 +893,9 @@ export class AppWebSocketGateway
 
     if (capture) {
       const delay = capture.provenanceExpiresAt.getTime() - Date.now();
-      const expiryTimer = setTimeout(
-        () => client.disconnect(true),
-        Math.max(0, delay),
-      );
+      const expiryTimer = setTimeout(() => client.disconnect(true), Math.max(0, delay));
       expiryTimer.unref?.();
-      client.once("disconnect", () => clearTimeout(expiryTimer));
+      client.once('disconnect', () => clearTimeout(expiryTimer));
     }
 
     this.logger.log(`Client ${client.id} authenticated from gateway context`);
@@ -990,10 +912,10 @@ export class AppWebSocketGateway
     context: SignedInternalContext,
   ): Promise<boolean> {
     const installationId = context.browserInstallationId;
-    if (!installationId || !context.userId || !context.organizationId)
-      return false;
-    if (context.audience !== "meeting" || !context.path?.startsWith("/ws"))
-      return false;
+    if (!installationId || !context.userId || !context.organizationId) return false;
+    // The gateway signs the upgrade's URL path (/socket.io/); the /ws
+    // namespace travels inside the socket.io protocol.
+    if (context.audience !== 'meeting' || !context.path?.startsWith('/socket.io')) return false;
     const userId = context.userId;
     client.data.userId = userId;
     client.data.organizationId = context.organizationId;
@@ -1011,11 +933,9 @@ export class AppWebSocketGateway
     await refresh();
     const interval = setInterval(() => void refresh(), PRESENCE_REFRESH_MS);
     interval.unref?.();
-    client.once("disconnect", () => {
+    client.once('disconnect', () => {
       clearInterval(interval);
-      void this.browserExtension
-        .markOffline(userId, client.id)
-        .catch(() => undefined);
+      void this.browserExtension.markOffline(userId, client.id).catch(() => undefined);
     });
 
     this.logger.log(`Client ${client.id} connected as Flow in Chrome`);
@@ -1029,20 +949,14 @@ export class AppWebSocketGateway
     @MessageBody() data: unknown,
   ): Promise<{ outcome: string }> {
     const userId = client.data.userId;
-    if (!client.data.browserExtension || !userId)
-      return { outcome: "not_found" };
+    if (!client.data.browserExtension || !userId) return { outcome: 'not_found' };
     const parsed = ClientToolResultBodySchema.safeParse(data);
-    if (!parsed.success) return { outcome: "invalid" };
-    const outcome = await this.clientToolBridge.acceptResult(
-      userId,
-      parsed.data,
-    );
+    if (!parsed.success) return { outcome: 'invalid' };
+    const outcome = await this.clientToolBridge.acceptResult(userId, parsed.data);
     return { outcome };
   }
 
-  private getInternalContextHeader(
-    client: AuthenticatedSocket,
-  ): string | undefined {
+  private getInternalContextHeader(client: AuthenticatedSocket): string | undefined {
     const header = client.handshake.headers[INTERNAL_CONTEXT_HEADER];
     return Array.isArray(header) ? header[0] : header;
   }
@@ -1051,14 +965,12 @@ export class AppWebSocketGateway
     header: string,
     secret: string,
   ): SignedInternalContext | null {
-    const [encodedPayload, signature] = header.split(".");
+    const [encodedPayload, signature] = header.split('.');
     if (!encodedPayload || !signature) {
       return null;
     }
 
-    const expected = createHmac("sha256", secret)
-      .update(encodedPayload)
-      .digest("base64url");
+    const expected = createHmac('sha256', secret).update(encodedPayload).digest('base64url');
     const providedBuffer = Buffer.from(signature);
     const expectedBuffer = Buffer.from(expected);
     if (
@@ -1070,12 +982,12 @@ export class AppWebSocketGateway
 
     try {
       const payload = JSON.parse(
-        Buffer.from(encodedPayload, "base64url").toString("utf8"),
+        Buffer.from(encodedPayload, 'base64url').toString('utf8'),
       ) as SignedInternalContext;
       const now = Date.now();
       if (
-        typeof payload.iat !== "number" ||
-        typeof payload.exp !== "number" ||
+        typeof payload.iat !== 'number' ||
+        typeof payload.exp !== 'number' ||
         payload.iat > now + MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS ||
         payload.exp < now - MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS
       ) {
@@ -1089,15 +1001,14 @@ export class AppWebSocketGateway
 
   private captureProvenanceFromContext(
     context: SignedInternalContext,
-  ): AuthenticatedSocket["data"]["captureProvenance"] | undefined {
-    if (!context.captureSurface || context.captureSurface === "LEGACY")
-      return undefined;
+  ): AuthenticatedSocket['data']['captureProvenance'] | undefined {
+    if (!context.captureSurface || context.captureSurface === 'LEGACY') return undefined;
     const expiresAt = context.captureProvenanceExpiresAt;
     if (
       context.version !== 2 ||
-      context.audience !== "meeting" ||
-      context.method !== "GET" ||
-      !context.path?.startsWith("/ws") ||
+      context.audience !== 'meeting' ||
+      context.method !== 'GET' ||
+      !context.path?.startsWith('/ws') ||
       !context.jti ||
       !context.userId ||
       !context.organizationId ||
@@ -1107,16 +1018,14 @@ export class AppWebSocketGateway
       (context.captureProvenanceVersion ?? 0) < 1 ||
       !Number.isFinite(expiresAt) ||
       expiresAt! <= Date.now() ||
-      (context.captureSurface !== "WEB" &&
-        context.captureSurface !== "DESKTOP") ||
-      (context.captureSurface === "DESKTOP" &&
-        !/^[0-9a-f]{64}$/.test(context.captureInstallationIdSha256 ?? "")) ||
-      (context.captureSurface === "WEB" &&
-        context.captureInstallationIdSha256 !== undefined)
+      (context.captureSurface !== 'WEB' && context.captureSurface !== 'DESKTOP') ||
+      (context.captureSurface === 'DESKTOP' &&
+        !/^[0-9a-f]{64}$/.test(context.captureInstallationIdSha256 ?? '')) ||
+      (context.captureSurface === 'WEB' && context.captureInstallationIdSha256 !== undefined)
     )
       return undefined;
     const provenanceVersion = context.captureProvenanceVersion!;
-    const binding = createHash("sha256")
+    const binding = createHash('sha256')
       .update(
         [
           context.userId,
@@ -1124,9 +1033,9 @@ export class AppWebSocketGateway
           context.captureMembershipId,
           context.captureClientSessionId,
           String(provenanceVersion),
-        ].join("\u0000"),
+        ].join('\u0000'),
       )
-      .digest("hex");
+      .digest('hex');
     if (context.captureBinding !== binding) return undefined;
     return {
       trusted: true,
@@ -1145,30 +1054,28 @@ export class AppWebSocketGateway
   private async assertSocketLocalOwnership(
     client: AuthenticatedSocket,
     meeting: { id: string; captureOccurrenceId?: string | null },
-    fence:
-      | { ownershipId: string; generation: number; leaseToken: string }
-      | undefined,
+    fence: { ownershipId: string; generation: number; leaseToken: string } | undefined,
   ): Promise<void> {
     if (!meeting.captureOccurrenceId) {
       if (
-        client.data.captureProvenance?.surface === "DESKTOP" &&
+        client.data.captureProvenance?.surface === 'DESKTOP' &&
         (await this.ownership.requiresLocalOwnershipForUnmappedDesktopStart({
           provenance: client.data.captureProvenance,
           cohortKey: client.data.captureProvenance.clientSessionId,
         }))
       ) {
         throw new Error(
-          "A normalized capture occurrence and current desktop ownership lease are required",
+          'A normalized capture occurrence and current desktop ownership lease are required',
         );
       }
       return;
     }
     if (
       !client.data.captureProvenance ||
-      client.data.captureProvenance.surface !== "DESKTOP" ||
+      client.data.captureProvenance.surface !== 'DESKTOP' ||
       !fence
     ) {
-      throw new Error("A current desktop capture ownership lease is required");
+      throw new Error('A current desktop capture ownership lease is required');
     }
     await this.ownership.assertLocalFence({
       provenance: client.data.captureProvenance,

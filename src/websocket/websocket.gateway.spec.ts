@@ -317,6 +317,56 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
     expect(client.join).toHaveBeenCalledWith('org:org-context');
   });
 
+  it('recognizes Flow in Chrome from the signed upgrade path, without user rooms', async () => {
+    const browserExtension = {
+      attach: jest.fn(),
+      markOnline: jest.fn().mockResolvedValue(undefined),
+      markOffline: jest.fn().mockResolvedValue(undefined),
+    };
+    const gateway = createGateway(browserExtension);
+    const now = Date.now();
+    const client = {
+      id: 'socket-extension',
+      data: {} as Record<string, unknown>,
+      handshake: {
+        auth: {},
+        headers: {
+          [INTERNAL_CONTEXT_HEADER]: signContext({
+            version: 2,
+            audience: 'meeting',
+            method: 'GET',
+            // The gateway signs the URL path; the /ws namespace isn't in it.
+            path: '/socket.io/',
+            userId: 'user-ext',
+            organizationId: 'org-ext',
+            clientSurface: 'browser-extension',
+            browserInstallationId: 'install-1',
+            iat: now,
+            exp: now + 60_000,
+          }),
+        },
+      },
+      join: jest.fn().mockResolvedValue(undefined),
+      once: jest.fn(),
+    };
+
+    await gateway.handleConnection(
+      client as unknown as Parameters<typeof gateway.handleConnection>[0],
+    );
+
+    expect(client.data).toEqual(
+      expect.objectContaining({ userId: 'user-ext', browserExtension: { installationId: 'install-1' } }),
+    );
+    expect(client.data.authenticated).toBeUndefined();
+    expect(client.join).not.toHaveBeenCalled();
+    expect(browserExtension.markOnline).toHaveBeenCalledWith(
+      'user-ext',
+      'socket-extension',
+      'install-1',
+      expect.any(Number),
+    );
+  });
+
   it('allows direct token authentication only when explicitly enabled outside production', async () => {
     const previous = process.env.ALLOW_INSECURE_WS_DIRECT_AUTH;
     process.env.ALLOW_INSECURE_WS_DIRECT_AUTH = 'true';
@@ -391,7 +441,13 @@ describe('AppWebSocketGateway keep-alive', () => {
   });
 });
 
-function createGateway(): AppWebSocketGatewayType {
+function createGateway(
+  browserExtension: Record<string, unknown> = {
+    attach: jest.fn(),
+    markOnline: jest.fn().mockResolvedValue(undefined),
+    markOffline: jest.fn().mockResolvedValue(undefined),
+  },
+): AppWebSocketGatewayType {
   const drizzle = { db: { select: jest.fn() } };
   const wsService = {
     emitRealtimeTranscript: jest.fn(),
@@ -433,6 +489,6 @@ function createGateway(): AppWebSocketGatewayType {
     {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
     {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
     {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
-    { attach: jest.fn(), markOnline: jest.fn(), markOffline: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
+    browserExtension as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
   );
 }
