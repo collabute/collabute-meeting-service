@@ -50,6 +50,7 @@ import {
 } from '../common';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
 import { FAST_REASONING_OPTIONS, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
+import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import {
   ContextGraphPublisherService,
   type ToolCallData,
@@ -338,6 +339,10 @@ interface ChatArtifactToolContext {
 
 interface ChatToolSessionContext {
   clientTools?: ChatClientToolContext;
+  /** The chat this turn belongs to; recorded on background jobs it starts. */
+  conversationId?: string;
+  /** Set when the turn runs inside a background job: jobs don't start jobs. */
+  backgroundJobId?: string;
   /** Set only for runs whose stream timeouts leave room for a 3-minute generation. */
   artifacts?: ChatArtifactToolContext;
   meetingId?: string;
@@ -373,6 +378,8 @@ interface ReplayChatOptions {
    * follow-up suggestion chips nobody will see (they held the stream ~3s).
    */
   spoken?: boolean;
+  /** The turn is a round of this background job (agent_jobs.id). */
+  backgroundJobId?: string;
 }
 
 const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
@@ -558,6 +565,7 @@ export class ChatService {
     private readonly chatArtifacts: ChatArtifactsService,
     private readonly caldavWrites: CaldavWriteService,
     private readonly bookingActions: BookingActionsService,
+    private readonly agentJobs: AgentJobsStore,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -835,6 +843,7 @@ export class ChatService {
       search_tools: 'Finding the right tools',
       load_tools: 'Loading tools',
       fetchWorkspaceContext: 'Loading workspace context',
+      startBackgroundJob: 'Starting a background job',
       getUpcomingCalendarEvents: 'Checking your calendar',
       getCalendarEventsForDate: 'Checking calendar events',
       listBookingEventTypes: 'Checking your booking pages',
@@ -1561,6 +1570,10 @@ export class ChatService {
     if (warmStart.includes('fetchWorkspaceContext') && allTools.getWorkspaceContext) {
       warmStart.push('getWorkspaceContext');
     }
+    // Every route can hand long work to a background job.
+    if (allTools.startBackgroundJob && !warmStart.includes('startBackgroundJob')) {
+      warmStart.push('startBackgroundJob');
+    }
     const warmStartTools: Record<string, ToolDefinition> = {};
     for (const name of warmStart) warmStartTools[name] = allTools[name];
 
@@ -2177,6 +2190,8 @@ export class ChatService {
       ),
       clientTools: clientToolContext,
       artifacts: artifactToolContext,
+      conversationId,
+      backgroundJobId: replayOptions?.backgroundJobId,
     };
     const allToolsForRouting = this.buildTools(
       userContext,
@@ -4985,6 +5000,51 @@ export class ChatService {
         }),
       },
     };
+
+    // Long, many-step work goes to a background job that reports back when
+    // it's done. Not inside a job: jobs don't start jobs.
+    if (!sessionContext?.backgroundJobId) {
+      tools.startBackgroundJob = {
+        description:
+          'Start a background job for work that takes many steps or more than about 20 seconds: going through ' +
+          'many emails, tasks or meetings, researching and writing something up, doing the same thing for ' +
+          'several people, or anything the user wants done "in the background" or to be told about "when it\'s ' +
+          'done". The job runs on its own with the same tools, and tells the user when it finishes or needs ' +
+          'their OK. After starting it, reply in one short sentence, e.g. "On it. I\'ll let you know when it\'s ' +
+          'done." Do not use it for something you can answer or do right now in a step or two.',
+        inputSchema: z.object({
+          title: z
+            .string()
+            .min(3)
+            .max(80)
+            .describe('What the job does, in 3 to 6 words, e.g. "Draft replies to unread email"'),
+          instructions: z
+            .string()
+            .min(10)
+            .max(4000)
+            .describe(
+              'The whole task in your own words, with every detail the user gave (names, dates, limits), so it can run without asking',
+            ),
+        }),
+        execute: wrapWithSpan('startBackgroundJob', async (args: unknown) => {
+          const { title, instructions } = args as { title: string; instructions: string };
+          try {
+            const job = await this.agentJobs.start({
+              userContext,
+              title,
+              instructions,
+              sourceConversationId: sessionContext?.conversationId ?? null,
+            });
+            return { started: true, jobId: job.id, title: job.title };
+          } catch (error) {
+            return {
+              started: false,
+              error: error instanceof Error ? error.message : 'Could not start the job',
+            };
+          }
+        }),
+      };
+    }
 
     tools.getWorkspaceContext = {
       ...tools.fetchWorkspaceContext,

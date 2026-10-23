@@ -143,7 +143,8 @@ export class VoiceTurnService {
     this.logger.log(`Voice turn ${Date.now() - startedAt}ms: ${timeline.join(' ')}`);
   }
 
-  private async spokenReply(
+  /** A short line to say for a written answer: as is when it's short, else condensed. */
+  async spokenReply(
     transcript: string,
     answer: string,
     needsConfirmation: boolean,
