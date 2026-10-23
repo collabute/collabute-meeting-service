@@ -12,6 +12,10 @@ export interface PageElement {
   href?: string;
   /** In a form that posts, or an <input type=submit>. */
   submits?: boolean;
+  /** Checkboxes and radios: whether it's ticked. */
+  checked?: boolean;
+  /** What a text field or select holds now (never a password). */
+  value?: string;
 }
 
 export interface PageSnapshot {
@@ -57,6 +61,7 @@ export function collectPageInBrowser(limits: { text: number; elements: number })
     const html = el as HTMLInputElement;
     return (
       el.getAttribute('aria-label') ||
+      (html.labels?.[0] as HTMLElement | undefined)?.innerText ||
       (el as HTMLElement).innerText ||
       html.value ||
       html.placeholder ||
@@ -78,6 +83,16 @@ export function collectPageInBrowser(limits: { text: number; elements: number })
     const tag = el.tagName.toLowerCase();
     const type = el.getAttribute('type') ?? undefined;
     const form = el.closest('form');
+    const input = el as HTMLInputElement;
+    const checkable = tag === 'input' && (type === 'checkbox' || type === 'radio');
+    const fillable =
+      (tag === 'input' &&
+        !checkable &&
+        type !== 'password' &&
+        type !== 'submit' &&
+        type !== 'button') ||
+      tag === 'textarea' ||
+      tag === 'select';
     const isSubmitButton =
       (tag === 'button' && (type ?? 'submit') === 'submit' && Boolean(form)) ||
       (tag === 'input' && (type === 'submit' || type === 'image'));
@@ -89,6 +104,8 @@ export function collectPageInBrowser(limits: { text: number; elements: number })
       label: label(el),
       ...(tag === 'a' ? { href: (el as HTMLAnchorElement).href } : {}),
       ...(isSubmitButton ? { submits: true } : {}),
+      ...(checkable ? { checked: input.checked } : {}),
+      ...(fillable && input.value ? { value: input.value.slice(0, 120) } : {}),
     });
   }
   const text = (document.body?.innerText ?? '').replace(/\n{3,}/g, '\n\n').slice(0, limits.text);
@@ -122,7 +139,9 @@ export function formatSnapshot(snapshot: PageSnapshot): string {
   const lines = snapshot.elements.map((el) => {
     const kind = el.role ?? (el.type ? `${el.tag}[${el.type}]` : el.tag);
     const target = el.href ? ` → ${el.href.slice(0, 120)}` : '';
-    return `[${el.ref}] ${kind} "${el.label}"${target}`;
+    const state = el.checked === undefined ? '' : el.checked ? ' (selected)' : ' (not selected)';
+    const value = el.value ? ` = "${el.value}"` : '';
+    return `[${el.ref}] ${kind} "${el.label}"${state}${value}${target}`;
   });
   return [
     `URL: ${snapshot.url}`,
