@@ -115,21 +115,31 @@ export function fallbackSpokenReply(
 }
 
 /**
- * Speaks a short, plain answer word for word: one paragraph with no markdown,
- * links or code, at most 40 words. Returns null when it needs condensing.
+ * Speaks a short answer as written: at most 40 words with no list, table,
+ * code or link. Line breaks and light emphasis are tidied, not condensed.
+ * A prepared action is spoken as is only if it already asks the question.
+ * Returns null when it needs the summary call.
  */
 export function directSpokenReply(
   answer: string,
   needsConfirmation: boolean,
 ): z.infer<typeof SpokenReplySchema> | null {
   const text = answer.trim();
-  if (!text || needsConfirmation) return null;
-  // One plain paragraph only: no line breaks (lists), markdown, links or code.
-  if (/\n|[*_#>`|[\]]|https?:\/\//.test(text)) return null;
-  // The agent is asked for at most 35 words; allow a little slack.
-  if (text.split(/\s+/).length > 40) return null;
-  const firstSentence = text.match(/^.{1,120}?[.!?](\s|$)/)?.[0]?.trim() ?? text;
-  return { spoken: text, title: firstSentence.replace(/[.!?]$/, '').slice(0, 60), detail: '' };
+  if (!text) return null;
+  const isList = /^\s*([-*•]|\d+[.)])\s/m.test(text);
+  if (isList || /\|.*\||```|https?:\/\/|\]\(/.test(text)) return null;
+  const plain = text
+    .replace(/[*_#>`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!plain || plain.split(' ').length > 40) return null;
+  if (needsConfirmation && !plain.endsWith('?')) return null;
+  const firstSentence = plain.match(/^.{1,120}?[.!?](\s|$)/)?.[0]?.trim() ?? plain;
+  return {
+    spoken: plain,
+    title: firstSentence.replace(/[.!?]$/, '').slice(0, 60),
+    detail: '',
+  };
 }
 
 const CONNECTABLE_ACTIONS = new Set(['connect', 'reconnect']);
