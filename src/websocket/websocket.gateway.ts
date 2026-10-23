@@ -37,6 +37,13 @@ import { WebSocketService } from './websocket.service';
 import { MeetingsService } from '../meetings/meetings.service';
 import { AudioService } from '../audio/audio.service';
 import { CaptureOwnershipService } from '../capture/ownership/ownership.service';
+import { ClientToolBridge } from '../chat/client-tools/client-tool-bridge.service';
+import {
+  BROWSER_EXTENSION_RESULT_EVENT,
+  BrowserExtensionService,
+  PRESENCE_REFRESH_MS,
+} from '../chat/client-tools/browser-extension.service';
+import { ClientToolResultBodySchema } from '../chat/client-tools/client-tool.types';
 
 const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
@@ -62,6 +69,11 @@ interface AuthenticatedSocket extends Socket {
     userId?: string;
     organizationId?: string;
     authenticated?: boolean;
+    /**
+     * Flow in Chrome: this socket is the user's browser extension. It only
+     * runs browser tools; it isn't `authenticated` for anything else.
+     */
+    browserExtension?: { installationId: string };
     captureProvenance?: {
       trusted: true;
       organizationId: string;
@@ -94,6 +106,8 @@ interface SignedInternalContext {
   captureProvenanceVersion?: number;
   captureProvenanceExpiresAt?: number;
   captureBinding?: string;
+  clientSurface?: 'browser-extension';
+  browserInstallationId?: string;
   requestId?: string;
 }
 
@@ -199,9 +213,12 @@ export class AppWebSocketGateway
     private readonly meetingsService: MeetingsService,
     private readonly audioService: AudioService,
     private readonly ownership: CaptureOwnershipService,
+    private readonly clientToolBridge: ClientToolBridge,
+    private readonly browserExtension: BrowserExtensionService,
   ) {}
 
   afterInit(server: Namespace): void {
+    this.browserExtension.attach(server);
     server.on(CLOSE_LIVE_SESSIONS_EVENT, (request: unknown, ack?: unknown) => {
       const reply = typeof ack === 'function' ? (ack as (closed: boolean) => void) : () => {};
       const parsed = parseCloseLiveSessionsRequest(request);
@@ -858,6 +875,9 @@ export class AppWebSocketGateway
     if (!context?.userId || !context.organizationId) {
       return false;
     }
+    if (context.clientSurface === 'browser-extension') {
+      return this.authenticateBrowserExtension(client, context);
+    }
 
     client.data.userId = context.userId;
     client.data.organizationId = context.organizationId;
@@ -880,6 +900,58 @@ export class AppWebSocketGateway
 
     this.logger.log(`Client ${client.id} authenticated from gateway context`);
     return true;
+  }
+
+  /**
+   * Flow in Chrome. The gateway redeemed the extension's one-time ticket and
+   * signed who it is. The socket gets browser calls and nothing else: no
+   * user or org rooms, and `authenticated` stays false.
+   */
+  private async authenticateBrowserExtension(
+    client: AuthenticatedSocket,
+    context: SignedInternalContext,
+  ): Promise<boolean> {
+    const installationId = context.browserInstallationId;
+    if (!installationId || !context.userId || !context.organizationId) return false;
+    if (context.audience !== 'meeting' || !context.path?.startsWith('/ws')) return false;
+    const userId = context.userId;
+    client.data.userId = userId;
+    client.data.organizationId = context.organizationId;
+    client.data.browserExtension = { installationId };
+
+    const connectedAt = Date.now();
+    const refresh = () =>
+      this.browserExtension
+        .markOnline(userId, client.id, installationId, connectedAt)
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Flow in Chrome presence update failed: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+    await refresh();
+    const interval = setInterval(() => void refresh(), PRESENCE_REFRESH_MS);
+    interval.unref?.();
+    client.once('disconnect', () => {
+      clearInterval(interval);
+      void this.browserExtension.markOffline(userId, client.id).catch(() => undefined);
+    });
+
+    this.logger.log(`Client ${client.id} connected as Flow in Chrome`);
+    return true;
+  }
+
+  /** Flow in Chrome: the result of a browser call it ran. */
+  @SubscribeMessage(BROWSER_EXTENSION_RESULT_EVENT)
+  async handleBrowserExtensionResult(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ outcome: string }> {
+    const userId = client.data.userId;
+    if (!client.data.browserExtension || !userId) return { outcome: 'not_found' };
+    const parsed = ClientToolResultBodySchema.safeParse(data);
+    if (!parsed.success) return { outcome: 'invalid' };
+    const outcome = await this.clientToolBridge.acceptResult(userId, parsed.data);
+    return { outcome };
   }
 
   private getInternalContextHeader(client: AuthenticatedSocket): string | undefined {

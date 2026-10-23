@@ -5,6 +5,7 @@ import { TranscriptionModule } from '../transcription/transcription.module';
 import { MeetingsModule } from '../meetings';
 import { AudioModule } from '../audio/audio.module';
 import { CaptureModule } from '../capture/capture.module';
+import { ClientToolsModule } from '../chat/client-tools/client-tools.module';
 
 @Module({
   imports: [
@@ -15,6 +16,7 @@ import { CaptureModule } from '../capture/capture.module';
     forwardRef(() => AudioModule),
     forwardRef(() => CaptureModule),
     forwardRef(() => MeetingsModule),
+    ClientToolsModule,
   ],
   providers: [AppWebSocketGateway, WebSocketService],
   exports: [WebSocketService],

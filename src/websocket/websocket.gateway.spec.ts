@@ -77,6 +77,8 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
+      { attach: jest.fn(), markOnline: jest.fn(), markOffline: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
     );
 
     const client = {
@@ -161,6 +163,8 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
+      { attach: jest.fn(), markOnline: jest.fn(), markOffline: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
     );
 
     const client = {
@@ -226,6 +230,8 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
+      {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
+      { attach: jest.fn(), markOnline: jest.fn(), markOffline: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
     );
 
     const client = {
@@ -426,5 +432,7 @@ function createGateway(): AppWebSocketGatewayType {
     meetingsService as unknown as ConstructorParameters<typeof AppWebSocketGateway>[5],
     {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
     {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
+    {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
+    { attach: jest.fn(), markOnline: jest.fn(), markOffline: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
   );
 }

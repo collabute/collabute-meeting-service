@@ -2,6 +2,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { z } from 'zod';
@@ -139,6 +140,8 @@ import { checkToolRateLimit } from './tool-ratelimit';
 import { BrowserProfileService } from './client-tools/browser-profile.service';
 import {
   BROWSER_TOOL_NAME_SET,
+  BrowserExtensionService,
+  CHROME_BROWSER_CAPABILITY,
   LONG_RUNNING_BROWSER_TOOLS,
   SHORT_RUN_BROWSER_WAIT_MS,
   ClientToolBridge,
@@ -588,6 +591,7 @@ export class ChatService {
     private readonly bookingActions: BookingActionsService,
     private readonly agentJobs: AgentJobsStore,
     private readonly cloudBrowser?: AgentSandboxService,
+    @Optional() private readonly browserExtension?: BrowserExtensionService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -2057,13 +2061,23 @@ export class ChatService {
     // Tools that run on the desktop (browser agent) and createArtifact progress
     // announce themselves through this channel, which is merged into the SSE
     // stream below.
-    const browserCapability = getSupportedBrowserCapability(input.clientCapabilities);
     const toolEventChannel = new ClientToolEventChannel();
+    // The user's own Chrome (Flow in Chrome) wins over the built-in browser:
+    // it's signed in to their sites. Its calls go over the extension's socket,
+    // not this stream.
+    const chrome = (await this.browserExtension?.isOnline(userContext.userId).catch(() => false))
+      ? this.browserExtension
+      : undefined;
+    const browserCapability: BrowserCapability | undefined = chrome
+      ? CHROME_BROWSER_CAPABILITY
+      : getSupportedBrowserCapability(input.clientCapabilities);
     const clientToolContext: ChatClientToolContext | undefined = browserCapability
       ? {
           browser: browserCapability,
           conversationId,
-          emit: (event) => toolEventChannel.push(event),
+          emit: chrome
+            ? chrome.emitter(userContext.userId)
+            : (event) => toolEventChannel.push(event),
           abortSignal,
           longRunning: true,
         }
