@@ -11,6 +11,7 @@ import type { ChatService } from '../../chat/chat.service';
 import type { UserContext } from '../../chat/chat.types';
 import type { VoiceTurnService } from '../../chat/voice-turn.service';
 import type { InboxClient } from '../../common/clients/inbox.client';
+import type { AgentSandboxService } from '../../agent-sandbox/agent-sandbox.service';
 import type { WebSocketService } from '../../websocket/websocket.service';
 
 export interface AgentJobWorkflowDeps {
@@ -20,6 +21,8 @@ export interface AgentJobWorkflowDeps {
   voice: VoiceTurnService;
   inboxClient?: InboxClient;
   websocket?: WebSocketService;
+  /** Deletes the job's cloud browser when it ends. */
+  sandbox?: AgentSandboxService;
 }
 
 /** Rounds of agent work; each approval the user gives starts the next one. */
@@ -193,6 +196,7 @@ async function finish(
     error?: string;
   },
 ): Promise<void> {
+  await deps.sandbox?.closeForJob(jobId).catch(() => undefined);
   const current = await deps.store.get(jobId);
   if (!current || current.status === 'cancelled') return;
   const job = await deps.store.update(jobId, {

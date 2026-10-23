@@ -11,6 +11,7 @@ import { CurrentUser, type RequestUser } from '../common';
 import { inngest } from '../inngest/inngest.client';
 import { agentJobCancel, agentJobDecision } from '../inngest/inngest.events';
 import { AgentJobsStore } from './agent-jobs.store';
+import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import { isActiveJob, toAgentJobDto, type AgentJobDto } from './agent-jobs.types';
 
 /**
@@ -20,7 +21,10 @@ import { isActiveJob, toAgentJobDto, type AgentJobDto } from './agent-jobs.types
  */
 @Controller('agent-jobs')
 export class AgentJobsController {
-  constructor(private readonly store: AgentJobsStore) {}
+  constructor(
+    private readonly store: AgentJobsStore,
+    private readonly sandbox: AgentSandboxService,
+  ) {}
 
   @Get()
   async list(@CurrentUser() user: RequestUser): Promise<{ jobs: AgentJobDto[] }> {
@@ -31,6 +35,15 @@ export class AgentJobsController {
   @Get(':id')
   async get(@CurrentUser() user: RequestUser, @Param('id') id: string): Promise<AgentJobDto> {
     return toAgentJobDto(await this.ownJob(user, id));
+  }
+
+  /** The live view of the job's cloud browser, while it has one. */
+  @Get(':id/watch')
+  async watch(@CurrentUser() user: RequestUser, @Param('id') id: string): Promise<{ url: string }> {
+    const job = await this.ownJob(user, id);
+    const url = isActiveJob(job.status) ? await this.sandbox.watchUrl(job.id) : null;
+    if (!url) throw new NotFoundException('This job is not using the cloud browser');
+    return { url };
   }
 
   @Post(':id/approve')
@@ -54,6 +67,7 @@ export class AgentJobsController {
       approval: null,
       finishedAt: new Date(),
     });
+    void this.sandbox.closeForJob(job.id).catch(() => undefined);
     return toAgentJobDto(cancelled);
   }
 

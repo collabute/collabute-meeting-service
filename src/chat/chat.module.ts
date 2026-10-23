@@ -31,6 +31,8 @@ import {
 } from '../common';
 import { TaskDestinationService } from '../task-destination';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
+import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
+import { BoatClient } from '../agent-sandbox/boat.client';
 
 @Module({
   imports: [
@@ -65,11 +67,14 @@ import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
     WebSearchClient,
     TaskDestinationService,
     AgentJobsStore,
+    BoatClient,
+    AgentSandboxService,
   ],
   exports: [
     ChatService,
     VoiceTurnService,
     AgentJobsStore,
+    AgentSandboxService,
     ScheduleAgentRunner,
     GatewayScheduleClient,
     HomeChatHistoryService,

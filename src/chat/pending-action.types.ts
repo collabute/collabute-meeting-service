@@ -176,7 +176,22 @@ export type PendingAction =
   | PendingCreateJiraSubTask
   | PendingUpdateJiraIssue
   | PendingCreateNotionPage
-  | PendingUpdateNotionPage;
+  | PendingUpdateNotionPage
+  | PendingCloudBrowserClick;
+
+/** A background job's click in the cloud browser that commits something. */
+export interface PendingCloudBrowserClick {
+  action: 'cloud_browser_click';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    jobId: string;
+    url: string;
+    ref: number;
+    label: string;
+  };
+}
 
 export interface PendingIngestCompanyBrain {
   action: 'ingest_company_brain';

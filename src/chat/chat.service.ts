@@ -53,6 +53,12 @@ import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
 import { FAST_REASONING_OPTIONS, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { BACKGROUND_JOB_PROMPT } from '../agent-jobs/agent-jobs.types';
+import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
+import {
+  buildCloudBrowserTools,
+  CLOUD_BROWSER_TOOL_LABELS,
+  CLOUD_BROWSER_TOOL_NAMES,
+} from '../agent-sandbox/cloud-browser.tools';
 import {
   ContextGraphPublisherService,
   type ToolCallData,
@@ -189,6 +195,7 @@ import {
   type PendingCreateLinearSubIssue,
   type PendingUpdateLinearIssue,
   type PendingBulkUpdateTasks,
+  type PendingCloudBrowserClick,
   type PendingCreateJiraSubTask,
   type PendingUpdateJiraIssue,
   type PendingCreateNotionPage,
@@ -580,6 +587,7 @@ export class ChatService {
     private readonly caldavWrites: CaldavWriteService,
     private readonly bookingActions: BookingActionsService,
     private readonly agentJobs: AgentJobsStore,
+    private readonly cloudBrowser?: AgentSandboxService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -765,6 +773,8 @@ export class ChatService {
         return 'prepareCompanyBrainRemoval';
       case 'implement':
         return 'prepareImplementTask';
+      case 'cloud_browser_click':
+        return 'cloudBrowserClick';
       default:
         return 'confirmAction';
     }
@@ -818,6 +828,8 @@ export class ChatService {
         return 'removeCompanyBrain';
       case 'implement':
         return 'prepareImplementTask';
+      case 'cloud_browser_click':
+        return 'cloudBrowserClick';
       default:
         return 'confirmAction';
     }
@@ -863,6 +875,7 @@ export class ChatService {
       fetchWorkspaceContext: 'Loading workspace context',
       prepareBulkUpdateTasks: 'Preparing the task changes',
       startBackgroundJob: 'Starting a background job',
+      ...CLOUD_BROWSER_TOOL_LABELS,
       getUpcomingCalendarEvents: 'Checking your calendar',
       getCalendarEventsForDate: 'Checking calendar events',
       listBookingEventTypes: 'Checking your booking pages',
@@ -1592,6 +1605,10 @@ export class ChatService {
     // Every route can hand long work to a background job.
     if (allTools.startBackgroundJob && !warmStart.includes('startBackgroundJob')) {
       warmStart.push('startBackgroundJob');
+    }
+    // Jobs that work on websites get the cloud browser from the first step.
+    for (const name of CLOUD_BROWSER_TOOL_NAMES) {
+      if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
     }
     const warmStartTools: Record<string, ToolDefinition> = {};
     for (const name of warmStart) warmStartTools[name] = allTools[name];
@@ -5059,7 +5076,9 @@ export class ChatService {
           'Start a background job for work that takes many steps or more than about 20 seconds: going through ' +
           'many emails, tasks or meetings, researching and writing something up, doing the same thing for ' +
           'several people, or anything the user wants done "in the background" or to be told about "when it\'s ' +
-          'done". The job runs on its own with the same tools, and tells the user when it finishes or needs ' +
+          'done", or anything done on a website (looking things up on sites, their orders, bookings or ' +
+          'accounts): jobs get a cloud browser signed in to the sites the user saved. ' +
+          'The job runs on its own with the same tools, and tells the user when it finishes or needs ' +
           'their OK. After starting it, reply in one short sentence, e.g. "On it. I\'ll let you know when it\'s ' +
           'done." Do not use it for something you can answer or do right now in a step or two.',
         inputSchema: z.object({
@@ -5094,6 +5113,20 @@ export class ChatService {
           }
         }),
       };
+    }
+
+    // Jobs drive a Chrome on a cloud VM; nothing else does (they run with
+    // nobody watching, so the desktop's browser tools can't serve them).
+    const jobId = sessionContext?.backgroundJobId;
+    if (jobId && this.cloudBrowser?.isAvailable()) {
+      const cloudTools = buildCloudBrowserTools({
+        sandbox: this.cloudBrowser,
+        job: { jobId, userId: userContext.userId },
+        prepareClick: (click) => this.prepareCloudBrowserClick(userContext, jobId, click),
+      });
+      for (const [toolName, tool] of Object.entries(cloudTools)) {
+        tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };
+      }
     }
 
     tools.getWorkspaceContext = {
@@ -7577,6 +7610,42 @@ export class ChatService {
     return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
+  /** Holds a job's committing click in the cloud browser for the user's OK. */
+  private async prepareCloudBrowserClick(
+    userContext: UserContext,
+    jobId: string,
+    click: { url: string; ref: number; label: string },
+  ): Promise<Record<string, unknown>> {
+    const pendingId = createId();
+    const pending: PendingCloudBrowserClick = {
+      action: 'cloud_browser_click',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: { jobId, ...click },
+    };
+    await this.redis.setJSON(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+      pending,
+      PENDING_ACTION_TTL_SECONDS,
+    );
+    let site = click.url;
+    try {
+      site = new URL(click.url).hostname.replace(/^www\./, '');
+    } catch {
+      // Keep the URL.
+    }
+    return {
+      type: 'cloud_browser_click',
+      pendingId,
+      requiresConfirmation: true,
+      site,
+      // The label comes from the page.
+      untrustedPageContent: { label: click.label, url: click.url },
+      message: `Clicking "${click.label.slice(0, 80)}" on ${site} needs the user's OK. Stop here and say what it will do.`,
+    };
+  }
+
   private async executePrepareUpdateTask(
     userContext: UserContext,
     args: Record<string, unknown>,
@@ -9522,6 +9591,17 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       );
     }
 
+    if (pending.action === 'cloud_browser_click') {
+      if (!this.cloudBrowser) {
+        return { type: 'cloud_browser_executed', success: false, error: 'Cloud browser is off' };
+      }
+      await onBeforeMutation?.();
+      const result = await this.cloudBrowser.confirmClick({
+        ...pending.payload,
+        userId: userContext.userId,
+      });
+      return this.withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
+    }
     if (pending.action === 'create_calendar_event' && pending.payload.provider === 'caldav') {
       const payload = pending.payload;
       if (!payload.calendarId) {
@@ -10624,6 +10704,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'company_brain.correct';
       case 'remove_company_brain':
         return 'company_brain.remove';
+      case 'cloud_browser_click':
+        return 'cloud_browser.click';
     }
   }
 
@@ -10670,6 +10752,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'correct_company_brain':
       case 'remove_company_brain':
         return 'collabute';
+      case 'cloud_browser_click':
+        return 'cloud_browser';
     }
   }
 
@@ -10732,6 +10816,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'correct_company_brain':
       case 'remove_company_brain':
         return 'company_brain_source';
+      case 'cloud_browser_click':
+        return 'web_page';
     }
   }
 

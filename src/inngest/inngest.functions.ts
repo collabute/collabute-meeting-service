@@ -17,11 +17,13 @@ import type { ChatService } from '../chat/chat.service';
 import type { VoiceTurnService } from '../chat/voice-turn.service';
 import type { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import type { AgentJobRunner } from '../agent-jobs/agent-job-runner.service';
+import type { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
 import { createCalendarSyncWorkflow } from './workflows/calendar.workflow';
 import { createSuggestionNotificationWorkflow } from './workflows/suggestion-notification.workflow';
 import { createScheduleRunWorkflow } from './workflows/schedule.workflow';
 import { createAgentJobWorkflow } from './workflows/agent-job.workflow';
+import { createCloudBrowserSweepWorkflow } from './workflows/cloud-browser-sweep.workflow';
 
 export interface InngestDependencies {
   transcription: TranscriptionService;
@@ -46,6 +48,7 @@ export interface InngestDependencies {
     runner: AgentJobRunner;
     chat: ChatService;
     voice: VoiceTurnService;
+    sandbox?: AgentSandboxService;
   };
 }
 
@@ -56,6 +59,7 @@ export function createInngestFunctions(deps: InngestDependencies) {
     | typeof createSuggestionNotificationWorkflow
     | typeof createScheduleRunWorkflow
     | typeof createAgentJobWorkflow
+    | typeof createCloudBrowserSweepWorkflow
   >[] = [createMeetingProcessorWorkflow(deps)];
 
   // Add calendar workflows if dependencies are provided
@@ -97,6 +101,9 @@ export function createInngestFunctions(deps: InngestDependencies) {
         websocket: deps.websocket,
       }),
     );
+    if (deps.agentJobs.sandbox) {
+      functions.push(createCloudBrowserSweepWorkflow({ sandbox: deps.agentJobs.sandbox }));
+    }
   }
 
   return functions;

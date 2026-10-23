@@ -15,6 +15,7 @@ import { QaModule } from './qa';
 import { CalendarModule } from './calendar';
 import { ChatModule } from './chat';
 import { AgentJobsModule } from './agent-jobs/agent-jobs.module';
+import { AgentSandboxModule } from './agent-sandbox/agent-sandbox.module';
 import { ContextGraphModule } from './context-graph';
 import { InternalModule } from './internal/internal.module';
 import { ScheduledJobsModule } from './scheduled-jobs/scheduled-jobs.module';
@@ -54,6 +55,7 @@ import { CaptureModule } from './capture/capture.module';
     CalendarModule,
     ChatModule,
     AgentJobsModule,
+    AgentSandboxModule,
     ContextGraphModule,
     InternalModule,
     ScheduleModule.forRoot(),

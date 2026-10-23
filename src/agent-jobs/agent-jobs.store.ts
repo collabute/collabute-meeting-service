@@ -140,6 +140,9 @@ export class AgentJobsStore {
         | 'error'
         | 'startedAt'
         | 'finishedAt'
+        | 'sandboxId'
+        | 'executor'
+        | 'usage'
       >
     >,
   ): Promise<AgentJobRecord> {
