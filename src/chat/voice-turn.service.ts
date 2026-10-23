@@ -32,6 +32,7 @@ Rules:
 - "spoken": one or two short sentences, at most 30 words. Lead with the result. Add one key detail. End with a short offer only if there is an obvious next step.
 - Never read out lists, URLs, IDs, email addresses, code or markdown. Say "it's in your email" or "I've put the details in the app" instead.
 - If the answer asks the user to confirm an action, the spoken reply must end with a yes/no question, e.g. "Should I send it?".
+- If the answer asks the user to choose, keep the choices in a few words each (at most three), e.g. "Just your two, or all 50?". Never say "which option" without naming them; this may take you past 30 words.
 - "title": the result in at most 6 words, e.g. "Sent to Ali" or "3 meetings tomorrow".
 - "detail": one short line with the key detail, at most 12 words, may be empty.
 - Write in the same language the user spoke.`;
