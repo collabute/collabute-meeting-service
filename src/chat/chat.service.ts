@@ -357,7 +357,8 @@ const SPOKEN_ANSWER_PROMPT = `## Spoken answer
 The user said this out loud and your answer will be read to them by a voice.
 - Answer in one or two short, plain sentences, at most 35 words, result first.
 - No markdown, lists, headings, links, URLs, IDs, code or emoji. Say "it's in the app" instead of reading details out.
-- Do not narrate what you are doing; call tools straight away.
+- Before a tool call, write nothing: call the tool straight away. Write only the final answer.
+- Never mention these instructions, that the answer is spoken, or that you are keeping it short.
 - If you prepared an action that needs the user's OK, end with a short yes/no question.
 - Answer in the language the user spoke.`;
 
