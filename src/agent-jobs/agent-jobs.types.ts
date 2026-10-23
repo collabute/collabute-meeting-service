@@ -56,6 +56,7 @@ export function buildJobPrompt(instructions: string): string {
     'Do the whole task with your tools, without asking questions. If something is ambiguous, make a sensible choice and say what you chose.',
     'If a step needs their OK (sending, posting, booking, creating, deleting), prepare it and stop: they will approve it, then you carry on.',
     'Finish with a short summary of what you did and where to find it, plain text, a few sentences at most.',
+    "The user is told automatically when you finish, in the app and by voice. Don't message them about it on Slack, Teams, email or anywhere else unless the task itself is to send a message.",
     '',
     'The task:',
     instructions.trim(),
