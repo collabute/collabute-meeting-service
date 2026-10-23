@@ -18,7 +18,12 @@ import {
 import type { Response } from 'express';
 import { z } from 'zod';
 import { CurrentUser, type RequestUser, InternalAuthGuard, ZodValidationPipe } from '../common';
-import { VoiceTurnSchema, VoiceTurnService, type VoiceTurnInput } from './voice-turn.service';
+import {
+  VoiceDecisionSchema,
+  VoiceTurnSchema,
+  VoiceTurnService,
+  type VoiceTurnInput,
+} from './voice-turn.service';
 import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { ChatService } from './chat.service';
@@ -247,6 +252,21 @@ export class ChatController {
    * One spoken turn: the normal agent, answered as a short spoken reply.
    * POST /api/chat/voice-turn (SSE: conversation, status, reply | error)
    */
+  /**
+   * The user's spoken answer to a yes/no the voice agent asked: yes, no, or
+   * other (a new request). POST /api/chat/voice-decision
+   */
+  @Post('voice-decision')
+  async voiceDecision(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(VoiceDecisionSchema)) input: z.infer<typeof VoiceDecisionSchema>,
+  ): Promise<{ answer: 'yes' | 'no' | 'other' }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    return { answer: await this.voiceTurns.classifyDecision(input.question, input.transcript) };
+  }
+
   @Post('voice-turn')
   async voiceTurn(
     @CurrentUser() user: RequestUser,

@@ -26,6 +26,7 @@ export interface AgentJobWorkflowDeps {
 const MAX_ROUNDS = 4;
 /** How long a job waits for the user's OK before giving up on that step. */
 const APPROVAL_TIMEOUT = '24h';
+const APPROVAL_TTL_SECONDS = 25 * 60 * 60;
 
 /**
  * Runs a background agent job: rounds of the normal chat agent in the job's
@@ -107,6 +108,8 @@ export function createAgentJobWorkflow(deps: AgentJobWorkflowDeps) {
           if (!confirmation) break;
 
           const question = await step.run(`ask-${round}`, async () => {
+            // Prepared actions expire after minutes; this one waits on the user.
+            await deps.chat.extendPendingAction(confirmation.pendingId, APPROVAL_TTL_SECONDS);
             const spoken = await deps.voice.spokenReply(job.instructions, outcome.answer, true);
             await deps.store.markNeedsYou(data.jobId, {
               pendingId: confirmation.pendingId,

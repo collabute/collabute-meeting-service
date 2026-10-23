@@ -188,6 +188,7 @@ import {
   type PendingSendTeamsMessage,
   type PendingCreateLinearSubIssue,
   type PendingUpdateLinearIssue,
+  type PendingBulkUpdateTasks,
   type PendingCreateJiraSubTask,
   type PendingUpdateJiraIssue,
   type PendingCreateNotionPage,
@@ -359,6 +360,9 @@ interface ChatToolSessionContext {
   }>;
 }
 
+/** Most tasks one bulk change may touch. */
+const BULK_UPDATE_TASK_LIMIT = 100;
+
 /** Tool steps a background job's round may take; chat routes allow far fewer. */
 const BACKGROUND_JOB_MAX_STEPS = 20;
 
@@ -371,6 +375,7 @@ The user said this out loud and your answer will be read to them by a voice.
 - Before a tool call, write nothing: call the tool straight away. Write only the final answer.
 - Never mention these instructions, that the answer is spoken, or that you are keeping it short.
 - If you prepared an action that needs the user's OK, end with a short yes/no question.
+- You can do anything your tools allow by voice. To change something (update, cancel, create, send), call the prepare tool; the user approves it by saying yes or on screen. Never say you can't do something by voice, and for several items at once use the bulk tool instead of refusing.
 - Answer in the language the user spoke.`;
 
 interface ReplayChatOptions {
@@ -393,6 +398,7 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
   'prepareCreateTask',
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
+  'prepareBulkUpdateTasks',
   'prepareAssignTask',
   'prepareImplementTask',
   'prepareCreateSchedule',
@@ -487,6 +493,7 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'prepareCreateTask',
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
+  'prepareBulkUpdateTasks',
   'prepareAssignTask',
   'prepareImplementTask',
   'prepareCreateSchedule',
@@ -717,6 +724,8 @@ export class ChatService {
         return 'prepareBulkCreateTasks';
       case 'update':
         return 'prepareUpdateTask';
+      case 'bulk_update':
+        return 'prepareBulkUpdateTasks';
       case 'assign':
         return 'prepareAssignTask';
       case 'send_slack_message':
@@ -768,6 +777,8 @@ export class ChatService {
         return 'bulkCreateTasks';
       case 'update':
         return 'updateTask';
+      case 'bulk_update':
+        return 'bulkUpdateTasks';
       case 'assign':
         return 'assignTask';
       case 'send_slack_message':
@@ -849,6 +860,7 @@ export class ChatService {
       search_tools: 'Finding the right tools',
       load_tools: 'Loading tools',
       fetchWorkspaceContext: 'Loading workspace context',
+      prepareBulkUpdateTasks: 'Preparing the task changes',
       startBackgroundJob: 'Starting a background job',
       getUpcomingCalendarEvents: 'Checking your calendar',
       getCalendarEventsForDate: 'Checking calendar events',
@@ -3035,6 +3047,7 @@ export class ChatService {
       'prepareCreateTask',
       'prepareBulkCreateTasks',
       'prepareUpdateTask',
+      'prepareBulkUpdateTasks',
       'prepareAssignTask',
       'prepareImplementTask',
       'confirmAction',
@@ -4067,6 +4080,30 @@ export class ChatService {
         }),
         execute: wrapWithSpan('prepareUpdateTask', (args: unknown) =>
           this.executePrepareUpdateTask(
+            userContext,
+            args as Record<string, unknown>,
+            sessionContext?.preferredTaskProvider,
+          ),
+        ),
+      },
+
+      prepareBulkUpdateTasks: {
+        description:
+          'Prepare one change (status, priority or due date) for many existing tasks at once, e.g. "cancel all the stale February tasks" or "mark these five done". Returns one preview the user confirms once. Use it instead of prepareUpdateTask whenever more than one task changes. List every task by its ID or key from the tasks you fetched.',
+        inputSchema: z.object({
+          taskIdentifiers: z
+            .array(z.string())
+            .min(1)
+            .max(BULK_UPDATE_TASK_LIMIT)
+            .describe('Task IDs or keys (e.g. COL-263), one per task to change'),
+          priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+          status: z
+            .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
+            .optional(),
+          dueDate: z.string().optional(),
+        }),
+        execute: wrapWithSpan('prepareBulkUpdateTasks', (args: unknown) =>
+          this.executePrepareBulkUpdateTasks(
             userContext,
             args as Record<string, unknown>,
             sessionContext?.preferredTaskProvider,
@@ -7446,6 +7483,99 @@ export class ChatService {
     return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
+  /** One preview for the same change to many tasks; confirmed once. */
+  private async executePrepareBulkUpdateTasks(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    preferredTaskProvider?: TaskProviderPreference,
+  ): Promise<Record<string, unknown>> {
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
+    if (!provider) {
+      return this.createNotConnectedResponse(
+        'bulk_task_preview',
+        this.resolveTaskProviderPromptType(preferredTaskProvider),
+      );
+    }
+
+    const identifiers = [
+      ...new Set(
+        (Array.isArray(args.taskIdentifiers) ? args.taskIdentifiers : [])
+          .map((value) => String(value ?? '').trim())
+          .filter(Boolean),
+      ),
+    ].slice(0, BULK_UPDATE_TASK_LIMIT);
+    if (identifiers.length === 0) {
+      return { type: 'bulk_task_preview', action: 'bulk_update', error: 'No tasks given' };
+    }
+
+    const proposedChanges: Record<string, unknown> = {};
+    if (args.priority !== undefined) proposedChanges.priority = args.priority;
+    if (args.status !== undefined) proposedChanges.status = args.status;
+    if (args.dueDate !== undefined) proposedChanges.dueDate = args.dueDate;
+    if (Object.keys(proposedChanges).length === 0) {
+      return { type: 'bulk_task_preview', action: 'bulk_update', error: 'No changes specified' };
+    }
+
+    // Resolve a handful at a time; the task service takes one lookup each.
+    const resolved: Array<{ identifier: string; taskId: string; taskKey?: string } | null> = [];
+    for (let i = 0; i < identifiers.length; i += 8) {
+      const batch = identifiers.slice(i, i + 8);
+      const found = await Promise.all(
+        batch.map(async (identifier) => {
+          const task = await this.resolveTaskId(userContext, identifier).catch(() => null);
+          return task ? { identifier, ...task } : null;
+        }),
+      );
+      resolved.push(...found);
+    }
+    const tasks = resolved
+      .filter((task): task is { identifier: string; taskId: string; taskKey?: string } =>
+        Boolean(task),
+      )
+      .map((task) => ({ taskId: task.taskId, taskKey: task.taskKey ?? task.identifier }));
+    const notFound = identifiers.filter((_, index) => !resolved[index]);
+    if (tasks.length === 0) {
+      return {
+        type: 'bulk_task_preview',
+        action: 'bulk_update',
+        error: `None of those tasks were found (${notFound.slice(0, 5).join(', ')})`,
+      };
+    }
+
+    const pendingId = createId();
+    const pending: PendingBulkUpdateTasks = {
+      action: 'bulk_update',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      providerType: provider,
+      createdAt: new Date().toISOString(),
+      payload: { tasks, proposedChanges },
+    };
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    const preview = {
+      type: 'bulk_task_preview',
+      action: 'bulk_update',
+      pendingId,
+      providerType: provider,
+      taskCount: tasks.length,
+      tasks: tasks.map((task) => ({ key: task.taskKey })),
+      notFound,
+      proposedChanges,
+      requiresConfirmation: true,
+    };
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
+  }
+
   private async executePrepareUpdateTask(
     userContext: UserContext,
     args: Record<string, unknown>,
@@ -8442,6 +8572,12 @@ export class ChatService {
   /**
    * Public entry point for confirm-action API (desktop calls when user confirms)
    */
+  /** Keeps a prepared action alive longer, e.g. while a background job waits on the user. */
+  async extendPendingAction(pendingId: string, seconds: number): Promise<void> {
+    if (!this.redis.isAvailable()) return;
+    await this.redis.expire(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`, seconds);
+  }
+
   async confirmAction(
     userContext: UserContext,
     pendingId: string,
@@ -9849,6 +9985,56 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         );
       }
 
+      if (pending.action === 'bulk_update') {
+        const changes = { ...pending.payload.proposedChanges, ...modifications };
+        const body: Record<string, unknown> = {};
+        if (changes.priority !== undefined) body.priority = changes.priority;
+        if (changes.status !== undefined) body.status = changes.status;
+        if (changes.dueDate !== undefined) {
+          body.dueDate = new Date(changes.dueDate as string).toISOString();
+        }
+        if (Object.keys(body).length === 0) {
+          return { type: 'task_executed', error: 'No changes to apply' };
+        }
+
+        await onBeforeMutation?.();
+        const results: Array<{ key?: string; success: boolean; error?: string }> = [];
+        const queue = [...pending.payload.tasks];
+        // A few at a time: Linear and Jira rate-limit bursts.
+        await Promise.all(
+          Array.from({ length: Math.min(4, queue.length) }, async () => {
+            for (let task = queue.shift(); task; task = queue.shift()) {
+              const res = await fetch(`${taskServiceUrl}/external-tasks/${task.taskId}`, {
+                method: 'PATCH',
+                headers,
+                body: JSON.stringify(body),
+              }).catch(() => null);
+              results.push(
+                res?.ok
+                  ? { key: task.taskKey, success: true }
+                  : { key: task.taskKey, success: false, error: `HTTP ${res?.status ?? 'error'}` },
+              );
+            }
+          }),
+        );
+        const updated = results.filter((r) => r.success).length;
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            type: 'task_executed',
+            action: 'bulk_update',
+            updated,
+            failed: results.length - updated,
+            message: `Updated ${updated} of ${results.length} tasks.`,
+            tasks: results,
+          },
+        );
+      }
+
       if (pending.action === 'update') {
         const p = pending.payload;
         const changes = { ...p.proposedChanges, ...modifications };
@@ -10394,6 +10580,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     switch (pending.action) {
       case 'create':
       case 'bulk_create':
+      case 'bulk_update':
       case 'update':
       case 'assign':
       case 'implement':
@@ -10443,6 +10630,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     switch (pending.action) {
       case 'create':
       case 'bulk_create':
+      case 'bulk_update':
       case 'update':
       case 'assign':
         return pending.providerType;
@@ -10514,6 +10702,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'implement':
         return 'task';
       case 'bulk_create':
+      case 'bulk_update':
         return 'task_batch';
       case 'create_schedule':
         return 'schedule';
@@ -10595,6 +10784,12 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           },
           ['title', 'description', 'priority', 'status', 'dueDate'],
         );
+      case 'bulk_update':
+        return this.countTaskFieldDiffs(modifications, pending.payload.proposedChanges, [
+          'priority',
+          'status',
+          'dueDate',
+        ]);
       case 'assign':
         return this.countTaskFieldDiffs(
           modifications,
@@ -10612,6 +10807,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     return (
       pending.action === 'create' ||
       pending.action === 'bulk_create' ||
+      pending.action === 'bulk_update' ||
       pending.action === 'update' ||
       pending.action === 'assign'
     );
@@ -11523,6 +11719,7 @@ PostHog tools are read-only and require a PostHog projectId for project data.
       if (
         toolNames.includes('prepareCreateTask') ||
         toolNames.includes('prepareUpdateTask') ||
+        toolNames.includes('prepareBulkUpdateTasks') ||
         toolNames.includes('prepareAssignTask') ||
         toolNames.includes('prepareBulkCreateTasks')
       ) {

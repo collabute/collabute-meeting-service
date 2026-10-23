@@ -54,6 +54,16 @@ export type VoiceTurnEvent =
     }
   | { type: 'error'; error: string };
 
+/** POST /chat/voice-decision: the user's spoken answer to a yes/no question. */
+export const VoiceDecisionSchema = z.object({
+  question: z.string().trim().min(1).max(600),
+  transcript: z.string().trim().min(1).max(1_000),
+});
+
+export const VoiceDecisionAnswerSchema = z.object({
+  answer: z.enum(['yes', 'no', 'other']),
+});
+
 export const SpokenReplySchema = z.object({
   spoken: z.string(),
   title: z.string(),
