@@ -1,12 +1,12 @@
-import { Injectable, Logger } from '@nestjs/common';
-import type { Namespace } from 'socket.io';
-import { RedisService } from '../../redis';
-import type { ClientToolCallStreamEvent } from './client-tool.types';
+import { Injectable, Logger } from "@nestjs/common";
+import type { Namespace } from "socket.io";
+import { RedisService } from "../../redis";
+import type { ClientToolCallStreamEvent } from "./client-tool.types";
 
 /** Server → extension: run this browser tool. */
-export const BROWSER_EXTENSION_CALL_EVENT = 'browser:call';
+export const BROWSER_EXTENSION_CALL_EVENT = "browser:call";
 /** Extension → server: the result of a browser:call. */
-export const BROWSER_EXTENSION_RESULT_EVENT = 'browser:result';
+export const BROWSER_EXTENSION_RESULT_EVENT = "browser:result";
 
 /** A socket that hasn't refreshed its presence for this long is gone. */
 const PRESENCE_STALE_MS = 60_000;
@@ -46,7 +46,11 @@ export class BrowserExtensionService {
     connectedAt: number,
   ): Promise<void> {
     if (!this.redis.isAvailable()) return;
-    const entry: PresenceEntry = { installationId, connectedAt, seenAt: Date.now() };
+    const entry: PresenceEntry = {
+      installationId,
+      connectedAt,
+      seenAt: Date.now(),
+    };
     await this.redis.hset(presenceKey(userId), socketId, JSON.stringify(entry));
     await this.redis.expire(presenceKey(userId), PRESENCE_KEY_TTL_SECONDS);
   }
@@ -86,10 +90,14 @@ export class BrowserExtensionService {
       void this.pickSocket(userId)
         .then((socketId) => {
           if (!socketId || !this.server) {
-            this.logger.warn(`[FlowInChrome] No extension online for a browser call`);
+            this.logger.warn(
+              `[FlowInChrome] No extension online for a browser call`,
+            );
             return;
           }
-          this.server.to(socketId).emit(BROWSER_EXTENSION_CALL_EVENT, event.clientToolCall);
+          this.server
+            .to(socketId)
+            .emit(BROWSER_EXTENSION_CALL_EVENT, event.clientToolCall);
         })
         .catch((error: unknown) => {
           this.logger.warn(
@@ -104,9 +112,9 @@ function parseEntry(raw: string): PresenceEntry | null {
   try {
     const value = JSON.parse(raw) as Partial<PresenceEntry>;
     if (
-      typeof value.installationId !== 'string' ||
-      typeof value.connectedAt !== 'number' ||
-      typeof value.seenAt !== 'number'
+      typeof value.installationId !== "string" ||
+      typeof value.connectedAt !== "number" ||
+      typeof value.seenAt !== "number"
     ) {
       return null;
     }
