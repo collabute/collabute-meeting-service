@@ -1,8 +1,12 @@
 import {
   buildVoiceMessage,
+  connectPromptFrom,
+  connectSpokenReply,
   directSpokenReply,
   fallbackSpokenReply,
   pendingConfirmationFrom,
+  progressLine,
+  stepStatus,
 } from './voice-turn.helpers';
 
 describe('voice turn helpers', () => {
@@ -61,5 +65,96 @@ describe('voice turn helpers', () => {
     expect(directSpokenReply('Here you go:\n- one\n- two', false)).toBeNull();
     expect(directSpokenReply(Array(40).fill('word').join(' '), false)).toBeNull();
     expect(directSpokenReply('Drafted it.', true)).toBeNull();
+  });
+
+  it('reads a connect prompt from a tool result', () => {
+    expect(
+      connectPromptFrom({
+        name: 'createLinearIssue',
+        result: {
+          type: 'connect_prompt',
+          notConnected: true,
+          integrationType: 'linear',
+          integrationName: 'Linear',
+          reason: 'not_connected',
+          requiredAction: 'connect',
+        },
+      }),
+    ).toEqual({
+      provider: 'linear',
+      name: 'Linear',
+      action: 'connect',
+      reason: 'not_connected',
+      options: [],
+    });
+    expect(
+      connectPromptFrom({ result: { type: 'access_prompt', notConnected: false } }),
+    ).toBeNull();
+    expect(connectPromptFrom({ result: { items: [] } })).toBeNull();
+  });
+
+  it('keeps only supported provider options', () => {
+    const prompt = connectPromptFrom({
+      result: {
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationType: 'google_calendar',
+        integrationName: 'Calendar',
+        requiredAction: 'connect',
+        options: [
+          { provider: 'google_calendar', name: 'Google Calendar' },
+          { provider: 'icloud', name: 'iCloud', supported: false },
+        ],
+      },
+    });
+    expect(prompt?.options).toEqual([{ provider: 'google_calendar', name: 'Google Calendar' }]);
+    expect(connectSpokenReply(prompt!).spoken).toBe(
+      "Calendar isn't connected yet. Should I connect Google Calendar?",
+    );
+  });
+
+  it('asks to connect, or points to Settings when it cannot', () => {
+    const base = { provider: 'linear', name: 'Linear', reason: 'not_connected', options: [] };
+    expect(connectSpokenReply({ ...base, action: 'connect' })).toMatchObject({
+      spoken: "Linear isn't connected yet. Should I connect Linear?",
+      title: 'Connect Linear',
+    });
+    expect(connectSpokenReply({ ...base, action: 'reconnect' }).spoken).toBe(
+      'Linear needs reconnecting. Should I reconnect it?',
+    );
+    expect(connectSpokenReply({ ...base, name: 'Gmail', action: 'open_settings' }).spoken).toBe(
+      "Gmail isn't set up yet. You can set it up in Settings.",
+    );
+  });
+
+  it('shows tool steps and hides plumbing', () => {
+    const step = {
+      key: 'getCalendarEvents',
+      label: 'Checking your calendar',
+      status: 'started',
+      source: 'tool',
+    };
+    expect(stepStatus(step)).toBe('Checking your calendar');
+    expect(stepStatus({ ...step, status: 'complete' })).toBeNull();
+    expect(
+      stepStatus({
+        ...step,
+        key: 'classify_or_route',
+        label: 'Routing your request',
+        source: 'system',
+      }),
+    ).toBeNull();
+    expect(
+      stepStatus({ ...step, key: 'search_tools', label: 'Finding the right tools' }),
+    ).toBeNull();
+    expect(stepStatus({ ...step, key: 'createThing', label: 'Running createThing' })).toBeNull();
+  });
+
+  it('speaks progress to English speakers only', () => {
+    expect(progressLine('Checking your calendar', "what's on tomorrow")).toBe(
+      'Checking your calendar.',
+    );
+    expect(progressLine('Checking your calendar', 'فردا چه جلساتی دارم')).toBeNull();
+    expect(progressLine('Waiting for your review', 'book it')).toBeNull();
   });
 });

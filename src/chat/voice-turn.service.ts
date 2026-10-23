@@ -7,10 +7,17 @@ import { ChatService } from './chat.service';
 import type { UserContext } from './chat.types';
 import {
   buildVoiceMessage,
+  connectPromptFrom,
+  connectSpokenReply,
   directSpokenReply,
   fallbackSpokenReply,
+  MAX_PROGRESS_LINES,
   pendingConfirmationFrom,
+  progressLine,
+  PROGRESS_GAP_MS,
   SpokenReplySchema,
+  stepStatus,
+  type VoiceConnectPrompt,
   type VoicePendingConfirmation,
   type VoiceTurnEvent,
   type VoiceTurnInput,
@@ -50,6 +57,9 @@ export class VoiceTurnService {
     let conversationId = input.conversationId ?? '';
     let text = '';
     let confirmation: VoicePendingConfirmation | null = null;
+    let connect: VoiceConnectPrompt | null = null;
+    let progressSpoken = 0;
+    let lastProgressAt = 0;
 
     for await (const event of this.chatService.streamChat(
       {
@@ -61,16 +71,34 @@ export class VoiceTurnService {
       { reasoningEffort: 'low' },
       abortSignal,
     )) {
-      if (event.type === 'conversation_id' && event.content) {
-        conversationId = event.content;
-        yield { type: 'conversation', conversationId };
+      if (event.type === 'conversation_id') {
+        const id = event.conversationId ?? event.content;
+        if (id) {
+          conversationId = id;
+          yield { type: 'conversation', conversationId };
+        }
       } else if (event.type === 'chunk' && event.content) {
         text += event.content;
-      } else if (event.type === 'step' && event.step?.status === 'started') {
-        const label = event.step.label?.trim();
-        if (label) yield { type: 'status', text: label };
+      } else if (event.type === 'step' && event.step) {
+        const status = stepStatus(event.step);
+        if (!status) continue;
+        yield { type: 'status', text: status };
+        // A couple of short lines a turn, spaced out; the desktop drops any
+        // that would hold up the answer.
+        const now = Date.now();
+        const line = progressLine(status, input.transcript);
+        if (
+          line &&
+          progressSpoken < MAX_PROGRESS_LINES &&
+          now - lastProgressAt >= PROGRESS_GAP_MS
+        ) {
+          progressSpoken += 1;
+          lastProgressAt = now;
+          yield { type: 'say', text: line };
+        }
       } else if (event.type === 'tool_result') {
         confirmation = pendingConfirmationFrom(event.toolResult) ?? confirmation;
+        connect = connectPromptFrom(event.toolResult) ?? connect;
       } else if (event.type === 'done' && event.content) {
         conversationId = event.content;
       } else if (event.type === 'error') {
@@ -79,8 +107,12 @@ export class VoiceTurnService {
       }
     }
 
-    const reply = await this.spokenReply(input.transcript, text, confirmation !== null);
-    yield { type: 'reply', conversationId, text, confirmation, ...reply };
+    // A missing integration decides what to say: the written answer would
+    // just repeat "X isn't connected yet".
+    const reply = connect
+      ? connectSpokenReply(connect)
+      : await this.spokenReply(input.transcript, text, confirmation !== null);
+    yield { type: 'reply', conversationId, text, confirmation, connect, ...reply };
   }
 
   private async spokenReply(
