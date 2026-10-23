@@ -11,6 +11,7 @@ import { inngest } from '../inngest/inngest.client';
 import { agentJobRun } from '../inngest/inngest.events';
 import type { UserContext } from '../chat/chat.types';
 import { ACTIVE_JOB_STATUSES, jobConversationId } from './agent-jobs.types';
+import { HomeChatHistoryService } from '../chat/home-chat-history.service';
 
 type JobListener = (job: AgentJobRecord) => void;
 
@@ -27,7 +28,10 @@ export class AgentJobsStore {
   private readonly logger = new Logger(AgentJobsStore.name);
   private readonly listeners = new Set<JobListener>();
 
-  constructor(private readonly drizzle: DrizzleService) {}
+  constructor(
+    private readonly drizzle: DrizzleService,
+    private readonly homeChat: HomeChatHistoryService,
+  ) {}
 
   onChange(listener: JobListener): () => void {
     this.listeners.add(listener);
@@ -68,6 +72,16 @@ export class AgentJobsStore {
       })
       .returning();
     const created = await this.update(job.id, { conversationId: jobConversationId(job.id) });
+    // The job's chat is its result; name it after the job so it's easy to
+    // find in chat history.
+    await this.homeChat
+      .ensureSession({
+        sessionId: created.conversationId,
+        userId: created.userId,
+        organizationId: created.organizationId,
+        title: created.title,
+      })
+      .catch((error: unknown) => this.logger.warn(`Could not name the job chat: ${String(error)}`));
 
     await inngest.send(
       agentJobRun.create({
