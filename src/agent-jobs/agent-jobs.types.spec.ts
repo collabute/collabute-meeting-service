@@ -57,6 +57,7 @@ describe('agent job helpers', () => {
     const prompt = buildJobPrompt('  Draft replies to unread email  ');
     expect(prompt).toContain('[Background job]');
     expect(prompt).toContain('prepare it and stop');
+    expect(prompt).toContain('told automatically when you finish');
     expect(prompt.endsWith('Draft replies to unread email')).toBe(true);
   });
 

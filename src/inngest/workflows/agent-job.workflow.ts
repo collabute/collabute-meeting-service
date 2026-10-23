@@ -89,7 +89,9 @@ export function createAgentJobWorkflow(deps: AgentJobWorkflowDeps) {
           );
           if (outcome.answer) answers.push(outcome.answer);
 
-          if (outcome.connect) {
+          // A missing integration only sinks the job when nothing got done;
+          // after an approved step the work is in, so finish normally.
+          if (outcome.connect && round === 0) {
             await step.run('needs-connection', () =>
               finish(deps, data.jobId, {
                 status: 'failed',
