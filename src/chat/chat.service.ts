@@ -2489,6 +2489,10 @@ export class ChatService {
         ? { ...clientToolContext, longRunning: browserIntentRun }
         : undefined,
       artifacts: artifactsAllowed ? artifactToolContext : undefined,
+      // Same as the routing context: jobs get the cloud browser and can't
+      // start jobs, and a started job links back to this chat.
+      conversationId,
+      backgroundJobId: replayOptions?.backgroundJobId,
     };
     const allTools = this.buildTools(
       userContext,
