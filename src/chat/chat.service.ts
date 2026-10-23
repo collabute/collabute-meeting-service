@@ -14,6 +14,7 @@ import {
   type AiPrepareStepFunction,
   type ToolExecuteOptions,
   ARTIFACT_STREAM_TIMEOUT,
+  BACKGROUND_JOB_STREAM_TIMEOUT,
   CLIENT_TOOL_STREAM_TIMEOUT,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
@@ -356,6 +357,9 @@ interface ChatToolSessionContext {
     text: string;
   }>;
 }
+
+/** Tool steps a background job's round may take; chat routes allow far fewer. */
+const BACKGROUND_JOB_MAX_STEPS = 20;
 
 /** Added to the system prompt when the answer will be read aloud. */
 const SPOKEN_ANSWER_PROMPT = `## Spoken answer
@@ -2499,13 +2503,18 @@ export class ChatService {
       ): AsyncGenerator<StreamEvent> => {
         // Detailed prompt sections reflect the warm-start (active) tools; the full
         // registered set is reachable via the capability index + search/load tools.
-        const effectiveMaxSteps =
+        const routedMaxSteps =
           this.resolveMaxStepsForMessage(
             routingText,
             plan.intent,
             plan.maxSteps,
             dynamicTooling.warmStartTools,
           ) + (restrictToWarmStart ? 0 : DYNAMIC_TOOLING_STEP_HEADROOM);
+        // A background job is many steps by definition (search, read, then
+        // act); the chat budgets are sized for one quick answer.
+        const effectiveMaxSteps = replayOptions?.backgroundJobId
+          ? Math.max(routedMaxSteps, BACKGROUND_JOB_MAX_STEPS)
+          : routedMaxSteps;
         const browserPromptSection = browserCapability
           ? `\n\n${buildBrowserAgentPromptSection(browserCapability, {
               browserIntent: plan.intent === 'browser',
@@ -2562,6 +2571,7 @@ export class ChatService {
           )
             ? 'required'
             : 'auto',
+          ...(replayOptions?.backgroundJobId ? { timeout: BACKGROUND_JOB_STREAM_TIMEOUT } : {}),
           // Client tools wait on the user (fill review) inside a step.
           ...(browserIntentRun
             ? {
