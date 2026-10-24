@@ -135,6 +135,38 @@ describe('buildBrowserTools', () => {
     return { tools, call, emit };
   };
 
+  it('hands a screenshot of a page with no text to the model as an image', async () => {
+    const tiny =
+      'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==';
+    const { tools } = makeTools({
+      ok: true,
+      result: {
+        tabId: 't1',
+        url: 'https://x.com/i/chat',
+        title: 'Chat',
+        markdown: '',
+        screenshot: tiny,
+        page: { visibility: 'visible', textLength: 71, readMode: 'screenshot' },
+      },
+    });
+    const result = (await tools.browserRead.execute({}, { toolCallId: 'tc-1' })) as Record<
+      string,
+      unknown
+    >;
+    expect(typeof result.screenshotId).toBe('string');
+    expect(result).not.toHaveProperty('screenshot');
+    expect(result.pageShowedNothing).toBeUndefined();
+
+    const parts = tools.browserRead.toModelContent!(result);
+    expect(parts).toHaveLength(2);
+    expect(parts![0]).toMatchObject({ type: 'text' });
+    expect(String((parts![0] as { text: string }).text)).not.toContain('screenshotId');
+    expect(parts![1]).toMatchObject({ type: 'file-data', mediaType: 'image/jpeg' });
+
+    // A read without a screenshot goes to the model as plain JSON.
+    expect(tools.browserRead.toModelContent!({ type: 'browser_read' })).toBeNull();
+  });
+
   it('tells the model plainly when the page showed nothing (no guessing)', async () => {
     const empty = makeTools({
       ok: true,

@@ -69,7 +69,16 @@ export interface ToolDefinition {
    * event still carries the full result for the client.
    */
   toModelOutput?: (result: unknown) => JsonValue;
+  /**
+   * Text and images for the model (e.g. a page screenshot). Null falls back
+   * to toModelOutput, or the result as JSON.
+   */
+  toModelContent?: (result: unknown) => ToolModelContentPart[] | null;
 }
+
+export type ToolModelContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'file-data'; data: string; mediaType: string };
 
 export interface StreamTimeoutConfig {
   totalMs: number;
@@ -447,12 +456,18 @@ export class VercelAiService implements OnModuleDestroy {
             abortSignal: options?.abortSignal,
           });
         },
-        ...(toolDef.toModelOutput
+        ...(toolDef.toModelOutput || toolDef.toModelContent
           ? {
-              toModelOutput: ({ output }: { output: unknown }) => ({
-                type: 'json' as const,
-                value: toolDef.toModelOutput!(output),
-              }),
+              toModelOutput: ({ output }: { output: unknown }) => {
+                const content = toolDef.toModelContent?.(output);
+                if (content) return { type: 'content' as const, value: content };
+                return {
+                  type: 'json' as const,
+                  value: toolDef.toModelOutput
+                    ? toolDef.toModelOutput(output)
+                    : ((output ?? null) as JsonValue),
+                };
+              },
             }
           : {}),
       };
