@@ -197,6 +197,40 @@ describe('buildBrowserTools', () => {
     expect(fullResult.pageShowedNothing).toBeUndefined();
   });
 
+  it("turns a Send click in the user's Chrome into an approval, and never lets the model approve", async () => {
+    const call = jest.fn().mockResolvedValue({
+      ok: true,
+      result: { needsApproval: true, tabId: 't9', ref: 'f4.e2', label: 'Send', url: 'https://x.com/i/chat' },
+    });
+    const prepareCommitClick = jest.fn().mockResolvedValue({
+      type: 'chrome_click',
+      pendingId: 'p1',
+      requiresConfirmation: true,
+    });
+    const tools = buildBrowserTools({
+      bridge: { call },
+      userId: 'user-1',
+      organizationId: 'org-1',
+      conversationId: 'conv-1',
+      emit: jest.fn(),
+      prepareCommitClick,
+    });
+
+    const result = await tools.browserClick.execute(
+      { tabId: 't9', ref: 'f4.e2', approvedLabel: 'Send' },
+      { toolCallId: 'tc-1' },
+    );
+
+    expect(call.mock.calls[0][0].arguments).toEqual({ tabId: 't9', ref: 'f4.e2' });
+    expect(prepareCommitClick).toHaveBeenCalledWith({
+      tabId: 't9',
+      ref: 'f4.e2',
+      label: 'Send',
+      url: 'https://x.com/i/chat',
+    });
+    expect(result).toEqual({ type: 'chrome_click', pendingId: 'p1', requiresConfirmation: true });
+  });
+
   it('frames snapshot content as untrusted page data', async () => {
     const { tools, call } = makeTools({
       ok: true,
