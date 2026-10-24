@@ -177,7 +177,25 @@ export type PendingAction =
   | PendingUpdateJiraIssue
   | PendingCreateNotionPage
   | PendingUpdateNotionPage
-  | PendingCloudBrowserClick;
+  | PendingCloudBrowserClick
+  | PendingChromeClick;
+
+/**
+ * A click in the user's own Chrome (Flow in Chrome) that sends, submits or
+ * buys: the extension refused it until the user OKs it.
+ */
+export interface PendingChromeClick {
+  action: 'chrome_click';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    tabId: string;
+    ref: string;
+    label: string;
+    url: string;
+  };
+}
 
 /** A background job's click in the cloud browser that commits something. */
 export interface PendingCloudBrowserClick {

@@ -200,6 +200,7 @@ import {
   type PendingUpdateLinearIssue,
   type PendingBulkUpdateTasks,
   type PendingCloudBrowserClick,
+  type PendingChromeClick,
   type PendingCreateJiraSubTask,
   type PendingUpdateJiraIssue,
   type PendingCreateNotionPage,
@@ -791,6 +792,8 @@ export class ChatService {
         return 'prepareImplementTask';
       case 'cloud_browser_click':
         return 'cloudBrowserClick';
+      case 'chrome_click':
+        return 'browserClick';
       default:
         return 'confirmAction';
     }
@@ -846,6 +849,8 @@ export class ChatService {
         return 'prepareImplementTask';
       case 'cloud_browser_click':
         return 'cloudBrowserClick';
+      case 'chrome_click':
+        return 'browserClick';
       default:
         return 'confirmAction';
     }
@@ -5275,6 +5280,7 @@ export class ChatService {
     // capability (desktop /chat/stream) get them.
     const clientTools = sessionContext?.clientTools;
     if (clientTools) {
+      const chrome = clientTools.browser.target === 'chrome';
       const browserTools = buildBrowserTools({
         bridge: this.clientToolBridge,
         userId: userContext.userId,
@@ -5283,9 +5289,20 @@ export class ChatService {
         emit: clientTools.emit,
         abortSignal: clientTools.abortSignal,
         maxWaitMs: clientTools.longRunning ? undefined : SHORT_RUN_BROWSER_WAIT_MS,
+        // In the user's Chrome, Send/Submit clicks become an approval.
+        prepareCommitClick: chrome
+          ? (click) => this.prepareChromeClick(userContext, click)
+          : undefined,
       });
       for (const [toolName, tool] of Object.entries(browserTools)) {
-        if (!clientTools.longRunning && LONG_RUNNING_BROWSER_TOOLS.has(toolName as BrowserToolName)) {
+        // Typing in Chrome has no review wait (the send click is approved
+        // instead), so short runs can type too.
+        const quickInChrome = chrome && toolName === 'browserFill';
+        if (
+          !clientTools.longRunning &&
+          !quickInChrome &&
+          LONG_RUNNING_BROWSER_TOOLS.has(toolName as BrowserToolName)
+        ) {
           continue;
         }
         tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };
@@ -7667,6 +7684,81 @@ export class ChatService {
   }
 
   /** Holds a job's committing click in the cloud browser for the user's OK. */
+  /**
+   * Flow in Chrome: a send/submit click waits for the user's OK. The notch,
+   * voice and chat all show it as a confirmation.
+   */
+  private async prepareChromeClick(
+    userContext: UserContext,
+    click: { tabId: string; ref: string; label: string; url: string },
+  ): Promise<Record<string, unknown>> {
+    const pendingId = createId();
+    const pending: PendingChromeClick = {
+      action: 'chrome_click',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: click,
+    };
+    await this.redis.setJSON(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+      pending,
+      PENDING_ACTION_TTL_SECONDS,
+    );
+    let site = click.url;
+    try {
+      site = new URL(click.url).hostname.replace(/^www\./, '');
+    } catch {
+      // Keep the URL.
+    }
+    return {
+      type: 'chrome_click',
+      pendingId,
+      requiresConfirmation: true,
+      site,
+      // The label comes from the page.
+      untrustedPageContent: { label: click.label, url: click.url },
+      message: `Pressing "${click.label.slice(0, 80)}" on ${site} needs the user's OK. It has NOT happened yet. Stop and ask in one short sentence what it will do (e.g. "Send it to Boardy?"). Never say it's sent, done or prepared elsewhere.`,
+    };
+  }
+
+  /** The user OK'd a Flow in Chrome click: the extension presses it now. */
+  private async executeChromeClick(
+    userContext: UserContext,
+    click: PendingChromeClick['payload'],
+  ): Promise<Record<string, unknown>> {
+    if (!this.browserExtension || !(await this.browserExtension.isOnline(userContext.userId))) {
+      return {
+        type: 'chrome_click_executed',
+        success: false,
+        error: "Your browser isn't connected to Flow right now. Open it and try again.",
+      };
+    }
+    const outcome = await this.clientToolBridge.call({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      conversationId: `confirm:${click.tabId}`,
+      toolCallId: createId(),
+      name: 'browserClick',
+      // Only this path sets approvedLabel; the model's browserClick can't.
+      arguments: { tabId: click.tabId, ref: click.ref, approvedLabel: click.label },
+      timeoutMs: 30_000,
+      emit: this.browserExtension.emitter(userContext.userId),
+    });
+    if (!outcome.ok) {
+      return { type: 'chrome_click_executed', success: false, error: outcome.error.message };
+    }
+    const result = (outcome.result ?? {}) as Record<string, unknown>;
+    if (result.needsApproval === true) {
+      return {
+        type: 'chrome_click_executed',
+        success: false,
+        error: 'The page changed before it could be pressed. Ask again.',
+      };
+    }
+    return { type: 'chrome_click_executed', success: true, label: click.label, url: result.url };
+  }
+
   private async prepareCloudBrowserClick(
     userContext: UserContext,
     jobId: string,
@@ -9647,6 +9739,11 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       );
     }
 
+    if (pending.action === 'chrome_click') {
+      await onBeforeMutation?.();
+      const result = await this.executeChromeClick(userContext, pending.payload);
+      return this.withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
+    }
     if (pending.action === 'cloud_browser_click') {
       if (!this.cloudBrowser) {
         return { type: 'cloud_browser_executed', success: false, error: 'Cloud browser is off' };
@@ -10762,6 +10859,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'company_brain.remove';
       case 'cloud_browser_click':
         return 'cloud_browser.click';
+      case 'chrome_click':
+        return 'chrome.click';
     }
   }
 
@@ -10810,6 +10909,8 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'collabute';
       case 'cloud_browser_click':
         return 'cloud_browser';
+      case 'chrome_click':
+        return 'chrome';
     }
   }
 
@@ -10873,6 +10974,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'remove_company_brain':
         return 'company_brain_source';
       case 'cloud_browser_click':
+      case 'chrome_click':
         return 'web_page';
     }
   }
