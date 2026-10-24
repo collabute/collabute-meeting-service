@@ -119,6 +119,21 @@ describe('matchBrowserIntent', () => {
       }),
     ).toBe('rule:browser:follow_up');
   });
+
+  it("routes a named web app to the user's own browser, in any language", () => {
+    const chrome = capability({ paneOpen: true, target: 'chrome' });
+    expect(route('Go to the Monsters group on Telegram and send hi', chrome)).toBe(
+      'rule:browser:web_app',
+    );
+    expect(route('برو تو تلگرام گروه مانسترز بنویس سلام', chrome)).toBe('rule:browser:web_app');
+    // "channel" alone belongs to Slack; naming the web app wins.
+    expect(route('post this in the launch channel on Discord', chrome)).toBe(
+      'rule:browser:web_app',
+    );
+    // The app's own browser isn't logged in to anything.
+    expect(route('Go to the Monsters group on Telegram and send hi', openPane)).toBeNull();
+    expect(route('Go to the Monsters group on Telegram', chrome, mentioned)).toBeNull();
+  });
 });
 
 describe('buildBrowserTools', () => {
