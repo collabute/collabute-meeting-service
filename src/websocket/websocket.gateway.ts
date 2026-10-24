@@ -952,6 +952,16 @@ export class AppWebSocketGateway
     if (!client.data.browserExtension || !userId) return { outcome: 'not_found' };
     const parsed = ClientToolResultBodySchema.safeParse(data);
     if (!parsed.success) return { outcome: 'invalid' };
+    // What the page showed, never its content: why a read came back empty.
+    const page = parsed.data.ok
+      ? (parsed.data.result as { page?: Record<string, unknown> } | null)?.page
+      : undefined;
+    this.logger.log(
+      `Flow in Chrome result ${parsed.data.ok ? 'ok' : `error ${parsed.data.error.code}`}` +
+        (page
+          ? ` page visibility=${String(page.visibility)} text=${String(page.textLength)} window=${String(page.shownInWindow ?? false)}`
+          : ''),
+    );
     const outcome = await this.clientToolBridge.acceptResult(userId, parsed.data);
     return { outcome };
   }
