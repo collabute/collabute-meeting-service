@@ -610,6 +610,14 @@ const DEICTIC = /\b(?:this|here)\b/i;
 const EXPLICIT_BROWSER_TARGET =
   /\b(?:browser|tabs?|web ?page|webpage|website|form|forms|application|questionnaire|survey)\b/i;
 /**
+ * Web apps people use logged in, with no integration of ours: in the user's
+ * own browser (Flow in Chrome) naming one is enough. Also matched in Persian
+ * and Russian spellings, because Flow Live passes requests on in the user's
+ * language.
+ */
+const WEB_APP =
+  /\b(?:telegram|whatsapp|instagram|facebook|messenger|linkedin|discord|reddit|youtube|tiktok|twitter|x\.com)\b|تلگرام|واتس ?اپ|اینستاگرام|اینستا|فیسبوک|فیس بوک|لینکدین|دیسکورد|یوتیوب|توییتر|تویتر|телеграм|ватсап|инстаграм/i;
+/**
  * Write targets owned by other integrations: "fill in the Linear ticket
  * description". Meetings, decisions, the company brain and documents are not
  * here: they are sources for a fill, and the browser plan has their tools.
@@ -628,6 +636,8 @@ const OTHER_INTEGRATION_WRITE_TARGET =
  *   plain "this" also keeps it on the browser.
  * - Fill wording routes to the browser when the browser is live or the page is
  *   named, whatever meetings or documents the message cites as sources.
+ * - With the user's own browser connected, naming a web app we have no
+ *   integration for (Telegram, WhatsApp, X…) routes to the browser.
  * - The softer rules (continue, "this" on the active tab, follow-ups) yield to
  *   any other routing domain (`hasOtherDomainSignal`), so "summarize this
  *   meeting" stays put.
@@ -646,10 +656,12 @@ export function matchBrowserIntent(
   }
 
   const browserLive = capability.paneOpen || !!capability.activeTab;
+  const namesWebApp = capability.target === 'chrome' && WEB_APP.test(message);
   const explicitlyBrowser =
     BROWSER_REFERENCE.test(message) ||
     EXPLICIT_BROWSER_TARGET.test(message) ||
-    URL_IN_MESSAGE.test(message);
+    URL_IN_MESSAGE.test(message) ||
+    namesWebApp;
   if (
     OTHER_INTEGRATION_WRITE_TARGET.test(message) &&
     !explicitlyBrowser &&
@@ -667,6 +679,9 @@ export function matchBrowserIntent(
   }
   if (URL_IN_MESSAGE.test(message) && OPEN_ACTION.test(message)) {
     return 'rule:browser:open_url';
+  }
+  if (namesWebApp) {
+    return 'rule:browser:web_app';
   }
   if (options.hasOtherDomainSignal) {
     return null;

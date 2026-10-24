@@ -150,6 +150,7 @@ import {
   buildBrowserTools,
   buildConnectChromeTool,
   getSupportedBrowserCapability,
+  isBrowserToolName,
   matchBrowserIntent,
   mergeClientToolEvents,
   redactBrowserTracePayload,
@@ -2644,6 +2645,17 @@ export class ChatService {
           activeTools: dynamicTooling.activeTools,
           prepareStep: dynamicTooling.prepareStep,
           maxSteps: effectiveMaxSteps,
+          // A turn routed elsewhere can still load the browser tools; once it
+          // touches a page it gets the browser budget instead of stopping
+          // mid-task after a snapshot and a click.
+          ...(browserCapability
+            ? {
+                extendSteps: {
+                  maxSteps: Math.max(effectiveMaxSteps, BROWSER_INTENT_MAX_STEPS),
+                  toolNames: BROWSER_TOOL_NAME_SET,
+                },
+              }
+            : {}),
           toolChoice: this.shouldRequireToolCallForPlan(
             routingText,
             plan,
@@ -2720,6 +2732,8 @@ export class ChatService {
       const toolCalls: ToolCallData[] = [];
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
+      // Set once this turn touches a page (see the tool_call case).
+      let browserScopeSaved = effectiveRoutedPlan.intent === 'browser';
       // Files created this turn, saved on the assistant message for history.
       const generatedArtifactParts: HomeChatGeneratedArtifactDisplayPart[] = [];
       const startTime = Date.now();
@@ -2844,6 +2858,22 @@ export class ChatService {
             break;
 
           case 'tool_call':
+            // A turn routed elsewhere that ends up on a page: the next turn
+            // ("send it", or the same words in another language) has no
+            // browser words, so remember the browser as this conversation's
+            // last intent and let the follow-up rule keep it there.
+            if (
+              !browserScopeSaved &&
+              event.toolCall?.name &&
+              isBrowserToolName(event.toolCall.name)
+            ) {
+              browserScopeSaved = true;
+              conversationScope = await this.mergeAndSaveConversationScope(
+                conversationId,
+                conversationScope,
+                { lastIntent: 'browser' },
+              );
+            }
             // Store arguments keyed by tool call ID for later pairing with results
             if (event.toolCall?.id) {
               pendingToolArgs.set(

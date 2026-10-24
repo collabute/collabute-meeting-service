@@ -7,6 +7,7 @@ import {
   embed,
   isStepCount,
   type ModelMessage,
+  type StepResult,
   type PrepareStepFunction,
 } from 'ai';
 import { withTracing } from '@posthog/ai';
@@ -96,6 +97,23 @@ export interface LlmAnalyticsContext {
 
 type PosthogTracedModel = Parameters<typeof withTracing>[0];
 
+/**
+ * Stops at `maxSteps`, or at `extend.maxSteps` once any step has called one of
+ * `extend.toolNames`.
+ */
+export function stopAfterStepBudget(
+  maxSteps: number,
+  extend: { maxSteps: number; toolNames: ReadonlySet<string> },
+) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return ({ steps }: { steps: ReadonlyArray<StepResult<any>> }): boolean => {
+    const extended = steps.some((step) =>
+      step.toolCalls.some((call) => extend.toolNames.has(call.toolName)),
+    );
+    return steps.length >= (extended ? Math.max(maxSteps, extend.maxSteps) : maxSteps);
+  };
+}
+
 // AI SDK 7 requires an explicit tool-set argument; our tools are built dynamically.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AiPrepareStepFunction = PrepareStepFunction<Record<string, any>>;
@@ -103,6 +121,12 @@ export type AiPrepareStepFunction = PrepareStepFunction<Record<string, any>>;
 export interface ChatWithToolsRequest extends ChatCompletionRequest {
   tools: Record<string, ToolDefinition>;
   maxSteps?: number;
+  /**
+   * A bigger step budget that starts once the model calls one of these tools.
+   * A chat routed as a quick answer can turn into browser work, and a page
+   * takes many steps (snapshot, click, snapshot, type).
+   */
+  extendSteps?: { maxSteps: number; toolNames: ReadonlySet<string> };
   toolChoice?: 'auto' | 'none' | 'required';
   /**
    * Progressive disclosure: the full `tools` set is registered with the model,
@@ -498,7 +522,9 @@ export class VercelAiService implements OnModuleDestroy {
         tools: aiTools,
         toolChoice: request.toolChoice,
         providerOptions: request.providerOptions,
-        stopWhen: isStepCount(request.maxSteps ?? 3),
+        stopWhen: request.extendSteps
+          ? stopAfterStepBudget(request.maxSteps ?? 3, request.extendSteps)
+          : isStepCount(request.maxSteps ?? 3),
         // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
         // re-expands the visible set on later steps (e.g. after load_tools runs).
         ...(request.activeTools ? { activeTools: request.activeTools } : {}),
