@@ -135,6 +135,36 @@ describe('buildBrowserTools', () => {
     return { tools, call, emit };
   };
 
+  it('tells the model plainly when the page showed nothing (no guessing)', async () => {
+    const empty = makeTools({
+      ok: true,
+      result: {
+        tabId: 't1',
+        url: 'https://x.com/messages',
+        title: 'Messages',
+        markdown: '',
+        truncated: false,
+        page: { visibility: 'hidden', textLength: 12, shownInWindow: true },
+      },
+    });
+    const result = (await empty.tools.browserRead.execute({}, { toolCallId: 'tc-1' })) as Record<
+      string,
+      unknown
+    >;
+    expect(result.pageShowedNothing).toBe(true);
+    expect(String(result.pageNote)).toContain('Never describe or guess');
+
+    const full = makeTools({
+      ok: true,
+      result: { tabId: 't1', url: 'https://x.com', title: 'X', markdown: 'x'.repeat(500), page: { textLength: 900 } },
+    });
+    const fullResult = (await full.tools.browserRead.execute({}, { toolCallId: 'tc-2' })) as Record<
+      string,
+      unknown
+    >;
+    expect(fullResult.pageShowedNothing).toBeUndefined();
+  });
+
   it('frames snapshot content as untrusted page data', async () => {
     const { tools, call } = makeTools({
       ok: true,
