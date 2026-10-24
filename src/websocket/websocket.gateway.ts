@@ -959,7 +959,10 @@ export class AppWebSocketGateway
     this.logger.log(
       `Flow in Chrome result ${parsed.data.ok ? 'ok' : `error ${parsed.data.error.code}`}` +
         (page
-          ? ` page visibility=${String(page.visibility)} text=${String(page.textLength)} window=${String(page.shownInWindow ?? false)}`
+          ? ` page visibility=${String(page.visibility)} text=${String(page.textLength)} window=${String(page.shownInWindow ?? false)}` +
+            (page.readLength === undefined
+              ? ''
+              : ` read=${String(page.readLength)} mode=${String(page.readMode)}`)
           : ''),
     );
     const outcome = await this.clientToolBridge.acceptResult(userId, parsed.data);
