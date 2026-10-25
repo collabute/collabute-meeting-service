@@ -32,6 +32,12 @@ import { EvalFailureService } from './evals/eval-failure.service';
 import { ClientToolBridge } from './client-tools/client-tool-bridge.service';
 import { BrowserExtensionService } from './client-tools/browser-extension.service';
 import {
+  type LocalAgentBrowserCall,
+  LocalAgentBrowserCallSchema,
+  type LocalAgentBrowserResponse,
+  runLocalAgentBrowserCall,
+} from './client-tools/local-agent-browser';
+import {
   ClientToolResultBodySchema,
   getSupportedBrowserCapability,
 } from './client-tools/client-tool.types';
@@ -237,6 +243,9 @@ const SyncHomeChatSessionSchema = z.object({
   messages: z.array(SyncHomeChatMessageSchema).min(1).max(200),
 });
 
+/** Space written while a local-agent browser call waits (see browserCall). */
+const BROWSER_CALL_KEEPALIVE_MS = 15_000;
+
 @Controller('chat')
 @UseGuards(InternalAuthGuard)
 export class ChatController {
@@ -259,6 +268,54 @@ export class ChatController {
   async browserStatus(@CurrentUser() user: RequestUser): Promise<{ chrome: { online: boolean } }> {
     const online = (await this.browserExtension?.isOnline(user.id).catch(() => false)) ?? false;
     return { chrome: { online } };
+  }
+
+  /**
+   * One browser call for an agent running on the user's Mac (Codex, Claude,
+   * Grok driven by the desktop app), sent to Flow in Chrome.
+   * POST /api/chat/browser-call
+   *
+   * Calls can wait minutes (browserWaitForUser), so headers go out at once
+   * and a space is written every 15s until the JSON body; leading whitespace
+   * keeps it valid JSON and stops proxies closing an idle response.
+   */
+  @Post('browser-call')
+  async browserCall(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(LocalAgentBrowserCallSchema)) input: LocalAgentBrowserCall,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    const aborter = new AbortController();
+    res.on('close', () => aborter.abort());
+    res.status(200).setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.flushHeaders();
+    const keepAlive = setInterval(() => res.write(' '), BROWSER_CALL_KEEPALIVE_MS);
+    let body: LocalAgentBrowserResponse;
+    try {
+      body = this.browserExtension
+        ? await runLocalAgentBrowserCall(
+            { bridge: this.clientToolBridge, extension: this.browserExtension },
+            { id: user.id, organizationId: user.organizationId },
+            input,
+            aborter.signal,
+          )
+        : {
+            ok: false,
+            error: { code: 'CHROME_OFFLINE', message: "Flow in Chrome isn't available." },
+          };
+    } catch (error) {
+      this.logger.warn(
+        `[LocalAgentBrowser] ${input.name} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      body = { ok: false, error: { code: 'INTERNAL', message: 'The browser call failed.' } };
+    } finally {
+      clearInterval(keepAlive);
+    }
+    if (!res.writableEnded) res.end(JSON.stringify(body));
   }
 
   /**
