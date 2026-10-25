@@ -1,6 +1,6 @@
 import type { AgentJobRecord } from '../database/schema/agent-jobs';
 import type { MacAgentsPresence } from './client-tools/mac-agents.service';
-import { buildMacAgentTools } from './mac-agent-tools';
+import { buildMacAgentTools, macAgentsPrompt } from './mac-agent-tools';
 
 const userContext = {
   userId: 'user-1',
@@ -44,6 +44,7 @@ function setup(jobs: AgentJobRecord[] = [], startStatus: AgentJobRecord['status'
     start: jest.fn(async () => record({ id: 'job-9', status: startStatus })),
     steer: jest.fn(async () => true),
     stop: jest.fn(async (job: AgentJobRecord) => ({ ...job, status: 'cancelled' })),
+    decide: jest.fn(async (job: AgentJobRecord) => ({ ...job, status: 'running' })),
   };
   const store = {
     getForUser: jest.fn(
@@ -159,5 +160,35 @@ describe('Mac agent tools', () => {
   it('has nothing to steer when no agent runs', async () => {
     const { run } = setup([record({ status: 'done' })]);
     await expect(run('steerAgentJob', { message: 'go on' })).resolves.toMatchObject({ ok: false });
+  });
+});
+
+describe('macAgentsPrompt', () => {
+  it('names the runs in progress so a new chat can steer or stop them', () => {
+    const prompt = macAgentsPrompt([
+      record({ id: 'job-1', status: 'needs_you', title: 'Claude · Add subtract' }),
+      record({ id: 'job-2', status: 'done' }),
+      record({ id: 'cloud', executor: 'connector' }),
+    ]);
+    expect(prompt).toContain('"Claude · Add subtract" (jobId job-1, waiting for a yes or no)');
+    expect(prompt).not.toContain('job-2');
+    expect(prompt).not.toContain('jobId cloud');
+    expect(prompt).toContain('steerAgentJob');
+  });
+});
+
+describe('answerAgentJob', () => {
+  it("passes the user's answer to the run that is waiting", async () => {
+    const waiting = record({
+      id: 'job-3',
+      status: 'needs_you',
+      approval: { pendingId: 'a1', kind: 'command', question: 'Run bun test?' },
+    });
+    const { run, macJobs } = setup([waiting]);
+    await expect(run('answerAgentJob', { approve: true })).resolves.toMatchObject({
+      ok: true,
+      answered: 'yes',
+    });
+    expect(macJobs.decide).toHaveBeenCalledWith(waiting, true);
   });
 });

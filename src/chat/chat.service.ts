@@ -55,7 +55,12 @@ import { FAST_REASONING_OPTIONS, PROMPT_CACHE_BREAKPOINT } from '../ai/openroute
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { MacAgentsService, type MacAgentsPresence } from './client-tools/mac-agents.service';
-import { buildMacAgentTools, MAC_AGENT_TOOL_LABELS, MAC_AGENT_TOOL_NAMES } from './mac-agent-tools';
+import {
+  buildMacAgentTools,
+  macAgentsPrompt,
+  MAC_AGENT_TOOL_LABELS,
+  MAC_AGENT_TOOL_NAMES,
+} from './mac-agent-tools';
 import { BACKGROUND_JOB_PROMPT } from '../agent-jobs/agent-jobs.types';
 import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import {
@@ -380,10 +385,6 @@ interface ChatToolSessionContext {
 
 /** Most tasks one bulk change may touch. */
 const BULK_UPDATE_TASK_LIMIT = 100;
-
-/** Added to the system prompt while the user's Mac can take coding work. */
-const MAC_AGENTS_PROMPT = `## Coding agents on the user's Mac
-The user's Mac runs coding agents for them (delegateToAgent). Coding work in one of their projects (fix, build, refactor, test, review, open a PR, explain code) goes to delegateToAgent, not to cloud coding agents or a background job, unless the user asks for those. Pass on everything they said about the task. While an agent runs, "tell it…" goes to steerAgentJob, "stop it" to stopAgentJob, and "how's it going" to checkAgentJob.`;
 
 /** Tool steps a background job's round may take; chat routes allow far fewer. */
 const BACKGROUND_JOB_MAX_STEPS = 20;
@@ -2282,6 +2283,10 @@ export class ChatService {
       replayOptions?.backgroundJobId || !this.macAgentJobs
         ? null
         : await this.macAgents?.available(userContext.userId).catch(() => null);
+    // What runs there now, so "tell it…" and "stop it" find the run in any chat.
+    const macPrompt = macAgents
+      ? macAgentsPrompt(await this.agentJobs.listForUser(userContext.userId, 10).catch(() => []))
+      : null;
     const toolSessionContext: ChatToolSessionContext = {
       ...this.buildChatToolSessionContext(
         input,
@@ -2638,7 +2643,7 @@ export class ChatService {
         )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
         }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
-          macAgents ? `\n\n${MAC_AGENTS_PROMPT}` : ''
+          macPrompt ? `\n\n${macPrompt}` : ''
         }`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
