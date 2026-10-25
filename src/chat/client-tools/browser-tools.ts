@@ -366,6 +366,14 @@ function combineSignals(...signals: Array<AbortSignal | undefined>): AbortSignal
   return AbortSignal.any(present);
 }
 
+/** Frames a raw extension or desktop result the way the browser tools do. */
+export function frameBrowserResult(
+  name: BrowserToolName,
+  result: Record<string, unknown>,
+): Record<string, unknown> {
+  return FRAMERS[name](result);
+}
+
 /** Builds the raw browser tools. The caller wraps them (auth, rate limit, sanitize, trace). */
 export function buildBrowserTools(
   context: BrowserToolContext,
