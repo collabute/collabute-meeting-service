@@ -16,6 +16,7 @@ import {
 export const MAC_AGENT_TOOL_NAMES = [
   'delegateToAgent',
   'steerAgentJob',
+  'answerAgentJob',
   'stopAgentJob',
   'checkAgentJob',
 ] as const;
@@ -23,9 +24,44 @@ export const MAC_AGENT_TOOL_NAMES = [
 export const MAC_AGENT_TOOL_LABELS: Record<(typeof MAC_AGENT_TOOL_NAMES)[number], string> = {
   delegateToAgent: 'Handing it to an agent on your Mac',
   steerAgentJob: 'Passing that on',
+  answerAgentJob: 'Passing on your answer',
   stopAgentJob: 'Stopping the agent',
   checkAgentJob: 'Checking on the agent',
 };
+
+/**
+ * Added to the system prompt while the user's Mac can take coding work. It
+ * names the runs in progress, so a new chat ("tell Claude to also…", "stop
+ * it") reaches them instead of starting another job.
+ */
+export function macAgentsPrompt(recentJobs: AgentJobRecord[]): string {
+  const running = recentJobs
+    .filter((job) => job.executor === 'mac_app' && isActiveJob(job.status))
+    .slice(0, 3);
+  const lines = [
+    "## Coding agents on the user's Mac",
+    "The user's Mac runs coding agents for them (delegateToAgent). Coding work in one of their projects (fix, build, refactor, test, review, open a PR, explain code) goes to delegateToAgent, not to cloud coding agents or a background job, unless the user asks for those. Pass on everything they said about the task.",
+  ];
+  if (running.length) {
+    lines.push(
+      `Working on the Mac right now: ${running
+        .map(
+          (job) =>
+            `"${job.title}" (jobId ${job.id}, ${
+              // The question quotes agent output; it stays out of the prompt.
+              job.status === 'needs_you' ? 'waiting for a yes or no' : job.status
+            })`,
+        )
+        .join('; ')}.`,
+      'What the user says about that work is about this run, not a new job: "tell it…", "also…", "use X instead" go to steerAgentJob; a yes or no to its question goes to answerAgentJob; "stop" or "cancel" to stopAgentJob; "how\'s it going" to checkAgentJob.',
+    );
+  } else {
+    lines.push(
+      'While an agent runs, "tell it…" goes to steerAgentJob, a yes or no to its question to answerAgentJob, "stop it" to stopAgentJob, and "how\'s it going" to checkAgentJob.',
+    );
+  }
+  return lines.join('\n');
+}
 
 export interface MacAgentToolDeps {
   presence: MacAgentsPresence;
@@ -183,6 +219,25 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
         return sent
           ? { ok: true, job: job.title }
           : { ok: false, error: "The Mac isn't connected right now." };
+      },
+    },
+
+    answerAgentJob: {
+      description:
+        "Gives the user's yes or no to the question a coding agent on the Mac is waiting on (run this command? " +
+        'edit that file?). Only after the user actually answered.',
+      inputSchema: z.object({
+        approve: z.boolean().describe('true when the user said yes, false for no'),
+        jobId: jobIdField,
+      }),
+      execute: async (args: unknown) => {
+        const { approve, jobId } = args as { approve: boolean; jobId?: string };
+        const job = await findJob(jobId);
+        if (!job || job.status !== 'needs_you' || !job.approval) {
+          return { ok: false, error: 'The agent on the Mac is not waiting for an answer.' };
+        }
+        await deps.jobs.decide(job, approve);
+        return { ok: true, answered: approve ? 'yes' : 'no', question: job.approval.question };
       },
     },
 
