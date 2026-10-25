@@ -146,7 +146,9 @@ export class MacAgentJobsService implements OnModuleInit, OnModuleDestroy {
   async start(input: {
     userContext: UserContext;
     agent: MacAgentId;
-    project: string;
+    /** Optional in computer mode. */
+    project?: string;
+    mode?: 'code' | 'computer';
     title: string;
     task: string;
     sourceConversationId?: string | null;
@@ -164,7 +166,8 @@ export class MacAgentJobsService implements OnModuleInit, OnModuleDestroy {
       agent: input.agent,
       title: input.title.trim(),
       task: input.task.trim(),
-      project: input.project,
+      ...(input.project ? { project: input.project } : {}),
+      ...(input.mode === 'computer' ? { mode: 'computer' as const } : {}),
     };
     const sent = await this.macAgents
       .send(input.userContext.userId, MAC_AGENT_START_EVENT, payload)
@@ -178,7 +181,9 @@ export class MacAgentJobsService implements OnModuleInit, OnModuleDestroy {
         finishedAt: new Date(),
       });
     }
-    return this.store.update(job.id, { detail: `Starting ${label} in ${input.project}…` });
+    return this.store.update(job.id, {
+      detail: input.project ? `Starting ${label} in ${input.project}…` : `Starting ${label}…`,
+    });
   }
 
   /** Passes the user's words to the running agent. */

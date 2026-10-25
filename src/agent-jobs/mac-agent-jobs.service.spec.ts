@@ -98,6 +98,25 @@ describe('MacAgentJobsService', () => {
     expect(current().detail).toBe('Starting Claude in collabute-desktop…');
   });
 
+  it('sends computer-mode jobs without a project', async () => {
+    const { service, sent, current } = setup();
+    await service.start({
+      userContext,
+      agent: 'claude',
+      mode: 'computer',
+      title: 'Fill the form',
+      task: 'Fill the RSVP form in Safari',
+    });
+    expect(sent[0]?.payload).toEqual({
+      jobId: 'job-1',
+      agent: 'claude',
+      title: 'Fill the form',
+      task: 'Fill the RSVP form in Safari',
+      mode: 'computer',
+    });
+    expect(current().detail).toBe('Starting Claude…');
+  });
+
   it('fails the job at once when the Mac is gone', async () => {
     const { service, current } = setup(false);
     await service.start({
