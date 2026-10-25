@@ -56,8 +56,10 @@ export interface MacAgentStartPayload {
   agent: MacAgentId;
   title: string;
   task: string;
-  /** A project name from the presence report. */
-  project: string;
+  /** A project name from the presence report; computer-mode runs may have none. */
+  project?: string;
+  /** "computer": a task in the user's Mac apps and websites, not code. */
+  mode?: 'code' | 'computer';
 }
 
 /** A socket that hasn't refreshed its presence for this long is gone. */

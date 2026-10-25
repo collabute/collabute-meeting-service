@@ -192,3 +192,18 @@ describe('answerAgentJob', () => {
     expect(macJobs.decide).toHaveBeenCalledWith(waiting, true);
   });
 });
+
+describe('delegateToAgent in computer mode', () => {
+  it('starts without a project when none was named', async () => {
+    const { run, macJobs } = setup();
+    const out = await run('delegateToAgent', {
+      title: 'Add a row in Numbers',
+      task: 'Add a row for the Lisbon trip to my Budget sheet in Numbers',
+      mode: 'computer',
+    });
+    expect(out).toMatchObject({ started: true, agent: 'Claude' });
+    expect(macJobs.start).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: 'computer', project: undefined }),
+    );
+  });
+});

@@ -41,6 +41,7 @@ export function macAgentsPrompt(recentJobs: AgentJobRecord[]): string {
   const lines = [
     "## Coding agents on the user's Mac",
     "The user's Mac runs coding agents for them (delegateToAgent). Coding work in one of their projects (fix, build, refactor, test, review, open a PR, explain code) goes to delegateToAgent, not to cloud coding agents or a background job, unless the user asks for those. Pass on everything they said about the task.",
+    'A task in an app on their Mac that none of your own tools can do (a Numbers sheet, a Notes note, a form in Safari, a desktop app) goes to delegateToAgent with mode "computer".',
   ];
   if (running.length) {
     lines.push(
@@ -104,10 +105,12 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
   return {
     delegateToAgent: {
       description:
-        `Hands coding work to a coding agent on the user's Mac (signed in: ${agentNames}). Use it for ` +
+        `Hands work to an agent on the user's Mac (signed in: ${agentNames}). Mode "code" (default) is ` +
         'anything done in code or a repository: fixing a bug or failing test, building or changing a feature, ' +
         'refactoring, writing tests, reviewing code, opening a pull request, or answering a question about ' +
-        `a codebase. ${projectsLine} The agent runs there on the user's own plan, shows its progress in the ` +
+        `a codebase. ${projectsLine} Mode "computer" is a task in the user's own Mac apps (Notes, Numbers, ` +
+        'Mail, Calendar, Safari, any app), done by pressing and filling in them without moving the cursor; no ' +
+        `project needed. The agent runs there on the user's own plan, shows its progress in the ` +
         'app, asks the user before risky commands, and the user is told when it finishes. After starting it, ' +
         'reply in one short sentence, e.g. "On it, Claude has it." If it returns project choices, ask which ' +
         'one, naming them.',
@@ -136,6 +139,10 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
           .max(120)
           .optional()
           .describe('The project or repo the user named, as they said it'),
+        mode: z
+          .enum(['code', 'computer'])
+          .default('code')
+          .describe('"computer" for tasks in the user\'s Mac apps rather than in code'),
       }),
       execute: async (args: unknown) => {
         const input = args as {
@@ -143,7 +150,9 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
           task: string;
           agent?: 'auto' | (typeof MAC_AGENT_IDS)[number];
           project?: string;
+          mode?: 'code' | 'computer';
         };
+        const computer = input.mode === 'computer';
         const agent = pickMacAgent(deps.presence, input.agent ?? 'auto');
         if (!agent) {
           const named =
@@ -155,14 +164,18 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
               : 'No coding agent is signed in on the Mac.',
           };
         }
-        if (projectNames.length === 0) {
+        if (projectNames.length === 0 && !computer) {
           return {
             started: false,
             error:
               'No project folders are set up on the Mac. The user can add one in Collabute Settings, Agents on this Mac.',
           };
         }
-        const picked = pickMacProject(deps.presence, input.project);
+        // Computer-mode tasks only use a project when the user named one.
+        const picked =
+          computer && !input.project?.trim()
+            ? { project: undefined }
+            : pickMacProject(deps.presence, input.project);
         if ('choices' in picked) {
           return {
             started: false,
@@ -176,6 +189,7 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
             userContext: deps.userContext,
             agent,
             project: picked.project,
+            mode: computer ? 'computer' : 'code',
             title: input.title,
             task: input.task,
             sourceConversationId: deps.conversationId ?? null,
