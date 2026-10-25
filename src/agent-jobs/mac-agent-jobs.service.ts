@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
 import type { UserContext } from '../chat/chat.types';
 import {
@@ -54,6 +54,11 @@ export const MacAgentEventsBodySchema = z.object({
 export type MacAgentEvent = z.infer<typeof MacAgentEventSchema>;
 export type MacAgentDone = Extract<MacAgentEvent, { type: 'done' }>;
 
+/** A job this new may not be in the Mac's report yet. */
+const START_GRACE_MS = 60_000;
+/** With no Mac connected, a job that reported this recently may still be running. */
+const OFFLINE_GRACE_MS = 3 * 60_000;
+
 /** The run has steps but no known total; progress creeps toward done. */
 const progressFor = (steps: number) => Math.min(0.9, 0.1 + 0.05 * steps);
 
@@ -64,13 +69,79 @@ const progressFor = (steps: number) => Math.min(0.9, 0.1 + 0.05 * steps);
  * job updates, which reach every screen as `agent-job:updated`.
  */
 @Injectable()
-export class MacAgentJobsService {
+export class MacAgentJobsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MacAgentJobsService.name);
+  private unsubscribe: (() => void) | null = null;
+  private readonly offlineTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(
     private readonly store: AgentJobsStore,
     private readonly macAgents: MacAgentsService,
   ) {}
+
+  onModuleInit(): void {
+    this.unsubscribe = this.macAgents.onChange(({ userId, kind }) => {
+      if (kind === 'report') {
+        void this.reconcile(userId);
+        return;
+      }
+      // The socket may come back; HTTP reports may still arrive. Look again later.
+      clearTimeout(this.offlineTimers.get(userId));
+      const timer = setTimeout(() => {
+        this.offlineTimers.delete(userId);
+        void this.reconcile(userId);
+      }, OFFLINE_GRACE_MS + 5_000);
+      timer.unref?.();
+      this.offlineTimers.set(userId, timer);
+    });
+  }
+
+  onModuleDestroy(): void {
+    this.unsubscribe?.();
+    for (const timer of this.offlineTimers.values()) clearTimeout(timer);
+  }
+
+  /**
+   * Fails Mac jobs whose run is gone: no connected Mac is running them (the
+   * app quit or restarted), or no Mac has been connected for a few minutes
+   * (it went to sleep or offline). Flow says why.
+   */
+  async reconcile(userId: string, now = Date.now()): Promise<number> {
+    try {
+      const live = await this.macAgents.live(userId);
+      // An older desktop doesn't say what it runs; leave its jobs alone.
+      if (live.some((presence) => presence.activeJobs === undefined)) return 0;
+      const running = new Set(live.flatMap((presence) => presence.activeJobs ?? []));
+      const jobs = (await this.store.listForUser(userId, 20)).filter(
+        (job) => job.executor === 'mac_app' && isActiveJob(job.status) && !running.has(job.id),
+      );
+      let failed = 0;
+      for (const job of jobs) {
+        if (now - job.createdAt.getTime() < START_GRACE_MS) continue;
+        if (live.length === 0 && now - job.updatedAt.getTime() < OFFLINE_GRACE_MS) continue;
+        const agent = job.title.split(' · ')[0] || 'The agent';
+        const reason =
+          live.length === 0
+            ? `Your Mac went offline while ${agent} was working, so it stopped.`
+            : `The Collabute app closed while ${agent} was working, so it stopped.`;
+        await this.store.update(job.id, {
+          status: 'failed',
+          detail: live.length === 0 ? 'Your Mac went offline' : 'The app closed mid-run',
+          error: reason,
+          spokenSummary: reason,
+          approval: null,
+          progress: 1,
+          finishedAt: new Date(now),
+        });
+        failed += 1;
+      }
+      if (failed) this.logger.log(`[MacAgents] ${failed} job(s) lost their run`);
+      return failed;
+    } catch (error) {
+      this.logger.warn(`[MacAgents] reconcile failed: ${String(error)}`);
+      return 0;
+    }
+  }
 
   async start(input: {
     userContext: UserContext;

@@ -1009,6 +1009,7 @@ export class AppWebSocketGateway
         );
     };
     await refresh();
+    this.macAgents.reported(userId);
     if (first) {
       const interval = setInterval(() => void refresh(), MAC_AGENTS_REFRESH_MS);
       interval.unref?.();

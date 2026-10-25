@@ -45,6 +45,8 @@ export const MacAgentsPresenceSchema = z.object({
     .max(50)
     .default([]),
   preferred: z.enum(MAC_AGENT_IDS).nullable().optional(),
+  /** Jobs this Mac is running right now; any other active Mac job has lost its run. */
+  activeJobs: z.array(z.string().max(64)).max(20).optional(),
 });
 
 export type MacAgentsPresence = z.infer<typeof MacAgentsPresenceSchema>;
@@ -65,6 +67,9 @@ export const MAC_AGENTS_REFRESH_MS = 20_000;
 const PRESENCE_KEY_TTL_SECONDS = 120;
 const presenceKey = (userId: string) => `mac-agents:sockets:${userId}`;
 
+/** A desktop reported (`report`) or its socket closed (`offline`). */
+export type MacAgentsChange = { userId: string; kind: 'report' | 'offline' };
+
 interface PresenceEntry {
   connectedAt: number;
   seenAt: number;
@@ -81,8 +86,24 @@ interface PresenceEntry {
 export class MacAgentsService {
   private readonly logger = new Logger(MacAgentsService.name);
   private server: Namespace | null = null;
+  private readonly listeners = new Set<(change: MacAgentsChange) => void>();
 
   constructor(private readonly redis: RedisService) {}
+
+  onChange(listener: (change: MacAgentsChange) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private changed(change: MacAgentsChange): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(change);
+      } catch (error) {
+        this.logger.warn(`Mac agents listener failed: ${String(error)}`);
+      }
+    }
+  }
 
   /** The socket namespace, set once the WebSocket gateway is up. */
   attach(server: Namespace): void {
@@ -101,9 +122,27 @@ export class MacAgentsService {
     await this.redis.expire(presenceKey(userId), PRESENCE_KEY_TTL_SECONDS);
   }
 
+  /** A fresh report from the desktop (not the periodic refresh). */
+  reported(userId: string): void {
+    this.changed({ userId, kind: 'report' });
+  }
+
   async markOffline(userId: string, socketId: string): Promise<void> {
     if (!this.redis.isAvailable()) return;
     await this.redis.hdel(presenceKey(userId), socketId);
+    this.changed({ userId, kind: 'offline' });
+  }
+
+  /** Every live desktop's report, newest first. */
+  async live(userId: string): Promise<MacAgentsPresence[]> {
+    if (!this.redis.isAvailable()) return [];
+    const entries = await this.redis.hgetall(presenceKey(userId));
+    const now = Date.now();
+    return Object.values(entries ?? {})
+      .map(parseEntry)
+      .filter((entry): entry is PresenceEntry => !!entry && now - entry.seenAt <= PRESENCE_STALE_MS)
+      .sort((a, b) => b.connectedAt - a.connectedAt)
+      .map((entry) => entry.presence);
   }
 
   /** The newest live desktop and what it reported; null when no Mac is online. */
