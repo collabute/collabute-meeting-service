@@ -195,4 +195,66 @@ describe('MacAgentJobsService', () => {
     expect(out.done).toBeNull();
     expect(store.update).not.toHaveBeenCalled();
   });
+
+  describe('reconcile', () => {
+    const now = Date.parse('2026-10-25T12:00:00Z');
+    const old = new Date(now - 10 * 60_000);
+    function reconcileSetup(live: Array<{ activeJobs?: string[] }>, jobs: AgentJobRecord[]) {
+      const store = {
+        listForUser: jest.fn(async () => jobs),
+        update: jest.fn(async (_id: string, patch: Partial<AgentJobRecord>) => ({ ...patch })),
+      };
+      const macAgents = { live: jest.fn(async () => live), onChange: jest.fn(() => () => {}) };
+      return { service: new MacAgentJobsService(store as never, macAgents as never), store };
+    }
+
+    it('fails Mac jobs no connected Mac is running, and says why', async () => {
+      const { service, store } = reconcileSetup(
+        [{ activeJobs: ['job-live'] }],
+        [
+          job({ id: 'job-live', status: 'running', createdAt: old, updatedAt: old }),
+          job({ id: 'job-lost', status: 'needs_you', createdAt: old, updatedAt: old }),
+          job({ id: 'job-new', status: 'queued', createdAt: new Date(now - 5_000) }),
+          job({ id: 'job-cloud', executor: 'connector', status: 'running', createdAt: old }),
+          job({ id: 'job-done', status: 'done', createdAt: old }),
+        ],
+      );
+      await expect(service.reconcile('user-1', now)).resolves.toBe(1);
+      expect(store.update).toHaveBeenCalledWith(
+        'job-lost',
+        expect.objectContaining({
+          status: 'failed',
+          spokenSummary: 'The Collabute app closed while Claude was working, so it stopped.',
+        }),
+      );
+    });
+
+    it('waits a few minutes for a Mac that went offline', async () => {
+      const recent = job({
+        id: 'job-1',
+        status: 'running',
+        createdAt: old,
+        updatedAt: new Date(now - 60_000),
+      });
+      const quiet = job({ id: 'job-2', status: 'running', createdAt: old, updatedAt: old });
+      const { service, store } = reconcileSetup([], [recent, quiet]);
+      await expect(service.reconcile('user-1', now)).resolves.toBe(1);
+      expect(store.update).toHaveBeenCalledWith(
+        'job-2',
+        expect.objectContaining({
+          detail: 'Your Mac went offline',
+          spokenSummary: 'Your Mac went offline while Claude was working, so it stopped.',
+        }),
+      );
+    });
+
+    it("leaves jobs alone when a desktop doesn't say what it runs", async () => {
+      const { service, store } = reconcileSetup(
+        [{}],
+        [job({ status: 'running', createdAt: old, updatedAt: old })],
+      );
+      await expect(service.reconcile('user-1', now)).resolves.toBe(0);
+      expect(store.update).not.toHaveBeenCalled();
+    });
+  });
 });
