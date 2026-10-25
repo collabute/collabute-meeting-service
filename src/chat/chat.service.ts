@@ -53,6 +53,9 @@ import {
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
 import { FAST_REASONING_OPTIONS, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
+import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
+import { MacAgentsService, type MacAgentsPresence } from './client-tools/mac-agents.service';
+import { buildMacAgentTools, MAC_AGENT_TOOL_LABELS, MAC_AGENT_TOOL_NAMES } from './mac-agent-tools';
 import { BACKGROUND_JOB_PROMPT } from '../agent-jobs/agent-jobs.types';
 import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import {
@@ -359,6 +362,8 @@ interface ChatToolSessionContext {
   conversationId?: string;
   /** Set when the turn runs inside a background job: jobs don't start jobs. */
   backgroundJobId?: string;
+  /** The user's Mac, when it's online with a signed-in coding agent (Codex, Claude, Grok). */
+  macAgents?: MacAgentsPresence | null;
   /** Set only for runs whose stream timeouts leave room for a 3-minute generation. */
   artifacts?: ChatArtifactToolContext;
   meetingId?: string;
@@ -375,6 +380,10 @@ interface ChatToolSessionContext {
 
 /** Most tasks one bulk change may touch. */
 const BULK_UPDATE_TASK_LIMIT = 100;
+
+/** Added to the system prompt while the user's Mac can take coding work. */
+const MAC_AGENTS_PROMPT = `## Coding agents on the user's Mac
+The user's Mac runs coding agents for them (delegateToAgent). Coding work in one of their projects (fix, build, refactor, test, review, open a PR, explain code) goes to delegateToAgent, not to cloud coding agents or a background job, unless the user asks for those. Pass on everything they said about the task. While an agent runs, "tell it…" goes to steerAgentJob, "stop it" to stopAgentJob, and "how's it going" to checkAgentJob.`;
 
 /** Tool steps a background job's round may take; chat routes allow far fewer. */
 const BACKGROUND_JOB_MAX_STEPS = 20;
@@ -606,6 +615,8 @@ export class ChatService {
     private readonly agentJobs: AgentJobsStore,
     private readonly cloudBrowser?: AgentSandboxService,
     @Optional() private readonly browserExtension?: BrowserExtensionService,
+    @Optional() private readonly macAgents?: MacAgentsService,
+    @Optional() private readonly macAgentJobs?: MacAgentJobsService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -910,6 +921,7 @@ export class ChatService {
       prepareBulkUpdateTasks: 'Preparing the task changes',
       startBackgroundJob: 'Starting a background job',
       ...CLOUD_BROWSER_TOOL_LABELS,
+      ...MAC_AGENT_TOOL_LABELS,
       getUpcomingCalendarEvents: 'Checking your calendar',
       getCalendarEventsForDate: 'Checking calendar events',
       listBookingEventTypes: 'Checking your booking pages',
@@ -1641,6 +1653,10 @@ export class ChatService {
     if (allTools.startBackgroundJob && !warmStart.includes('startBackgroundJob')) {
       warmStart.push('startBackgroundJob');
     }
+    // And coding work to the agents on the user's Mac, when it's online.
+    for (const name of MAC_AGENT_TOOL_NAMES) {
+      if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
+    }
     // Jobs that work on websites get the cloud browser from the first step.
     for (const name of CLOUD_BROWSER_TOOL_NAMES) {
       if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
@@ -2261,6 +2277,11 @@ export class ChatService {
       'system',
     );
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
+    // Jobs run unattended, so only live chats hand work to the user's Mac.
+    const macAgents =
+      replayOptions?.backgroundJobId || !this.macAgentJobs
+        ? null
+        : await this.macAgents?.available(userContext.userId).catch(() => null);
     const toolSessionContext: ChatToolSessionContext = {
       ...this.buildChatToolSessionContext(
         input,
@@ -2273,6 +2294,7 @@ export class ChatService {
       artifacts: artifactToolContext,
       conversationId,
       backgroundJobId: replayOptions?.backgroundJobId,
+      macAgents,
     };
     const allToolsForRouting = this.buildTools(
       userContext,
@@ -2538,6 +2560,7 @@ export class ChatService {
       // start jobs, and a started job links back to this chat.
       conversationId,
       backgroundJobId: replayOptions?.backgroundJobId,
+      macAgents,
     };
     const allTools = this.buildTools(
       userContext,
@@ -2614,7 +2637,9 @@ export class ChatService {
           evidenceSection,
         )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
-        }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}`;
+        }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
+          macAgents ? `\n\n${MAC_AGENTS_PROMPT}` : ''
+        }`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
           conversationSummary,
@@ -5194,6 +5219,21 @@ export class ChatService {
           }
         }),
       };
+    }
+
+    // Coding agents on the user's Mac: only in live chats, while it's online.
+    const macPresence = sessionContext?.macAgents;
+    if (macPresence && this.macAgentJobs && !sessionContext?.backgroundJobId) {
+      const macTools = buildMacAgentTools({
+        presence: macPresence,
+        userContext,
+        conversationId: sessionContext?.conversationId,
+        jobs: this.macAgentJobs,
+        store: this.agentJobs,
+      });
+      for (const [toolName, tool] of Object.entries(macTools)) {
+        tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };
+      }
     }
 
     // Jobs drive a Chrome on a cloud VM; nothing else does (they run with

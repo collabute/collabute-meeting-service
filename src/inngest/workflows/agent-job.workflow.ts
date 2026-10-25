@@ -187,8 +187,8 @@ export function createAgentJobWorkflow(deps: AgentJobWorkflowDeps) {
 }
 
 /** Marks the job finished and puts it in the inbox, unless it was stopped. */
-async function finish(
-  deps: AgentJobWorkflowDeps,
+export async function finish(
+  deps: Pick<AgentJobWorkflowDeps, 'store' | 'inboxClient' | 'websocket' | 'sandbox'>,
   jobId: string,
   outcome: {
     status: 'done' | 'failed';

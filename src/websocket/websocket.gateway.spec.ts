@@ -79,6 +79,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
       { attach: jest.fn(), markOnline: jest.fn(), markOffline: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
+      { attach: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[10],
     );
 
     const client = {
@@ -165,6 +166,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
       { attach: jest.fn(), markOnline: jest.fn(), markOffline: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
+      { attach: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[10],
     );
 
     const client = {
@@ -232,6 +234,7 @@ describe('AppWebSocketGateway audio chunk rejections', () => {
       {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
       {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
       { attach: jest.fn(), markOnline: jest.fn(), markOffline: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
+      { attach: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[10],
     );
 
     const client = {
@@ -490,5 +493,6 @@ function createGateway(
     {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
     {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
     browserExtension as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
+    { attach: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[10],
   );
 }

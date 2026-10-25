@@ -4,6 +4,7 @@ import { DrizzleService } from '../database';
 import {
   agentJobs,
   type AgentJobApproval,
+  type AgentJobExecutor,
   type AgentJobRecord,
   type AgentJobStep,
 } from '../database/schema/agent-jobs';
@@ -44,6 +45,8 @@ export class AgentJobsStore {
     title: string;
     instructions: string;
     sourceConversationId?: string | null;
+    /** `mac_app`: the desktop runs it with an agent on the user's Mac; no workflow is queued. */
+    executor?: AgentJobExecutor;
   }): Promise<AgentJobRecord> {
     const active = await this.drizzle.db
       .select({ id: agentJobs.id })
@@ -68,6 +71,7 @@ export class AgentJobsStore {
         conversationId: 'pending',
         title: input.title.trim().slice(0, 120),
         instructions: input.instructions.trim(),
+        executor: input.executor ?? 'connector',
         detail: 'Starting…',
       })
       .returning();
@@ -82,6 +86,7 @@ export class AgentJobsStore {
         title: created.title,
       })
       .catch((error: unknown) => this.logger.warn(`Could not name the job chat: ${String(error)}`));
+    if (created.executor === 'mac_app') return created;
 
     await inngest.send(
       agentJobRun.create({
