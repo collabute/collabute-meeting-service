@@ -31,6 +31,7 @@ import {
 } from '../common';
 import { TaskDestinationService } from '../task-destination';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
+import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import { BoatClient } from '../agent-sandbox/boat.client';
 
@@ -67,6 +68,7 @@ import { BoatClient } from '../agent-sandbox/boat.client';
     WebSearchClient,
     TaskDestinationService,
     AgentJobsStore,
+    MacAgentJobsService,
     BoatClient,
     AgentSandboxService,
   ],
@@ -74,6 +76,7 @@ import { BoatClient } from '../agent-sandbox/boat.client';
     ChatService,
     VoiceTurnService,
     AgentJobsStore,
+    MacAgentJobsService,
     AgentSandboxService,
     ScheduleAgentRunner,
     GatewayScheduleClient,

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { RedisModule } from '../../redis';
 import { ClientToolBridge } from './client-tool-bridge.service';
 import { BrowserExtensionService } from './browser-extension.service';
+import { MacAgentsService } from './mac-agents.service';
 
 /**
  * Tools that run on a client: the desktop's built-in browser (over the chat
@@ -11,7 +12,7 @@ import { BrowserExtensionService } from './browser-extension.service';
  */
 @Module({
   imports: [RedisModule],
-  providers: [ClientToolBridge, BrowserExtensionService],
-  exports: [ClientToolBridge, BrowserExtensionService],
+  providers: [ClientToolBridge, BrowserExtensionService, MacAgentsService],
+  exports: [ClientToolBridge, BrowserExtensionService, MacAgentsService],
 })
 export class ClientToolsModule {}

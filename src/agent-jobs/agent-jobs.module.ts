@@ -6,6 +6,7 @@ import { AgentJobRunner } from './agent-job-runner.service';
 import { AgentJobsController } from './agent-jobs.controller';
 import { AgentJobsStore } from './agent-jobs.store';
 import { toAgentJobDto } from './agent-jobs.types';
+import { InboxClient } from '../common/clients/inbox.client';
 
 /**
  * Background agent jobs: the API, the runner the Inngest workflow uses, and
@@ -14,7 +15,7 @@ import { toAgentJobDto } from './agent-jobs.types';
 @Module({
   imports: [ChatModule, WebSocketModule],
   controllers: [AgentJobsController],
-  providers: [AgentJobRunner],
+  providers: [AgentJobRunner, InboxClient],
   exports: [AgentJobRunner],
 })
 export class AgentJobsModule implements OnModuleInit, OnModuleDestroy {

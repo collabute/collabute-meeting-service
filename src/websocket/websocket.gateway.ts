@@ -44,6 +44,13 @@ import {
   PRESENCE_REFRESH_MS,
 } from '../chat/client-tools/browser-extension.service';
 import { ClientToolResultBodySchema } from '../chat/client-tools/client-tool.types';
+import {
+  MAC_AGENTS_PRESENCE_EVENT,
+  MAC_AGENTS_REFRESH_MS,
+  MacAgentsPresenceSchema,
+  MacAgentsService,
+  type MacAgentsPresence,
+} from '../chat/client-tools/mac-agents.service';
 
 const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
@@ -74,6 +81,8 @@ interface AuthenticatedSocket extends Socket {
      * runs browser tools; it isn't `authenticated` for anything else.
      */
     browserExtension?: { installationId: string };
+    /** The desktop app's report of the coding agents on this Mac, while it has sent one. */
+    macAgents?: { presence: MacAgentsPresence; connectedAt: number };
     captureProvenance?: {
       trusted: true;
       organizationId: string;
@@ -215,10 +224,12 @@ export class AppWebSocketGateway
     private readonly ownership: CaptureOwnershipService,
     private readonly clientToolBridge: ClientToolBridge,
     private readonly browserExtension: BrowserExtensionService,
+    private readonly macAgents: MacAgentsService,
   ) {}
 
   afterInit(server: Namespace): void {
     this.browserExtension.attach(server);
+    this.macAgents.attach(server);
     server.on(CLOSE_LIVE_SESSIONS_EVENT, (request: unknown, ack?: unknown) => {
       const reply = typeof ack === 'function' ? (ack as (closed: boolean) => void) : () => {};
       const parsed = parseCloseLiveSessionsRequest(request);
@@ -967,6 +978,46 @@ export class AppWebSocketGateway
     );
     const outcome = await this.clientToolBridge.acceptResult(userId, parsed.data);
     return { outcome };
+  }
+
+  /**
+   * The desktop app: the coding agents (Codex, Claude, Grok) and projects on
+   * this Mac. Sent on connect and whenever it changes; kept fresh while the
+   * socket is open so Flow knows it can hand work to them.
+   */
+  @SubscribeMessage(MAC_AGENTS_PRESENCE_EVENT)
+  async handleMacAgentsPresence(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ ok: boolean }> {
+    const userId = client.data.userId;
+    if (!client.data.authenticated || !userId || client.data.browserExtension) return { ok: false };
+    const parsed = MacAgentsPresenceSchema.safeParse(data);
+    if (!parsed.success) return { ok: false };
+    const first = !client.data.macAgents;
+    const connectedAt = client.data.macAgents?.connectedAt ?? Date.now();
+    client.data.macAgents = { presence: parsed.data, connectedAt };
+    const refresh = async () => {
+      const current = client.data.macAgents;
+      if (!current) return;
+      await this.macAgents
+        .report(userId, client.id, current.presence, current.connectedAt)
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Mac agents presence update failed: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+    };
+    await refresh();
+    if (first) {
+      const interval = setInterval(() => void refresh(), MAC_AGENTS_REFRESH_MS);
+      interval.unref?.();
+      client.once('disconnect', () => {
+        clearInterval(interval);
+        void this.macAgents.markOffline(userId, client.id).catch(() => undefined);
+      });
+    }
+    return { ok: true };
   }
 
   private getInternalContextHeader(client: AuthenticatedSocket): string | undefined {

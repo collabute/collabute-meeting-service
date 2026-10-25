@@ -1,0 +1,205 @@
+import { Injectable, Logger } from '@nestjs/common';
+import type { Namespace } from 'socket.io';
+import { z } from 'zod';
+import { RedisService } from '../../redis';
+
+/** Desktop → server: the coding agents and projects on this Mac (on connect and on change). */
+export const MAC_AGENTS_PRESENCE_EVENT = 'local-agents:presence';
+/** Server → desktop: start a run for this job. */
+export const MAC_AGENT_START_EVENT = 'local-agent:start';
+/** Server → desktop: pass this to the job's running agent. */
+export const MAC_AGENT_STEER_EVENT = 'local-agent:steer';
+/** Server → desktop: stop the job's run. */
+export const MAC_AGENT_STOP_EVENT = 'local-agent:stop';
+/** Server → desktop: the user answered the run's question on another screen. */
+export const MAC_AGENT_DECISION_EVENT = 'local-agent:decision';
+
+export const MAC_AGENT_IDS = ['codex', 'claude', 'grok'] as const;
+export type MacAgentId = (typeof MAC_AGENT_IDS)[number];
+
+/** How Flow names each agent, out loud and in the notch. */
+export const MAC_AGENT_LABELS: Record<MacAgentId, string> = {
+  codex: 'Codex',
+  claude: 'Claude',
+  grok: 'Grok',
+};
+
+export const MacAgentsPresenceSchema = z.object({
+  agents: z
+    .array(
+      z.object({
+        id: z.enum(MAC_AGENT_IDS),
+        version: z.string().max(40).nullable().optional(),
+        signedIn: z.boolean(),
+      }),
+    )
+    .max(3),
+  /** Folders the user works in. Names and repos only; paths stay on the Mac. */
+  projects: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(80),
+        repo: z.string().trim().max(120).nullable().optional(),
+      }),
+    )
+    .max(50)
+    .default([]),
+  preferred: z.enum(MAC_AGENT_IDS).nullable().optional(),
+});
+
+export type MacAgentsPresence = z.infer<typeof MacAgentsPresenceSchema>;
+
+export interface MacAgentStartPayload {
+  jobId: string;
+  agent: MacAgentId;
+  title: string;
+  task: string;
+  /** A project name from the presence report. */
+  project: string;
+}
+
+/** A socket that hasn't refreshed its presence for this long is gone. */
+const PRESENCE_STALE_MS = 60_000;
+/** Presence is refreshed this often while the socket is open. */
+export const MAC_AGENTS_REFRESH_MS = 20_000;
+const PRESENCE_KEY_TTL_SECONDS = 120;
+const presenceKey = (userId: string) => `mac-agents:sockets:${userId}`;
+
+interface PresenceEntry {
+  connectedAt: number;
+  seenAt: number;
+  presence: MacAgentsPresence;
+}
+
+/**
+ * Codex, Claude and Grok on the user's Mac, run by the desktop app. Keeps
+ * what each desktop socket reported (in Redis, so any instance can tell) and
+ * sends run commands to the newest one. Progress comes back over HTTP
+ * (POST /api/agent-jobs/:id/events).
+ */
+@Injectable()
+export class MacAgentsService {
+  private readonly logger = new Logger(MacAgentsService.name);
+  private server: Namespace | null = null;
+
+  constructor(private readonly redis: RedisService) {}
+
+  /** The socket namespace, set once the WebSocket gateway is up. */
+  attach(server: Namespace): void {
+    this.server = server;
+  }
+
+  async report(
+    userId: string,
+    socketId: string,
+    presence: MacAgentsPresence,
+    connectedAt: number,
+  ): Promise<void> {
+    if (!this.redis.isAvailable()) return;
+    const entry: PresenceEntry = { connectedAt, seenAt: Date.now(), presence };
+    await this.redis.hset(presenceKey(userId), socketId, JSON.stringify(entry));
+    await this.redis.expire(presenceKey(userId), PRESENCE_KEY_TTL_SECONDS);
+  }
+
+  async markOffline(userId: string, socketId: string): Promise<void> {
+    if (!this.redis.isAvailable()) return;
+    await this.redis.hdel(presenceKey(userId), socketId);
+  }
+
+  /** The newest live desktop and what it reported; null when no Mac is online. */
+  async current(userId: string): Promise<{ socketId: string; presence: MacAgentsPresence } | null> {
+    if (!this.redis.isAvailable()) return null;
+    const entries = await this.redis.hgetall(presenceKey(userId));
+    const now = Date.now();
+    let best: (PresenceEntry & { socketId: string }) | null = null;
+    for (const [socketId, raw] of Object.entries(entries ?? {})) {
+      const entry = parseEntry(raw);
+      if (!entry || now - entry.seenAt > PRESENCE_STALE_MS) continue;
+      if (!best || entry.connectedAt > best.connectedAt) best = { ...entry, socketId };
+    }
+    return best ? { socketId: best.socketId, presence: best.presence } : null;
+  }
+
+  /** What Flow can offer: the Mac's presence when it has at least one signed-in agent. */
+  async available(userId: string): Promise<MacAgentsPresence | null> {
+    const current = await this.current(userId).catch(() => null);
+    if (!current?.presence.agents.some((agent) => agent.signedIn)) return null;
+    return current.presence;
+  }
+
+  /** Sends a run command to the user's Mac. False when no Mac is online. */
+  async send(userId: string, event: string, payload: unknown): Promise<boolean> {
+    const current = await this.current(userId);
+    if (!current || !this.server) return false;
+    this.server.to(current.socketId).emit(event, payload);
+    this.logger.log(`[MacAgents] ${event} sent to the user's Mac`);
+    return true;
+  }
+}
+
+function parseEntry(raw: string): PresenceEntry | null {
+  try {
+    const value = JSON.parse(raw) as Partial<PresenceEntry>;
+    if (typeof value.connectedAt !== 'number' || typeof value.seenAt !== 'number') return null;
+    const presence = MacAgentsPresenceSchema.safeParse(value.presence);
+    if (!presence.success) return null;
+    return { connectedAt: value.connectedAt, seenAt: value.seenAt, presence: presence.data };
+  } catch {
+    return null;
+  }
+}
+
+/** The agent to use: the one asked for if signed in, else the preferred one, else the first. */
+export function pickMacAgent(
+  presence: MacAgentsPresence,
+  requested: MacAgentId | 'auto' | undefined,
+): MacAgentId | null {
+  const signedIn = presence.agents.filter((agent) => agent.signedIn).map((agent) => agent.id);
+  if (requested && requested !== 'auto') return signedIn.includes(requested) ? requested : null;
+  if (presence.preferred && signedIn.includes(presence.preferred)) return presence.preferred;
+  for (const id of ['claude', 'codex', 'grok'] as const) {
+    if (signedIn.includes(id)) return id;
+  }
+  return null;
+}
+
+const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+/** Words people add around a project's name ("the desktop repo"). */
+const FILLER_WORDS = new Set(['the', 'my', 'our', 'project', 'repo', 'repository', 'app', 'code']);
+
+/**
+ * The project a request means: an exact name or repo match, else a single
+ * partial match, else the only project there is. `choices` when it's unclear.
+ */
+export function pickMacProject(
+  presence: MacAgentsPresence,
+  requested: string | undefined,
+): { project: string } | { choices: string[] } {
+  const names = presence.projects.map((project) => project.name);
+  if (!requested?.trim()) {
+    return names.length === 1 ? { project: names[0] } : { choices: names };
+  }
+  const want = normalize(requested);
+  const words = requested
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word && !FILLER_WORDS.has(word));
+  const keys = presence.projects.map((project) => ({
+    name: project.name,
+    keys: [project.name, project.repo ?? '', project.repo?.split('/').pop() ?? '']
+      .map(normalize)
+      .filter(Boolean),
+  }));
+  const exact = keys.filter((entry) => entry.keys.includes(want));
+  if (exact.length === 1) return { project: exact[0].name };
+  const partial = keys.filter((entry) =>
+    entry.keys.some(
+      (key) =>
+        key.includes(want) ||
+        (words.length > 0 && words.every((word) => key.includes(word))) ||
+        (key.length >= 4 && want.includes(key)),
+    ),
+  );
+  if (partial.length === 1) return { project: partial[0].name };
+  return { choices: (partial.length > 1 ? partial : keys).map((entry) => entry.name) };
+}
