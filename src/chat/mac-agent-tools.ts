@@ -8,6 +8,7 @@ import type { UserContext } from './chat.types';
 import {
   MAC_AGENT_IDS,
   MAC_AGENT_LABELS,
+  macAgentOfJob,
   pickMacAgent,
   pickMacProject,
   type MacAgentsPresence,
@@ -15,6 +16,7 @@ import {
 
 export const MAC_AGENT_TOOL_NAMES = [
   'delegateToAgent',
+  'followUpAgentJob',
   'steerAgentJob',
   'answerAgentJob',
   'stopAgentJob',
@@ -23,6 +25,7 @@ export const MAC_AGENT_TOOL_NAMES = [
 
 export const MAC_AGENT_TOOL_LABELS: Record<(typeof MAC_AGENT_TOOL_NAMES)[number], string> = {
   delegateToAgent: 'Handing it to an agent on your Mac',
+  followUpAgentJob: 'Picking that back up on your Mac',
   steerAgentJob: 'Passing that on',
   answerAgentJob: 'Passing on your answer',
   stopAgentJob: 'Stopping the agent',
@@ -34,9 +37,24 @@ export const MAC_AGENT_TOOL_LABELS: Record<(typeof MAC_AGENT_TOOL_NAMES)[number]
  * names the runs in progress, so a new chat ("tell Claude to also…", "stop
  * it") reaches them instead of starting another job.
  */
-export function macAgentsPrompt(recentJobs: AgentJobRecord[]): string {
+/** A run that ended this recently can still be followed up by name. */
+const FOLLOW_UP_WINDOW_MS = 24 * 60 * 60_000;
+
+export function macAgentsPrompt(recentJobs: AgentJobRecord[], now = Date.now()): string {
   const running = recentJobs
     .filter((job) => job.executor === 'mac_app' && isActiveJob(job.status))
+    .slice(0, 3);
+  const endedAt = (job: AgentJobRecord) => {
+    const at = job.finishedAt ?? job.updatedAt;
+    return at ? new Date(at).getTime() : 0;
+  };
+  const finished = recentJobs
+    .filter(
+      (job) =>
+        job.executor === 'mac_app' &&
+        !isActiveJob(job.status) &&
+        now - endedAt(job) < FOLLOW_UP_WINDOW_MS,
+    )
     .slice(0, 3);
   const lines = [
     "## Coding agents on the user's Mac",
@@ -59,6 +77,14 @@ export function macAgentsPrompt(recentJobs: AgentJobRecord[]): string {
   } else {
     lines.push(
       'While an agent runs, "tell it…" goes to steerAgentJob, a yes or no to its question to answerAgentJob, "stop it" to stopAgentJob, and "how\'s it going" to checkAgentJob.',
+    );
+  }
+  if (finished.length) {
+    lines.push(
+      `Finished on the Mac recently, newest first: ${finished
+        .map((job) => `"${job.title}" (jobId ${job.id}, ${job.status})`)
+        .join('; ')}.`,
+      'More work on what a finished run did ("now open a PR for it", "also fix the lint", "the test still fails", "have Codex review it") goes to followUpAgentJob, so the agent keeps what it learned. A new, unrelated task goes to delegateToAgent.',
     );
   }
   return lines.join('\n');
@@ -202,6 +228,96 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
             jobId: job.id,
             agent: MAC_AGENT_LABELS[agent],
             project: picked.project,
+          };
+        } catch (error) {
+          return {
+            started: false,
+            error: error instanceof Error ? error.message : 'Could not start the agent',
+          };
+        }
+      },
+    },
+
+    followUpAgentJob: {
+      description:
+        'Gives an agent on the Mac more work on a run that already ended ("now open a PR for it", "also fix ' +
+        'the lint", "the test still fails", "have Codex review what Claude did"). The same agent picks up its ' +
+        'earlier conversation in the same folder, so it knows what it did; another agent gets a summary of it. ' +
+        'For a run still working, this passes the words on instead. After starting it, reply in one short ' +
+        'sentence, e.g. "On it, Claude\'s picking it back up."',
+      inputSchema: z.object({
+        title: z
+          .string()
+          .trim()
+          .min(3)
+          .max(80)
+          .describe('What the follow-up does, in 3 to 6 words, e.g. "Open the PR"'),
+        task: z
+          .string()
+          .trim()
+          .min(3)
+          .max(8_000)
+          .describe("What to do now, in the user's words plus every detail they gave"),
+        agent: z
+          .enum(['same', ...MAC_AGENT_IDS])
+          .default('same')
+          .describe('Another agent only when the user named one; otherwise same'),
+        jobId: z
+          .string()
+          .trim()
+          .max(64)
+          .optional()
+          .describe("The earlier run's jobId. Leave out for the latest run on the Mac."),
+      }),
+      execute: async (args: unknown) => {
+        const input = args as {
+          title: string;
+          task: string;
+          agent?: 'same' | (typeof MAC_AGENT_IDS)[number];
+          jobId?: string;
+        };
+        const earlier = input.jobId
+          ? await findJob(input.jobId)
+          : ((await deps.store.listForUser(deps.userContext.userId, 20)).find(
+              (job) => job.executor === 'mac_app',
+            ) ?? null);
+        if (!earlier) return { started: false, error: 'No agent has run on the Mac yet.' };
+        // Still working: the user's words are for this run.
+        if (isActiveJob(earlier.status)) {
+          const sent = await deps.jobs.steer(earlier, input.task);
+          return sent
+            ? { started: false, steered: true, job: earlier.title }
+            : { started: false, error: "The Mac isn't connected right now." };
+        }
+        const wanted = input.agent && input.agent !== 'same' ? input.agent : macAgentOfJob(earlier);
+        const agent = pickMacAgent(deps.presence, wanted ?? 'auto');
+        if (!agent) {
+          const name = wanted ? MAC_AGENT_LABELS[wanted] : 'That agent';
+          return {
+            started: false,
+            error: `${name} isn't signed in on the Mac. Signed in: ${agentNames || 'none'}.`,
+          };
+        }
+        try {
+          const job = await deps.jobs.start({
+            userContext: deps.userContext,
+            agent,
+            title: input.title,
+            task: input.task,
+            sourceConversationId: deps.conversationId ?? null,
+            continues: earlier,
+          });
+          if (job.status === 'failed') {
+            return {
+              started: false,
+              error: 'The Mac went offline before the agent could start.',
+            };
+          }
+          return {
+            started: true,
+            jobId: job.id,
+            agent: MAC_AGENT_LABELS[agent],
+            continues: earlier.title,
           };
         } catch (error) {
           return {
