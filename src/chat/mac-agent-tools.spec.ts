@@ -207,3 +207,91 @@ describe('delegateToAgent in computer mode', () => {
     );
   });
 });
+
+describe('followUpAgentJob', () => {
+  const done = record({
+    id: 'job-1',
+    title: 'Claude · Fix the upload test',
+    status: 'done',
+    instructions: 'Fix the flaky upload test',
+    result: { text: 'Fixed on fix/upload.' },
+  });
+
+  it('continues the latest finished run with the same agent', async () => {
+    const { run, macJobs } = setup([done]);
+    const out = await run('followUpAgentJob', {
+      title: 'Open the PR',
+      task: 'Now open a PR for it to develop',
+    });
+    expect(out).toMatchObject({ started: true, agent: 'Claude' });
+    expect(macJobs.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: 'claude',
+        title: 'Open the PR',
+        task: 'Now open a PR for it to develop',
+        continues: done,
+      }),
+    );
+  });
+
+  it('hands the earlier run to another agent the user named', async () => {
+    const { run, macJobs } = setup([done]);
+    await run('followUpAgentJob', {
+      title: 'Review it',
+      task: 'Review the fix',
+      agent: 'grok',
+    });
+    expect(macJobs.start).toHaveBeenCalledWith(
+      expect.objectContaining({ agent: 'grok', continues: done }),
+    );
+  });
+
+  it('passes the words on when the run is still working', async () => {
+    const working = record({ id: 'job-1', status: 'running' });
+    const { run, macJobs } = setup([working]);
+    const out = await run('followUpAgentJob', {
+      title: 'Add a test',
+      task: 'Add a test too',
+    });
+    expect(out).toMatchObject({ started: false, steered: true });
+    expect(macJobs.steer).toHaveBeenCalledWith(working, 'Add a test too');
+    expect(macJobs.start).not.toHaveBeenCalled();
+  });
+
+  it('says when the agent is not signed in any more', async () => {
+    const { run, macJobs } = setup([{ ...done, title: 'Codex · Fix it' }]);
+    const out = await run('followUpAgentJob', {
+      title: 'Open the PR',
+      task: 'Open a PR',
+    });
+    expect(out).toMatchObject({
+      started: false,
+      error: expect.stringContaining('Codex'),
+    });
+    expect(macJobs.start).not.toHaveBeenCalled();
+  });
+
+  it('lists finished runs in the prompt so a new chat can follow up', () => {
+    const now = Date.now();
+    const prompt = macAgentsPrompt(
+      [
+        {
+          ...done,
+          finishedAt: new Date(now - 60_000),
+          updatedAt: new Date(now - 60_000),
+        },
+        record({
+          id: 'old',
+          title: 'Claude · Old work',
+          status: 'done',
+          finishedAt: new Date(now - 2 * 24 * 60 * 60_000),
+          updatedAt: new Date(now - 2 * 24 * 60 * 60_000),
+        }),
+      ],
+      now,
+    );
+    expect(prompt).toContain('"Claude · Fix the upload test" (jobId job-1, done)');
+    expect(prompt).toContain('followUpAgentJob');
+    expect(prompt).not.toContain('Old work');
+  });
+});

@@ -9,6 +9,7 @@ import {
   MAC_AGENT_STEER_EVENT,
   MAC_AGENT_STOP_EVENT,
   MacAgentsService,
+  macAgentOfJob,
   type MacAgentId,
   type MacAgentStartPayload,
 } from '../chat/client-tools/mac-agents.service';
@@ -152,6 +153,8 @@ export class MacAgentJobsService implements OnModuleInit, OnModuleDestroy {
     title: string;
     task: string;
     sourceConversationId?: string | null;
+    /** An earlier Mac job this follows up on. */
+    continues?: AgentJobRecord;
   }): Promise<AgentJobRecord> {
     const label = MAC_AGENT_LABELS[input.agent];
     const job = await this.store.start({
@@ -168,6 +171,17 @@ export class MacAgentJobsService implements OnModuleInit, OnModuleDestroy {
       task: input.task.trim(),
       ...(input.project ? { project: input.project } : {}),
       ...(input.mode === 'computer' ? { mode: 'computer' as const } : {}),
+      ...(input.continues
+        ? {
+            continues: input.continues.id,
+            previous: {
+              task: input.continues.instructions.slice(0, 10_000),
+              ...(input.continues.result?.text
+                ? { summary: input.continues.result.text.slice(0, 20_000) }
+                : {}),
+            },
+          }
+        : {}),
     };
     const sent = await this.macAgents
       .send(input.userContext.userId, MAC_AGENT_START_EVENT, payload)
@@ -182,7 +196,13 @@ export class MacAgentJobsService implements OnModuleInit, OnModuleDestroy {
       });
     }
     return this.store.update(job.id, {
-      detail: input.project ? `Starting ${label} in ${input.project}…` : `Starting ${label}…`,
+      detail: input.continues
+        ? macAgentOfJob(input.continues) === input.agent
+          ? `${label} is picking up where it left off…`
+          : `${label} is taking over the earlier work…`
+        : input.project
+          ? `Starting ${label} in ${input.project}…`
+          : `Starting ${label}…`,
     });
   }
 

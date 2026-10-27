@@ -117,6 +117,47 @@ describe('MacAgentJobsService', () => {
     expect(current().detail).toBe('Starting Claude…');
   });
 
+  it('sends a follow-up with the earlier job to continue and what it did', async () => {
+    const { service, sent, current } = setup();
+    const earlier = job({
+      id: 'job-0',
+      instructions: 'Fix the flaky upload test',
+      status: 'done',
+      result: { text: 'Fixed on fix/upload.' },
+    });
+    await service.start({
+      userContext,
+      agent: 'claude',
+      title: 'Open the PR',
+      task: 'Now open a PR for it',
+      continues: earlier,
+    });
+    expect(sent[0]).toEqual({
+      event: MAC_AGENT_START_EVENT,
+      payload: {
+        jobId: 'job-1',
+        agent: 'claude',
+        title: 'Open the PR',
+        task: 'Now open a PR for it',
+        continues: 'job-0',
+        previous: {
+          task: 'Fix the flaky upload test',
+          summary: 'Fixed on fix/upload.',
+        },
+      },
+    });
+    expect(current().detail).toBe('Claude is picking up where it left off…');
+
+    await service.start({
+      userContext,
+      agent: 'grok',
+      title: 'Review it',
+      task: 'Review the fix',
+      continues: earlier,
+    });
+    expect(current().detail).toBe('Grok is taking over the earlier work…');
+  });
+
   it('fails the job at once when the Mac is gone', async () => {
     const { service, current } = setup(false);
     await service.start({

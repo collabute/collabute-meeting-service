@@ -51,6 +51,12 @@ export const MacAgentsPresenceSchema = z.object({
 
 export type MacAgentsPresence = z.infer<typeof MacAgentsPresenceSchema>;
 
+/** The agent that ran a Mac job, from its "<Agent> · <title>" title. */
+export function macAgentOfJob(job: { title: string }): MacAgentId | null {
+  const label = job.title.split(' · ')[0];
+  return MAC_AGENT_IDS.find((id) => MAC_AGENT_LABELS[id] === label) ?? null;
+}
+
 export interface MacAgentStartPayload {
   jobId: string;
   agent: MacAgentId;
@@ -60,6 +66,10 @@ export interface MacAgentStartPayload {
   project?: string;
   /** "computer": a task in the user's Mac apps and websites, not code. */
   mode?: 'code' | 'computer';
+  /** An earlier job this continues: the Mac resumes its agent session and folder. */
+  continues?: string;
+  /** The earlier job's task and result, for a Mac that doesn't have its session. */
+  previous?: { task: string; summary?: string };
 }
 
 /** A socket that hasn't refreshed its presence for this long is gone. */
