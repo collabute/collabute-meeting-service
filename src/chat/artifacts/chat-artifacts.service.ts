@@ -81,6 +81,33 @@ export class ChatArtifactsService {
     return versions.map(toChatArtifactSummary);
   }
 
+  /** Every finished file in this conversation, every version, oldest first. */
+  async listHistoryForConversation(
+    conversationId: string,
+    owner: ArtifactOwner,
+    limit = 50,
+  ): Promise<ChatArtifact[]> {
+    try {
+      const rows = await this.drizzle.db
+        .select()
+        .from(chatArtifacts)
+        .where(
+          and(
+            eq(chatArtifacts.conversationId, conversationId),
+            eq(chatArtifacts.userId, owner.userId),
+            eq(chatArtifacts.organizationId, owner.organizationId),
+            eq(chatArtifacts.status, 'ready'),
+          ),
+        )
+        .orderBy(desc(chatArtifacts.createdAt))
+        .limit(limit);
+      return rows.reverse();
+    } catch (error) {
+      this.logger.warn(`[Artifacts] Failed to list history for ${conversationId}: ${error}`);
+      return [];
+    }
+  }
+
   /** Latest version of each file made in this conversation, newest first. */
   async listForConversation(
     conversationId: string,

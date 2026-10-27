@@ -12,6 +12,7 @@ import { BrowserProfileService } from './client-tools/browser-profile.service';
 import { ArtifactStorageService } from './artifacts/artifact-storage.service';
 import { ArtifactGenerationService } from './artifacts/artifact-generation.service';
 import { ChatArtifactsService } from './artifacts/chat-artifacts.service';
+import { ChatArtifactsInternalController } from './artifacts/chat-artifacts.internal.controller';
 import { AiModule } from '../ai';
 import { BriefingModule } from '../briefing';
 import { CalendarModule } from '../calendar';
@@ -47,7 +48,11 @@ import { BoatClient } from '../agent-sandbox/boat.client';
     FileProcessingModule,
     ClientToolsModule,
   ],
-  controllers: [ChatController, BlockerEscalationInternalController],
+  controllers: [
+    ChatController,
+    BlockerEscalationInternalController,
+    ChatArtifactsInternalController,
+  ],
   providers: [
     ChatService,
     ScheduleAgentRunner,
