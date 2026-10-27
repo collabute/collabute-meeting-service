@@ -1161,10 +1161,13 @@ export class ChatService {
 
     // "Make a document of this meeting" isn't a sure file request, and the
     // meeting candidate alone used to skip the classifier, so in-meeting chats
-    // never got createArtifact. Ask the classifier for these.
+    // never got createArtifact. Ask the classifier for these, but not for
+    // task mutations ("create a task to write the report"): the task rule
+    // decides those.
     if (
       candidates.length > 0 &&
       !signals.hasArtifact &&
+      !(signals.hasTask && signals.hasTaskMutation) &&
       !eventPrepIsPrimary &&
       !routinePreviewIsPrimary &&
       mayBeArtifactRequest(message) &&
