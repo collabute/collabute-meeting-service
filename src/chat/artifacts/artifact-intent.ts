@@ -23,6 +23,13 @@ const RTL_CREATE_VERB =
   /بساز|درست کن|تهیه کن|ایجاد کن|طراحی کن|بکش|تولید کن|أنشئ|انشئ|اصنع|اعمل|صمم|ارسم|جهز/;
 const RTL_DELIVERABLE = /تصویر|عکس|پوستر|بروشور|لوگو|فایل|سند|صورة|ملصق|شعار|ملف|مستند|كتيب/;
 
+// Nouns that may or may not mean a file: "make a document of this meeting" is
+// one, "write a report on churn" may only want an answer in chat. The intent
+// classifier decides these.
+const MAYBE_FILE =
+  /\b(?:docs?|documents?|reports?|files?|memos?|proposals?|write-?ups?|decks?|slides?|presentations?|spreadsheets?|resumes?|cvs?|letters?|contracts?|invoices?)\b/i;
+const RTL_MAYBE_FILE = /گزارش|نامه|ارائه|اسلاید|قرارداد|تقرير|رسالة|عرض|عقد/;
+
 export function isArtifactRequest(message: string): boolean {
   if (AS_FILE_FORMAT.test(message)) return true;
   if (CREATE_VERB.test(message) && (FILE_FORMAT.test(message) || DELIVERABLE.test(message))) {
@@ -32,4 +39,14 @@ export function isArtifactRequest(message: string): boolean {
     RTL_CREATE_VERB.test(message) &&
     (RTL_FILE_FORMAT.test(message) || RTL_DELIVERABLE.test(message))
   );
+}
+
+/**
+ * Could the message be a file request that isArtifactRequest can't confirm?
+ * Callers ask the intent classifier instead of guessing.
+ */
+export function mayBeArtifactRequest(message: string): boolean {
+  if (isArtifactRequest(message)) return true;
+  if (CREATE_VERB.test(message) && MAYBE_FILE.test(message)) return true;
+  return RTL_CREATE_VERB.test(message) && RTL_MAYBE_FILE.test(message);
 }

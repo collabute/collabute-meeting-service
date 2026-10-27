@@ -169,7 +169,7 @@ import {
 } from './client-tools';
 import { ArtifactGenerationService } from './artifacts/artifact-generation.service';
 import { ChatArtifactsService } from './artifacts/chat-artifacts.service';
-import { isArtifactRequest } from './artifacts/artifact-intent';
+import { isArtifactRequest, mayBeArtifactRequest } from './artifacts/artifact-intent';
 import {
   CHAT_ARTIFACT_KINDS,
   toArtifactToolModelOutput,
@@ -1156,6 +1156,23 @@ export class ChatService {
       addCandidate('task');
     }
 
+    let classified: { intent: ChatIntent } | undefined;
+    const classify = async () => (classified ??= await this.classifyMessage(message));
+
+    // "Make a document of this meeting" isn't a sure file request, and the
+    // meeting candidate alone used to skip the classifier, so in-meeting chats
+    // never got createArtifact. Ask the classifier for these.
+    if (
+      candidates.length > 0 &&
+      !signals.hasArtifact &&
+      !eventPrepIsPrimary &&
+      !routinePreviewIsPrimary &&
+      mayBeArtifactRequest(message) &&
+      (await classify()).intent === 'artifact'
+    ) {
+      addCandidate('artifact');
+    }
+
     let primaryIntent: ChatIntent = 'general';
     let routeReason = 'fallback:general';
 
@@ -1172,8 +1189,7 @@ export class ChatService {
       primaryIntent = 'task';
       routeReason = 'rule:code_work';
     } else if (candidates.length === 0) {
-      const classified = await this.classifyMessage(message);
-      primaryIntent = classified.intent;
+      primaryIntent = (await classify()).intent;
       routeReason = `llm_classifier:${primaryIntent}`;
     } else if (candidates.length === 1) {
       primaryIntent = candidates[0];
@@ -1182,12 +1198,12 @@ export class ChatService {
         routeReason = 'rule:task_mutation';
       }
     } else {
-      const classified = await this.classifyMessage(message);
+      const { intent: classifiedIntent } = await classify();
       const fallbackIntent =
         signals.hasTask && signals.hasTaskMutation && candidates.includes('task')
           ? 'task'
           : candidates[0];
-      primaryIntent = candidates.includes(classified.intent) ? classified.intent : fallbackIntent;
+      primaryIntent = candidates.includes(classifiedIntent) ? classifiedIntent : fallbackIntent;
       routeReason = `llm_classifier:${primaryIntent}`;
     }
 
