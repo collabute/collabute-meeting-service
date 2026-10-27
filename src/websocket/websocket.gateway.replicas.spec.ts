@@ -43,6 +43,9 @@ function setup({ serverCount = 1 }: { serverCount?: number } = {}) {
     {} as ConstructorParameters<typeof AppWebSocketGateway>[5],
     {} as ConstructorParameters<typeof AppWebSocketGateway>[6],
     {} as ConstructorParameters<typeof AppWebSocketGateway>[7],
+    {} as ConstructorParameters<typeof AppWebSocketGateway>[8],
+    { attach: jest.fn(), markOnline: jest.fn(), markOffline: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[9],
+    { attach: jest.fn() } as unknown as ConstructorParameters<typeof AppWebSocketGateway>[10],
   );
   (gateway as unknown as { _server: unknown })._server = namespace;
   gateway.afterInit(namespace as never);

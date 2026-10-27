@@ -8,6 +8,7 @@ import {
   Logger,
   NotFoundException,
   ConflictException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -18,11 +19,24 @@ import {
 import type { Response } from 'express';
 import { z } from 'zod';
 import { CurrentUser, type RequestUser, InternalAuthGuard, ZodValidationPipe } from '../common';
+import {
+  VoiceDecisionSchema,
+  VoiceTurnSchema,
+  VoiceTurnService,
+  type VoiceTurnInput,
+} from './voice-turn.service';
 import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { ChatService } from './chat.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { ClientToolBridge } from './client-tools/client-tool-bridge.service';
+import { BrowserExtensionService } from './client-tools/browser-extension.service';
+import {
+  type LocalAgentBrowserCall,
+  LocalAgentBrowserCallSchema,
+  type LocalAgentBrowserResponse,
+  runLocalAgentBrowserCall,
+} from './client-tools/local-agent-browser';
 import {
   ClientToolResultBodySchema,
   getSupportedBrowserCapability,
@@ -229,6 +243,9 @@ const SyncHomeChatSessionSchema = z.object({
   messages: z.array(SyncHomeChatMessageSchema).min(1).max(200),
 });
 
+/** Space written while a local-agent browser call waits (see browserCall). */
+const BROWSER_CALL_KEEPALIVE_MS = 15_000;
+
 @Controller('chat')
 @UseGuards(InternalAuthGuard)
 export class ChatController {
@@ -239,7 +256,132 @@ export class ChatController {
     private readonly evalFailureService: EvalFailureService,
     private readonly clientToolBridge: ClientToolBridge,
     private readonly chatArtifacts: ChatArtifactsService,
+    private readonly voiceTurns: VoiceTurnService,
+    @Optional() private readonly browserExtension?: BrowserExtensionService,
   ) {}
+
+  /**
+   * Whether the user's Chrome (Flow in Chrome) is connected right now.
+   * GET /api/chat/browser-status
+   */
+  @Get('browser-status')
+  async browserStatus(@CurrentUser() user: RequestUser): Promise<{ chrome: { online: boolean } }> {
+    const online = (await this.browserExtension?.isOnline(user.id).catch(() => false)) ?? false;
+    return { chrome: { online } };
+  }
+
+  /**
+   * One browser call for an agent running on the user's Mac (Codex, Claude,
+   * Grok driven by the desktop app), sent to Flow in Chrome.
+   * POST /api/chat/browser-call
+   *
+   * Calls can wait minutes (browserWaitForUser), so headers go out at once
+   * and a space is written every 15s until the JSON body; leading whitespace
+   * keeps it valid JSON and stops proxies closing an idle response.
+   */
+  @Post('browser-call')
+  async browserCall(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(LocalAgentBrowserCallSchema)) input: LocalAgentBrowserCall,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    const aborter = new AbortController();
+    res.on('close', () => aborter.abort());
+    res.status(200).setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.flushHeaders();
+    const keepAlive = setInterval(() => res.write(' '), BROWSER_CALL_KEEPALIVE_MS);
+    let body: LocalAgentBrowserResponse;
+    try {
+      body = this.browserExtension
+        ? await runLocalAgentBrowserCall(
+            { bridge: this.clientToolBridge, extension: this.browserExtension },
+            { id: user.id, organizationId: user.organizationId },
+            input,
+            aborter.signal,
+          )
+        : {
+            ok: false,
+            error: { code: 'CHROME_OFFLINE', message: "Flow in Chrome isn't available." },
+          };
+    } catch (error) {
+      this.logger.warn(
+        `[LocalAgentBrowser] ${input.name} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      body = { ok: false, error: { code: 'INTERNAL', message: 'The browser call failed.' } };
+    } finally {
+      clearInterval(keepAlive);
+    }
+    if (!res.writableEnded) res.end(JSON.stringify(body));
+  }
+
+  /**
+   * One spoken turn: the normal agent, answered as a short spoken reply.
+   * POST /api/chat/voice-turn (SSE: conversation, status, reply | error)
+   */
+  /**
+   * The user's spoken answer to a yes/no the voice agent asked: yes, no, or
+   * other (a new request). POST /api/chat/voice-decision
+   */
+  @Post('voice-decision')
+  async voiceDecision(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(VoiceDecisionSchema)) input: z.infer<typeof VoiceDecisionSchema>,
+  ): Promise<{ answer: 'yes' | 'no' | 'other' }> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+    return { answer: await this.voiceTurns.classifyDecision(input.question, input.transcript) };
+  }
+
+  @Post('voice-turn')
+  async voiceTurn(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(VoiceTurnSchema)) input: VoiceTurnInput,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (!user.organizationId) {
+      throw new BadRequestException('User must be part of an organization');
+    }
+
+    const abortController = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+    res.socket?.setNoDelay(true);
+
+    const userContext = {
+      userId: user.id,
+      userName: user.name ?? null,
+      userEmail: user.email ?? 'unknown@example.com',
+      organizationId: user.organizationId,
+      organizationName: user.organizationName ?? null,
+      role: user.role,
+      permissions: user.permissions,
+    };
+
+    try {
+      for await (const event of this.voiceTurns.run(input, userContext, abortController.signal)) {
+        if (abortController.signal.aborted || res.destroyed) break;
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      }
+    } catch (error) {
+      this.logger.error(`Voice turn failed: ${String(error)}`);
+      if (!res.destroyed) {
+        res.write(`data: ${JSON.stringify({ type: 'error', error: 'The agent could not answer' })}\n\n`);
+      }
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  }
 
   /**
    * Stream chat response via Server-Sent Events

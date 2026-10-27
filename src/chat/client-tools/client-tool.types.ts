@@ -73,9 +73,23 @@ export const BrowserCapabilitySchema = z.object({
     .nullable()
     .optional(),
   paneOpen: z.boolean(),
+  /**
+   * Where browser tools run: the desktop's built-in browser ("app", the
+   * default) or the user's own Chrome through Flow in Chrome ("chrome"). Set
+   * by the server; clients never send "chrome".
+   */
+  target: z.enum(['app', 'chrome']).optional(),
 });
 
 export type BrowserCapability = z.infer<typeof BrowserCapabilitySchema>;
+
+/** Flow in Chrome is online: the browser is always "live" (the user's Chrome). */
+export const CHROME_BROWSER_CAPABILITY: BrowserCapability = {
+  version: 1,
+  paneOpen: true,
+  activeTab: null,
+  target: 'chrome',
+};
 
 export const ClientCapabilitiesSchema = z
   .object({
@@ -92,7 +106,10 @@ export function getSupportedBrowserCapability(
   capabilities: ClientCapabilities | undefined,
 ): BrowserCapability | undefined {
   const browser = capabilities?.browser;
-  return browser && browser.version === SUPPORTED_BROWSER_CAPABILITY_VERSION ? browser : undefined;
+  // A client only ever offers its own built-in browser.
+  return browser && browser.version === SUPPORTED_BROWSER_CAPABILITY_VERSION
+    ? { ...browser, target: 'app' }
+    : undefined;
 }
 
 export const ClientToolResultBodySchema = z.discriminatedUnion('ok', [

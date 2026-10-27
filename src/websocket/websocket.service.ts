@@ -1,3 +1,4 @@
+import type { AgentJobDto } from '../agent-jobs/agent-jobs.types';
 import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
 import {
   ServerEvents,
@@ -161,6 +162,11 @@ export class WebSocketService {
   // Inbox notification (desktop app inbox UI)
   emitInboxNotification(userId: string, notification: InboxNotificationPayload): void {
     this.emitToUser(userId, ServerEvents.INBOX_NOTIFICATION, notification);
+  }
+
+  /** A background agent job changed (status, step, approval, result). */
+  emitAgentJobUpdated(userId: string, job: AgentJobDto): void {
+    this.emitToUser(userId, ServerEvents.AGENT_JOB_UPDATED, job);
   }
 
   // Low-level emit methods

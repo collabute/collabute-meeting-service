@@ -127,6 +127,7 @@ export type PendingTaskAction =
   | PendingCreateTask
   | PendingBulkCreateTasks
   | PendingUpdateTask
+  | PendingBulkUpdateTasks
   | PendingAssignTask;
 
 /** Cloud coding agents that can implement a task. Order matches the gateway. */
@@ -175,7 +176,40 @@ export type PendingAction =
   | PendingCreateJiraSubTask
   | PendingUpdateJiraIssue
   | PendingCreateNotionPage
-  | PendingUpdateNotionPage;
+  | PendingUpdateNotionPage
+  | PendingCloudBrowserClick
+  | PendingChromeClick;
+
+/**
+ * A click in the user's own Chrome (Flow in Chrome) that sends, submits or
+ * buys: the extension refused it until the user OKs it.
+ */
+export interface PendingChromeClick {
+  action: 'chrome_click';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    tabId: string;
+    ref: string;
+    label: string;
+    url: string;
+  };
+}
+
+/** A background job's click in the cloud browser that commits something. */
+export interface PendingCloudBrowserClick {
+  action: 'cloud_browser_click';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    jobId: string;
+    url: string;
+    ref: number;
+    label: string;
+  };
+}
 
 export interface PendingIngestCompanyBrain {
   action: 'ingest_company_brain';
@@ -394,6 +428,19 @@ export interface PendingUpdateTask {
     taskId: string;
     taskKey?: string;
     currentValues: Record<string, unknown>;
+    proposedChanges: Record<string, unknown>;
+  };
+}
+
+/** One change (status, priority, due date) applied to many tasks at once. */
+export interface PendingBulkUpdateTasks {
+  action: 'bulk_update';
+  userId: string;
+  organizationId: string;
+  providerType: TaskProviderType;
+  createdAt: string;
+  payload: {
+    tasks: Array<{ taskId: string; taskKey?: string; title?: string }>;
     proposedChanges: Record<string, unknown>;
   };
 }

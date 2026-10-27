@@ -122,10 +122,10 @@ describe('CalendarSyncService watch flow', () => {
     configService.get.mockImplementation((key: string) => {
       if (key === 'CALENDAR_WEBHOOK_BASE_URL') return 'https://api.collabute.ai';
       if (key === 'API_GATEWAY_URL') {
-        return 'http://collabute-gateway.railway.internal:8080';
+        return 'http://gateway.prod.collabute.internal:8080';
       }
       if (key === 'APP_URL') {
-        return 'http://collabute-meeting-service.railway.internal:3001';
+        return 'http://meeting-service.prod.collabute.internal:3001';
       }
       if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
       return undefined;

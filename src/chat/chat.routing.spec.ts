@@ -431,6 +431,61 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
+  it('gives createArtifact to a file request inside a meeting chat', async () => {
+    service.aiService.generateChatText.mockResolvedValue(
+      JSON.stringify({ isCasual: false, intent: 'artifact' }),
+    );
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      'make me a document from this meeting summary',
+      { meeting: { meetingId: 'meeting_1' } },
+      { ...allTools, createArtifact: makeTool() },
+    );
+
+    expect(plan.primaryIntent).toBe('artifact');
+    expect(plan.candidateIntents).toEqual(['meeting', 'artifact']);
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['createArtifact', 'getMeetingSummary']),
+    );
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps task creation on the task rule even when it names a document', async () => {
+    service.aiService.generateChatText.mockResolvedValue(
+      JSON.stringify({ isCasual: false, intent: 'artifact' }),
+    );
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      'create a task in Linear to write the launch report',
+      {},
+      { ...allTools, createArtifact: makeTool() },
+    );
+
+    expect(plan.primaryIntent).toBe('task');
+    expect(plan.routeReason).toBe('rule:task_mutation');
+    expect(plan.selectedTools).not.toContain('createArtifact');
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('keeps a meeting question on meeting tools when the classifier says meeting', async () => {
+    service.aiService.generateChatText.mockResolvedValue(
+      JSON.stringify({ isCasual: false, intent: 'meeting' }),
+    );
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      'write a short summary of this meeting',
+      { meeting: { meetingId: 'meeting_1' } },
+      { ...allTools, createArtifact: makeTool() },
+    );
+
+    expect(plan.primaryIntent).toBe('meeting');
+    expect(plan.candidateIntents).toEqual(['meeting']);
+    expect(plan.selectedTools).not.toContain('createArtifact');
+  });
+
   it('treats "mark all as done" as a task mutation', async () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }

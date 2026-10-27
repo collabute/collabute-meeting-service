@@ -12,6 +12,8 @@ export * from './meeting-prep-reports';
 export * from './ai-behavior-preferences';
 export * from './conversations';
 export * from './home-chat';
+export * from './agent-jobs';
+export * from './agent-sandboxes';
 export * from './chat-artifacts';
 export * from './meeting-shares';
 export * from './meeting-internal-shares';

@@ -1,4 +1,4 @@
-import { isArtifactRequest } from './artifact-intent';
+import { isArtifactRequest, mayBeArtifactRequest } from './artifact-intent';
 
 describe('isArtifactRequest', () => {
   it.each([
@@ -24,5 +24,27 @@ describe('isArtifactRequest', () => {
     'خلاصه جلسه دیروز چه بود؟',
   ])('leaves "%s" alone', (message) => {
     expect(isArtifactRequest(message)).toBe(false);
+  });
+});
+
+describe('mayBeArtifactRequest', () => {
+  it.each([
+    'Make me a document from this meeting',
+    'Create a report of the action items',
+    'Write a proposal based on what we discussed',
+    'Draft a memo for the team about the decisions',
+    'Make a deck from the meeting notes',
+    'Export the summary as a PDF',
+    'یک گزارش از این جلسه بساز',
+  ])('asks the classifier about "%s"', (message) => {
+    expect(mayBeArtifactRequest(message)).toBe(true);
+  });
+
+  it.each([
+    'What did we decide in the pricing meeting?',
+    'Summarize the attached document',
+    'Who owns the report?',
+  ])('leaves "%s" alone', (message) => {
+    expect(mayBeArtifactRequest(message)).toBe(false);
   });
 });

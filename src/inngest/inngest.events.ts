@@ -88,6 +88,33 @@ export const scheduleTrigger = eventType('schedule.trigger', {
   schema: staticSchema<ScheduleTriggerData>(),
 });
 
+/** Starts a background agent job (row already in agent_jobs as queued). */
+export type AgentJobRunData = {
+  jobId: string;
+  userId: string;
+  organizationId: string;
+  userName: string | null;
+  userEmail: string;
+  organizationName: string | null;
+};
+
+/** The user's answer to a job waiting on their OK. */
+export type AgentJobDecisionData = { jobId: string; approved: boolean };
+
+export type AgentJobCancelData = { jobId: string };
+
+export const agentJobRun = eventType('agent-job/run', {
+  schema: staticSchema<AgentJobRunData>(),
+});
+
+export const agentJobDecision = eventType('agent-job/decision', {
+  schema: staticSchema<AgentJobDecisionData>(),
+});
+
+export const agentJobCancel = eventType('agent-job/cancel', {
+  schema: staticSchema<AgentJobCancelData>(),
+});
+
 export const inngestEvents = {
   meetingProcessingStarted,
   meetingProcessingCompleted,
@@ -95,4 +122,7 @@ export const inngestEvents = {
   suggestionReady,
   slackProactiveTrigger,
   scheduleTrigger,
+  agentJobRun,
+  agentJobDecision,
+  agentJobCancel,
 } as const;

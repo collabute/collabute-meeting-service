@@ -3,14 +3,16 @@ import { ChatController } from './chat.controller';
 import { BlockerEscalationInternalController } from './blocker-escalation.internal.controller';
 import { ChatService } from './chat.service';
 import { ScheduleAgentRunner } from './schedule-agent-runner.service';
+import { VoiceTurnService } from './voice-turn.service';
 import { HomeChatHistoryService } from './home-chat-history.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { RunService } from './run.service';
-import { ClientToolBridge } from './client-tools/client-tool-bridge.service';
+import { ClientToolsModule } from './client-tools/client-tools.module';
 import { BrowserProfileService } from './client-tools/browser-profile.service';
 import { ArtifactStorageService } from './artifacts/artifact-storage.service';
 import { ArtifactGenerationService } from './artifacts/artifact-generation.service';
 import { ChatArtifactsService } from './artifacts/chat-artifacts.service';
+import { ChatArtifactsInternalController } from './artifacts/chat-artifacts.internal.controller';
 import { AiModule } from '../ai';
 import { BriefingModule } from '../briefing';
 import { CalendarModule } from '../calendar';
@@ -29,6 +31,10 @@ import {
   WebSearchClient,
 } from '../common';
 import { TaskDestinationService } from '../task-destination';
+import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
+import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
+import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
+import { BoatClient } from '../agent-sandbox/boat.client';
 
 @Module({
   imports: [
@@ -40,15 +46,20 @@ import { TaskDestinationService } from '../task-destination';
     RedisModule,
     TranscriptStoreModule,
     FileProcessingModule,
+    ClientToolsModule,
   ],
-  controllers: [ChatController, BlockerEscalationInternalController],
+  controllers: [
+    ChatController,
+    BlockerEscalationInternalController,
+    ChatArtifactsInternalController,
+  ],
   providers: [
     ChatService,
     ScheduleAgentRunner,
+    VoiceTurnService,
     HomeChatHistoryService,
     EvalFailureService,
     RunService,
-    ClientToolBridge,
     BrowserProfileService,
     ArtifactStorageService,
     ArtifactGenerationService,
@@ -61,9 +72,17 @@ import { TaskDestinationService } from '../task-destination';
     VercelMcpClient,
     WebSearchClient,
     TaskDestinationService,
+    AgentJobsStore,
+    MacAgentJobsService,
+    BoatClient,
+    AgentSandboxService,
   ],
   exports: [
     ChatService,
+    VoiceTurnService,
+    AgentJobsStore,
+    MacAgentJobsService,
+    AgentSandboxService,
     ScheduleAgentRunner,
     GatewayScheduleClient,
     HomeChatHistoryService,

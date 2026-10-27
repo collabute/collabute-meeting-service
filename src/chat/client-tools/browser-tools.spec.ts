@@ -3,6 +3,7 @@ import {
   isPrivateBrowserHost,
   matchBrowserIntent,
   redactBrowserTracePayload,
+  buildConnectChromeTool,
 } from './browser-tools';
 import type { BrowserCapability } from './client-tool.types';
 
@@ -118,6 +119,21 @@ describe('matchBrowserIntent', () => {
       }),
     ).toBe('rule:browser:follow_up');
   });
+
+  it("routes a named web app to the user's own browser, in any language", () => {
+    const chrome = capability({ paneOpen: true, target: 'chrome' });
+    expect(route('Go to the Monsters group on Telegram and send hi', chrome)).toBe(
+      'rule:browser:web_app',
+    );
+    expect(route('برو تو تلگرام گروه مانسترز بنویس سلام', chrome)).toBe('rule:browser:web_app');
+    // "channel" alone belongs to Slack; naming the web app wins.
+    expect(route('post this in the launch channel on Discord', chrome)).toBe(
+      'rule:browser:web_app',
+    );
+    // The app's own browser isn't logged in to anything.
+    expect(route('Go to the Monsters group on Telegram and send hi', openPane)).toBeNull();
+    expect(route('Go to the Monsters group on Telegram', chrome, mentioned)).toBeNull();
+  });
 });
 
 describe('buildBrowserTools', () => {
@@ -133,6 +149,102 @@ describe('buildBrowserTools', () => {
     });
     return { tools, call, emit };
   };
+
+  it('hands a screenshot of a page with no text to the model as an image', async () => {
+    const tiny =
+      'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==';
+    const { tools } = makeTools({
+      ok: true,
+      result: {
+        tabId: 't1',
+        url: 'https://x.com/i/chat',
+        title: 'Chat',
+        markdown: '',
+        screenshot: tiny,
+        page: { visibility: 'visible', textLength: 71, readMode: 'screenshot' },
+      },
+    });
+    const result = (await tools.browserRead.execute({}, { toolCallId: 'tc-1' })) as Record<
+      string,
+      unknown
+    >;
+    expect(typeof result.screenshotId).toBe('string');
+    expect(result).not.toHaveProperty('screenshot');
+    expect(result.pageShowedNothing).toBeUndefined();
+
+    const parts = tools.browserRead.toModelContent!(result);
+    expect(parts).toHaveLength(2);
+    expect(parts![0]).toMatchObject({ type: 'text' });
+    expect(String((parts![0] as { text: string }).text)).not.toContain('screenshotId');
+    expect(parts![1]).toMatchObject({ type: 'file-data', mediaType: 'image/jpeg' });
+
+    // A read without a screenshot goes to the model as plain JSON.
+    expect(tools.browserRead.toModelContent!({ type: 'browser_read' })).toBeNull();
+  });
+
+  it('tells the model plainly when the page showed nothing (no guessing)', async () => {
+    const empty = makeTools({
+      ok: true,
+      result: {
+        tabId: 't1',
+        url: 'https://x.com/messages',
+        title: 'Messages',
+        markdown: '',
+        truncated: false,
+        page: { visibility: 'hidden', textLength: 12, shownInWindow: true },
+      },
+    });
+    const result = (await empty.tools.browserRead.execute({}, { toolCallId: 'tc-1' })) as Record<
+      string,
+      unknown
+    >;
+    expect(result.pageShowedNothing).toBe(true);
+    expect(String(result.pageNote)).toContain('Never describe or guess');
+
+    const full = makeTools({
+      ok: true,
+      result: { tabId: 't1', url: 'https://x.com', title: 'X', markdown: 'x'.repeat(500), page: { textLength: 900 } },
+    });
+    const fullResult = (await full.tools.browserRead.execute({}, { toolCallId: 'tc-2' })) as Record<
+      string,
+      unknown
+    >;
+    expect(fullResult.pageShowedNothing).toBeUndefined();
+  });
+
+  it("turns a Send click in the user's Chrome into an approval, and never lets the model approve", async () => {
+    const call = jest.fn().mockResolvedValue({
+      ok: true,
+      result: { needsApproval: true, tabId: 't9', ref: 'f4.e2', label: 'Send', url: 'https://x.com/i/chat' },
+    });
+    const prepareCommitClick = jest.fn().mockResolvedValue({
+      type: 'chrome_click',
+      pendingId: 'p1',
+      requiresConfirmation: true,
+    });
+    const tools = buildBrowserTools({
+      bridge: { call },
+      userId: 'user-1',
+      organizationId: 'org-1',
+      conversationId: 'conv-1',
+      emit: jest.fn(),
+      prepareCommitClick,
+    });
+
+    const result = await tools.browserClick.execute(
+      { tabId: 't9', ref: 'f4.e2', approvedLabel: 'Send' },
+      { toolCallId: 'tc-1' },
+    );
+
+    expect(call.mock.calls[0][0].arguments).toEqual({ tabId: 't9', ref: 'f4.e2' });
+    expect(prepareCommitClick).toHaveBeenCalledWith({
+      tabId: 't9',
+      ref: 'f4.e2',
+      label: 'Send',
+      url: 'https://x.com/i/chat',
+    });
+    expect(result).toEqual({ type: 'chrome_click', pendingId: 'p1', requiresConfirmation: true });
+  });
 
   it('frames snapshot content as untrusted page data', async () => {
     const { tools, call } = makeTools({
@@ -252,5 +364,24 @@ describe('redactBrowserTracePayload', () => {
       untrustedPageContent: '[redacted page content]',
       ok: true,
     });
+  });
+});
+
+describe('buildConnectChromeTool', () => {
+  it('asks the user to connect their Chrome for the named site', async () => {
+    const tool = buildConnectChromeTool();
+    const result = (await tool.execute({ site: 'gmail.com' }, {} as never)) as Record<
+      string,
+      unknown
+    >;
+    expect(result).toEqual(
+      expect.objectContaining({
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationType: 'chrome_extension',
+        integrationName: 'Chrome',
+        scope: 'gmail.com',
+      }),
+    );
   });
 });

@@ -7,6 +7,7 @@ import {
   embed,
   isStepCount,
   type ModelMessage,
+  type StepResult,
   type PrepareStepFunction,
 } from 'ai';
 import { withTracing } from '@posthog/ai';
@@ -42,6 +43,8 @@ export interface ChatCompletionRequest {
   messages: Array<{
     role: 'system' | 'user' | 'assistant';
     content: MessageContent;
+    /** Per-message provider settings, e.g. a prompt-cache breakpoint. */
+    providerOptions?: Record<string, JsonObject>;
   }>;
   maxOutputTokens?: number;
   instructions?: string;
@@ -67,7 +70,16 @@ export interface ToolDefinition {
    * event still carries the full result for the client.
    */
   toModelOutput?: (result: unknown) => JsonValue;
+  /**
+   * Text and images for the model (e.g. a page screenshot). Null falls back
+   * to toModelOutput, or the result as JSON.
+   */
+  toModelContent?: (result: unknown) => ToolModelContentPart[] | null;
 }
+
+export type ToolModelContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'file-data'; data: string; mediaType: string };
 
 export interface StreamTimeoutConfig {
   totalMs: number;
@@ -85,6 +97,23 @@ export interface LlmAnalyticsContext {
 
 type PosthogTracedModel = Parameters<typeof withTracing>[0];
 
+/**
+ * Stops at `maxSteps`, or at `extend.maxSteps` once any step has called one of
+ * `extend.toolNames`.
+ */
+export function stopAfterStepBudget(
+  maxSteps: number,
+  extend: { maxSteps: number; toolNames: ReadonlySet<string> },
+) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return ({ steps }: { steps: ReadonlyArray<StepResult<any>> }): boolean => {
+    const extended = steps.some((step) =>
+      step.toolCalls.some((call) => extend.toolNames.has(call.toolName)),
+    );
+    return steps.length >= (extended ? Math.max(maxSteps, extend.maxSteps) : maxSteps);
+  };
+}
+
 // AI SDK 7 requires an explicit tool-set argument; our tools are built dynamically.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AiPrepareStepFunction = PrepareStepFunction<Record<string, any>>;
@@ -92,6 +121,12 @@ export type AiPrepareStepFunction = PrepareStepFunction<Record<string, any>>;
 export interface ChatWithToolsRequest extends ChatCompletionRequest {
   tools: Record<string, ToolDefinition>;
   maxSteps?: number;
+  /**
+   * A bigger step budget that starts once the model calls one of these tools.
+   * A chat routed as a quick answer can turn into browser work, and a page
+   * takes many steps (snapshot, click, snapshot, type).
+   */
+  extendSteps?: { maxSteps: number; toolNames: ReadonlySet<string> };
   toolChoice?: 'auto' | 'none' | 'required';
   /**
    * Progressive disclosure: the full `tools` set is registered with the model,
@@ -148,6 +183,13 @@ export const CLIENT_TOOL_STREAM_TIMEOUT: StreamTimeoutConfig = {
  * rendering inside one tool call, and the chunk timer keeps running meanwhile.
  * The total stays under the gateway's 15-minute chat stream budget.
  */
+/** Background jobs run unattended and take many tool steps; nobody waits on them. */
+export const BACKGROUND_JOB_STREAM_TIMEOUT: StreamTimeoutConfig = {
+  totalMs: 10 * 60 * 1000,
+  stepMs: 3 * 60 * 1000,
+  chunkMs: 2 * 60 * 1000,
+};
+
 export const ARTIFACT_STREAM_TIMEOUT: StreamTimeoutConfig = {
   totalMs: 8 * 60 * 1000,
   stepMs: 5 * 60 * 1000,
@@ -438,12 +480,18 @@ export class VercelAiService implements OnModuleDestroy {
             abortSignal: options?.abortSignal,
           });
         },
-        ...(toolDef.toModelOutput
+        ...(toolDef.toModelOutput || toolDef.toModelContent
           ? {
-              toModelOutput: ({ output }: { output: unknown }) => ({
-                type: 'json' as const,
-                value: toolDef.toModelOutput!(output),
-              }),
+              toModelOutput: ({ output }: { output: unknown }) => {
+                const content = toolDef.toModelContent?.(output);
+                if (content) return { type: 'content' as const, value: content };
+                return {
+                  type: 'json' as const,
+                  value: toolDef.toModelOutput
+                    ? toolDef.toModelOutput(output)
+                    : ((output ?? null) as JsonValue),
+                };
+              },
             }
           : {}),
       };
@@ -474,13 +522,13 @@ export class VercelAiService implements OnModuleDestroy {
         tools: aiTools,
         toolChoice: request.toolChoice,
         providerOptions: request.providerOptions,
-        stopWhen: isStepCount(request.maxSteps ?? 3),
+        stopWhen: request.extendSteps
+          ? stopAfterStepBudget(request.maxSteps ?? 3, request.extendSteps)
+          : isStepCount(request.maxSteps ?? 3),
         // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
         // re-expands the visible set on later steps (e.g. after load_tools runs).
         ...(request.activeTools ? { activeTools: request.activeTools } : {}),
-        ...(prepareStep
-          ? { prepareStep: prepareStep as PrepareStepFunction<typeof aiTools> }
-          : {}),
+        ...(prepareStep ? { prepareStep: prepareStep as PrepareStepFunction<typeof aiTools> } : {}),
         abortSignal: request.abortSignal,
         timeout: request.timeout ?? OPENROUTER_STREAM_TIMEOUT,
       });

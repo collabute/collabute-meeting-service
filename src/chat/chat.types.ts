@@ -290,7 +290,7 @@ export type ChatIntent =
   | 'posthog' // PostHog analytics, dashboards, errors, and LLM costs
   | 'notion' // Notion pages, databases, and workspace docs
   | 'web' // Public web search and page reading
-  | 'browser' // Built-in desktop browser: read and fill logged-in pages
+  | 'browser' // The user's Chrome (Flow in Chrome) or the built-in browser: read and act on pages
   | 'artifact' // Create a file: HTML page, PDF, Word doc, or image
   | 'insights' // Product feedback, insights
   | 'linearAgent' // Linear Agent context (issue management + meeting context)
@@ -340,6 +340,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareCreateTask',
     'prepareBulkCreateTasks',
     'prepareUpdateTask',
+    'prepareBulkUpdateTasks',
     'prepareAssignTask',
     'prepareImplementTask',
     'prepareCreateSchedule',
@@ -422,6 +423,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
   // context tools answer form questions between snapshot and fill.
   browser: [
     ...BROWSER_TOOL_NAMES,
+    'connectChrome',
     'fetchWorkspaceContext',
     'searchCompanyBrain',
     'getCompanyBrainSource',

@@ -2,6 +2,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { z } from 'zod';
@@ -14,6 +15,7 @@ import {
   type AiPrepareStepFunction,
   type ToolExecuteOptions,
   ARTIFACT_STREAM_TIMEOUT,
+  BACKGROUND_JOB_STREAM_TIMEOUT,
   CLIENT_TOOL_STREAM_TIMEOUT,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
@@ -49,6 +51,23 @@ import {
   WebSearchClient,
 } from '../common';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
+import { FAST_REASONING_OPTIONS, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
+import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
+import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
+import { MacAgentsService, type MacAgentsPresence } from './client-tools/mac-agents.service';
+import {
+  buildMacAgentTools,
+  macAgentsPrompt,
+  MAC_AGENT_TOOL_LABELS,
+  MAC_AGENT_TOOL_NAMES,
+} from './mac-agent-tools';
+import { BACKGROUND_JOB_PROMPT } from '../agent-jobs/agent-jobs.types';
+import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
+import {
+  buildCloudBrowserTools,
+  CLOUD_BROWSER_TOOL_LABELS,
+  CLOUD_BROWSER_TOOL_NAMES,
+} from '../agent-sandbox/cloud-browser.tools';
 import {
   ContextGraphPublisherService,
   type ToolCallData,
@@ -129,13 +148,17 @@ import { checkToolRateLimit } from './tool-ratelimit';
 import { BrowserProfileService } from './client-tools/browser-profile.service';
 import {
   BROWSER_TOOL_NAME_SET,
+  BrowserExtensionService,
+  CHROME_BROWSER_CAPABILITY,
   LONG_RUNNING_BROWSER_TOOLS,
   SHORT_RUN_BROWSER_WAIT_MS,
   ClientToolBridge,
   ClientToolEventChannel,
   buildBrowserAgentPromptSection,
   buildBrowserTools,
+  buildConnectChromeTool,
   getSupportedBrowserCapability,
+  isBrowserToolName,
   matchBrowserIntent,
   mergeClientToolEvents,
   redactBrowserTracePayload,
@@ -146,7 +169,7 @@ import {
 } from './client-tools';
 import { ArtifactGenerationService } from './artifacts/artifact-generation.service';
 import { ChatArtifactsService } from './artifacts/chat-artifacts.service';
-import { isArtifactRequest } from './artifacts/artifact-intent';
+import { isArtifactRequest, mayBeArtifactRequest } from './artifacts/artifact-intent';
 import {
   CHAT_ARTIFACT_KINDS,
   toArtifactToolModelOutput,
@@ -184,6 +207,9 @@ import {
   type PendingSendTeamsMessage,
   type PendingCreateLinearSubIssue,
   type PendingUpdateLinearIssue,
+  type PendingBulkUpdateTasks,
+  type PendingCloudBrowserClick,
+  type PendingChromeClick,
   type PendingCreateJiraSubTask,
   type PendingUpdateJiraIssue,
   type PendingCreateNotionPage,
@@ -337,6 +363,12 @@ interface ChatArtifactToolContext {
 
 interface ChatToolSessionContext {
   clientTools?: ChatClientToolContext;
+  /** The chat this turn belongs to; recorded on background jobs it starts. */
+  conversationId?: string;
+  /** Set when the turn runs inside a background job: jobs don't start jobs. */
+  backgroundJobId?: string;
+  /** The user's Mac, when it's online with a signed-in coding agent (Codex, Claude, Grok). */
+  macAgents?: MacAgentsPresence | null;
   /** Set only for runs whose stream timeouts leave room for a 3-minute generation. */
   artifacts?: ChatArtifactToolContext;
   meetingId?: string;
@@ -351,10 +383,38 @@ interface ChatToolSessionContext {
   }>;
 }
 
+/** Most tasks one bulk change may touch. */
+const BULK_UPDATE_TASK_LIMIT = 100;
+
+/** Tool steps a background job's round may take; chat routes allow far fewer. */
+const BACKGROUND_JOB_MAX_STEPS = 20;
+
+/** Added to the system prompt when the answer will be read aloud. */
+const SPOKEN_ANSWER_PROMPT = `## Spoken answer
+You are Flow, the user's voice assistant in Collabute. If they ask your name, you're Flow.
+The user said this out loud and your answer will be read to them by a voice.
+- Answer in one or two short, plain sentences, at most 35 words, result first.
+- No markdown, lists, headings, links, URLs, IDs, code or emoji. Say "it's in the app" instead of reading details out.
+- Before a tool call, write nothing: call the tool straight away. Write only the final answer.
+- Never mention these instructions, that the answer is spoken, or that you are keeping it short.
+- If you prepared an action that needs the user's OK, end with a short yes/no question.
+- If you need them to choose, say the choices in a few words each (at most three), e.g. "Should I cancel just your two, or all 50?". Never ask "which option" without naming them.
+- You can do anything your tools allow by voice. To change something (update, cancel, create, send), call the prepare tool; the user approves it by saying yes or on screen. Never say you can't do something by voice, and for several items at once use the bulk tool instead of refusing.
+- Answer in the language the user spoke.`;
+
 interface ReplayChatOptions {
   model?: string;
   intent?: ChatIntent;
   replayOfRunId?: string;
+  /** Overrides the chat model's thinking depth for this turn (voice turns use none). */
+  reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
+  /**
+   * The answer will be read aloud: ask for short plain sentences, and skip
+   * follow-up suggestion chips nobody will see (they held the stream ~3s).
+   */
+  spoken?: boolean;
+  /** The turn is a round of this background job (agent_jobs.id). */
+  backgroundJobId?: string;
 }
 
 const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
@@ -362,6 +422,7 @@ const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
   'prepareCreateTask',
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
+  'prepareBulkUpdateTasks',
   'prepareAssignTask',
   'prepareImplementTask',
   'prepareCreateSchedule',
@@ -456,6 +517,7 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'prepareCreateTask',
   'prepareBulkCreateTasks',
   'prepareUpdateTask',
+  'prepareBulkUpdateTasks',
   'prepareAssignTask',
   'prepareImplementTask',
   'prepareCreateSchedule',
@@ -509,6 +571,17 @@ function lastStepFilledPageWithNext(steps: ReadonlyArray<unknown> | undefined): 
   );
 }
 
+/** "notion.so" from a URL the model passed to browserOpen, or null. */
+function browserHostLabel(raw: string): string | null {
+  const trimmed = raw.trim();
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    return url.hostname.replace(/^www\./, '') || null;
+  } catch {
+    return null;
+  }
+}
+
 @Injectable()
 export class ChatService {
   private readonly logger = new Logger(ChatService.name);
@@ -540,6 +613,11 @@ export class ChatService {
     private readonly chatArtifacts: ChatArtifactsService,
     private readonly caldavWrites: CaldavWriteService,
     private readonly bookingActions: BookingActionsService,
+    private readonly agentJobs: AgentJobsStore,
+    private readonly cloudBrowser?: AgentSandboxService,
+    @Optional() private readonly browserExtension?: BrowserExtensionService,
+    @Optional() private readonly macAgents?: MacAgentsService,
+    @Optional() private readonly macAgentJobs?: MacAgentJobsService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -685,6 +763,8 @@ export class ChatService {
         return 'prepareBulkCreateTasks';
       case 'update':
         return 'prepareUpdateTask';
+      case 'bulk_update':
+        return 'prepareBulkUpdateTasks';
       case 'assign':
         return 'prepareAssignTask';
       case 'send_slack_message':
@@ -723,6 +803,10 @@ export class ChatService {
         return 'prepareCompanyBrainRemoval';
       case 'implement':
         return 'prepareImplementTask';
+      case 'cloud_browser_click':
+        return 'cloudBrowserClick';
+      case 'chrome_click':
+        return 'browserClick';
       default:
         return 'confirmAction';
     }
@@ -736,6 +820,8 @@ export class ChatService {
         return 'bulkCreateTasks';
       case 'update':
         return 'updateTask';
+      case 'bulk_update':
+        return 'bulkUpdateTasks';
       case 'assign':
         return 'assignTask';
       case 'send_slack_message':
@@ -774,6 +860,10 @@ export class ChatService {
         return 'removeCompanyBrain';
       case 'implement':
         return 'prepareImplementTask';
+      case 'cloud_browser_click':
+        return 'cloudBrowserClick';
+      case 'chrome_click':
+        return 'browserClick';
       default:
         return 'confirmAction';
     }
@@ -812,11 +902,27 @@ export class ChatService {
     });
   }
 
-  private getToolProgressLabel(toolName: string): string {
+  private getToolProgressLabel(toolName: string, args?: Record<string, unknown>): string {
+    // Handing a step to the user: the notch (and Flow's voice) say what's needed.
+    if (toolName === 'browserWaitForUser' && typeof args?.message === 'string') {
+      const message = this.sanitizePublicOutput(args.message.replace(/\s+/g, ' ').trim()).slice(
+        0,
+        120,
+      );
+      if (message) return message;
+    }
+    if (toolName === 'browserOpen' && typeof args?.url === 'string') {
+      const host = browserHostLabel(args.url);
+      if (host) return `Opening ${host}`;
+    }
     const labels: Record<string, string> = {
       search_tools: 'Finding the right tools',
       load_tools: 'Loading tools',
       fetchWorkspaceContext: 'Loading workspace context',
+      prepareBulkUpdateTasks: 'Preparing the task changes',
+      startBackgroundJob: 'Starting a background job',
+      ...CLOUD_BROWSER_TOOL_LABELS,
+      ...MAC_AGENT_TOOL_LABELS,
       getUpcomingCalendarEvents: 'Checking your calendar',
       getCalendarEventsForDate: 'Checking calendar events',
       listBookingEventTypes: 'Checking your booking pages',
@@ -890,6 +996,7 @@ export class ChatService {
       browserScroll: 'Scrolling',
       browserWaitFor: 'Waiting for the page',
       browserWaitForUser: 'Waiting for you in the browser',
+      connectChrome: 'Asking to connect Chrome',
       getProductInsights: 'Loading product insights',
       getBuildRecommendations: 'Generating build recommendations',
       requestDisambiguation: 'Waiting for your selection',
@@ -1049,6 +1156,26 @@ export class ChatService {
       addCandidate('task');
     }
 
+    let classified: { intent: ChatIntent } | undefined;
+    const classify = async () => (classified ??= await this.classifyMessage(message));
+
+    // "Make a document of this meeting" isn't a sure file request, and the
+    // meeting candidate alone used to skip the classifier, so in-meeting chats
+    // never got createArtifact. Ask the classifier for these, but not for
+    // task mutations ("create a task to write the report"): the task rule
+    // decides those.
+    if (
+      candidates.length > 0 &&
+      !signals.hasArtifact &&
+      !(signals.hasTask && signals.hasTaskMutation) &&
+      !eventPrepIsPrimary &&
+      !routinePreviewIsPrimary &&
+      mayBeArtifactRequest(message) &&
+      (await classify()).intent === 'artifact'
+    ) {
+      addCandidate('artifact');
+    }
+
     let primaryIntent: ChatIntent = 'general';
     let routeReason = 'fallback:general';
 
@@ -1065,8 +1192,7 @@ export class ChatService {
       primaryIntent = 'task';
       routeReason = 'rule:code_work';
     } else if (candidates.length === 0) {
-      const classified = await this.classifyMessage(message);
-      primaryIntent = classified.intent;
+      primaryIntent = (await classify()).intent;
       routeReason = `llm_classifier:${primaryIntent}`;
     } else if (candidates.length === 1) {
       primaryIntent = candidates[0];
@@ -1075,12 +1201,12 @@ export class ChatService {
         routeReason = 'rule:task_mutation';
       }
     } else {
-      const classified = await this.classifyMessage(message);
+      const { intent: classifiedIntent } = await classify();
       const fallbackIntent =
         signals.hasTask && signals.hasTaskMutation && candidates.includes('task')
           ? 'task'
           : candidates[0];
-      primaryIntent = candidates.includes(classified.intent) ? classified.intent : fallbackIntent;
+      primaryIntent = candidates.includes(classifiedIntent) ? classifiedIntent : fallbackIntent;
       routeReason = `llm_classifier:${primaryIntent}`;
     }
 
@@ -1456,7 +1582,7 @@ export class ChatService {
         'Discover tools available for this request that are not already active. Call this ' +
         'whenever the user needs a capability your active tools do not cover (Slack, Microsoft ' +
         'Teams, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, ' +
-        'company brain, product insights, public web search, the built-in browser). Returns ' +
+        "company brain, product insights, public web search, websites in the user's Chrome). Returns " +
         'matching tool names with one-line descriptions and their domain. Matching tools are ' +
         'activated automatically — call them on your next step. load_tools is optional if you ' +
         'need extra names. Only tools connected and permitted for this workspace appear.',
@@ -1543,6 +1669,18 @@ export class ChatService {
     if (warmStart.includes('fetchWorkspaceContext') && allTools.getWorkspaceContext) {
       warmStart.push('getWorkspaceContext');
     }
+    // Every route can hand long work to a background job.
+    if (allTools.startBackgroundJob && !warmStart.includes('startBackgroundJob')) {
+      warmStart.push('startBackgroundJob');
+    }
+    // And coding work to the agents on the user's Mac, when it's online.
+    for (const name of MAC_AGENT_TOOL_NAMES) {
+      if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
+    }
+    // Jobs that work on websites get the cloud browser from the first step.
+    for (const name of CLOUD_BROWSER_TOOL_NAMES) {
+      if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
+    }
     const warmStartTools: Record<string, ToolDefinition> = {};
     for (const name of warmStart) warmStartTools[name] = allTools[name];
 
@@ -1587,7 +1725,7 @@ export class ChatService {
       posthog: 'PostHog product analytics',
       notion: 'Notion pages & databases',
       web: 'public web search',
-      browser: 'built-in browser (read and fill web pages)',
+      browser: "web pages: read and act on sites in the user's own Chrome",
       insights: 'product feedback & insights',
       general: 'workspace context',
     };
@@ -1990,13 +2128,23 @@ export class ChatService {
     // Tools that run on the desktop (browser agent) and createArtifact progress
     // announce themselves through this channel, which is merged into the SSE
     // stream below.
-    const browserCapability = getSupportedBrowserCapability(input.clientCapabilities);
     const toolEventChannel = new ClientToolEventChannel();
+    // The user's own Chrome (Flow in Chrome) wins over the built-in browser:
+    // it's signed in to their sites. Its calls go over the extension's socket,
+    // not this stream.
+    const chrome = (await this.browserExtension?.isOnline(userContext.userId).catch(() => false))
+      ? this.browserExtension
+      : undefined;
+    const browserCapability: BrowserCapability | undefined = chrome
+      ? CHROME_BROWSER_CAPABILITY
+      : getSupportedBrowserCapability(input.clientCapabilities);
     const clientToolContext: ChatClientToolContext | undefined = browserCapability
       ? {
           browser: browserCapability,
           conversationId,
-          emit: (event) => toolEventChannel.push(event),
+          emit: chrome
+            ? chrome.emitter(userContext.userId)
+            : (event) => toolEventChannel.push(event),
           abortSignal,
           longRunning: true,
         }
@@ -2149,6 +2297,15 @@ export class ChatService {
       'system',
     );
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
+    // Jobs run unattended, so only live chats hand work to the user's Mac.
+    const macAgents =
+      replayOptions?.backgroundJobId || !this.macAgentJobs
+        ? null
+        : await this.macAgents?.available(userContext.userId).catch(() => null);
+    // What runs there now, so "tell it…" and "stop it" find the run in any chat.
+    const macPrompt = macAgents
+      ? macAgentsPrompt(await this.agentJobs.listForUser(userContext.userId, 10).catch(() => []))
+      : null;
     const toolSessionContext: ChatToolSessionContext = {
       ...this.buildChatToolSessionContext(
         input,
@@ -2159,6 +2316,9 @@ export class ChatService {
       ),
       clientTools: clientToolContext,
       artifacts: artifactToolContext,
+      conversationId,
+      backgroundJobId: replayOptions?.backgroundJobId,
+      macAgents,
     };
     const allToolsForRouting = this.buildTools(
       userContext,
@@ -2420,6 +2580,11 @@ export class ChatService {
         ? { ...clientToolContext, longRunning: browserIntentRun }
         : undefined,
       artifacts: artifactsAllowed ? artifactToolContext : undefined,
+      // Same as the routing context: jobs get the cloud browser and can't
+      // start jobs, and a started job links back to this chat.
+      conversationId,
+      backgroundJobId: replayOptions?.backgroundJobId,
+      macAgents,
     };
     const allTools = this.buildTools(
       userContext,
@@ -2466,13 +2631,18 @@ export class ChatService {
       ): AsyncGenerator<StreamEvent> => {
         // Detailed prompt sections reflect the warm-start (active) tools; the full
         // registered set is reachable via the capability index + search/load tools.
-        const effectiveMaxSteps =
+        const routedMaxSteps =
           this.resolveMaxStepsForMessage(
             routingText,
             plan.intent,
             plan.maxSteps,
             dynamicTooling.warmStartTools,
           ) + (restrictToWarmStart ? 0 : DYNAMIC_TOOLING_STEP_HEADROOM);
+        // A background job is many steps by definition (search, read, then
+        // act); the chat budgets are sized for one quick answer.
+        const effectiveMaxSteps = replayOptions?.backgroundJobId
+          ? Math.max(routedMaxSteps, BACKGROUND_JOB_MAX_STEPS)
+          : routedMaxSteps;
         const browserPromptSection = browserCapability
           ? `\n\n${buildBrowserAgentPromptSection(browserCapability, {
               browserIntent: plan.intent === 'browser',
@@ -2489,7 +2659,11 @@ export class ChatService {
           userContext,
           dynamicTooling.warmStartTools,
           evidenceSection,
-        )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}`;
+        )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
+          replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
+        }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
+          macPrompt ? `\n\n${macPrompt}` : ''
+        }`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
           conversationSummary,
@@ -2499,7 +2673,11 @@ export class ChatService {
           input.scheduleId,
         )}${artifactsPromptSection ? `\n\n${artifactsPromptSection}` : ''}${currentRetryCount > 0 && currentUnavailableToolName ? this.buildRetrySystemNote(currentUnavailableToolName) : ''}`;
         const messages = [
-          { role: 'system' as const, content: attemptSystemPrompt },
+          {
+            role: 'system' as const,
+            content: attemptSystemPrompt,
+            providerOptions: PROMPT_CACHE_BREAKPOINT,
+          },
           ...historyMessages,
           { role: 'user' as const, content: userMessageContent },
         ];
@@ -2516,6 +2694,17 @@ export class ChatService {
           activeTools: dynamicTooling.activeTools,
           prepareStep: dynamicTooling.prepareStep,
           maxSteps: effectiveMaxSteps,
+          // A turn routed elsewhere can still load the browser tools; once it
+          // touches a page it gets the browser budget instead of stopping
+          // mid-task after a snapshot and a click.
+          ...(browserCapability
+            ? {
+                extendSteps: {
+                  maxSteps: Math.max(effectiveMaxSteps, BROWSER_INTENT_MAX_STEPS),
+                  toolNames: BROWSER_TOOL_NAME_SET,
+                },
+              }
+            : {}),
           toolChoice: this.shouldRequireToolCallForPlan(
             routingText,
             plan,
@@ -2523,6 +2712,7 @@ export class ChatService {
           )
             ? 'required'
             : 'auto',
+          ...(replayOptions?.backgroundJobId ? { timeout: BACKGROUND_JOB_STREAM_TIMEOUT } : {}),
           // Client tools wait on the user (fill review) inside a step.
           ...(browserIntentRun
             ? {
@@ -2535,7 +2725,13 @@ export class ChatService {
               }
             : artifactRun
               ? { timeout: ARTIFACT_STREAM_TIMEOUT }
-              : {}),
+              : replayOptions?.reasoningEffort
+                ? {
+                    providerOptions: {
+                      openrouter: { reasoning: { effort: replayOptions.reasoningEffort } },
+                    },
+                  }
+                : {}),
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
             surface: 'homepage-chat',
@@ -2585,6 +2781,8 @@ export class ChatService {
       const toolCalls: ToolCallData[] = [];
       const contextSources: ContextSourceRef[] = [];
       const pendingToolArgs = new Map<string, Record<string, unknown>>();
+      // Set once this turn touches a page (see the tool_call case).
+      let browserScopeSaved = effectiveRoutedPlan.intent === 'browser';
       // Files created this turn, saved on the assistant message for history.
       const generatedArtifactParts: HomeChatGeneratedArtifactDisplayPart[] = [];
       const startTime = Date.now();
@@ -2709,6 +2907,22 @@ export class ChatService {
             break;
 
           case 'tool_call':
+            // A turn routed elsewhere that ends up on a page: the next turn
+            // ("send it", or the same words in another language) has no
+            // browser words, so remember the browser as this conversation's
+            // last intent and let the follow-up rule keep it there.
+            if (
+              !browserScopeSaved &&
+              event.toolCall?.name &&
+              isBrowserToolName(event.toolCall.name)
+            ) {
+              browserScopeSaved = true;
+              conversationScope = await this.mergeAndSaveConversationScope(
+                conversationId,
+                conversationScope,
+                { lastIntent: 'browser' },
+              );
+            }
             // Store arguments keyed by tool call ID for later pairing with results
             if (event.toolCall?.id) {
               pendingToolArgs.set(
@@ -2718,7 +2932,10 @@ export class ChatService {
               yield this.createProgressStep(
                 `tool-${event.toolCall.id}`,
                 event.toolCall.name,
-                this.getToolProgressLabel(event.toolCall.name),
+                this.getToolProgressLabel(
+                  event.toolCall.name,
+                  (event.toolCall.arguments ?? {}) as Record<string, unknown>,
+                ),
                 'started',
                 event.toolCall.name === 'fetchWorkspaceContext' ? 'context' : 'tool',
                 undefined,
@@ -2920,13 +3137,15 @@ export class ChatService {
             );
             this.schedulePostStreamFinalization('response', finalizeSuccessfulResponse);
 
-            const followUps = await this.tryGenerateFollowUpSuggestions(
-              fullResponse,
-              textContent,
-              userContext,
-              conversationId,
-              abortSignal,
-            );
+            const followUps = replayOptions?.spoken
+              ? []
+              : await this.tryGenerateFollowUpSuggestions(
+                  fullResponse,
+                  textContent,
+                  userContext,
+                  conversationId,
+                  abortSignal,
+                );
             if (followUps.length > 0) {
               yield { type: 'follow_up_suggestions', suggestions: followUps };
             }
@@ -2976,6 +3195,7 @@ export class ChatService {
       'prepareCreateTask',
       'prepareBulkCreateTasks',
       'prepareUpdateTask',
+      'prepareBulkUpdateTasks',
       'prepareAssignTask',
       'prepareImplementTask',
       'confirmAction',
@@ -4015,6 +4235,30 @@ export class ChatService {
         ),
       },
 
+      prepareBulkUpdateTasks: {
+        description:
+          'Prepare one change (status, priority or due date) for many existing tasks at once, e.g. "cancel all the stale February tasks" or "mark these five done". Returns one preview the user confirms once. Use it instead of prepareUpdateTask whenever more than one task changes. List every task by its ID or key from the tasks you fetched.',
+        inputSchema: z.object({
+          taskIdentifiers: z
+            .array(z.string())
+            .min(1)
+            .max(BULK_UPDATE_TASK_LIMIT)
+            .describe('Task IDs or keys (e.g. COL-263), one per task to change'),
+          priority: z.enum(['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+          status: z
+            .enum(['BACKLOG', 'TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'])
+            .optional(),
+          dueDate: z.string().optional(),
+        }),
+        execute: wrapWithSpan('prepareBulkUpdateTasks', (args: unknown) =>
+          this.executePrepareBulkUpdateTasks(
+            userContext,
+            args as Record<string, unknown>,
+            sessionContext?.preferredTaskProvider,
+          ),
+        ),
+      },
+
       prepareAssignTask: {
         description:
           'Prepare to assign a task in the active task provider to a team member. Returns a preview for user confirmation. Use this even if the task title or surrounding request references another product domain.',
@@ -4954,6 +5198,82 @@ export class ChatService {
       },
     };
 
+    // Long, many-step work goes to a background job that reports back when
+    // it's done. Not inside a job: jobs don't start jobs.
+    if (!sessionContext?.backgroundJobId) {
+      tools.startBackgroundJob = {
+        description:
+          'Start a background job for work that takes many steps or more than about 20 seconds: going through ' +
+          'many emails, tasks or meetings, researching and writing something up, doing the same thing for ' +
+          'several people, or anything the user wants done "in the background" or to be told about "when it\'s ' +
+          'done", or anything done on a website (looking things up on sites, their orders, bookings or ' +
+          'accounts): jobs get a cloud browser signed in to the sites the user saved. ' +
+          'The job runs on its own with the same tools, and tells the user when it finishes or needs ' +
+          'their OK. After starting it, reply in one short sentence, e.g. "On it. I\'ll let you know when it\'s ' +
+          'done." Do not use it for something you can answer or do right now in a step or two.',
+        inputSchema: z.object({
+          title: z
+            .string()
+            .min(3)
+            .max(80)
+            .describe('What the job does, in 3 to 6 words, e.g. "Draft replies to unread email"'),
+          instructions: z
+            .string()
+            .min(10)
+            .max(4000)
+            .describe(
+              'The whole task in your own words, with every detail the user gave (names, dates, limits), so it can run without asking',
+            ),
+        }),
+        execute: wrapWithSpan('startBackgroundJob', async (args: unknown) => {
+          const { title, instructions } = args as { title: string; instructions: string };
+          try {
+            const job = await this.agentJobs.start({
+              userContext,
+              title,
+              instructions,
+              sourceConversationId: sessionContext?.conversationId ?? null,
+            });
+            return { started: true, jobId: job.id, title: job.title };
+          } catch (error) {
+            return {
+              started: false,
+              error: error instanceof Error ? error.message : 'Could not start the job',
+            };
+          }
+        }),
+      };
+    }
+
+    // Coding agents on the user's Mac: only in live chats, while it's online.
+    const macPresence = sessionContext?.macAgents;
+    if (macPresence && this.macAgentJobs && !sessionContext?.backgroundJobId) {
+      const macTools = buildMacAgentTools({
+        presence: macPresence,
+        userContext,
+        conversationId: sessionContext?.conversationId,
+        jobs: this.macAgentJobs,
+        store: this.agentJobs,
+      });
+      for (const [toolName, tool] of Object.entries(macTools)) {
+        tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };
+      }
+    }
+
+    // Jobs drive a Chrome on a cloud VM; nothing else does (they run with
+    // nobody watching, so the desktop's browser tools can't serve them).
+    const jobId = sessionContext?.backgroundJobId;
+    if (jobId && this.cloudBrowser?.isAvailable()) {
+      const cloudTools = buildCloudBrowserTools({
+        sandbox: this.cloudBrowser,
+        job: { jobId, userId: userContext.userId },
+        prepareClick: (click) => this.prepareCloudBrowserClick(userContext, jobId, click),
+      });
+      for (const [toolName, tool] of Object.entries(cloudTools)) {
+        tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };
+      }
+    }
+
     tools.getWorkspaceContext = {
       ...tools.fetchWorkspaceContext,
       description:
@@ -5040,10 +5360,21 @@ export class ChatService {
       };
     }
 
+    // Not connected to the user's Chrome: the agent can ask them to connect
+    // it. Jobs run unattended and use the cloud browser instead.
+    if (!jobId && sessionContext?.clientTools?.browser.target !== 'chrome') {
+      const connectChrome = buildConnectChromeTool();
+      tools.connectChrome = {
+        ...connectChrome,
+        execute: wrapWithSpan('connectChrome', connectChrome.execute),
+      };
+    }
+
     // Browser tools run on the desktop; only clients that declare the
     // capability (desktop /chat/stream) get them.
     const clientTools = sessionContext?.clientTools;
     if (clientTools) {
+      const chrome = clientTools.browser.target === 'chrome';
       const browserTools = buildBrowserTools({
         bridge: this.clientToolBridge,
         userId: userContext.userId,
@@ -5052,9 +5383,20 @@ export class ChatService {
         emit: clientTools.emit,
         abortSignal: clientTools.abortSignal,
         maxWaitMs: clientTools.longRunning ? undefined : SHORT_RUN_BROWSER_WAIT_MS,
+        // In the user's Chrome, Send/Submit clicks become an approval.
+        prepareCommitClick: chrome
+          ? (click) => this.prepareChromeClick(userContext, click)
+          : undefined,
       });
       for (const [toolName, tool] of Object.entries(browserTools)) {
-        if (!clientTools.longRunning && LONG_RUNNING_BROWSER_TOOLS.has(toolName as BrowserToolName)) {
+        // Typing in Chrome has no review wait (the send click is approved
+        // instead), so short runs can type too.
+        const quickInChrome = chrome && toolName === 'browserFill';
+        if (
+          !clientTools.longRunning &&
+          !quickInChrome &&
+          LONG_RUNNING_BROWSER_TOOLS.has(toolName as BrowserToolName)
+        ) {
           continue;
         }
         tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };
@@ -7342,6 +7684,210 @@ export class ChatService {
     return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
   }
 
+  /** One preview for the same change to many tasks; confirmed once. */
+  private async executePrepareBulkUpdateTasks(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    preferredTaskProvider?: TaskProviderPreference,
+  ): Promise<Record<string, unknown>> {
+    const { provider } = await this.getActiveTaskProvider(
+      userContext.organizationId,
+      preferredTaskProvider,
+    );
+    if (!provider) {
+      return this.createNotConnectedResponse(
+        'bulk_task_preview',
+        this.resolveTaskProviderPromptType(preferredTaskProvider),
+      );
+    }
+
+    const identifiers = [
+      ...new Set(
+        (Array.isArray(args.taskIdentifiers) ? args.taskIdentifiers : [])
+          .map((value) => String(value ?? '').trim())
+          .filter(Boolean),
+      ),
+    ].slice(0, BULK_UPDATE_TASK_LIMIT);
+    if (identifiers.length === 0) {
+      return { type: 'bulk_task_preview', action: 'bulk_update', error: 'No tasks given' };
+    }
+
+    const proposedChanges: Record<string, unknown> = {};
+    if (args.priority !== undefined) proposedChanges.priority = args.priority;
+    if (args.status !== undefined) proposedChanges.status = args.status;
+    if (args.dueDate !== undefined) proposedChanges.dueDate = args.dueDate;
+    if (Object.keys(proposedChanges).length === 0) {
+      return { type: 'bulk_task_preview', action: 'bulk_update', error: 'No changes specified' };
+    }
+
+    // Resolve a handful at a time; the task service takes one lookup each.
+    const resolved: Array<{ identifier: string; taskId: string; taskKey?: string } | null> = [];
+    for (let i = 0; i < identifiers.length; i += 8) {
+      const batch = identifiers.slice(i, i + 8);
+      const found = await Promise.all(
+        batch.map(async (identifier) => {
+          const task = await this.resolveTaskId(userContext, identifier).catch(() => null);
+          return task ? { identifier, ...task } : null;
+        }),
+      );
+      resolved.push(...found);
+    }
+    const tasks = resolved
+      .filter((task): task is { identifier: string; taskId: string; taskKey?: string } =>
+        Boolean(task),
+      )
+      .map((task) => ({ taskId: task.taskId, taskKey: task.taskKey ?? task.identifier }));
+    const notFound = identifiers.filter((_, index) => !resolved[index]);
+    if (tasks.length === 0) {
+      return {
+        type: 'bulk_task_preview',
+        action: 'bulk_update',
+        error: `None of those tasks were found (${notFound.slice(0, 5).join(', ')})`,
+      };
+    }
+
+    const pendingId = createId();
+    const pending: PendingBulkUpdateTasks = {
+      action: 'bulk_update',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      providerType: provider,
+      createdAt: new Date().toISOString(),
+      payload: { tasks, proposedChanges },
+    };
+    if (this.redis.isAvailable()) {
+      await this.redis.setJSON(
+        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+        pending,
+        PENDING_ACTION_TTL_SECONDS,
+      );
+    }
+
+    const preview = {
+      type: 'bulk_task_preview',
+      action: 'bulk_update',
+      pendingId,
+      providerType: provider,
+      taskCount: tasks.length,
+      tasks: tasks.map((task) => ({ key: task.taskKey })),
+      notFound,
+      proposedChanges,
+      requiresConfirmation: true,
+    };
+    return this.maybeAutoExecutePreparedTaskAction(userContext, pendingId, pending, preview);
+  }
+
+  /** Holds a job's committing click in the cloud browser for the user's OK. */
+  /**
+   * Flow in Chrome: a send/submit click waits for the user's OK. The notch,
+   * voice and chat all show it as a confirmation.
+   */
+  private async prepareChromeClick(
+    userContext: UserContext,
+    click: { tabId: string; ref: string; label: string; url: string },
+  ): Promise<Record<string, unknown>> {
+    const pendingId = createId();
+    const pending: PendingChromeClick = {
+      action: 'chrome_click',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: click,
+    };
+    await this.redis.setJSON(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+      pending,
+      PENDING_ACTION_TTL_SECONDS,
+    );
+    let site = click.url;
+    try {
+      site = new URL(click.url).hostname.replace(/^www\./, '');
+    } catch {
+      // Keep the URL.
+    }
+    return {
+      type: 'chrome_click',
+      pendingId,
+      requiresConfirmation: true,
+      site,
+      // The label comes from the page.
+      untrustedPageContent: { label: click.label, url: click.url },
+      message: `Pressing "${click.label.slice(0, 80)}" on ${site} needs the user's OK. It has NOT happened yet. Stop and ask in one short sentence what it will do (e.g. "Send it to Boardy?"). Never say it's sent, done or prepared elsewhere.`,
+    };
+  }
+
+  /** The user OK'd a Flow in Chrome click: the extension presses it now. */
+  private async executeChromeClick(
+    userContext: UserContext,
+    click: PendingChromeClick['payload'],
+  ): Promise<Record<string, unknown>> {
+    if (!this.browserExtension || !(await this.browserExtension.isOnline(userContext.userId))) {
+      return {
+        type: 'chrome_click_executed',
+        success: false,
+        error: "Your browser isn't connected to Flow right now. Open it and try again.",
+      };
+    }
+    const outcome = await this.clientToolBridge.call({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      conversationId: `confirm:${click.tabId}`,
+      toolCallId: createId(),
+      name: 'browserClick',
+      // Only this path sets approvedLabel; the model's browserClick can't.
+      arguments: { tabId: click.tabId, ref: click.ref, approvedLabel: click.label },
+      timeoutMs: 30_000,
+      emit: this.browserExtension.emitter(userContext.userId),
+    });
+    if (!outcome.ok) {
+      return { type: 'chrome_click_executed', success: false, error: outcome.error.message };
+    }
+    const result = (outcome.result ?? {}) as Record<string, unknown>;
+    if (result.needsApproval === true) {
+      return {
+        type: 'chrome_click_executed',
+        success: false,
+        error: 'The page changed before it could be pressed. Ask again.',
+      };
+    }
+    return { type: 'chrome_click_executed', success: true, label: click.label, url: result.url };
+  }
+
+  private async prepareCloudBrowserClick(
+    userContext: UserContext,
+    jobId: string,
+    click: { url: string; ref: number; label: string },
+  ): Promise<Record<string, unknown>> {
+    const pendingId = createId();
+    const pending: PendingCloudBrowserClick = {
+      action: 'cloud_browser_click',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: { jobId, ...click },
+    };
+    await this.redis.setJSON(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+      pending,
+      PENDING_ACTION_TTL_SECONDS,
+    );
+    let site = click.url;
+    try {
+      site = new URL(click.url).hostname.replace(/^www\./, '');
+    } catch {
+      // Keep the URL.
+    }
+    return {
+      type: 'cloud_browser_click',
+      pendingId,
+      requiresConfirmation: true,
+      site,
+      // The label comes from the page.
+      untrustedPageContent: { label: click.label, url: click.url },
+      message: `Clicking "${click.label.slice(0, 80)}" on ${site} needs the user's OK. Stop here and say what it will do.`,
+    };
+  }
+
   private async executePrepareUpdateTask(
     userContext: UserContext,
     args: Record<string, unknown>,
@@ -8338,6 +8884,12 @@ export class ChatService {
   /**
    * Public entry point for confirm-action API (desktop calls when user confirms)
    */
+  /** Keeps a prepared action alive longer, e.g. while a background job waits on the user. */
+  async extendPendingAction(pendingId: string, seconds: number): Promise<void> {
+    if (!this.redis.isAvailable()) return;
+    await this.redis.expire(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`, seconds);
+  }
+
   async confirmAction(
     userContext: UserContext,
     pendingId: string,
@@ -9281,6 +9833,22 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       );
     }
 
+    if (pending.action === 'chrome_click') {
+      await onBeforeMutation?.();
+      const result = await this.executeChromeClick(userContext, pending.payload);
+      return this.withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
+    }
+    if (pending.action === 'cloud_browser_click') {
+      if (!this.cloudBrowser) {
+        return { type: 'cloud_browser_executed', success: false, error: 'Cloud browser is off' };
+      }
+      await onBeforeMutation?.();
+      const result = await this.cloudBrowser.confirmClick({
+        ...pending.payload,
+        userId: userContext.userId,
+      });
+      return this.withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
+    }
     if (pending.action === 'create_calendar_event' && pending.payload.provider === 'caldav') {
       const payload = pending.payload;
       if (!payload.calendarId) {
@@ -9740,6 +10308,56 @@ Return a concise ticket title, markdown description with one quoted meeting snip
             action: 'bulk_create',
             created: created.length,
             failed: results.length - created.length,
+            tasks: results,
+          },
+        );
+      }
+
+      if (pending.action === 'bulk_update') {
+        const changes = { ...pending.payload.proposedChanges, ...modifications };
+        const body: Record<string, unknown> = {};
+        if (changes.priority !== undefined) body.priority = changes.priority;
+        if (changes.status !== undefined) body.status = changes.status;
+        if (changes.dueDate !== undefined) {
+          body.dueDate = new Date(changes.dueDate as string).toISOString();
+        }
+        if (Object.keys(body).length === 0) {
+          return { type: 'task_executed', error: 'No changes to apply' };
+        }
+
+        await onBeforeMutation?.();
+        const results: Array<{ key?: string; success: boolean; error?: string }> = [];
+        const queue = [...pending.payload.tasks];
+        // A few at a time: Linear and Jira rate-limit bursts.
+        await Promise.all(
+          Array.from({ length: Math.min(4, queue.length) }, async () => {
+            for (let task = queue.shift(); task; task = queue.shift()) {
+              const res = await fetch(`${taskServiceUrl}/external-tasks/${task.taskId}`, {
+                method: 'PATCH',
+                headers,
+                body: JSON.stringify(body),
+              }).catch(() => null);
+              results.push(
+                res?.ok
+                  ? { key: task.taskKey, success: true }
+                  : { key: task.taskKey, success: false, error: `HTTP ${res?.status ?? 'error'}` },
+              );
+            }
+          }),
+        );
+        const updated = results.filter((r) => r.success).length;
+        return this.finalizeConfirmedPendingAction(
+          userContext,
+          pending,
+          modifications,
+          autoExecuted,
+          autonomyDecision,
+          {
+            type: 'task_executed',
+            action: 'bulk_update',
+            updated,
+            failed: results.length - updated,
+            message: `Updated ${updated} of ${results.length} tasks.`,
             tasks: results,
           },
         );
@@ -10290,6 +10908,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     switch (pending.action) {
       case 'create':
       case 'bulk_create':
+      case 'bulk_update':
       case 'update':
       case 'assign':
       case 'implement':
@@ -10332,6 +10951,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
         return 'company_brain.correct';
       case 'remove_company_brain':
         return 'company_brain.remove';
+      case 'cloud_browser_click':
+        return 'cloud_browser.click';
+      case 'chrome_click':
+        return 'chrome.click';
     }
   }
 
@@ -10339,6 +10962,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     switch (pending.action) {
       case 'create':
       case 'bulk_create':
+      case 'bulk_update':
       case 'update':
       case 'assign':
         return pending.providerType;
@@ -10377,6 +11001,10 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'correct_company_brain':
       case 'remove_company_brain':
         return 'collabute';
+      case 'cloud_browser_click':
+        return 'cloud_browser';
+      case 'chrome_click':
+        return 'chrome';
     }
   }
 
@@ -10410,6 +11038,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'implement':
         return 'task';
       case 'bulk_create':
+      case 'bulk_update':
         return 'task_batch';
       case 'create_schedule':
         return 'schedule';
@@ -10438,6 +11067,9 @@ Return a concise ticket title, markdown description with one quoted meeting snip
       case 'correct_company_brain':
       case 'remove_company_brain':
         return 'company_brain_source';
+      case 'cloud_browser_click':
+      case 'chrome_click':
+        return 'web_page';
     }
   }
 
@@ -10491,6 +11123,12 @@ Return a concise ticket title, markdown description with one quoted meeting snip
           },
           ['title', 'description', 'priority', 'status', 'dueDate'],
         );
+      case 'bulk_update':
+        return this.countTaskFieldDiffs(modifications, pending.payload.proposedChanges, [
+          'priority',
+          'status',
+          'dueDate',
+        ]);
       case 'assign':
         return this.countTaskFieldDiffs(
           modifications,
@@ -10508,6 +11146,7 @@ Return a concise ticket title, markdown description with one quoted meeting snip
     return (
       pending.action === 'create' ||
       pending.action === 'bulk_create' ||
+      pending.action === 'bulk_update' ||
       pending.action === 'update' ||
       pending.action === 'assign'
     );
@@ -11419,6 +12058,7 @@ PostHog tools are read-only and require a PostHog projectId for project data.
       if (
         toolNames.includes('prepareCreateTask') ||
         toolNames.includes('prepareUpdateTask') ||
+        toolNames.includes('prepareBulkUpdateTasks') ||
         toolNames.includes('prepareAssignTask') ||
         toolNames.includes('prepareBulkCreateTasks')
       ) {
@@ -17191,6 +17831,9 @@ Respond with ONLY valid JSON:`;
       const response = await this.aiService.generateChatText({
         model: FAST_CLASSIFY_MODEL,
         messages: [{ role: 'user', content: classifyPrompt }],
+        // A one-word label needs no thinking; at the default effort this call
+        // alone took ~3s before every unmatched request.
+        providerOptions: FAST_REASONING_OPTIONS,
       });
 
       // Parse JSON response - handle markdown code blocks if present

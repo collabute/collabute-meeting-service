@@ -37,8 +37,8 @@ beforeAll(async () => {
     process.env[key] = value;
   }
 
-  // Both composition checks run in one Jest process, unlike Railway's two
-  // processes. The production Pool is process-global, so only suppress its
+  // Both composition checks run in one Jest process, unlike production's two
+  // processes (HTTP service and cron runner). The production Pool is process-global, so only suppress its
   // duplicate teardown while still constructing every real application module.
   const { pool } = await import('./database/pool');
   poolEndSpy = jest.spyOn(pool, 'end').mockImplementation(async () => {});
@@ -62,7 +62,7 @@ async function loadAppModule() {
 }
 
 describe('application bootstrap module graph', () => {
-  it('boots the same standalone application context used by the Railway cron runner', async () => {
+  it('boots the same standalone application context used by the cron runner', async () => {
     const app = await NestFactory.createApplicationContext(await loadAppModule(), {
       logger: false,
     });

@@ -37,6 +37,20 @@ import { WebSocketService } from './websocket.service';
 import { MeetingsService } from '../meetings/meetings.service';
 import { AudioService } from '../audio/audio.service';
 import { CaptureOwnershipService } from '../capture/ownership/ownership.service';
+import { ClientToolBridge } from '../chat/client-tools/client-tool-bridge.service';
+import {
+  BROWSER_EXTENSION_RESULT_EVENT,
+  BrowserExtensionService,
+  PRESENCE_REFRESH_MS,
+} from '../chat/client-tools/browser-extension.service';
+import { ClientToolResultBodySchema } from '../chat/client-tools/client-tool.types';
+import {
+  MAC_AGENTS_PRESENCE_EVENT,
+  MAC_AGENTS_REFRESH_MS,
+  MacAgentsPresenceSchema,
+  MacAgentsService,
+  type MacAgentsPresence,
+} from '../chat/client-tools/mac-agents.service';
 
 const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
@@ -62,6 +76,13 @@ interface AuthenticatedSocket extends Socket {
     userId?: string;
     organizationId?: string;
     authenticated?: boolean;
+    /**
+     * Flow in Chrome: this socket is the user's browser extension. It only
+     * runs browser tools; it isn't `authenticated` for anything else.
+     */
+    browserExtension?: { installationId: string };
+    /** The desktop app's report of the coding agents on this Mac, while it has sent one. */
+    macAgents?: { presence: MacAgentsPresence; connectedAt: number };
     captureProvenance?: {
       trusted: true;
       organizationId: string;
@@ -94,6 +115,8 @@ interface SignedInternalContext {
   captureProvenanceVersion?: number;
   captureProvenanceExpiresAt?: number;
   captureBinding?: string;
+  clientSurface?: 'browser-extension';
+  browserInstallationId?: string;
   requestId?: string;
 }
 
@@ -199,9 +222,14 @@ export class AppWebSocketGateway
     private readonly meetingsService: MeetingsService,
     private readonly audioService: AudioService,
     private readonly ownership: CaptureOwnershipService,
+    private readonly clientToolBridge: ClientToolBridge,
+    private readonly browserExtension: BrowserExtensionService,
+    private readonly macAgents: MacAgentsService,
   ) {}
 
   afterInit(server: Namespace): void {
+    this.browserExtension.attach(server);
+    this.macAgents.attach(server);
     server.on(CLOSE_LIVE_SESSIONS_EVENT, (request: unknown, ack?: unknown) => {
       const reply = typeof ack === 'function' ? (ack as (closed: boolean) => void) : () => {};
       const parsed = parseCloseLiveSessionsRequest(request);
@@ -858,6 +886,9 @@ export class AppWebSocketGateway
     if (!context?.userId || !context.organizationId) {
       return false;
     }
+    if (context.clientSurface === 'browser-extension') {
+      return this.authenticateBrowserExtension(client, context);
+    }
 
     client.data.userId = context.userId;
     client.data.organizationId = context.organizationId;
@@ -880,6 +911,114 @@ export class AppWebSocketGateway
 
     this.logger.log(`Client ${client.id} authenticated from gateway context`);
     return true;
+  }
+
+  /**
+   * Flow in Chrome. The gateway redeemed the extension's one-time ticket and
+   * signed who it is. The socket gets browser calls and nothing else: no
+   * user or org rooms, and `authenticated` stays false.
+   */
+  private async authenticateBrowserExtension(
+    client: AuthenticatedSocket,
+    context: SignedInternalContext,
+  ): Promise<boolean> {
+    const installationId = context.browserInstallationId;
+    if (!installationId || !context.userId || !context.organizationId) return false;
+    // The gateway signs the upgrade's URL path (/socket.io/); the /ws
+    // namespace travels inside the socket.io protocol.
+    if (context.audience !== 'meeting' || !context.path?.startsWith('/socket.io')) return false;
+    const userId = context.userId;
+    client.data.userId = userId;
+    client.data.organizationId = context.organizationId;
+    client.data.browserExtension = { installationId };
+
+    const connectedAt = Date.now();
+    const refresh = () =>
+      this.browserExtension
+        .markOnline(userId, client.id, installationId, connectedAt)
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Flow in Chrome presence update failed: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+    await refresh();
+    const interval = setInterval(() => void refresh(), PRESENCE_REFRESH_MS);
+    interval.unref?.();
+    client.once('disconnect', () => {
+      clearInterval(interval);
+      void this.browserExtension.markOffline(userId, client.id).catch(() => undefined);
+    });
+
+    this.logger.log(`Client ${client.id} connected as Flow in Chrome`);
+    return true;
+  }
+
+  /** Flow in Chrome: the result of a browser call it ran. */
+  @SubscribeMessage(BROWSER_EXTENSION_RESULT_EVENT)
+  async handleBrowserExtensionResult(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ outcome: string }> {
+    const userId = client.data.userId;
+    if (!client.data.browserExtension || !userId) return { outcome: 'not_found' };
+    const parsed = ClientToolResultBodySchema.safeParse(data);
+    if (!parsed.success) return { outcome: 'invalid' };
+    // What the page showed, never its content: why a read came back empty.
+    const page = parsed.data.ok
+      ? (parsed.data.result as { page?: Record<string, unknown> } | null)?.page
+      : undefined;
+    this.logger.log(
+      `Flow in Chrome result ${parsed.data.ok ? 'ok' : `error ${parsed.data.error.code}`}` +
+        (page
+          ? ` page visibility=${String(page.visibility)} text=${String(page.textLength)} window=${String(page.shownInWindow ?? false)}` +
+            (page.readLength === undefined
+              ? ''
+              : ` read=${String(page.readLength)} mode=${String(page.readMode)}`)
+          : ''),
+    );
+    const outcome = await this.clientToolBridge.acceptResult(userId, parsed.data);
+    return { outcome };
+  }
+
+  /**
+   * The desktop app: the coding agents (Codex, Claude, Grok) and projects on
+   * this Mac. Sent on connect and whenever it changes; kept fresh while the
+   * socket is open so Flow knows it can hand work to them.
+   */
+  @SubscribeMessage(MAC_AGENTS_PRESENCE_EVENT)
+  async handleMacAgentsPresence(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ ok: boolean }> {
+    const userId = client.data.userId;
+    if (!client.data.authenticated || !userId || client.data.browserExtension) return { ok: false };
+    const parsed = MacAgentsPresenceSchema.safeParse(data);
+    if (!parsed.success) return { ok: false };
+    const first = !client.data.macAgents;
+    const connectedAt = client.data.macAgents?.connectedAt ?? Date.now();
+    client.data.macAgents = { presence: parsed.data, connectedAt };
+    const refresh = async () => {
+      const current = client.data.macAgents;
+      if (!current) return;
+      await this.macAgents
+        .report(userId, client.id, current.presence, current.connectedAt)
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Mac agents presence update failed: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+    };
+    await refresh();
+    this.macAgents.reported(userId);
+    if (first) {
+      const interval = setInterval(() => void refresh(), MAC_AGENTS_REFRESH_MS);
+      interval.unref?.();
+      client.once('disconnect', () => {
+        clearInterval(interval);
+        void this.macAgents.markOffline(userId, client.id).catch(() => undefined);
+      });
+    }
+    return { ok: true };
   }
 
   private getInternalContextHeader(client: AuthenticatedSocket): string | undefined {
