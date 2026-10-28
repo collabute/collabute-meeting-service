@@ -20,9 +20,11 @@ import {
   OPENROUTER_CHAT_MODEL,
   OPENROUTER_DEFAULT_ARTIFACT_MODEL,
   OPENROUTER_EMBEDDING_MODEL,
+  withRollingCacheBreakpoint,
 } from './openrouter-provider';
 import {
   buildDeterministicToolCompletion,
+  confirmationQuestion,
   serializeToolCompletionContext,
   type ToolCompletionRecord,
 } from './tool-completion';
@@ -502,14 +504,16 @@ export class VercelAiService implements OnModuleDestroy {
     // prepare tool it repeats its closing line and the stream stalls until the
     // chunk timeout.
     const callerPrepareStep = request.prepareStep;
-    const prepareStep: AiPrepareStepFunction | undefined =
-      request.toolChoice === 'required'
-        ? async (options) => {
-            const step = callerPrepareStep ? await callerPrepareStep(options) : undefined;
-            if (options.stepNumber === 0 || step?.toolChoice) return step;
-            return { ...step, toolChoice: 'auto' };
-          }
-        : callerPrepareStep;
+    const prepareStep: AiPrepareStepFunction = async (options) => {
+      const step = callerPrepareStep ? await callerPrepareStep(options) : undefined;
+      if (options.stepNumber === 0) return step;
+      // Later steps read earlier tool results (page snapshots) from cache.
+      const messages = withRollingCacheBreakpoint(step?.messages ?? options.messages);
+      if (request.toolChoice === 'required' && !step?.toolChoice) {
+        return { ...step, toolChoice: 'auto', messages };
+      }
+      return { ...step, messages };
+    };
 
     try {
       const sanitizedMessages = this.sanitizeMessages(request.messages);
@@ -528,7 +532,7 @@ export class VercelAiService implements OnModuleDestroy {
         // Progressive disclosure: only `activeTools` are sent on step 0; `prepareStep`
         // re-expands the visible set on later steps (e.g. after load_tools runs).
         ...(request.activeTools ? { activeTools: request.activeTools } : {}),
-        ...(prepareStep ? { prepareStep: prepareStep as PrepareStepFunction<typeof aiTools> } : {}),
+        prepareStep: prepareStep as PrepareStepFunction<typeof aiTools>,
         abortSignal: request.abortSignal,
         timeout: request.timeout ?? OPENROUTER_STREAM_TIMEOUT,
       });
@@ -658,7 +662,9 @@ export class VercelAiService implements OnModuleDestroy {
 
       this.logger.log(`fullStream completed: ${eventCount} events total`);
       if (toolCompletionRecords.length > 0 && !textSinceLastToolResult.trim()) {
-        const recoveryText = await this.synthesizeToolCompletion(request, toolCompletionRecords);
+        const recoveryText =
+          confirmationQuestion(toolCompletionRecords) ??
+          (await this.synthesizeToolCompletion(request, toolCompletionRecords));
         yield { type: 'chunk', content: recoveryText };
       }
       yield { type: 'done' };

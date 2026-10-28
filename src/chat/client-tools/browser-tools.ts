@@ -50,7 +50,25 @@ export function browserReadModelContent(output: unknown): ToolModelContentPart[]
  * was "prepared in the app" when nothing existed.
  */
 const CHROME_SEND_RULE =
-  'To reply, post or send: browserSnapshot, browserFill the text into the message box, then browserClick its Send button. That click returns requiresConfirmation: ask the user in one short sentence ("Send it to Boardy?") and stop; they confirm in the notch, by voice or in chat, and it is pressed then. Never say something was sent, posted or prepared unless a tool result says so.';
+  'To reply, post or send: browserFill the text into the message box (refs from the latest snapshot), then browserClick its Send button. That click returns requiresConfirmation: ask the user in one short sentence ("Send it to Boardy?") and stop; they confirm in the notch, by voice or in chat, and it is pressed then. Never say something was sent, posted or prepared unless a tool result says so.';
+
+/**
+ * browserOpen and browserClick come back with the page as it is after the
+ * action (the same list browserSnapshot returns), so the model doesn't spend a
+ * step asking for it. Older executors send none; then nothing is added.
+ */
+function pageAfterAction(result: Record<string, unknown>): Record<string, unknown> {
+  if (typeof result.snapshot !== 'string' || !result.snapshot) return {};
+  return {
+    snapshot: result.snapshot,
+    elementCount: result.elementCount,
+    truncated: result.truncated === true,
+  };
+}
+
+/** Told with every result that carries a snapshot. */
+const SNAPSHOT_INCLUDED_NOTE =
+  'The snapshot shows the page after this action; use its refs directly. Call browserSnapshot only if the page changes again.';
 
 /** Below this much text the page showed (almost) nothing. */
 const NEAR_EMPTY_PAGE_TEXT = 200;
@@ -68,7 +86,7 @@ function pageRenderFields(page: unknown): Record<string, unknown> {
     pageNote:
       'The page showed almost no text' +
       (shownInWindow === true ? ', even shown in its own window' : '') +
-      '. It may still be loading, need a sign-in, passcode or other step, or draw its content in a way that can\'t be read. Say exactly that. Never describe or guess what is on it. Offer browserWaitForUser if the user should do a step, or ask them to look themselves.',
+      ". It may still be loading, need a sign-in, passcode or other step, or draw its content in a way that can't be read. Say exactly that. Never describe or guess what is on it. Offer browserWaitForUser if the user should do a step, or ask them to look themselves.",
   };
 }
 
@@ -253,14 +271,18 @@ const FRAMERS: Record<BrowserToolName, Framer> = {
     },
     note: PAGE_CONTENT_NOTE,
   }),
-  browserOpen: (result) => ({
-    type: 'browser_open',
-    ok: true,
-    tabId: result.tabId,
-    signInRequired: result.signInRequired === true,
-    untrustedPageContent: { url: result.url, title: result.title },
-    note: PAGE_CONTENT_NOTE,
-  }),
+  browserOpen: (result) => {
+    const page = pageAfterAction(result);
+    return {
+      type: 'browser_open',
+      ok: true,
+      tabId: result.tabId,
+      signInRequired: result.signInRequired === true,
+      ...(page.snapshot ? pageRenderFields(result.page) : {}),
+      untrustedPageContent: { url: result.url, title: result.title, ...page },
+      note: page.snapshot ? `${PAGE_CONTENT_NOTE} ${SNAPSHOT_INCLUDED_NOTE}` : PAGE_CONTENT_NOTE,
+    };
+  },
   browserSnapshot: (result) => ({
     type: 'browser_snapshot',
     ok: true,
@@ -329,14 +351,17 @@ const FRAMERS: Record<BrowserToolName, Framer> = {
       note: `${PAGE_CONTENT_NOTE} The user reviewed these values; "edited" holds their changes.`,
     };
   },
-  browserClick: (result) => ({
-    type: 'browser_click',
-    ok: true,
-    tabId: result.tabId,
-    navigated: result.navigated === true,
-    untrustedPageContent: { url: result.url, title: result.title },
-    note: PAGE_CONTENT_NOTE,
-  }),
+  browserClick: (result) => {
+    const page = pageAfterAction(result);
+    return {
+      type: 'browser_click',
+      ok: true,
+      tabId: result.tabId,
+      navigated: result.navigated === true,
+      untrustedPageContent: { url: result.url, title: result.title, ...page },
+      note: page.snapshot ? `${PAGE_CONTENT_NOTE} ${SNAPSHOT_INCLUDED_NOTE}` : PAGE_CONTENT_NOTE,
+    };
+  },
   browserScroll: (result) => ({
     type: 'browser_scroll',
     ok: true,
@@ -420,7 +445,7 @@ export function buildBrowserTools(
 
     browserOpen: {
       description:
-        "Open a URL in the user's Collabute browser (logged in as the user). Use it yourself when the user names a site or application and no matching tab is open. New origins stay read-only until the user approves a fill there. If the result has signInRequired: true, call browserWaitForUser right away.",
+        "Open a URL in the user's Collabute browser (logged in as the user). Use it yourself when the user names a site or application and no matching tab is open. New origins stay read-only until the user approves a fill there. If the result has signInRequired: true, call browserWaitForUser right away. The result usually includes the page snapshot.",
       inputSchema: z.object({
         url: z.string().trim().min(1).max(2048).describe('The http(s) URL to open'),
         newTab: z.boolean().optional().describe('Open in a new tab instead of the active one'),
@@ -447,7 +472,7 @@ export function buildBrowserTools(
 
     browserSnapshot: {
       description:
-        'Get a compact list of the interactive elements on a page, one per line with a ref like [e12], grouped under headings. Shows labels, type, required, maxlength, word limits, options, and current values. Call this before filling or clicking, and again after the page changes. signInRequired: true means the page is a login wall; call browserWaitForUser.',
+        'Get a compact list of the interactive elements on a page, one per line with a ref like [e12], grouped under headings. Shows labels, type, required, maxlength, word limits, options, and current values. Call this before filling or clicking when you have no snapshot of the page yet; browserOpen and browserClick results usually include one already. signInRequired: true means the page is a login wall; call browserWaitForUser.',
       inputSchema: z.object({ tabId: tabIdSchema }),
       execute: (args: unknown, options?: ToolExecuteOptions) =>
         run('browserSnapshot', stripUndefined(args), options),
@@ -505,10 +530,10 @@ export function buildBrowserTools(
 
     browserClick: {
       description:
-        'Click an element by ref: links, buttons, tabs, and expanders. In the user\'s own Chrome, a Send/Post/Submit/Pay/Delete click returns requiresConfirmation: the user approves it (notch, voice or chat) and then it is pressed; stop and ask them. In the built-in browser those are refused; the user clicks them.',
+        "Click an element by ref: links, buttons, tabs, and expanders. In the user's own Chrome, a Send/Post/Submit/Pay/Delete click returns requiresConfirmation: the user approves it (notch, voice or chat) and then it is pressed; stop and ask them. In the built-in browser those are refused; the user clicks them.",
       inputSchema: z.object({
         tabId: tabIdSchema,
-        ref: z.string().trim().min(1).max(32).describe('Element ref from browserSnapshot'),
+        ref: z.string().trim().min(1).max(32).describe('Element ref from the latest snapshot'),
       }),
       execute: (args: unknown, options?: ToolExecuteOptions) => {
         // Only the user's approval may press a send/submit control.
@@ -779,7 +804,7 @@ export function buildBrowserAgentPromptSection(
     '- Sign-in, captcha, or 2FA (signInRequired, a login form, or a redirect to a login/account page): call browserWaitForUser at once with one sentence naming the site ("Sign in to Y Combinator — I\'ll continue once you\'re in."). Never end the turn to ask the user to sign in. On done, browserSnapshot again and continue. On cancelled or timeout, stop with one short sentence.',
     '- Never ask clarifying questions before filling. Note ambiguities briefly in your final message.',
     'Fill in as few steps as possible, per page:',
-    '1. browserSnapshot.',
+    '1. browserSnapshot, unless the last browserOpen or browserClick result already has the snapshot.',
     '2. One round of context tools, called in parallel (fetchWorkspaceContext, searchCompanyBrain, searchMeetings, getMeetingSummary).',
     "3. One browserFill with every field you can answer, including selects, radios, and checkboxes when context supports them (use exact option labels). Respect maxlength and word limits. Write in the user's voice, first person for founder questions. Set `source` on each field.",
     '   Open-ended questions (what the company does or makes, product, progress, users, why this idea, competitors and insight, how you make money) get a substantive draft built from the context: meetings, documents, decisions and the company brain all count as evidence. The user reviews and edits every answer before anything is typed, so a grounded draft beats a blank.',

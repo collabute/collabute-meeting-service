@@ -2719,8 +2719,14 @@ export class ChatService {
                 timeout: CLIENT_TOOL_STREAM_TIMEOUT,
                 // Long thinking between page steps made each page slow ("Thought
                 // for 53s"); the browser plan is a fixed loop, so think less.
+                // Voice turns ask for none: each step then answers in ~0.8s
+                // instead of ~2–3s, which is most of a spoken browser task.
                 providerOptions: {
-                  openrouter: { reasoning: { effort: BROWSER_REASONING_EFFORT } },
+                  openrouter: {
+                    reasoning: {
+                      effort: replayOptions?.reasoningEffort ?? BROWSER_REASONING_EFFORT,
+                    },
+                  },
                 },
               }
             : artifactRun
