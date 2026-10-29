@@ -322,6 +322,8 @@ export interface PendingConnectorToolCall {
     providerId: string;
     providerName: string;
     arguments: Record<string, unknown>;
+    /** The meeting action item this create files; marked EXECUTED once it succeeds. */
+    meetingActionId?: string;
   };
 }
 

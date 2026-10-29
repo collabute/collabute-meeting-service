@@ -1,8 +1,15 @@
 import { NotFoundException } from '@nestjs/common';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { RequestUser } from '../../common';
 import { ActionDispatcherService } from './action-dispatcher.service';
 
 const user = { id: 'user_1', organizationId: 'org_1' } as RequestUser;
+const viewer = {
+  userId: 'user_1',
+  organizationId: 'org_1',
+  email: 'user@example.com',
+};
 
 function actionRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -20,7 +27,11 @@ function actionRow(overrides: Record<string, unknown> = {}) {
     spanEndTime: 1730,
     spanQuote: 'Sara, can you own the redirect fix?',
     overviewRef: null,
-    proposal: { kind: 'CREATE_TASK', title: 'Fix the post-login redirect', providerType: 'LINEAR' },
+    proposal: {
+      kind: 'CREATE_TASK',
+      title: 'Fix the post-login redirect',
+      providerType: 'LINEAR',
+    },
     suggestionId: null,
     result: null,
     executedAt: null,
@@ -34,25 +45,29 @@ function actionRow(overrides: Record<string, unknown> = {}) {
 
 function setup(
   row: ReturnType<typeof actionRow> | undefined,
-  options: { claimed?: boolean; afterLostClaim?: ReturnType<typeof actionRow> } = {},
+  options: {
+    claimed?: boolean;
+    afterLostClaim?: ReturnType<typeof actionRow>;
+  } = {},
 ) {
   // update().set().where() is awaited for writes and .returning() for the claim.
   const claimReturning = jest
     .fn()
     .mockResolvedValue(options.claimed === false ? [] : [{ id: 'act_1' }]);
-  const set = jest.fn(() => ({
-    where: jest.fn(() => ({
-      returning: claimReturning,
-      then: (resolve: (value: undefined) => unknown) => Promise.resolve(undefined).then(resolve),
-    })),
+  const updateWhere = jest.fn((_condition: SQL) => ({
+    returning: claimReturning,
+    then: (resolve: (value: undefined) => unknown) => Promise.resolve(undefined).then(resolve),
   }));
+  const set = jest.fn(() => ({ where: updateWhere }));
   const selectWhere = jest
     .fn()
     .mockResolvedValueOnce(row ? [row] : [])
     .mockResolvedValue(options.afterLostClaim ? [options.afterLostClaim] : row ? [row] : []);
   const drizzle = {
     db: {
-      select: jest.fn(() => ({ from: jest.fn(() => ({ where: selectWhere })) })),
+      select: jest.fn(() => ({
+        from: jest.fn(() => ({ where: selectWhere })),
+      })),
       update: jest.fn(() => ({ set })),
     },
   };
@@ -61,21 +76,56 @@ function setup(
     listUsers: jest.fn(),
     sendMessage: jest.fn(),
   };
+  const values = new Map<string, unknown>();
+  const redis = {
+    isAvailable: jest.fn().mockReturnValue(true),
+    getJSON: jest.fn(async (key: string) => values.get(key) ?? null),
+    setJSON: jest.fn(async (key: string, value: unknown) => {
+      values.set(key, JSON.parse(JSON.stringify(value)));
+    }),
+    del: jest.fn(async (key: string) => {
+      values.delete(key);
+    }),
+  };
+  const accessService = {
+    assertViewerCanAccessMeeting: jest.fn().mockResolvedValue({ canView: true }),
+  };
   const service = new ActionDispatcherService(
     drizzle as never,
     commClient as never,
     {} as never,
     {} as never,
     {} as never,
+    redis as never,
+    accessService as never,
   );
-  return { service, set, commClient };
+  return {
+    service,
+    set,
+    updateWhere,
+    commClient,
+    claimReturning,
+    drizzle,
+    redis,
+    values,
+    accessService,
+  };
+}
+
+/** The SQL a drizzle condition renders to, to check what an update is limited to. */
+function renderCondition(condition: SQL): { sql: string; params: unknown[] } {
+  return new PgDialect().sqlToQuery(condition);
 }
 
 /** A SEND_MESSAGE action: a kind with side effects, so it is claimed. */
 function messageRow(overrides: Record<string, unknown> = {}) {
   return actionRow({
     kind: 'SEND_MESSAGE',
-    proposal: { kind: 'SEND_MESSAGE', title: 'Launch moves to Thursday', channel: '#launch' },
+    proposal: {
+      kind: 'SEND_MESSAGE',
+      title: 'Launch moves to Thursday',
+      channel: '#launch',
+    },
     ...overrides,
   });
 }
@@ -117,6 +167,7 @@ describe('ActionDispatcherService', () => {
         'From the meeting: "Sara, can you own the redirect fix?"',
         'Owner: Sara Chen',
         'Due: 2026-10-10',
+        'Meeting action item id: act_1',
       ].join('\n'),
     });
     // Nothing was created, so the action stays a suggestion: no claim, no EXECUTED.
@@ -129,7 +180,10 @@ describe('ActionDispatcherService', () => {
     await service.dispatch('meeting_1', 'act_1', user);
     const again = await service.dispatch('meeting_1', 'act_1', user);
 
-    expect(again).toMatchObject({ success: true, chatPrompt: expect.any(String) });
+    expect(again).toMatchObject({
+      success: true,
+      chatPrompt: expect.any(String),
+    });
     expect(set).not.toHaveBeenCalled();
   });
 
@@ -157,6 +211,173 @@ describe('ActionDispatcherService', () => {
     expect(set).not.toHaveBeenCalled();
   });
 
+  it('does not offer to file an action item again when a cut-off dispatch kept the issue', async () => {
+    const { service, set } = setup(
+      actionRow({
+        status: 'DISPATCHING',
+        result: { externalTaskKey: 'ENG-42' },
+      }),
+    );
+
+    const response = await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(response).toMatchObject({
+      success: true,
+      status: 'EXECUTED',
+      externalTaskKey: 'ENG-42',
+    });
+    expect(response.chatPrompt).toBeUndefined();
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('hands a stuck DISPATCHING action item off again when nothing was filed', async () => {
+    const { service, set } = setup(actionRow({ status: 'DISPATCHING', result: null }));
+
+    const response = await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(response).toMatchObject({
+      success: true,
+      status: 'PENDING',
+      chatPrompt: expect.stringContaining('Meeting action item id: act_1'),
+    });
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('records the handoff for this user, so Flow can link only an item it was handed', async () => {
+    const { service, redis } = setup(actionRow());
+
+    await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(redis.setJSON).toHaveBeenCalledWith(
+      'flow:handoff:user_1:act_1',
+      expect.objectContaining({
+        actionId: 'act_1',
+        meetingId: 'meeting_1',
+        organizationId: 'org_1',
+        userId: 'user_1',
+        title: 'Fix the post-login redirect',
+        conversationId: null,
+      }),
+      24 * 60 * 60,
+    );
+    await expect(service.findFlowTaskHandoff(viewer, 'act_1')).resolves.toMatchObject({
+      actionId: 'act_1',
+      title: 'Fix the post-login redirect',
+    });
+    // Another user (or organization) was never handed it.
+    await expect(
+      service.findFlowTaskHandoff({ ...viewer, userId: 'user_2' }, 'act_1'),
+    ).resolves.toBeNull();
+    await expect(
+      service.findFlowTaskHandoff({ ...viewer, organizationId: 'org_2' }, 'act_1'),
+    ).resolves.toBeNull();
+  });
+
+  it('still hands the action item off when the handoff cannot be recorded', async () => {
+    const { service, redis } = setup(actionRow());
+    redis.setJSON.mockRejectedValue(new Error('ECONNRESET'));
+
+    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toMatchObject({
+      success: true,
+      chatPrompt: expect.any(String),
+    });
+  });
+
+  describe('markTaskFiledThroughFlow', () => {
+    it('marks the action item EXECUTED with the issue Flow filed', async () => {
+      const { service, set, drizzle, accessService, values } = setup(actionRow());
+      values.set('flow:handoff:user_1:act_1', { actionId: 'act_1' });
+
+      const marked = await service.markTaskFiledThroughFlow(viewer, 'act_1', {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              id: 'lin_123',
+              identifier: 'ENG-42',
+              url: 'https://linear.app/acme/issue/ENG-42/fix-the-redirect',
+            }),
+          },
+        ],
+      });
+
+      expect(marked).toBe(true);
+      expect(accessService.assertViewerCanAccessMeeting).toHaveBeenCalledWith('meeting_1', viewer);
+      expect(drizzle.db.update).toHaveBeenCalledTimes(1);
+      expect(set).toHaveBeenCalledWith({
+        status: 'EXECUTED',
+        result: {
+          externalTaskId: 'lin_123',
+          externalTaskKey: 'ENG-42',
+          externalTaskUrl: 'https://linear.app/acme/issue/ENG-42/fix-the-redirect',
+        },
+        executedAt: expect.any(Date),
+      });
+      // The handoff is used up.
+      expect(values.has('flow:handoff:user_1:act_1')).toBe(false);
+    });
+
+    it('only marks an open action item: never a dismissed or filed one', async () => {
+      const { service, updateWhere } = setup(actionRow());
+
+      await service.markTaskFiledThroughFlow(viewer, 'act_1', {});
+
+      const { sql, params } = renderCondition(updateWhere.mock.calls[0][0]);
+      expect(sql).toMatch(/"status" in \(\$\d+, \$\d+\)/);
+      expect(params).toEqual(expect.arrayContaining(['act_1', 'org_1', 'PENDING', 'DISPATCHING']));
+      expect(params).not.toContain('DISMISSED');
+      expect(params).not.toContain('EXECUTED');
+    });
+
+    it('does not mark a DISMISSED action item', async () => {
+      // The status filter matches no row, as the database does for a dismissed item.
+      const { service } = setup(actionRow({ status: 'DISMISSED' }), {
+        claimed: false,
+      });
+
+      await expect(service.markTaskFiledThroughFlow(viewer, 'act_1', {})).resolves.toBe(false);
+    });
+
+    it('does not mark an action item on a meeting the user cannot access', async () => {
+      const { service, accessService, drizzle } = setup(actionRow());
+      accessService.assertViewerCanAccessMeeting.mockRejectedValue(
+        new NotFoundException('Meeting not found'),
+      );
+
+      await expect(service.markTaskFiledThroughFlow(viewer, 'act_1', {})).resolves.toBe(false);
+      expect(accessService.assertViewerCanAccessMeeting).toHaveBeenCalledWith('meeting_1', viewer);
+      expect(drizzle.db.update).not.toHaveBeenCalled();
+    });
+
+    it('does not mark an id that names no action item in the organization', async () => {
+      const { service, accessService, drizzle } = setup(undefined);
+
+      await expect(service.markTaskFiledThroughFlow(viewer, 'act_1', {})).resolves.toBe(false);
+      expect(accessService.assertViewerCanAccessMeeting).not.toHaveBeenCalled();
+      expect(drizzle.db.update).not.toHaveBeenCalled();
+    });
+
+    it('shows the filed issue on the next click instead of offering to file it again', async () => {
+      const { service } = setup(
+        actionRow({
+          status: 'EXECUTED',
+          result: {
+            externalTaskKey: 'ENG-42',
+            externalTaskUrl: 'https://linear.app/a/issue/ENG-42',
+          },
+        }),
+      );
+
+      const response = await service.dispatch('meeting_1', 'act_1', user);
+
+      expect(response).toMatchObject({
+        status: 'EXECUTED',
+        externalTaskKey: 'ENG-42',
+      });
+      expect(response.chatPrompt).toBeUndefined();
+    });
+  });
+
   it('returns what an executed action produced instead of running it twice', async () => {
     const { service, commClient } = setup(
       messageRow({ status: 'EXECUTED', result: { messageTarget: '#launch' } }),
@@ -174,7 +395,11 @@ describe('ActionDispatcherService', () => {
     const { service, set, commClient } = setup(
       actionRow({
         kind: 'SEND_MESSAGE',
-        proposal: { kind: 'SEND_MESSAGE', title: 'Launch moves to Thursday', channel: '#launch' },
+        proposal: {
+          kind: 'SEND_MESSAGE',
+          title: 'Launch moves to Thursday',
+          channel: '#launch',
+        },
       }),
     );
     launchChannel(commClient);
@@ -216,13 +441,29 @@ describe('ActionDispatcherService', () => {
     const { service, commClient } = setup(
       actionRow({
         kind: 'SEND_MESSAGE',
-        proposal: { kind: 'SEND_MESSAGE', title: 'Discount is 31%', recipientName: 'Maya' },
+        proposal: {
+          kind: 'SEND_MESSAGE',
+          title: 'Discount is 31%',
+          recipientName: 'Maya',
+        },
       }),
     );
     commClient.listUsers.mockResolvedValue({
       users: [
-        { id: 'U1', name: 'maya', realName: 'Maya Ross', isBot: false, isDeleted: false },
-        { id: 'U2', name: 'mayap', realName: 'Maya Patel', isBot: false, isDeleted: false },
+        {
+          id: 'U1',
+          name: 'maya',
+          realName: 'Maya Ross',
+          isBot: false,
+          isDeleted: false,
+        },
+        {
+          id: 'U2',
+          name: 'mayap',
+          realName: 'Maya Patel',
+          isBot: false,
+          isDeleted: false,
+        },
       ],
     });
 
@@ -237,7 +478,10 @@ describe('ActionDispatcherService', () => {
   it('reports why a message could not be sent and leaves the action pending', async () => {
     const { service, set, commClient } = setup(messageRow());
     launchChannel(commClient);
-    commClient.sendMessage.mockResolvedValue({ success: false, error: 'Service error: 503' });
+    commClient.sendMessage.mockResolvedValue({
+      success: false,
+      error: 'Service error: 503',
+    });
 
     await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toEqual({
       success: false,
@@ -263,7 +507,10 @@ describe('ActionDispatcherService', () => {
   it('returns the result when the other dispatch finished first', async () => {
     const { service, commClient } = setup(messageRow(), {
       claimed: false,
-      afterLostClaim: messageRow({ status: 'EXECUTED', result: { messageTarget: '#launch' } }),
+      afterLostClaim: messageRow({
+        status: 'EXECUTED',
+        result: { messageTarget: '#launch' },
+      }),
     });
 
     await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toMatchObject({
@@ -289,12 +536,22 @@ describe('ActionDispatcherService', () => {
     const { service, set, commClient } = setup(
       actionRow({
         kind: 'SEND_MESSAGE',
-        proposal: { kind: 'SEND_MESSAGE', title: 'Discount is 31%', recipientName: 'Maya Ross' },
+        proposal: {
+          kind: 'SEND_MESSAGE',
+          title: 'Discount is 31%',
+          recipientName: 'Maya Ross',
+        },
       }),
     );
     commClient.listUsers.mockResolvedValue({
       users: [
-        { id: 'U0MAYA0001', name: 'maya', realName: 'Maya Ross', isBot: false, isDeleted: false },
+        {
+          id: 'U0MAYA0001',
+          name: 'maya',
+          realName: 'Maya Ross',
+          isBot: false,
+          isDeleted: false,
+        },
       ],
     });
     commClient.sendMessage.mockResolvedValue({
