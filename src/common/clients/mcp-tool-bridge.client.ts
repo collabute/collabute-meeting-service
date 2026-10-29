@@ -13,6 +13,12 @@ import {
   parseMeetingActionId,
   type McpConnectorProvider,
 } from './mcp-connector-tools';
+import {
+  MEMORY_READ_SCOPE,
+  MEMORY_WRITE_SCOPE,
+  flowMemoryToolForMcpName,
+  withFlowMemoryToolNames,
+} from './mcp-memory-tools';
 
 export interface McpBridgeContext {
   userId: string;
@@ -120,6 +126,15 @@ const PROVIDER_CONFIGS: Record<McpBridgeProvider, McpProviderConfig> = {
   },
 };
 
+/** The gateway's memory tools act on the user's own memories, not an integration. */
+const MEMORY_PROVIDER_CONFIG: McpProviderConfig = {
+  prefix: 'memory.',
+  integrationType: 'memory',
+  integrationName: 'Flow memory',
+  scope: MEMORY_READ_SCOPE,
+  mintScopes: [MEMORY_READ_SCOPE],
+};
+
 const NOTION_WRITE_MCP_TOOLS = new Set<McpToolName>([
   'notion.create_page',
   'notion.append_to_page',
@@ -160,6 +175,17 @@ export interface ConnectorToolDescriptor {
   /** The remote tool's JSON input schema. */
   inputSchema: Record<string, unknown>;
 }
+
+/**
+ * What one tools/list returned for the user: their connector tools and, when
+ * the gateway's memory store offers them, the memory tools.
+ */
+interface GatewayToolListing {
+  connectorTools: ConnectorToolDescriptor[];
+  memoryTools: ConnectorToolDescriptor[];
+}
+
+const EMPTY_GATEWAY_TOOL_LISTING: GatewayToolListing = { connectorTools: [], memoryTools: [] };
 
 /** What Flow knows about a connector write besides the remote arguments. */
 export interface ConnectorWriteContext {
@@ -319,8 +345,11 @@ export class McpToolBridgeClient {
   private readonly discoveryCache = new Map<string, { expiresAt: number; tools: Set<string> }>();
   private readonly connectorToolsCache = new Map<
     string,
-    { expiresAt: number; tools: ConnectorToolDescriptor[] }
+    { expiresAt: number; listing: GatewayToolListing }
   >();
+  // Connector and memory tools come from one tools/list; both are asked for
+  // at once on every chat request, so share the call that is already running.
+  private readonly gatewayToolsInFlight = new Map<string, Promise<GatewayToolListing>>();
 
   constructor(private readonly config: ConfigService) {
     this.gatewayUrl = this.config.get<string>('API_GATEWAY_URL');
@@ -770,28 +799,55 @@ export class McpToolBridgeClient {
    * gateway is down or unconfigured, Flow just has no connector tools.
    */
   async listConnectorTools(ctx: McpBridgeContext): Promise<ConnectorToolDescriptor[]> {
-    if (!this.gatewayUrl || !this.internalKey) return [];
+    return (await this.listGatewayTools(ctx)).connectorTools;
+  }
+
+  /**
+   * The gateway's memory tools (`memory.list/read/write/delete`) for the
+   * current user, from the same cached tools/list as the connector tools.
+   * Empty while the gateway's memory store does not offer them.
+   */
+  async listMemoryTools(ctx: McpBridgeContext): Promise<ConnectorToolDescriptor[]> {
+    return (await this.listGatewayTools(ctx)).memoryTools;
+  }
+
+  private async listGatewayTools(ctx: McpBridgeContext): Promise<GatewayToolListing> {
+    if (!this.gatewayUrl || !this.internalKey) return EMPTY_GATEWAY_TOOL_LISTING;
 
     const cacheKey = this.connectorCacheKey(ctx);
     const cached = this.connectorToolsCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.tools;
+    if (cached && cached.expiresAt > Date.now()) return cached.listing;
 
-    let tools: ConnectorToolDescriptor[] = [];
+    const running = this.gatewayToolsInFlight.get(cacheKey);
+    if (running) return running;
+    const listing = this.loadGatewayTools(ctx, cacheKey).finally(() =>
+      this.gatewayToolsInFlight.delete(cacheKey),
+    );
+    this.gatewayToolsInFlight.set(cacheKey, listing);
+    return listing;
+  }
+
+  private async loadGatewayTools(
+    ctx: McpBridgeContext,
+    cacheKey: string,
+  ): Promise<GatewayToolListing> {
+    let listing = EMPTY_GATEWAY_TOOL_LISTING;
     try {
-      tools = await this.fetchConnectorTools(ctx);
+      listing = await this.fetchConnectorTools(ctx);
     } catch (error) {
       this.logger.warn(`Listing MCP connector tools failed: ${String(error)}`);
     }
     // An empty list usually means "not connected yet": keep it only briefly,
     // so a user who connects right after isn't told to connect for a minute.
-    const ttlMs = tools.length > 0 ? CONNECTOR_TOOLS_CACHE_TTL_MS : CONNECTOR_TOOLS_FAILURE_TTL_MS;
+    const empty = listing.connectorTools.length === 0 && listing.memoryTools.length === 0;
+    const ttlMs = empty ? CONNECTOR_TOOLS_FAILURE_TTL_MS : CONNECTOR_TOOLS_CACHE_TTL_MS;
 
     if (this.connectorToolsCache.size >= MAX_CONNECTOR_TOOLS_CACHE_ENTRIES) {
       const oldest = this.connectorToolsCache.keys().next().value;
       if (oldest !== undefined) this.connectorToolsCache.delete(oldest);
     }
-    this.connectorToolsCache.set(cacheKey, { expiresAt: Date.now() + ttlMs, tools });
-    return tools;
+    this.connectorToolsCache.set(cacheKey, { expiresAt: Date.now() + ttlMs, listing });
+    return listing;
   }
 
   /**
@@ -871,14 +927,68 @@ export class McpToolBridgeClient {
     }
   }
 
-  private async fetchConnectorTools(ctx: McpBridgeContext): Promise<ConnectorToolDescriptor[]> {
+  /**
+   * Flow tools for the gateway's memory tools (listMemoryTools). They run
+   * straight away: they only read or change the user's own memories.
+   */
+  buildMemoryTools(
+    ctx: McpBridgeContext,
+    descriptors: ConnectorToolDescriptor[],
+  ): Record<string, ToolDefinition> {
+    const tools: Record<string, ToolDefinition> = {};
+    for (const descriptor of descriptors) {
+      tools[descriptor.toolName] = {
+        description: descriptor.description,
+        inputSchema: connectorInputSchema(descriptor.inputSchema),
+        execute: async (args: unknown) =>
+          this.callMemoryTool(ctx, descriptor.mcpName, this.normalizeToolArgs(args)),
+      };
+    }
+    return tools;
+  }
+
+  /**
+   * Runs a gateway memory tool. Reads mint `memory:read`; `memory.write` and
+   * `memory.delete` also mint `memory:write`, which the gateway only grants
+   * when asked for by name.
+   */
+  async callMemoryTool(
+    ctx: McpBridgeContext,
+    mcpName: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    const memoryTool = flowMemoryToolForMcpName(mcpName);
+    if (!memoryTool) throw new Error(`${mcpName} is not a memory tool`);
+    if (!this.gatewayUrl || !this.internalKey) {
+      return this.toolError(
+        mcpName,
+        'Flow memory is not configured for this environment.',
+        MEMORY_PROVIDER_CONFIG,
+      );
+    }
+
+    const scopes = memoryTool.write
+      ? [MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE]
+      : [MEMORY_READ_SCOPE];
+    try {
+      const token = await this.mintToken(ctx, scopes);
+      return await this.postToolCall(token, MEMORY_PROVIDER_CONFIG, mcpName, args);
+    } catch (error) {
+      this.logger.warn(`Memory MCP tool ${mcpName} failed: ${String(error)}`);
+      return this.toolError(mcpName, error, MEMORY_PROVIDER_CONFIG);
+    }
+  }
+
+  private async fetchConnectorTools(ctx: McpBridgeContext): Promise<GatewayToolListing> {
     // The gateway hides write tools from a token without the write scope, so
-    // this token carries both. It is only used for tools/list; every call mints
-    // its own token with just the scopes that call needs.
-    const scopes = MCP_CONNECTOR_PROVIDERS.flatMap((provider) => [
-      provider.readScope,
-      provider.writeScope,
-    ]);
+    // this token carries both, and the memory scopes for the memory tools. It
+    // is only used for tools/list; every call mints its own token with just
+    // the scopes that call needs.
+    const scopes = [
+      ...MCP_CONNECTOR_PROVIDERS.flatMap((provider) => [provider.readScope, provider.writeScope]),
+      MEMORY_READ_SCOPE,
+      MEMORY_WRITE_SCOPE,
+    ];
     const signal = AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS);
     const token = await this.mintToken(ctx, scopes, signal);
     const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
@@ -904,6 +1014,7 @@ export class McpToolBridgeClient {
     };
 
     const descriptors: ConnectorToolDescriptor[] = [];
+    const memoryTools: ConnectorToolDescriptor[] = [];
     // Flow tool name → the remote name that claimed it, to report collisions.
     const seen = new Map<string, string>();
     const perProvider = new Map<string, number>();
@@ -914,6 +1025,26 @@ export class McpToolBridgeClient {
       .filter(isNamedRemoteConnectorTool)
       .sort(compareConnectorTools);
     for (const tool of remoteTools) {
+      const memoryTool = flowMemoryToolForMcpName(tool.name);
+      if (memoryTool) {
+        memoryTools.push({
+          mcpName: tool.name,
+          toolName: memoryTool.toolName,
+          providerId: MEMORY_PROVIDER_CONFIG.integrationType,
+          providerName: MEMORY_PROVIDER_CONFIG.integrationName,
+          readOnly: !memoryTool.write,
+          description: truncateConnectorDescription(
+            withFlowMemoryToolNames(
+              this.safeString(tool.description) ?? this.safeString(tool.title) ?? tool.name,
+            ),
+          ),
+          inputSchema: isObjectRootSchema(tool.inputSchema)
+            ? tool.inputSchema
+            : PERMISSIVE_OBJECT_SCHEMA,
+        });
+        continue;
+      }
+
       const connector = connectorProviderForMcpName(tool.name);
       if (!connector) continue;
 
@@ -986,7 +1117,7 @@ export class McpToolBridgeClient {
         inputSchema,
       });
     }
-    return descriptors;
+    return { connectorTools: descriptors, memoryTools };
   }
 
   /**

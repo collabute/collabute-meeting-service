@@ -230,8 +230,10 @@ describe('ActionDispatcherService', () => {
     expect(set).not.toHaveBeenCalled();
   });
 
-  it('hands a stuck DISPATCHING action item off again when nothing was filed', async () => {
-    const { service, set } = setup(actionRow({ status: 'DISPATCHING', result: null }));
+  it('hands a stuck DISPATCHING action item off again and reopens it when nothing was filed', async () => {
+    const { service, set, updateWhere, drizzle } = setup(
+      actionRow({ status: 'DISPATCHING', result: null }),
+    );
 
     const response = await service.dispatch('meeting_1', 'act_1', user);
 
@@ -240,7 +242,31 @@ describe('ActionDispatcherService', () => {
       status: 'PENDING',
       chatPrompt: expect.stringContaining('Meeting action item id: act_1'),
     });
-    expect(set).not.toHaveBeenCalled();
+    // Stored as PENDING too, so it can be dismissed; only while still DISPATCHING.
+    expect(drizzle.db.update).toHaveBeenCalledTimes(1);
+    expect(set).toHaveBeenCalledWith({ status: 'PENDING' });
+    const { sql, params } = renderCondition(updateWhere.mock.calls[0][0]);
+    expect(sql).toContain('"status" = $');
+    expect(params).toEqual(['act_1', 'DISPATCHING']);
+  });
+
+  it('still hands a stuck action item off when reopening it fails', async () => {
+    const { service, updateWhere } = setup(actionRow({ status: 'DISPATCHING', result: null }));
+    updateWhere.mockImplementationOnce(() => {
+      throw new Error('db down');
+    });
+
+    const response = await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(response).toMatchObject({ success: true, status: 'PENDING' });
+  });
+
+  it('does not write anything when handing off a PENDING action item', async () => {
+    const { service, drizzle } = setup(actionRow());
+
+    await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(drizzle.db.update).not.toHaveBeenCalled();
   });
 
   it('records the handoff for this user, so Flow can link only an item it was handed', async () => {
@@ -271,6 +297,56 @@ describe('ActionDispatcherService', () => {
     await expect(
       service.findFlowTaskHandoff({ ...viewer, organizationId: 'org_2' }, 'act_1'),
     ).resolves.toBeNull();
+  });
+
+  it.each(['PENDING', 'DISPATCHING'])('links a handed-off action item that is still %s', async (status) => {
+    const { service, values } = setup(actionRow({ status }));
+    values.set('flow:handoff:user_1:act_1', {
+      actionId: 'act_1',
+      meetingId: 'meeting_1',
+      organizationId: 'org_1',
+      userId: 'user_1',
+      title: 'Fix the post-login redirect',
+      conversationId: null,
+      handedOffAt: '2026-10-07T09:00:00Z',
+    });
+
+    await expect(service.findFlowTaskHandoff(viewer, 'act_1')).resolves.toMatchObject({
+      actionId: 'act_1',
+    });
+  });
+
+  it.each([['EXECUTED'], ['DISMISSED']])(
+    'drops the link to a handed-off action item that is now %s',
+    async (status) => {
+      const { service, values } = setup(actionRow({ status }));
+      values.set('flow:handoff:user_1:act_1', {
+        actionId: 'act_1',
+        meetingId: 'meeting_1',
+        organizationId: 'org_1',
+        userId: 'user_1',
+        title: 'Fix the post-login redirect',
+        conversationId: null,
+        handedOffAt: '2026-10-07T09:00:00Z',
+      });
+
+      await expect(service.findFlowTaskHandoff(viewer, 'act_1')).resolves.toBeNull();
+    },
+  );
+
+  it('drops the link when the handed-off action item is gone', async () => {
+    const { service, values } = setup(undefined);
+    values.set('flow:handoff:user_1:act_1', {
+      actionId: 'act_1',
+      meetingId: 'meeting_1',
+      organizationId: 'org_1',
+      userId: 'user_1',
+      title: 'Fix the post-login redirect',
+      conversationId: null,
+      handedOffAt: '2026-10-07T09:00:00Z',
+    });
+
+    await expect(service.findFlowTaskHandoff(viewer, 'act_1')).resolves.toBeNull();
   });
 
   it('still hands the action item off when the handoff cannot be recorded', async () => {

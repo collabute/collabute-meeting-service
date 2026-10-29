@@ -131,6 +131,7 @@ export class CalendarNotificationService {
         userId: event.userId,
         organizationId: event.organizationId,
         intentType: 'calendar_reminder',
+        purpose: 'background',
       });
       if (memory.systemPromptAddendum) {
         contextNotes = memory.systemPromptAddendum;

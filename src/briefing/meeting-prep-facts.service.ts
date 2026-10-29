@@ -300,6 +300,7 @@ export class MeetingPrepFactsService {
       organizationId,
       intentType: 'qa',
       query: `${company.name} ${company.domain}`,
+      purpose: 'background',
     });
     return companyMemoryLines(memory, company).map((line) => clip(line));
   }

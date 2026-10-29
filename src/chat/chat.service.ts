@@ -58,6 +58,7 @@ import {
   isConnectorToolName,
   isConnectorWriteToolName,
 } from '../common/clients/mcp-connector-tools';
+import { FLOW_MEMORY_TOOL_NAMES } from '../common/clients/mcp-memory-tools';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
 import { FAST_REASONING_OPTIONS, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
@@ -121,6 +122,7 @@ import {
 import { getInstantCasualResponse } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
+import { buildMemoryIndexPromptSection } from './memory-index-prompt';
 import type { EvidenceItem } from './evidence.types';
 import {
   checkForInjection,
@@ -733,7 +735,7 @@ export class ChatService {
   private async resolveOrganizationToolSettings(
     userContext: UserContext,
   ): Promise<OrganizationToolSettings> {
-    const [slack, vercel, posthog, notion, bookingConnections, connectorTools] =
+    const [slack, vercel, posthog, notion, bookingConnections, connectorTools, memoryTools] =
       await Promise.all([
         this.checkSlackConnection(userContext.organizationId),
         this.checkVercelConnection(userContext.organizationId),
@@ -746,6 +748,8 @@ export class ChatService {
           : Promise.resolve([]),
         // The user's own remote MCP connectors (Linear); empty when the gateway is down.
         this.mcpToolBridge.listConnectorTools(userContext),
+        // What Flow remembers about the user; shares the connector tools/list call.
+        this.mcpToolBridge.listMemoryTools(userContext),
       ]);
 
     return {
@@ -762,6 +766,7 @@ export class ChatService {
       hasVercelBillingAccess: this.isVercelBillingChatEnabled(),
       bookingProviders: bookingConnections.map((connection) => connection.provider),
       connectorTools,
+      memoryTools,
     };
   }
 
@@ -1629,6 +1634,13 @@ export class ChatService {
     for (const name of CLOUD_BROWSER_TOOL_NAMES) {
       if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
     }
+    // The prompt lists what Flow remembers and points at memory_read, and the
+    // user can ask to remember or forget something on any route.
+    if (!restrictToWarmStart) {
+      for (const name of FLOW_MEMORY_TOOL_NAMES) {
+        if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
+      }
+    }
     const warmStartTools: Record<string, ToolDefinition> = {};
     for (const name of warmStart) warmStartTools[name] = allTools[name];
 
@@ -1948,6 +1960,12 @@ export class ChatService {
         traceId,
       }),
     }));
+    const sanitizeIndexField = (value: string): string =>
+      this.sanitizeUntrustedText(value, {
+        source: `${source}_memory_index`,
+        userContext,
+        traceId,
+      });
     const sanitizedUserContext = memory.userContext
       ? (this.sanitizeUnknownForPrompt(memory.userContext, {
           source: `${source}_user_context`,
@@ -1979,6 +1997,20 @@ export class ChatService {
       ),
       memories: sanitizedMemories,
       userContext: sanitizedUserContext,
+      ...(memory.memoryIndex
+        ? {
+            memoryIndex: {
+              ...memory.memoryIndex,
+              entries: (memory.memoryIndex.entries ?? []).map((entry) => ({
+                name: sanitizeIndexField(entry.name),
+                type: sanitizeIndexField(entry.type),
+                description: sanitizeIndexField(entry.description),
+              })),
+              // Flow builds its own lines from the sanitized entries.
+              text: '',
+            },
+          }
+        : {}),
     };
   }
 
@@ -2436,6 +2468,7 @@ export class ChatService {
     const evidenceSection =
       [
         memoryEvidenceBuilder.buildPromptSection(),
+        buildMemoryIndexPromptSection(memory.memoryIndex),
         this.buildDocumentExcerptsPromptSection(input.documents, userContext, conversationId),
         prepGoalSection,
         folderInstructionsSection,
@@ -3314,6 +3347,20 @@ export class ChatService {
         // gets them sanitized like every other tool result.
         toModelOutput: (output) =>
           this.sanitizeConnectorPreviewArgumentsForModel(output) as JsonValue,
+      };
+    }
+
+    // The gateway's memory tools; they only touch the user's own memories, so
+    // writes run without prepare + confirm (see tool-risk.ts).
+    const rawMemoryTools = this.mcpToolBridge.buildMemoryTools(
+      userContext,
+      authorizationSettings?.memoryTools ?? [],
+    );
+    const memoryTools: Record<string, ToolDefinition> = {};
+    for (const [toolName, tool] of Object.entries(rawMemoryTools)) {
+      memoryTools[toolName] = {
+        ...tool,
+        execute: wrapWithSpan(toolName, tool.execute),
       };
     }
 
@@ -4728,6 +4775,8 @@ export class ChatService {
       ...githubTools,
 
       ...connectorTools,
+
+      ...memoryTools,
 
       ...webSearchTools,
 
@@ -10251,12 +10300,17 @@ export class ChatService {
       delete allTools.createArtifact;
     }
     const evidenceSection =
-      new EvidenceBuilder()
-        .addFromMemory(memory, safeMessage)
-        .addFromAgentMemories(memory, safeMessage, routedPlan.intent)
-        .addFromAgentUserContext(memory.userContext, userContext.userId)
-        .prune(MAX_EVIDENCE_PROMPT_TOKENS)
-        .buildPromptSection() || null;
+      [
+        new EvidenceBuilder()
+          .addFromMemory(memory, safeMessage)
+          .addFromAgentMemories(memory, safeMessage, routedPlan.intent)
+          .addFromAgentUserContext(memory.userContext, userContext.userId)
+          .prune(MAX_EVIDENCE_PROMPT_TOKENS)
+          .buildPromptSection(),
+        buildMemoryIndexPromptSection(memory.memoryIndex),
+      ]
+        .filter(Boolean)
+        .join('\n\n') || null;
 
     let systemPrompt = this.buildSystemPrompt(userContext, tools, evidenceSection);
 

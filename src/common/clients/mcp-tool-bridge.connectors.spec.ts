@@ -101,11 +101,12 @@ describe('McpToolBridgeClient connector tools', () => {
         description: '[Linear] Create an issue',
         inputSchema: GATEWAY_TOOLS[2].inputSchema,
       });
-      // Listing must see write tools too, so the list token carries both scopes.
+      // Listing must see write tools too, so the list token carries both
+      // scopes, and the memory scopes for the gateway's memory tools.
       expect(body(fetchMock.mock.calls[0])).toMatchObject({
         userId: 'user-1',
         organizationId: 'org-1',
-        scopes: ['linear:read', 'linear:write'],
+        scopes: ['linear:read', 'linear:write', 'memory:read', 'memory:write'],
       });
       expect(body(fetchMock.mock.calls[1])).toMatchObject({
         method: 'tools/list',
@@ -438,6 +439,167 @@ describe('McpToolBridgeClient connector tools', () => {
       expect(requiresConfirmation('linear_list_issues')).toBe(false);
       expect(getToolRisk('prepare_linear_create_issue')).toBe('mutate_external');
       expect(requiresConfirmation('prepare_linear_create_comment')).toBe(true);
+    });
+
+    it('classifies memory writes as internal mutations that need no confirmation', () => {
+      expect(getToolRisk('memory_list')).toBe('read');
+      expect(getToolRisk('memory_read')).toBe('read');
+      expect(getToolRisk('memory_write')).toBe('mutate_internal');
+      expect(getToolRisk('memory_delete')).toBe('mutate_internal');
+      expect(requiresConfirmation('memory_write')).toBe(false);
+      expect(requiresConfirmation('memory_delete')).toBe(false);
+      // Other internal mutations still need one.
+      expect(requiresConfirmation('prepareCreateTask')).toBe(true);
+    });
+  });
+
+  describe('memory tools', () => {
+    const MEMORY_TOOLS = [
+      {
+        name: 'memory.list',
+        description: 'Index of everything Flow remembers. Read one with memory.read.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        annotations: { readOnlyHint: true },
+      },
+      {
+        name: 'memory.read',
+        description: 'Read one memory by its name (from memory.list).',
+        inputSchema: {
+          type: 'object',
+          properties: { name: { type: 'string' } },
+          required: ['name'],
+        },
+        annotations: { readOnlyHint: true },
+      },
+      {
+        name: 'memory.write',
+        description: 'Save something durable about the user.',
+        inputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+        annotations: { readOnlyHint: false },
+      },
+      {
+        name: 'memory.delete',
+        description: 'Delete one memory about the user by name.',
+        inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
+        annotations: { readOnlyHint: false, destructiveHint: true },
+      },
+      // Workspace memory tools the gateway already had: not Flow's memory tools.
+      { name: 'memory.search', annotations: { readOnlyHint: true } },
+    ];
+
+    it('lists the memory tools apart from the connector tools, from one tools/list', async () => {
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(toolsListResponse([...GATEWAY_TOOLS, ...MEMORY_TOOLS]));
+      const client = new McpToolBridgeClient(config());
+
+      // Chat asks for both at once.
+      const [connectorTools, memoryTools] = await Promise.all([
+        client.listConnectorTools(ctx),
+        client.listMemoryTools(ctx),
+      ]);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(connectorTools.map((tool) => tool.toolName)).toEqual([
+        'prepare_linear_create_comment',
+        'prepare_linear_create_issue',
+        'linear_list_issues',
+      ]);
+      expect(memoryTools.map((tool) => [tool.toolName, tool.readOnly])).toEqual([
+        ['memory_delete', false],
+        ['memory_write', false],
+        ['memory_list', true],
+        ['memory_read', true],
+      ]);
+      // Gateway names in descriptions point at Flow's tool names.
+      expect(memoryTools.find((tool) => tool.toolName === 'memory_list')?.description).toBe(
+        'Index of everything Flow remembers. Read one with memory_read.',
+      );
+    });
+
+    it('lists no memory tools while the gateway does not offer them', async () => {
+      jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(toolsListResponse());
+
+      await expect(new McpToolBridgeClient(config()).listMemoryTools(ctx)).resolves.toEqual([]);
+    });
+
+    it('keeps a list with only memory tools for the full cache time', async () => {
+      const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockImplementation(async (url) =>
+          String(url).endsWith('/internal/mcp/token')
+            ? tokenResponse()
+            : toolsListResponse(MEMORY_TOOLS),
+        );
+      const client = new McpToolBridgeClient(config());
+
+      await client.listMemoryTools(ctx);
+      now.mockReturnValue(1_000_000 + 30_000);
+      await client.listMemoryTools(ctx);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    function memoryDescriptor(mcpName: string, readOnly: boolean): ConnectorToolDescriptor {
+      return {
+        mcpName,
+        toolName: mcpName.replace('.', '_'),
+        providerId: 'memory',
+        providerName: 'Flow memory',
+        readOnly,
+        description: mcpName,
+        inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
+      };
+    }
+
+    it.each([
+      ['memory.read', true, ['memory:read']],
+      ['memory.list', true, ['memory:read']],
+      ['memory.write', false, ['memory:read', 'memory:write']],
+      ['memory.delete', false, ['memory:read', 'memory:write']],
+    ])('runs %s right away with only the scopes it needs', async (mcpName, readOnly, scopes) => {
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(
+          json({ jsonrpc: '2.0', id: 'x', result: { content: [{ type: 'text', text: 'ok' }] } }),
+        );
+      const tools = new McpToolBridgeClient(config()).buildMemoryTools(ctx, [
+        memoryDescriptor(mcpName, readOnly),
+      ]);
+
+      const result = await tools[mcpName.replace('.', '_')].execute({ name: 'prefers-mornings' });
+
+      expect(result).toEqual({ content: [{ type: 'text', text: 'ok' }] });
+      expect(body(fetchMock.mock.calls[0])).toMatchObject({ scopes });
+      expect(body(fetchMock.mock.calls[1])).toMatchObject({
+        method: 'tools/call',
+        params: { name: mcpName, arguments: { name: 'prefers-mornings' } },
+      });
+    });
+
+    it('returns a tool error when the gateway call fails', async () => {
+      jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockRejectedValueOnce(new Error('socket hang up'));
+
+      const result = await new McpToolBridgeClient(config()).callMemoryTool(ctx, 'memory.write', {
+        title: 'x',
+      });
+
+      expect(result).toMatchObject({ toolName: 'memory.write' });
+    });
+
+    it('refuses a name that is not one of the memory tools', async () => {
+      await expect(
+        new McpToolBridgeClient(config()).callMemoryTool(ctx, 'memory.search', {}),
+      ).rejects.toThrow('memory.search is not a memory tool');
     });
   });
 

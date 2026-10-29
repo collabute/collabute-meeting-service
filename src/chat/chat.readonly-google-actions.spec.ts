@@ -23,6 +23,7 @@ type ReadonlyGoogleActionsTestService = Pick<ChatService, 'confirmAction'> & {
     getPosthogStatus: jest.Mock;
     getNotionStatus: jest.Mock;
     listConnectorTools: jest.Mock;
+    listMemoryTools: jest.Mock;
   };
   logger: {
     debug: jest.Mock;
@@ -81,6 +82,7 @@ describe('ChatService calendar write actions', () => {
       getPosthogStatus: jest.fn().mockResolvedValue({ isConnected: false, status: 'not_connected' }),
       getNotionStatus: jest.fn().mockResolvedValue({ isConnected: false, status: 'not_connected' }),
       listConnectorTools: jest.fn().mockResolvedValue([]),
+      listMemoryTools: jest.fn().mockResolvedValue([]),
     };
     service.logger = {
       error: jest.fn(),

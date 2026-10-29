@@ -1,6 +1,7 @@
 import { Permission } from '../common/guards/permissions.guard';
 import type { ConnectorToolDescriptor } from '../common/clients/mcp-tool-bridge.client';
 import { connectorProviderForToolName } from '../common/clients/mcp-connector-tools';
+import { isFlowMemoryToolName } from '../common/clients/mcp-memory-tools';
 
 export interface ToolAuthorizationUserContext {
   organizationId: string;
@@ -28,6 +29,11 @@ export interface OrganizationToolSettings {
    * gateway for this request. Empty when none is connected or the gateway is down.
    */
   connectorTools?: ConnectorToolDescriptor[];
+  /**
+   * The gateway's memory tools (memory_list/read/write/delete) listed for the
+   * user. Empty until the gateway's memory store offers them.
+   */
+  memoryTools?: ConnectorToolDescriptor[];
 }
 
 export interface ToolAuthorizationResult {
@@ -399,6 +405,14 @@ export function authorizeToolAccess(
     return orgSettings.connectorTools?.some((tool) => tool.toolName === toolName)
       ? { allowed: true }
       : { allowed: false, reason: `${connector.displayName} is not connected.` };
+  }
+
+  if (isFlowMemoryToolName(toolName)) {
+    // The user's own memories: no role check, since the gateway only lets the
+    // token read and change memories of the user it was minted for.
+    return orgSettings.memoryTools?.some((tool) => tool.toolName === toolName)
+      ? { allowed: true }
+      : { allowed: false, reason: 'Flow memory is not available yet.' };
   }
 
   if (VERCEL_READ_TOOLS.has(toolName)) {

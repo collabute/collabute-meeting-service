@@ -329,18 +329,21 @@ export class MeetingAiService {
       return empty;
     }
 
+    // Briefs only run in the meeting-processor workflow, with no one waiting.
     const loadMemory = Promise.all([
       this.gatewayMemory.getMemory({
         userId,
         organizationId,
         intentType: 'summary',
         meetingId,
+        purpose: 'background',
       }),
       this.gatewayMemory.getMemory({
         userId,
         organizationId,
         intentType: 'title',
         meetingId,
+        purpose: 'background',
       }),
     ]).then(([summaryMem, titleMem]) => ({
       summary: summaryMem.systemPromptAddendum,
@@ -418,11 +421,13 @@ export class MeetingAiService {
       // Fetch memory context for topic extraction
       let topicsMemory = '';
       if (userId && organizationId) {
+        // Enrichment runs in the meeting-processor workflow, with no one waiting.
         const topicsMem = await this.gatewayMemory.getMemory({
           userId,
           organizationId,
           intentType: 'topic_extraction',
           meetingId,
+          purpose: 'background',
         });
         topicsMemory = topicsMem.systemPromptAddendum;
       }
