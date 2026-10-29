@@ -187,6 +187,18 @@ interface GatewayToolListing {
 
 const EMPTY_GATEWAY_TOOL_LISTING: GatewayToolListing = { connectorTools: [], memoryTools: [] };
 
+/** The gateway answered the token request with an error status. */
+class McpTokenMintError extends Error {
+  constructor(readonly status: number) {
+    super('Failed to mint internal MCP token');
+  }
+
+  /** 400 (invalid_scope) or 403: the gateway won't grant the scopes asked for. */
+  get isScopeRefusal(): boolean {
+    return this.status === 400 || this.status === 403;
+  }
+}
+
 /** What Flow knows about a connector write besides the remote arguments. */
 export interface ConnectorWriteContext {
   /** The meeting action item a create-issue call files, if the model named one. */
@@ -991,7 +1003,7 @@ export class McpToolBridgeClient {
       provider.readScope,
       provider.writeScope,
     ]);
-    const signal = AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS);
+    let signal = AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS);
     let token: string;
     try {
       token = await this.mintToken(
@@ -1001,10 +1013,13 @@ export class McpToolBridgeClient {
       );
     } catch (error) {
       // A gateway that refuses the memory scopes must not cost the user their
-      // connector tools: list once more without them (and so without memory tools).
+      // connector tools: list once more without them (and so without memory
+      // tools). A timeout or network error would fail the same way again.
+      if (!(error instanceof McpTokenMintError && error.isScopeRefusal)) throw error;
       this.logger.warn(
-        `Minting the tools/list token with memory scopes failed, listing without them: ${String(error)}`,
+        `The gateway refused the memory scopes (${error.status}), listing without them`,
       );
+      signal = AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS);
       token = await this.mintToken(ctx, connectorScopes, signal);
     }
     const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
@@ -1430,7 +1445,7 @@ export class McpToolBridgeClient {
       ...(signal ? { signal } : {}),
     });
     if (!response.ok) {
-      throw new Error('Failed to mint internal MCP token');
+      throw new McpTokenMintError(response.status);
     }
     const data = (await response.json()) as { accessToken?: string };
     if (!data.accessToken) throw new Error('Missing internal MCP token');

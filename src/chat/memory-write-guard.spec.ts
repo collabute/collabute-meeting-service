@@ -1,6 +1,5 @@
 import {
   MemoryWriteGuard,
-  memoryNamesFromListResult,
   memoryWriteTargetName,
   toolOutputTaintsTurn,
 } from './memory-write-guard';
@@ -34,24 +33,24 @@ describe('toolOutputTaintsTurn', () => {
 });
 
 describe('MemoryWriteGuard', () => {
-  it('lets other tools through untouched', async () => {
+  it('lets other tools through untouched', () => {
     const guard = new MemoryWriteGuard({
       taintedBy: 'documents',
       unattended: true,
     });
 
-    await expect(guard.check('memory_read', { name: 'x' })).resolves.toBeNull();
-    await expect(guard.check('prepareCreateTask', {})).resolves.toBeNull();
+    expect(guard.check('memory_read', { name: 'x' })).toBeNull();
+    expect(guard.check('prepareCreateTask', {})).toBeNull();
   });
 
-  it('refuses every memory change in an unattended run', async () => {
+  it('refuses every memory change in an unattended run', () => {
     const guard = new MemoryWriteGuard({ unattended: true });
 
-    await expect(guard.check('memory_write', { title: 'x' })).resolves.toMatchObject({
+    expect(guard.check('memory_write', { title: 'x' })).toMatchObject({
       reason: 'unattended',
       needsUserConfirmation: false,
     });
-    await expect(guard.check('memory_delete', { name: 'x' })).resolves.toMatchObject({
+    expect(guard.check('memory_delete', { name: 'x' })).toMatchObject({
       reason: 'unattended',
     });
   });
@@ -66,55 +65,77 @@ describe('MemoryWriteGuard', () => {
     expect(guard.taintedBy).toBe('gmailGetMessage');
   });
 
-  it('asks memory.list whether a name exists when the index left some out', async () => {
-    const listMemoryNames = jest.fn().mockResolvedValue(['older-note']);
+  it('tells an overwrite from a new memory by the memory index alone', () => {
     const guard = new MemoryWriteGuard({
       taintedBy: 'pasted text',
       memoryIndex: { names: ['newer-note'], complete: false },
-      listMemoryNames,
     });
 
-    await expect(guard.check('memory_write', { name: 'older-note' })).resolves.toMatchObject({
+    expect(guard.check('memory_write', { name: 'newer-note' })).toMatchObject({
       reason: 'overwrite',
     });
-    await expect(guard.check('memory_write', { name: 'newer-note' })).resolves.toMatchObject({
-      reason: 'overwrite',
-    });
-    expect(listMemoryNames).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not list memories when the index is complete', async () => {
-    const listMemoryNames = jest.fn();
-    const guard = new MemoryWriteGuard({
-      taintedBy: 'documents',
-      memoryIndex: { names: [], complete: true },
-      listMemoryNames,
-    });
-
-    await expect(guard.check('memory_write', { title: 'New Note' })).resolves.toMatchObject({
-      reason: 'untrusted_content',
-    });
-    expect(listMemoryNames).not.toHaveBeenCalled();
-  });
-
-  it('still refuses a tainted write when listing memories fails', async () => {
-    const guard = new MemoryWriteGuard({
-      taintedBy: 'documents',
-      listMemoryNames: jest.fn().mockRejectedValue(new Error('down')),
-    });
-
-    await expect(guard.check('memory_write', { name: 'x' })).resolves.toMatchObject({
+    // Not in the index: refused all the same, in the plain wording.
+    expect(guard.check('memory_write', { name: 'older-note' })).toMatchObject({
       reason: 'untrusted_content',
     });
   });
 
-  it('counts parallel deletes in one turn', async () => {
+  it('lets a turn update the memory it read, but not another one', () => {
     const guard = new MemoryWriteGuard();
 
-    const results = await Promise.all([
+    guard.noteToolOutput('memory_read', { name: 'billing-owner' });
+
+    expect(guard.taintedBy).toBeNull();
+    expect(guard.check('memory_write', { name: 'billing-owner', title: 'x' })).toBeNull();
+    expect(guard.check('memory_write', { title: 'Billing Owner' })).toBeNull();
+    const other = guard.check('memory_write', { name: 'invoice-address' });
+    expect(other).toMatchObject({ reason: 'after_memory_read', needsUserConfirmation: true });
+    expect(other?.message).toContain('"billing-owner"');
+    expect(guard.check('memory_write', {})).toMatchObject({ reason: 'after_memory_read' });
+  });
+
+  it('refuses every write after a memory_read whose name it could not tell', () => {
+    const guard = new MemoryWriteGuard();
+
+    guard.noteToolOutput('memory_read', {});
+
+    expect(guard.check('memory_write', { name: 'anything' })).toMatchObject({
+      reason: 'after_memory_read',
+    });
+  });
+
+  it.each([
+    ['memory_read', { name: 'billing-owner' }],
+    ['memory_list', {}],
+  ])('asks before any delete once the turn saw %s output', (toolName, args) => {
+    const guard = new MemoryWriteGuard();
+
+    guard.noteToolOutput(toolName, args);
+
+    expect(guard.check('memory_delete', { name: 'billing-owner' })).toMatchObject({
+      reason: 'after_memory_read',
+      needsUserConfirmation: true,
+    });
+    expect(guard.check('memory_delete', { name: 'other' })).toMatchObject({
+      reason: 'after_memory_read',
+    });
+  });
+
+  it('still lets a turn that only listed memories save a new one', () => {
+    const guard = new MemoryWriteGuard();
+
+    guard.noteToolOutput('memory_list', {});
+
+    expect(guard.check('memory_write', { title: 'Prefers mornings' })).toBeNull();
+  });
+
+  it('counts deletes in one turn', () => {
+    const guard = new MemoryWriteGuard();
+
+    const results = [
       guard.check('memory_delete', { name: 'a' }),
       guard.check('memory_delete', { name: 'b' }),
-    ]);
+    ];
 
     expect(results.filter((result) => result === null)).toHaveLength(1);
     expect(results.find((result) => result !== null)).toMatchObject({
@@ -132,24 +153,5 @@ describe('memoryWriteTargetName', () => {
       'prefers-morning-meetings',
     );
     expect(memoryWriteTargetName({})).toBeNull();
-  });
-});
-
-describe('memoryNamesFromListResult', () => {
-  it('reads the names from the structured data or the text content', () => {
-    const data = {
-      total: 2,
-      truncated: false,
-      memories: [{ name: 'a' }, { name: 'b' }],
-    };
-
-    expect(memoryNamesFromListResult({ data, isError: false })).toEqual(['a', 'b']);
-    expect(
-      memoryNamesFromListResult({
-        content: [{ type: 'text', text: JSON.stringify(data) }],
-      }),
-    ).toEqual(['a', 'b']);
-    expect(memoryNamesFromListResult({ type: 'tool_error' })).toBeNull();
-    expect(memoryNamesFromListResult(null)).toBeNull();
   });
 });

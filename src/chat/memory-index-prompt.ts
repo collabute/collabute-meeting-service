@@ -15,11 +15,9 @@ const BLOCK_CLOSE = '</saved_notes>';
 
 function oneLine(value: unknown): string {
   if (typeof value !== 'string') return '';
-  // An entry can't close (or reopen) the delimited block.
-  const flat = value
-    .replace(/<\/?\s*saved_notes\s*>/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  // An entry can't close (or reopen) the delimited block, nested or spaced
+  // tags included: no angle brackets at all.
+  const flat = value.replace(/[<>]/g, '').replace(/\s+/g, ' ').trim();
   return flat.length > ENTRY_FIELD_MAX_CHARS
     ? `${flat.slice(0, ENTRY_FIELD_MAX_CHARS - 1)}…`
     : flat;

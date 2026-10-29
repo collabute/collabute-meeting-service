@@ -583,6 +583,40 @@ describe('McpToolBridgeClient connector tools', () => {
       expect(retryScopes).not.toContain('memory:read');
       expect(retryScopes).not.toContain('memory:write');
       expect(retryScopes).toEqual(expect.arrayContaining(['linear:read', 'linear:write']));
+      // The retry doesn't inherit the first attempt's (partly spent) timeout.
+      expect(fetchMock.mock.calls[1][1]?.signal).not.toBe(fetchMock.mock.calls[0][1]?.signal);
+      expect(fetchMock.mock.calls[2][1]?.signal).toBe(fetchMock.mock.calls[1][1]?.signal);
+    });
+
+    it('retries without memory scopes on a 403 refusal too', async () => {
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(json({ error: 'forbidden' }, 403))
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(toolsListResponse());
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const tools = await new McpToolBridgeClient(config()).listConnectorTools(ctx);
+
+      expect(tools.map((tool) => tool.toolName)).toContain('linear_list_issues');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      ['a gateway error', () => Promise.resolve(json({ error: 'boom' }, 500))],
+      ['a network error', () => Promise.reject(new TypeError('fetch failed'))],
+      [
+        'a timeout',
+        () => Promise.reject(new DOMException('The operation timed out.', 'TimeoutError')),
+      ],
+    ])('does not retry the listing after %s', async (_label, failure) => {
+      const fetchMock = jest.spyOn(global, 'fetch').mockImplementationOnce(failure);
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const client = new McpToolBridgeClient(config());
+
+      await expect(client.listConnectorTools(ctx)).resolves.toEqual([]);
+      await expect(client.listMemoryTools(ctx)).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     function memoryDescriptor(mcpName: string, readOnly: boolean): ConnectorToolDescriptor {

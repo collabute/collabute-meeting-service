@@ -127,11 +127,7 @@ import { getInstantCasualResponse } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
-import {
-  MemoryWriteGuard,
-  memoryNamesFromListResult,
-  type MemoryIndexNames,
-} from './memory-write-guard';
+import { MemoryWriteGuard, type MemoryIndexNames } from './memory-write-guard';
 import type { EvidenceItem } from './evidence.types';
 import {
   checkForInjection,
@@ -431,6 +427,11 @@ interface ReplayChatOptions {
   backgroundJobId?: string;
   /** Nobody is watching the run (a scheduled routine), like a background job. */
   unattended?: boolean;
+  /**
+   * Outside content the caller folded into the message (e.g. what was on
+   * screen for a voice turn); it taints the turn for memory writes.
+   */
+  untrustedInput?: string | null;
 }
 
 const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
@@ -2282,9 +2283,15 @@ export class ChatService {
       'system',
     );
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
-    // Background jobs and scheduled routines: nobody is there to confirm anything.
-    const unattendedRun = Boolean(replayOptions?.backgroundJobId || replayOptions?.unattended);
-    const untrustedInput = this.describeUntrustedChatInput(input, pastedTexts);
+    // Background jobs, scheduled routines and admin replays: nobody is there to
+    // confirm anything.
+    const unattendedRun = Boolean(
+      replayOptions?.backgroundJobId || replayOptions?.unattended || replayOptions?.replayOfRunId,
+    );
+    const untrustedInput =
+      [this.describeUntrustedChatInput(input, pastedTexts), replayOptions?.untrustedInput]
+        .filter(Boolean)
+        .join(', ') || null;
     // Jobs run unattended, so only live chats hand work to the user's Mac.
     const macAgents =
       replayOptions?.backgroundJobId || !this.macAgentJobs
@@ -3295,10 +3302,6 @@ export class ChatService {
       taintedBy: sessionContext?.untrustedInput ?? null,
       unattended,
       memoryIndex: sessionContext?.memoryIndexNames ?? null,
-      listMemoryNames: async () =>
-        memoryNamesFromListResult(
-          await this.mcpToolBridge.callMemoryTool(userContext, 'memory.list', {}),
-        ),
     });
     const wrapWithSpan = <T>(
       toolName: string,
@@ -3322,7 +3325,7 @@ export class ChatService {
             }
           }
 
-          const memoryRefusal = await memoryGuard.check(toolName, args);
+          const memoryRefusal = memoryGuard.check(toolName, args);
           if (memoryRefusal) {
             span?.end({ output: memoryRefusal, statusMessage: `memory_${memoryRefusal.reason}` });
             return memoryRefusal as T;
@@ -3343,7 +3346,7 @@ export class ChatService {
             raw = await fn(args, options);
           } finally {
             // Its output (or error) reaches the model: later memory writes need the user.
-            memoryGuard.noteToolOutput(toolName);
+            memoryGuard.noteToolOutput(toolName, args);
           }
           const result = this.sanitizeUnknownForPrompt(raw, {
             source: `tool_result:${toolName}`,
@@ -10356,6 +10359,9 @@ export class ChatService {
       {
         posthogProjectId: conversationScope.posthog?.projectId,
         userMessage: safeMessage,
+        // Slack and Teams threads label everyone's messages `user`: other
+        // people's words can't change what Flow remembers. iMessage is one-to-one.
+        untrustedInput: source !== 'imessage' && history.length > 0 ? 'channel history' : null,
         memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
         artifacts: {
           conversationId,

@@ -90,6 +90,16 @@ export function buildVoiceMessage(input: VoiceTurnInput): string {
   return lines.join('\n');
 }
 
+/**
+ * What buildVoiceMessage folds in from the screen besides the user's words,
+ * or null when nothing: selected text, a window title or URL are page
+ * content, so the turn can't change what Flow remembers without asking.
+ */
+export function voiceUntrustedInput(input: VoiceTurnInput): string | null {
+  const c = input.context;
+  return c?.selectedText || c?.windowTitle || c?.url ? 'on-screen context' : null;
+}
+
 export function pendingConfirmationFrom(
   toolResult: { name?: string; result: unknown } | undefined,
 ): VoicePendingConfirmation | null {
