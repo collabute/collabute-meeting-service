@@ -376,6 +376,8 @@ interface ChatToolSessionContext {
    * (documents, attached files, pasted text); it taints the turn for memory writes.
    */
   untrustedInput?: string | null;
+  /** Every follow-up carries `untrustedInput` too (a Slack or Teams thread's history). */
+  untrustedInputPersists?: boolean;
   /** Memory names from the turn's memory index, for the memory-write guard. */
   memoryIndexNames?: MemoryIndexNames | null;
   /** The user's Mac, when it's online with a signed-in coding agent (Codex, Claude, Grok). */
@@ -3300,6 +3302,7 @@ export class ChatService {
     // This turn's memory writes: refused once outside content reached the model.
     const memoryGuard = new MemoryWriteGuard({
       taintedBy: sessionContext?.untrustedInput ?? null,
+      taintPersists: sessionContext?.untrustedInputPersists ?? false,
       unattended,
       memoryIndex: sessionContext?.memoryIndexNames ?? null,
     });
@@ -3341,13 +3344,15 @@ export class ChatService {
             return rateLimitedResult;
           }
 
+          // Its output (or error) reaches the model: later memory writes need the user.
           let raw: T;
           try {
             raw = await fn(args, options);
-          } finally {
-            // Its output (or error) reaches the model: later memory writes need the user.
-            memoryGuard.noteToolOutput(toolName, args);
+          } catch (error) {
+            memoryGuard.noteToolOutput(toolName, args, { failed: true });
+            throw error;
           }
+          memoryGuard.noteToolOutput(toolName, args, { result: raw });
           const result = this.sanitizeUnknownForPrompt(raw, {
             source: `tool_result:${toolName}`,
             userContext,
@@ -10351,6 +10356,12 @@ export class ChatService {
     );
 
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
+    let agentUntrustedInput: string | null = null;
+    if (source === 'imessage') {
+      if (channelContext?.prepAnswer) agentUntrustedInput = 'meeting title';
+    } else if (history.length > 0) {
+      agentUntrustedInput = 'channel history';
+    }
     // createArtifact progress events, merged into the stream below.
     const toolEventChannel = new ClientToolEventChannel();
     const allTools = this.buildTools(
@@ -10360,8 +10371,11 @@ export class ChatService {
         posthogProjectId: conversationScope.posthog?.projectId,
         userMessage: safeMessage,
         // Slack and Teams threads label everyone's messages `user`: other
-        // people's words can't change what Flow remembers. iMessage is one-to-one.
-        untrustedInput: source !== 'imessage' && history.length > 0 ? 'channel history' : null,
+        // people's words can't change what Flow remembers, and every follow-up
+        // carries them again. iMessage is one-to-one, but a prep answer's
+        // meeting title is calendar data from any invitee.
+        untrustedInput: agentUntrustedInput,
+        untrustedInputPersists: agentUntrustedInput === 'channel history',
         memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
         artifacts: {
           conversationId,
