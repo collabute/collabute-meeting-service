@@ -71,19 +71,6 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   prepareSendSlackMessage: 'mutate_external',
   sendSlackMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
 
-  // Microsoft Teams (read)
-  getTeamsConversations: 'read',
-  searchTeamsMessages: 'read',
-  listTeamsChannels: 'read',
-  getTeamsChannelInfo: 'read',
-  listTeamsUsers: 'read',
-  getTeamsUserInfo: 'read',
-  getTeamsThreadReplies: 'read',
-
-  // Microsoft Teams (mutation — gated by prepare+confirm)
-  prepareSendTeamsMessage: 'mutate_external',
-  sendTeamsMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
-
   // Vercel (read-only)
   listVercelTeams: 'read',
   listVercelProjects: 'read',
@@ -116,20 +103,8 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   getPainPointDetails: 'read',
   getFeatureRequestDetails: 'read',
 
-  // Linear agent (mutations — gated by prepare+confirm)
-  prepareCreateLinearSubIssue: 'mutate_external',
-  prepareUpdateLinearIssue: 'mutate_external',
-
-  // Linear agent (read)
-  findRelatedMeetings: 'read',
-  getIssueContext: 'read',
-
-  // Jira agent (mutations — gated by prepare+confirm)
-  prepareCreateJiraSubTask: 'mutate_external',
-  prepareUpdateJiraIssue: 'mutate_external',
-
-  // Jira agent (read)
-  getJiraIssueContext: 'read',
+  // Remote MCP connector tools (`linear_*` reads, `prepare_linear_*` writes)
+  // are listed per user at request time; getToolRisk classifies them by name.
 
   // Disambiguation (system interaction)
   requestDisambiguation: 'read',

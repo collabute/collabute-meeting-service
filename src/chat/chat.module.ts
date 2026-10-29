@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { ChatController } from './chat.controller';
-import { BlockerEscalationInternalController } from './blocker-escalation.internal.controller';
 import { ChatService } from './chat.service';
 import { ScheduleAgentRunner } from './schedule-agent-runner.service';
 import { VoiceTurnService } from './voice-turn.service';
@@ -26,11 +25,9 @@ import {
   GatewayMemoryClient,
   GatewayScheduleClient,
   McpToolBridgeClient,
-  TaskServiceClient,
   VercelMcpClient,
   WebSearchClient,
 } from '../common';
-import { TaskDestinationService } from '../task-destination';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
@@ -48,11 +45,7 @@ import { BoatClient } from '../agent-sandbox/boat.client';
     FileProcessingModule,
     ClientToolsModule,
   ],
-  controllers: [
-    ChatController,
-    BlockerEscalationInternalController,
-    ChatArtifactsInternalController,
-  ],
+  controllers: [ChatController, ChatArtifactsInternalController],
   providers: [
     ChatService,
     ScheduleAgentRunner,
@@ -68,10 +61,8 @@ import { BoatClient } from '../agent-sandbox/boat.client';
     GatewayMemoryClient,
     GatewayScheduleClient,
     McpToolBridgeClient,
-    TaskServiceClient,
     VercelMcpClient,
     WebSearchClient,
-    TaskDestinationService,
     AgentJobsStore,
     MacAgentJobsService,
     BoatClient,

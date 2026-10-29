@@ -13,6 +13,7 @@ import {
   PENDING_ACTION_KEY_PREFIX,
   PENDING_ACTION_LOCK_KEY_PREFIX,
   PENDING_ACTION_RESULT_KEY_PREFIX,
+  type PendingConnectorToolCall,
   type PendingIngestCompanyBrain,
 } from './pending-action.types';
 
@@ -23,6 +24,9 @@ type ConfirmationRedisMock = {
   setIfNotExists: jest.Mock;
   del: jest.Mock;
   deleteIfValue: jest.Mock;
+  incr: jest.Mock;
+  expire: jest.Mock;
+  ttl: jest.Mock;
 };
 
 type ConfirmationLifecycleTestService = Pick<ChatService, 'confirmAction'> & {
@@ -34,6 +38,7 @@ type ConfirmationLifecycleTestService = Pick<ChatService, 'confirmAction'> & {
     log: jest.Mock;
   };
   resolveOrganizationToolSettings: jest.Mock;
+  mcpToolBridge: { callConnectorTool: jest.Mock };
   gatewayMemory: {
     ingestCompanyBrainSource: jest.Mock;
     removeCompanyBrainSource: jest.Mock;
@@ -89,6 +94,9 @@ describe('ChatService confirmation lifecycle', () => {
         values.delete(key);
         return true;
       }),
+      incr: jest.fn().mockResolvedValue(1),
+      expire: jest.fn().mockResolvedValue(undefined),
+      ttl: jest.fn().mockResolvedValue(60),
     };
 
     service = Object.create(ChatService.prototype) as ConfirmationLifecycleTestService;
@@ -100,9 +108,8 @@ describe('ChatService confirmation lifecycle', () => {
       log: jest.fn(),
     };
     service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
-      activeTaskProvider: 'LINEAR',
+      activeTaskProvider: 'COLLABUTE',
       hasSlackConnected: false,
-      hasTeamsConnected: false,
       hasVercelConnected: false,
       hasPosthogConnected: false,
       hasNotionConnected: false,
@@ -122,6 +129,84 @@ describe('ChatService confirmation lifecycle', () => {
       removeCompanyBrainSource: jest.fn(),
       recordTrustOutcome: jest.fn().mockResolvedValue(undefined),
     };
+    service.mcpToolBridge = { callConnectorTool: jest.fn() };
+  });
+
+  describe('Linear connector writes', () => {
+    const connectorPending: PendingConnectorToolCall = {
+      action: 'connector_tool_call',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: {
+        mcpName: 'linear.create_issue',
+        toolName: 'prepare_linear_create_issue',
+        providerId: 'linear',
+        providerName: 'Linear',
+        arguments: { title: 'Fix login', team: 'ENG' },
+      },
+    };
+
+    beforeEach(() => {
+      values.set(`${PENDING_ACTION_KEY_PREFIX}linear-1`, connectorPending);
+    });
+
+    it('runs the Linear write only when the user confirms, with the write scope', async () => {
+      service.mcpToolBridge.callConnectorTool.mockResolvedValue({
+        content: [{ type: 'text', text: '{"identifier":"ENG-42"}' }],
+      });
+
+      const result = await service.confirmAction(userContext, 'linear-1', true, {
+        title: 'Fix the login redirect',
+        injected: 'not an argument the preview had',
+      });
+
+      expect(service.mcpToolBridge.callConnectorTool).toHaveBeenCalledTimes(1);
+      expect(service.mcpToolBridge.callConnectorTool).toHaveBeenCalledWith(
+        userContext,
+        'linear.create_issue',
+        { title: 'Fix the login redirect', team: 'ENG' },
+        { write: true },
+      );
+      expect(result).toMatchObject({
+        type: 'connector_action_executed',
+        provider: 'linear',
+        toolName: 'linear.create_issue',
+        success: true,
+        message: 'Done in Linear.',
+        continuation: { state: 'succeeded' },
+      });
+      // Confirming never consults the (possibly stale) connector tool list.
+      expect(service.resolveOrganizationToolSettings).not.toHaveBeenCalled();
+    });
+
+    it('does nothing in Linear when the user cancels', async () => {
+      const result = await service.confirmAction(userContext, 'linear-1', false);
+
+      expect(service.mcpToolBridge.callConnectorTool).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ continuation: { state: 'cancelled' } });
+    });
+
+    it('passes the Settings › Connectors prompt through when Linear is not connected', async () => {
+      service.mcpToolBridge.callConnectorTool.mockResolvedValue({
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationName: 'Linear',
+        requiredAction: 'connect',
+        settingsLocation: 'Settings › Connectors',
+        message: "Linear isn't connected. Connect it in Settings › Connectors and I'll continue.",
+      });
+
+      const result = await service.confirmAction(userContext, 'linear-1', true);
+
+      expect(result).toMatchObject({
+        type: 'connect_prompt',
+        success: false,
+        message: "Linear isn't connected. Connect it in Settings › Connectors and I'll continue.",
+        continuation: { state: 'failed' },
+      });
+      expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
+    });
   });
 
   it('returns a canonical company-brain completion and retains it for duplicate approval', async () => {

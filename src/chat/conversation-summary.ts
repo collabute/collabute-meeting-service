@@ -152,7 +152,6 @@ const extractFallbackTopics = (messages: ConversationSummaryMessage[]): string[]
     ['vercel', /\bvercel|deployment|runtime|build\b/],
     ['notion', /\bnotion\b/],
     ['calendar', /\bcalendar|schedule|event\b/],
-    ['jira', /\bjira\b/],
     ['linear', /\blinear\b/],
     ['insights', /\bfeedback|customer|recommendation\b/],
   ];

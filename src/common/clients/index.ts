@@ -8,13 +8,3 @@ export * from './mcp-tool-bridge.client';
 export * from './tool-error-envelope';
 export * from './vercel-mcp.client';
 export * from './web-search.client';
-export {
-  TaskServiceClient,
-  type LinearIssue,
-  type CreateSubIssueRequest,
-  type UpdateIssueRequest,
-  type CreateIssueResponse,
-  type UpdateIssueResponse,
-  type GetIssueContextResponse,
-  // ServiceCallContext is intentionally omitted - use from communication-service.client
-} from './task-service.client';

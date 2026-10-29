@@ -78,8 +78,6 @@ const ChatIntentSchema = z.enum([
   'browser',
   'artifact',
   'insights',
-  'linearAgent',
-  'jiraAgent',
   'general',
 ]);
 
@@ -555,7 +553,7 @@ export class ChatController {
   }
 
   /**
-   * Stream chat for agent clients (Slack, Teams, iMessage, API)
+   * Stream chat for agent clients (Slack, iMessage, API)
    * POST /api/chat/agent-stream
    *
    * Differences from /stream:
@@ -613,8 +611,6 @@ export class ChatController {
         validated.history,
         userContext,
         validated.conversationId,
-        validated.linearContext,
-        validated.jiraContext,
         validated.source,
         validated.channelContext,
         abortController.signal,

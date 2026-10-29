@@ -14,7 +14,6 @@ import { InngestModule } from '../inngest/inngest.module';
 import { TranscriptionModule } from '../transcription/transcription.module';
 import { AiModule } from '../ai';
 import { WebSocketModule } from '../websocket/websocket.module';
-import { TaskServiceClient } from '../common/clients/task-service.client';
 import { CommunicationServiceClient } from '../common/clients/communication-service.client';
 import { InboxClient } from '../common/clients/inbox.client';
 import { GatewayScheduleClient } from '../common/clients/gateway-schedule.client';
@@ -47,7 +46,6 @@ import { BriefingModule } from '../briefing';
     QualityAnalyzerService,
     ShareGeneratorService,
     ShareLinkService,
-    TaskServiceClient,
     CommunicationServiceClient,
     InboxClient,
     GatewayScheduleClient,

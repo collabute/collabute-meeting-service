@@ -12,20 +12,6 @@ const directory: MessageDirectory = {
     { id: 'U0SARA0001', name: 'sara', realName: 'Sara Chen', isBot: false, isDeleted: false },
     { id: 'U0BOT00001', name: 'sarabot', realName: 'Sara Bot', isBot: true, isDeleted: false },
   ],
-  teamsChannels: [
-    {
-      id: '19:design@thread.tacv2',
-      teamId: 't1',
-      teamName: 'Product',
-      name: 'Design Review',
-      channelType: 'standard',
-      appInstalled: true,
-    },
-  ],
-  teamsUsers: [
-    { id: 'aad_dana', displayName: 'Dana Okafor' },
-    { id: 'aad_sara', displayName: 'Sara Chen' },
-  ],
 };
 
 describe('resolveMessageTarget', () => {
@@ -37,23 +23,12 @@ describe('resolveMessageTarget', () => {
     }
   });
 
-  it('falls back to a Teams channel when Slack has none', () => {
-    expect(resolveMessageTarget({ channel: 'design review' }, directory)).toEqual({
-      target: {
-        platform: 'teams',
-        kind: 'channel',
-        id: '19:design@thread.tacv2',
-        label: 'Design Review',
-      },
-    });
-  });
-
   it('says why a channel cannot be used', () => {
     expect(resolveMessageTarget({ channel: 'exec-staff' }, directory)).toEqual({
       error: "Collabute isn't a member of #exec-staff in Slack",
     });
     expect(resolveMessageTarget({ channel: 'nowhere' }, directory)).toEqual({
-      error: 'No Slack or Teams channel called "nowhere"',
+      error: 'No Slack channel called "nowhere"',
     });
   });
 
@@ -84,21 +59,15 @@ describe('resolveMessageTarget', () => {
     });
   });
 
-  it('finds someone who is only in Teams', () => {
-    expect(resolveMessageTarget({ recipientName: 'Dana' }, directory)).toEqual({
-      target: { platform: 'teams', kind: 'user', id: 'aad_dana', label: 'Dana Okafor' },
-    });
-  });
-
-  it('uses Slack when the person is in both, since Slack messages can be linked', () => {
-    expect(resolveMessageTarget({ recipientName: 'Sara Chen' }, directory)).toMatchObject({
+  it('ignores bots that share a first name', () => {
+    expect(resolveMessageTarget({ recipientName: 'Sara' }, directory)).toMatchObject({
       target: { platform: 'slack', id: 'U0SARA0001' },
     });
   });
 
   it('says when no one matches anywhere', () => {
     expect(resolveMessageTarget({ recipientName: 'Priya' }, directory)).toEqual({
-      error: 'No one called "Priya" in Slack or Teams',
+      error: 'No one called "Priya" in Slack',
     });
   });
 

@@ -56,25 +56,34 @@ function setup(
       update: jest.fn(() => ({ set })),
     },
   };
-  const taskClient = { createTaskFromAction: jest.fn() };
   const commClient = {
     listChannels: jest.fn(),
-    listTeamsChannels: jest.fn(),
     listUsers: jest.fn(),
-    listTeamsUsers: jest.fn(),
     sendMessage: jest.fn(),
-    sendTeamsMessage: jest.fn(),
-    sendTeamsDirectMessage: jest.fn(),
   };
   const service = new ActionDispatcherService(
     drizzle as never,
-    taskClient as never,
     commClient as never,
     {} as never,
     {} as never,
     {} as never,
   );
-  return { service, set, taskClient, commClient };
+  return { service, set, commClient };
+}
+
+/** A SEND_MESSAGE action: a kind with side effects, so it is claimed. */
+function messageRow(overrides: Record<string, unknown> = {}) {
+  return actionRow({
+    kind: 'SEND_MESSAGE',
+    proposal: { kind: 'SEND_MESSAGE', title: 'Launch moves to Thursday', channel: '#launch' },
+    ...overrides,
+  });
+}
+
+function launchChannel(commClient: ReturnType<typeof setup>['commClient']) {
+  commClient.listChannels.mockResolvedValue({
+    channels: [{ id: 'C0LAUNCH01', name: 'launch', isPrivate: false, isMember: true }],
+  });
 }
 
 describe('ActionDispatcherService', () => {
@@ -85,87 +94,56 @@ describe('ActionDispatcherService', () => {
     );
   });
 
-  it('files a ticket with the moment it came from, and keeps the result', async () => {
-    const { service, set, taskClient } = setup(actionRow());
-    taskClient.createTaskFromAction.mockResolvedValue({
-      internalTaskId: 'ext_1',
-      externalTaskId: 'lin_abc',
-      externalTaskKey: 'COL-184',
-      externalTaskUrl: 'https://linear.app/acme/issue/COL-184',
-    });
+  it('hands an action item to Flow instead of filing it anywhere', async () => {
+    const { service, set } = setup(
+      actionRow({
+        proposal: {
+          kind: 'CREATE_TASK',
+          title: 'Fix the post-login redirect',
+          providerType: 'LINEAR',
+          assigneeName: 'Sara Chen',
+          dueDate: '2026-10-10',
+        },
+      }),
+    );
 
     const response = await service.dispatch('meeting_1', 'act_1', user);
 
-    expect(taskClient.createTaskFromAction).toHaveBeenCalledWith({
-      organizationId: 'org_1',
-      userId: 'user_1',
-      actionId: 'act_1',
-      meetingId: 'meeting_1',
-      title: 'Fix the post-login redirect',
-      description: 'Sara, can you own the redirect fix?',
-      providerType: 'LINEAR',
-      assigneeExternalId: undefined,
-      assigneeName: undefined,
-      dueDate: undefined,
-      sourceSegmentId: 'seg_10',
-      sourceStartTime: 1722,
-    });
-    expect(response).toMatchObject({
+    expect(response).toEqual({
       success: true,
-      status: 'EXECUTED',
-      externalTaskKey: 'COL-184',
-    });
-    expect(set).toHaveBeenNthCalledWith(1, { status: 'DISPATCHING' });
-    expect(set).toHaveBeenLastCalledWith({
-      status: 'EXECUTED',
-      result: {
-        externalTaskId: 'lin_abc',
-        externalTaskKey: 'COL-184',
-        externalTaskUrl: 'https://linear.app/acme/issue/COL-184',
-      },
-      executedAt: expect.any(Date),
-    });
-  });
-
-  it('counts a filed ticket that task-service could not cache yet', async () => {
-    const { service, set, taskClient } = setup(actionRow());
-    taskClient.createTaskFromAction.mockResolvedValue({
-      externalTaskId: 'lin_abc',
-      externalTaskKey: 'COL-184',
-      externalTaskUrl: 'https://linear.app/acme/issue/COL-184',
-    });
-
-    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toMatchObject({
-      success: true,
-      status: 'EXECUTED',
-    });
-    expect(set).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'EXECUTED' }));
-  });
-
-  it('reports why a ticket could not be filed and leaves the action pending', async () => {
-    const { service, set, taskClient } = setup(actionRow());
-    taskClient.createTaskFromAction.mockResolvedValue({ error: 'Service error: 503' });
-
-    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toEqual({
-      success: false,
       status: 'PENDING',
-      error: 'Service error: 503',
+      chatPrompt: [
+        'Create a Linear issue for this action item: "Fix the post-login redirect".',
+        'From the meeting: "Sara, can you own the redirect fix?"',
+        'Owner: Sara Chen',
+        'Due: 2026-10-10',
+      ].join('\n'),
     });
-    // The claim is released back to where it was.
-    expect(set).toHaveBeenLastCalledWith({ status: 'PENDING' });
+    // Nothing was created, so the action stays a suggestion: no claim, no EXECUTED.
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('hands an action item over again on a repeat click', async () => {
+    const { service, set } = setup(actionRow());
+
+    await service.dispatch('meeting_1', 'act_1', user);
+    const again = await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(again).toMatchObject({ success: true, chatPrompt: expect.any(String) });
+    expect(set).not.toHaveBeenCalled();
   });
 
   it('returns what an executed action produced instead of running it twice', async () => {
-    const { service, taskClient } = setup(
-      actionRow({ status: 'EXECUTED', result: { externalTaskKey: 'COL-184' } }),
+    const { service, commClient } = setup(
+      messageRow({ status: 'EXECUTED', result: { messageTarget: '#launch' } }),
     );
 
     await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toMatchObject({
       success: true,
       status: 'EXECUTED',
-      externalTaskKey: 'COL-184',
+      messageTarget: '#launch',
     });
-    expect(taskClient.createTaskFromAction).not.toHaveBeenCalled();
+    expect(commClient.sendMessage).not.toHaveBeenCalled();
   });
 
   it('sends a message to the channel the action named, and keeps a link', async () => {
@@ -175,10 +153,7 @@ describe('ActionDispatcherService', () => {
         proposal: { kind: 'SEND_MESSAGE', title: 'Launch moves to Thursday', channel: '#launch' },
       }),
     );
-    commClient.listChannels.mockResolvedValue({
-      channels: [{ id: 'C0LAUNCH01', name: 'launch', isPrivate: false, isMember: true }],
-    });
-    commClient.listTeamsChannels.mockResolvedValue({ channels: [], error: 'not connected' });
+    launchChannel(commClient);
     commClient.sendMessage.mockResolvedValue({
       type: 'slack_send_message',
       success: true,
@@ -235,73 +210,55 @@ describe('ActionDispatcherService', () => {
     expect(commClient.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('reports why a message could not be sent and leaves the action pending', async () => {
+    const { service, set, commClient } = setup(messageRow());
+    launchChannel(commClient);
+    commClient.sendMessage.mockResolvedValue({ success: false, error: 'Service error: 503' });
+
+    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toEqual({
+      success: false,
+      status: 'PENDING',
+      error: 'Service error: 503',
+    });
+    // The claim is released back to where it was.
+    expect(set).toHaveBeenNthCalledWith(1, { status: 'DISPATCHING' });
+    expect(set).toHaveBeenLastCalledWith({ status: 'PENDING' });
+  });
+
   it('does not run an action another dispatch is running', async () => {
-    const { service, taskClient } = setup(actionRow(), { claimed: false });
+    const { service, commClient } = setup(messageRow(), { claimed: false });
 
     await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toEqual({
       success: false,
       status: 'DISPATCHING',
       error: 'This action is already running',
     });
-    expect(taskClient.createTaskFromAction).not.toHaveBeenCalled();
+    expect(commClient.sendMessage).not.toHaveBeenCalled();
   });
 
   it('returns the result when the other dispatch finished first', async () => {
-    const { service, taskClient } = setup(actionRow(), {
+    const { service, commClient } = setup(messageRow(), {
       claimed: false,
-      afterLostClaim: actionRow({ status: 'EXECUTED', result: { externalTaskKey: 'COL-184' } }),
+      afterLostClaim: messageRow({ status: 'EXECUTED', result: { messageTarget: '#launch' } }),
     });
 
     await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toMatchObject({
       success: true,
-      externalTaskKey: 'COL-184',
+      messageTarget: '#launch',
     });
-    expect(taskClient.createTaskFromAction).not.toHaveBeenCalled();
+    expect(commClient.sendMessage).not.toHaveBeenCalled();
   });
 
   it('releases the claim when dispatch throws', async () => {
-    const { service, set, taskClient } = setup(actionRow({ status: 'DISMISSED' }));
-    taskClient.createTaskFromAction.mockRejectedValue(new Error('socket hang up'));
+    const { service, set, commClient } = setup(messageRow({ status: 'DISMISSED' }));
+    launchChannel(commClient);
+    commClient.sendMessage.mockRejectedValue(new Error('socket hang up'));
 
     await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toMatchObject({
       success: false,
       error: 'socket hang up',
     });
     expect(set).toHaveBeenLastCalledWith({ status: 'DISMISSED' });
-  });
-
-  it('messages a person in Teams when that is where they are', async () => {
-    const { service, set, commClient } = setup(
-      actionRow({
-        kind: 'SEND_MESSAGE',
-        proposal: { kind: 'SEND_MESSAGE', title: 'Contract is signed', recipientName: 'Dana' },
-      }),
-    );
-    commClient.listUsers.mockResolvedValue({ users: [], error: 'not connected' });
-    commClient.listTeamsUsers.mockResolvedValue({
-      users: [{ id: 'aad_dana', displayName: 'Dana Okafor' }],
-    });
-    commClient.sendTeamsDirectMessage.mockResolvedValue({
-      delivered: true,
-      conversationId: 'a:conv',
-      messageId: 'msg_1',
-    });
-
-    await expect(service.dispatch('meeting_1', 'act_1', user)).resolves.toEqual({
-      success: true,
-      status: 'EXECUTED',
-      messageTarget: 'Dana Okafor',
-    });
-    expect(commClient.sendTeamsDirectMessage).toHaveBeenCalledWith(
-      { organizationId: 'org_1', userId: 'user_1' },
-      'aad_dana',
-      'Contract is signed',
-    );
-    expect(set).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        result: { channel: 'teams', channelId: 'a:conv', messageTarget: 'Dana Okafor' },
-      }),
-    );
   });
 
   it('links a Slack DM through the conversation Slack reports', async () => {
@@ -316,7 +273,6 @@ describe('ActionDispatcherService', () => {
         { id: 'U0MAYA0001', name: 'maya', realName: 'Maya Ross', isBot: false, isDeleted: false },
       ],
     });
-    commClient.listTeamsUsers.mockResolvedValue({ users: [] });
     commClient.sendMessage.mockResolvedValue({
       type: 'slack_send_message',
       success: true,
