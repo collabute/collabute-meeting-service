@@ -68,7 +68,7 @@ function setup(
     {} as never,
     {} as never,
   );
-  return { service, set, commClient };
+  return { service, set, commClient, claimReturning, drizzle };
 }
 
 /** A SEND_MESSAGE action: a kind with side effects, so it is claimed. */
@@ -117,6 +117,7 @@ describe('ActionDispatcherService', () => {
         'From the meeting: "Sara, can you own the redirect fix?"',
         'Owner: Sara Chen',
         'Due: 2026-10-10',
+        'Meeting action item id: act_1',
       ].join('\n'),
     });
     // Nothing was created, so the action stays a suggestion: no claim, no EXECUTED.
@@ -155,6 +156,70 @@ describe('ActionDispatcherService', () => {
     });
     expect(response.chatPrompt).toBeUndefined();
     expect(set).not.toHaveBeenCalled();
+  });
+
+  it('does not offer to file an action item again while a cut-off dispatch holds it', async () => {
+    const { service, set } = setup(actionRow({ status: 'DISPATCHING' }));
+
+    const response = await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(response).toMatchObject({ success: true, status: 'EXECUTED' });
+    expect(response.chatPrompt).toBeUndefined();
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  describe('markTaskFiledThroughFlow', () => {
+    it('marks the action item EXECUTED with the issue Flow filed', async () => {
+      const { service, set, drizzle } = setup(actionRow());
+
+      const marked = await service.markTaskFiledThroughFlow('org_1', 'act_1', {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              id: 'lin_123',
+              identifier: 'ENG-42',
+              url: 'https://linear.app/acme/issue/ENG-42/fix-the-redirect',
+            }),
+          },
+        ],
+      });
+
+      expect(marked).toBe(true);
+      expect(drizzle.db.update).toHaveBeenCalledTimes(1);
+      expect(set).toHaveBeenCalledWith({
+        status: 'EXECUTED',
+        result: {
+          externalTaskId: 'lin_123',
+          externalTaskKey: 'ENG-42',
+          externalTaskUrl: 'https://linear.app/acme/issue/ENG-42/fix-the-redirect',
+        },
+        executedAt: expect.any(Date),
+      });
+    });
+
+    it('reports when no open action item matched', async () => {
+      const { service } = setup(actionRow(), { claimed: false });
+
+      await expect(service.markTaskFiledThroughFlow('org_1', 'act_1', {})).resolves.toBe(false);
+    });
+
+    it('shows the filed issue on the next click instead of offering to file it again', async () => {
+      const { service } = setup(
+        actionRow({
+          status: 'EXECUTED',
+          result: {
+            externalTaskKey: 'ENG-42',
+            externalTaskUrl: 'https://linear.app/a/issue/ENG-42',
+          },
+        }),
+      );
+
+      const response = await service.dispatch('meeting_1', 'act_1', user);
+
+      expect(response).toMatchObject({ status: 'EXECUTED', externalTaskKey: 'ENG-42' });
+      expect(response.chatPrompt).toBeUndefined();
+    });
   });
 
   it('returns what an executed action produced instead of running it twice', async () => {

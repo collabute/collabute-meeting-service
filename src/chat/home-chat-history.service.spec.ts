@@ -365,6 +365,62 @@ describe('HomeChatHistoryService', () => {
     );
   });
 
+  it('persists and reloads a pending Linear connector write preview', async () => {
+    queueResult([]);
+    queueResult([{ id: 'conv_1' }]);
+
+    const confirmationPart = {
+      type: 'assistant_confirmation' as const,
+      pendingId: 'pending-linear-1',
+      artifactType: 'connector_action_preview' as const,
+      toolName: 'prepare_linear_create_issue',
+      preview: {
+        title: 'Create a Linear issue',
+        providerType: 'linear',
+        requiresConfirmation: true,
+      },
+      confirmationState: 'pending' as const,
+    };
+
+    await service.syncSession({
+      sessionId: 'conv_1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      messages: [
+        { role: 'user', content: 'File this in Linear' },
+        { role: 'assistant', content: 'Review this issue.', displayParts: [confirmationPart] },
+      ],
+    });
+
+    expect(db.values).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ role: 'assistant', displayParts: [confirmationPart] }),
+      ]),
+    );
+
+    const createdAt = new Date('2026-10-29T12:00:00.000Z');
+    queueResult([{ id: 'conv_1' }]);
+    queueResult([
+      {
+        id: 'msg-linear',
+        role: 'assistant',
+        content: 'Review this issue.',
+        displayParts: [confirmationPart],
+        createdAt,
+      },
+    ]);
+
+    await expect(service.getSessionMessages('conv_1', 'user-1', 'org-1')).resolves.toEqual([
+      {
+        id: 'msg-linear',
+        role: 'assistant',
+        content: 'Review this issue.',
+        displayParts: [confirmationPart],
+        createdAt: createdAt.toISOString(),
+      },
+    ]);
+  });
+
   it('stores and reloads receipt metadata separately from plain assistant content', async () => {
     queueResult([{ id: 'conv_1' }]);
     queueResult([{ id: 'conv_1' }]);

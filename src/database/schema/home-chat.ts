@@ -8,6 +8,10 @@ export interface HomeChatPastedTextDisplayPart {
   text: string;
 }
 
+/**
+ * Confirmation cards the chat persists in `display_parts` so they survive a
+ * reload. Copied from the gateway; a type missing here is dropped on sync.
+ */
 export const HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES = [
   'task_preview',
   'bulk_task_preview',
@@ -15,6 +19,8 @@ export const HOME_CHAT_CONFIRMATION_ARTIFACT_TYPES = [
   'schedule_preview',
   'email_preview',
   'notion_page_preview',
+  // Write previews for per-user remote MCP connectors (e.g. Linear).
+  'connector_action_preview',
   'company_brain_preview',
   'booking_action_preview',
 ] as const;

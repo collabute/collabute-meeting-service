@@ -225,6 +225,59 @@ describe('McpToolBridgeClient connector tools', () => {
         expect(tool.description.endsWith('…')).toBe(true);
       });
 
+      it('cuts a long description on code points, never inside a surrogate pair', async () => {
+        // A UTF-16 cut at 1,499 units would land between the halves of the first emoji.
+        const [tool] = await listWith([
+          { name: 'linear.list_issues', description: `${'x'.repeat(1_498)}${'😀'.repeat(50)}` },
+        ]);
+
+        expect(Array.from(tool.description)).toHaveLength(1_500);
+        expect(tool.description).toBe(`${'x'.repeat(1_498)}😀…`);
+        expect(tool.description).not.toMatch(
+          /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+        );
+      });
+
+      it('keeps a description of exactly 1,500 code points whole', async () => {
+        const description = '😀'.repeat(1_500);
+        const [tool] = await listWith([{ name: 'linear.list_issues', description }]);
+
+        expect(tool.description).toBe(description);
+      });
+
+      it('drops tools past a 128 KB metadata budget per provider, warning once', async () => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        // Each tool is under the 16 KB schema limit, but 20 of them are not under 128 KB.
+        const properties = Object.fromEntries(
+          Array.from({ length: 150 }, (_, i) => [
+            `field_${String(i).padStart(3, '0')}`,
+            { type: 'string', description: 'y'.repeat(40) },
+          ]),
+        );
+        const inputSchema = { type: 'object', properties };
+        const description = 'List issues';
+        const perTool =
+          Buffer.byteLength(JSON.stringify(description), 'utf8') +
+          Buffer.byteLength(JSON.stringify(inputSchema), 'utf8');
+        expect(perTool).toBeLessThan(16 * 1024);
+
+        const tools = await listWith([
+          ...Array.from({ length: 20 }, (_, i) => ({
+            name: `linear.tool_${i}`,
+            description,
+            inputSchema,
+            annotations: { readOnlyHint: true },
+          })),
+        ]);
+
+        const kept = Math.floor((128 * 1024) / perTool);
+        expect(kept).toBeLessThan(20);
+        expect(tools).toHaveLength(kept);
+        expect(tools[kept - 1].mcpName).toBe(`linear.tool_${kept - 1}`);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('over 131072 bytes'));
+      });
+
       it('drops a tool whose schema is too large, and logs it', async () => {
         const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
         const properties = Object.fromEntries(
@@ -357,8 +410,98 @@ describe('McpToolBridgeClient connector tools', () => {
       await expect(
         tools.prepare_linear_create_issue.execute({ title: 'Fix login', team: 'ENG' }),
       ).resolves.toMatchObject({ pendingId: 'pending-1', requiresConfirmation: true });
-      expect(prepareWrite).toHaveBeenCalledWith(writeTool, { title: 'Fix login', team: 'ENG' });
+      expect(prepareWrite).toHaveBeenCalledWith(
+        writeTool,
+        { title: 'Fix login', team: 'ENG' },
+        { meetingActionId: undefined },
+      );
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('takes a meeting action item id on create-issue and keeps it out of the remote arguments', async () => {
+      const prepareWrite = jest.fn().mockResolvedValue({ pendingId: 'pending-1' });
+      const tools = new McpToolBridgeClient(config()).buildConnectorTools(
+        ctx,
+        [writeTool],
+        prepareWrite,
+      );
+      const tool = tools.prepare_linear_create_issue;
+
+      expect(
+        tool.inputSchema.safeParse({ title: 'Fix login', team: 'ENG', meetingActionId: 'act_1' })
+          .success,
+      ).toBe(true);
+      await tool.execute({ title: 'Fix login', team: 'ENG', meetingActionId: 'act_1' });
+
+      expect(prepareWrite).toHaveBeenCalledWith(
+        writeTool,
+        { title: 'Fix login', team: 'ENG' },
+        { meetingActionId: 'act_1' },
+      );
+    });
+
+    it('ignores a meeting action item id that does not look like one', async () => {
+      const prepareWrite = jest.fn().mockResolvedValue({ pendingId: 'pending-1' });
+      const tools = new McpToolBridgeClient(config()).buildConnectorTools(
+        ctx,
+        [writeTool],
+        prepareWrite,
+      );
+
+      await tools.prepare_linear_create_issue.execute({
+        title: 'Fix login',
+        team: 'ENG',
+        meetingActionId: 'act 1; drop',
+      });
+
+      expect(prepareWrite).toHaveBeenCalledWith(
+        writeTool,
+        { title: 'Fix login', team: 'ENG' },
+        { meetingActionId: undefined },
+      );
+    });
+
+    it('passes meetingActionId through untouched when the remote tool has its own', async () => {
+      const prepareWrite = jest.fn().mockResolvedValue({ pendingId: 'pending-1' });
+      const ownField: ConnectorToolDescriptor = {
+        ...writeTool,
+        inputSchema: {
+          type: 'object',
+          properties: { title: { type: 'string' }, meetingActionId: { type: 'string' } },
+        },
+      };
+      const tools = new McpToolBridgeClient(config()).buildConnectorTools(
+        ctx,
+        [ownField],
+        prepareWrite,
+      );
+
+      await tools.prepare_linear_create_issue.execute({ title: 'x', meetingActionId: 'm1' });
+
+      expect(prepareWrite).toHaveBeenCalledWith(
+        ownField,
+        { title: 'x', meetingActionId: 'm1' },
+        {},
+      );
+    });
+
+    it('does not add meetingActionId to other writes', async () => {
+      const prepareWrite = jest.fn().mockResolvedValue({ pendingId: 'pending-1' });
+      const comment: ConnectorToolDescriptor = {
+        ...writeTool,
+        mcpName: 'linear.create_comment',
+        toolName: 'prepare_linear_create_comment',
+        inputSchema: { type: 'object', properties: { body: { type: 'string' } } },
+      };
+      const tools = new McpToolBridgeClient(config()).buildConnectorTools(
+        ctx,
+        [comment],
+        prepareWrite,
+      );
+
+      await tools.prepare_linear_create_comment.execute({ body: 'hi' });
+
+      expect(prepareWrite).toHaveBeenCalledWith(comment, { body: 'hi' }, {});
     });
 
     it('runs a read straight away with a read-only token', async () => {

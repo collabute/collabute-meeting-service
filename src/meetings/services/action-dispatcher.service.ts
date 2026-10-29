@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
-import { and, eq, lt, notInArray, or } from 'drizzle-orm';
+import { and, eq, lt, ne, notInArray, or } from 'drizzle-orm';
 import { DrizzleService } from '../../database/drizzle.service';
 import {
   meetingDetectedActions,
@@ -13,6 +13,7 @@ import { InboxClient } from '../../common/clients/inbox.client';
 import { GatewayScheduleClient } from '../../common/clients/gateway-schedule.client';
 import { CalendarSyncService } from '../../calendar/calendar-sync.service';
 import { toWireDetectedAction } from '../lib/detected-action.mapper';
+import { filedIssueFromConnectorResult } from '../lib/filed-issue';
 import {
   resolveMessageTarget,
   slackChannelMessageUrl,
@@ -107,10 +108,15 @@ export class ActionDispatcherService {
 
     // A double click must not send a second message or save a second note.
     // Handoffs to Flow have no side effects, so they can run again. A task
-    // that was already filed (by the old task-service path) is done too: show
-    // what was filed instead of offering to file it again.
+    // that was already filed (through Flow, or by the old task-service path)
+    // is done too: show what was filed instead of offering to file it again.
+    // A task left DISPATCHING by the old path may have been filed before the
+    // dispatch was cut off, so it counts as filed rather than being redone.
     const hasSideEffects = !HANDOFF_KINDS.has(action.proposal.kind);
-    if (row.status === 'EXECUTED' && (hasSideEffects || action.proposal.kind === 'CREATE_TASK')) {
+    const taskFiled =
+      action.proposal.kind === 'CREATE_TASK' &&
+      (row.status === 'EXECUTED' || row.status === 'DISPATCHING');
+    if (taskFiled || (row.status === 'EXECUTED' && hasSideEffects)) {
       return responseFromStored(row.result ?? null);
     }
 
@@ -143,6 +149,36 @@ export class ActionDispatcherService {
       }
       return pending(error instanceof Error ? error.message : 'Dispatch failed').response;
     }
+  }
+
+  /**
+   * Marks an action item EXECUTED once Flow filed it: the user confirmed the
+   * connector's create-issue write, and it succeeded. Keeps the issue key and
+   * link from the connector's result. False when the id names no open action
+   * item in the organization.
+   */
+  async markTaskFiledThroughFlow(
+    organizationId: string,
+    actionId: string,
+    connectorResult: unknown,
+  ): Promise<boolean> {
+    const updated = await this.drizzle.db
+      .update(meetingDetectedActions)
+      .set({
+        status: 'EXECUTED',
+        result: filedIssueFromConnectorResult(connectorResult),
+        executedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(meetingDetectedActions.id, actionId),
+          eq(meetingDetectedActions.organizationId, organizationId),
+          eq(meetingDetectedActions.kind, 'CREATE_TASK'),
+          ne(meetingDetectedActions.status, 'EXECUTED'),
+        ),
+      )
+      .returning({ id: meetingDetectedActions.id });
+    return updated.length > 0;
   }
 
   /** Atomically marks the action as dispatching; false if someone else holds it. */
@@ -230,7 +266,9 @@ export class ActionDispatcherService {
   /**
    * Action items stay suggestions on the meeting. Creating one in Linear is
    * Flow's job: it prepares the issue with the user's Linear connector and the
-   * user confirms it there. Nothing is filed from here.
+   * user confirms it there. Nothing is filed from here. The prompt names the
+   * action, so Flow can pass it along with the issue it prepares, and the
+   * confirmed create marks this action as done (markTaskFiledThroughFlow).
    */
   private handOffTask(action: DetectedAction): DispatchOutcome {
     const { proposal, span } = action;
@@ -243,6 +281,7 @@ export class ActionDispatcherService {
     const chatPrompt = [
       `Create a Linear issue for this action item: "${proposal.title}".`,
       ...details,
+      `Meeting action item id: ${action.id}`,
     ].join('\n');
     return {
       response: { success: true, status: action.status, chatPrompt },

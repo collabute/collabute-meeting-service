@@ -52,6 +52,7 @@ import { BriefingModule } from '../briefing';
   ],
   exports: [
     MeetingsService,
+    ActionDispatcherService,
     MeetingAccessModule,
     MeetingInternalSharesService,
     MeetingSearchService,

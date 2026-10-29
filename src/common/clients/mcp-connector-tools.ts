@@ -75,3 +75,24 @@ export function isConnectorToolName(toolName: string): boolean {
 export function isConnectorWriteToolName(toolName: string): boolean {
   return toolName.startsWith(CONNECTOR_WRITE_TOOL_PREFIX) && isConnectorToolName(toolName);
 }
+
+/**
+ * Optional argument Flow adds to a connector's create-issue tool: the meeting
+ * action item the issue files. Flow keeps it and strips it from the call, so
+ * the confirmed create can mark the action item done.
+ */
+export const MEETING_ACTION_ID_ARG = 'meetingActionId';
+
+const MEETING_ACTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** True for connector writes that file an issue (`linear.create_issue`). */
+export function isConnectorCreateIssueTool(mcpName: string): boolean {
+  return mcpName.endsWith('.create_issue');
+}
+
+/** The action item id the model passed, if it looks like one. */
+export function parseMeetingActionId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return MEETING_ACTION_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+}
