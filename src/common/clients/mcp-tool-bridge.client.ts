@@ -134,6 +134,12 @@ const MCP_ACCEPT_HEADER = 'application/json, text/event-stream';
 const CONNECTOR_TOOLS_CACHE_TTL_MS = 60_000;
 const CONNECTOR_TOOLS_FAILURE_TTL_MS = 15_000;
 const MAX_CONNECTOR_TOOLS_CACHE_ENTRIES = 5_000;
+// Remote tool metadata goes straight into the model's tool list, so bound it:
+// a huge description or schema would crowd out the prompt, and an unbounded
+// tool list would too.
+const MAX_CONNECTOR_DESCRIPTION_LENGTH = 1_500;
+const MAX_CONNECTOR_SCHEMA_BYTES = 16 * 1024;
+const MAX_CONNECTOR_TOOLS_PER_PROVIDER = 100;
 
 /** A remote MCP connector tool as Flow exposes it. */
 export interface ConnectorToolDescriptor {
@@ -150,12 +156,33 @@ export interface ConnectorToolDescriptor {
   inputSchema: Record<string, unknown>;
 }
 
+/** Used when a remote tool has no usable input schema of its own. */
+const PERMISSIVE_OBJECT_SCHEMA: Record<string, unknown> = { type: 'object', properties: {} };
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Tool input schemas must describe an object: `type: 'object'`, with object `properties` if any. */
+export function isObjectRootSchema(schema: unknown): schema is Record<string, unknown> {
+  if (!isPlainRecord(schema) || schema.type !== 'object') return false;
+  return schema.properties === undefined || isPlainRecord(schema.properties);
+}
+
+/** Caps a remote tool description, marking the cut with an ellipsis. */
+export function truncateConnectorDescription(description: string): string {
+  if (description.length <= MAX_CONNECTOR_DESCRIPTION_LENGTH) return description;
+  return `${description.slice(0, MAX_CONNECTOR_DESCRIPTION_LENGTH - 1).trimEnd()}…`;
+}
+
 /**
  * Converts a remote tool's JSON input schema to the zod schema ToolDefinition
- * needs. A schema zod can't represent falls back to any object, so the gateway
- * and the remote server still validate the arguments.
+ * needs. A schema zod can't represent, or one whose root isn't an object,
+ * falls back to any object, so the gateway and the remote server still
+ * validate the arguments.
  */
 export function connectorInputSchema(schema: Record<string, unknown>): z.ZodType<unknown> {
+  if (!isObjectRootSchema(schema)) return z.record(z.string(), z.unknown());
   try {
     return z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]);
   } catch {
@@ -672,13 +699,14 @@ export class McpToolBridgeClient {
     if (cached && cached.expiresAt > Date.now()) return cached.tools;
 
     let tools: ConnectorToolDescriptor[] = [];
-    let ttlMs = CONNECTOR_TOOLS_CACHE_TTL_MS;
     try {
       tools = await this.fetchConnectorTools(ctx);
     } catch (error) {
       this.logger.warn(`Listing MCP connector tools failed: ${String(error)}`);
-      ttlMs = CONNECTOR_TOOLS_FAILURE_TTL_MS;
     }
+    // An empty list usually means "not connected yet": keep it only briefly,
+    // so a user who connects right after isn't told to connect for a minute.
+    const ttlMs = tools.length > 0 ? CONNECTOR_TOOLS_CACHE_TTL_MS : CONNECTOR_TOOLS_FAILURE_TTL_MS;
 
     if (this.connectorToolsCache.size >= MAX_CONNECTOR_TOOLS_CACHE_ENTRIES) {
       const oldest = this.connectorToolsCache.keys().next().value;
@@ -787,7 +815,10 @@ export class McpToolBridgeClient {
     };
 
     const descriptors: ConnectorToolDescriptor[] = [];
-    const seen = new Set<string>();
+    // Flow tool name → the remote name that claimed it, to report collisions.
+    const seen = new Map<string, string>();
+    const perProvider = new Map<string, number>();
+    const overLimit = new Set<string>();
     for (const entry of payload.result?.tools ?? []) {
       if (!entry || typeof entry !== 'object') continue;
       const tool = entry as {
@@ -803,8 +834,44 @@ export class McpToolBridgeClient {
 
       const readOnly = tool.annotations?.readOnlyHint === true;
       const toolName = connectorFlowToolName(tool.name, readOnly);
-      if (seen.has(toolName)) continue;
-      seen.add(toolName);
+      const claimedBy = seen.get(toolName);
+      if (claimedBy !== undefined) {
+        this.logger.warn(
+          `MCP connector tools ${claimedBy} and ${tool.name} both map to ${toolName}; keeping ${claimedBy}`,
+        );
+        continue;
+      }
+
+      let inputSchema = PERMISSIVE_OBJECT_SCHEMA;
+      if (tool.inputSchema !== undefined && tool.inputSchema !== null) {
+        if (isObjectRootSchema(tool.inputSchema)) {
+          inputSchema = tool.inputSchema;
+        } else {
+          this.logger.warn(
+            `MCP connector tool ${tool.name} has an input schema whose root is not an object; accepting any object instead`,
+          );
+        }
+      }
+      const schemaBytes = Buffer.byteLength(JSON.stringify(inputSchema), 'utf8');
+      if (schemaBytes > MAX_CONNECTOR_SCHEMA_BYTES) {
+        this.logger.warn(
+          `Dropping MCP connector tool ${tool.name}: input schema is ${schemaBytes} bytes (limit ${MAX_CONNECTOR_SCHEMA_BYTES})`,
+        );
+        continue;
+      }
+
+      const count = perProvider.get(connector.id) ?? 0;
+      if (count >= MAX_CONNECTOR_TOOLS_PER_PROVIDER) {
+        if (!overLimit.has(connector.id)) {
+          overLimit.add(connector.id);
+          this.logger.warn(
+            `${connector.displayName} lists more than ${MAX_CONNECTOR_TOOLS_PER_PROVIDER} MCP tools; ignoring the rest`,
+          );
+        }
+        continue;
+      }
+      perProvider.set(connector.id, count + 1);
+      seen.set(toolName, tool.name);
 
       descriptors.push({
         mcpName: tool.name,
@@ -812,14 +879,12 @@ export class McpToolBridgeClient {
         providerId: connector.id,
         providerName: connector.displayName,
         readOnly,
-        description:
+        description: truncateConnectorDescription(
           this.safeString(tool.description) ??
-          this.safeString(tool.title) ??
-          `${connector.displayName}: ${tool.name.slice(connector.id.length + 1)}`,
-        inputSchema:
-          tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema)
-            ? (tool.inputSchema as Record<string, unknown>)
-            : { type: 'object', properties: {} },
+            this.safeString(tool.title) ??
+            `${connector.displayName}: ${tool.name.slice(connector.id.length + 1)}`,
+        ),
+        inputSchema,
       });
     }
     return descriptors;

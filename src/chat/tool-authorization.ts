@@ -391,8 +391,11 @@ export function authorizeToolAccess(
 
   const connector = connectorProviderForToolName(toolName);
   if (connector) {
-    // The user's own connection: the gateway listed this tool for the user's
-    // token, and its writes are gated by prepare + confirm.
+    // No canRead/WriteIntegrations role check here: those gate org-level
+    // integrations shared by the workspace. Connector tools act on the user's
+    // own per-user OAuth connection, so they can only see and change what that
+    // user already can. The gateway listed this tool for the user's token, and
+    // its writes are gated by prepare + confirm.
     return orgSettings.connectorTools?.some((tool) => tool.toolName === toolName)
       ? { allowed: true }
       : { allowed: false, reason: `${connector.displayName} is not connected.` };

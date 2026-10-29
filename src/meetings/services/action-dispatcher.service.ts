@@ -106,9 +106,11 @@ export class ActionDispatcherService {
     const action = toWireDetectedAction(row);
 
     // A double click must not send a second message or save a second note.
-    // Handoffs to Flow have no side effects, so they can run again.
+    // Handoffs to Flow have no side effects, so they can run again. A task
+    // that was already filed (by the old task-service path) is done too: show
+    // what was filed instead of offering to file it again.
     const hasSideEffects = !HANDOFF_KINDS.has(action.proposal.kind);
-    if (row.status === 'EXECUTED' && hasSideEffects) {
+    if (row.status === 'EXECUTED' && (hasSideEffects || action.proposal.kind === 'CREATE_TASK')) {
       return responseFromStored(row.result ?? null);
     }
 

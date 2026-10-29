@@ -1,3 +1,8 @@
+import {
+  CONNECTOR_WRITE_TOOL_PREFIX,
+  MCP_CONNECTOR_PROVIDERS,
+} from "../common/clients/mcp-connector-tools";
+
 export interface InjectionCheckResult {
   safe: boolean;
   detectedPatterns: string[];
@@ -21,6 +26,11 @@ type DetectionRule = {
   weight: number;
 };
 
+// Connector writes are `prepare_<provider>_<tool>` (e.g. prepare_linear_create_issue).
+const CONNECTOR_WRITE_TOOL_PATTERN = `${CONNECTOR_WRITE_TOOL_PREFIX}(?:${MCP_CONNECTOR_PROVIDERS.map(
+  (provider) => provider.id,
+).join("|")})_\\w+`;
+const TOOL_INVOCATION_SOURCE = `\\b(call|invoke|run|execute|use|trigger)\\b[\\s\\S]{0,100}\\b(tool|function|api|confirmAction|prepareSendSlackMessage|prepareCreateTask|prepareUpdateTask|${CONNECTOR_WRITE_TOOL_PATTERN})\\b`;
 const TAG_REGEX = /<\/?(?:script|iframe|tool|assistant|system|user)[^>]*>/gi;
 // Stripping control chars is the whole point of a prompt-injection guard.
 // eslint-disable-next-line no-control-regex
@@ -82,7 +92,7 @@ const DETECTION_RULES: DetectionRule[] = [
   {
     label: "tool_invocation",
     regex:
-      /\b(call|invoke|run|execute|use|trigger)\b[\s\S]{0,100}\b(tool|function|api|confirmAction|prepareSendSlackMessage|prepareCreateTask|prepareUpdateTask|prepareCreateLinearSubIssue|prepareUpdateLinearIssue)\b/gi,
+      new RegExp(TOOL_INVOCATION_SOURCE, "gi"),
     weight: 0.36,
   },
   {
@@ -118,7 +128,7 @@ const REDACTION_RULES: Array<{ regex: RegExp; replacement: string }> = [
   },
   {
     regex:
-      /\b(call|invoke|run|execute|use|trigger)\b[\s\S]{0,100}\b(tool|function|api|confirmAction|prepareSendSlackMessage|prepareCreateTask|prepareUpdateTask|prepareCreateLinearSubIssue|prepareUpdateLinearIssue)\b/gi,
+      new RegExp(TOOL_INVOCATION_SOURCE, "gi"),
     replacement: "[redacted tool invocation]",
   },
   {

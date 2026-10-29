@@ -49,7 +49,11 @@ export function connectorProviderForMcpName(mcpName: string): McpConnectorProvid
   return MCP_CONNECTOR_PROVIDERS.find((provider) => mcpName.startsWith(`${provider.id}.`));
 }
 
-/** `linear.list_issues` → `linear_list_issues`; writes get the `prepare_` prefix. */
+/**
+ * `linear.list_issues` → `linear_list_issues`; writes get the `prepare_` prefix.
+ * Different remote names can map to the same Flow name (`a.b` vs `a_b`, or
+ * after the 64-character cut); the tool listing keeps the first and logs both.
+ */
 export function connectorFlowToolName(mcpName: string, readOnly: boolean): string {
   const base = mcpName.replace(/[^a-zA-Z0-9_]/g, '_');
   return `${readOnly ? '' : CONNECTOR_WRITE_TOOL_PREFIX}${base}`.slice(0, MAX_TOOL_NAME_LENGTH);

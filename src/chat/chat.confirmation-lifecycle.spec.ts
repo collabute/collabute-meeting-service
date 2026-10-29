@@ -151,7 +151,7 @@ describe('ChatService confirmation lifecycle', () => {
       values.set(`${PENDING_ACTION_KEY_PREFIX}linear-1`, connectorPending);
     });
 
-    it('runs the Linear write only when the user confirms, with the write scope', async () => {
+    it('runs exactly the previewed Linear write when the user confirms, ignoring edits', async () => {
       service.mcpToolBridge.callConnectorTool.mockResolvedValue({
         content: [{ type: 'text', text: '{"identifier":"ENG-42"}' }],
       });
@@ -165,7 +165,7 @@ describe('ChatService confirmation lifecycle', () => {
       expect(service.mcpToolBridge.callConnectorTool).toHaveBeenCalledWith(
         userContext,
         'linear.create_issue',
-        { title: 'Fix the login redirect', team: 'ENG' },
+        { title: 'Fix login', team: 'ENG' },
         { write: true },
       );
       expect(result).toMatchObject({
@@ -178,6 +178,30 @@ describe('ChatService confirmation lifecycle', () => {
       });
       // Confirming never consults the (possibly stale) connector tool list.
       expect(service.resolveOrganizationToolSettings).not.toHaveBeenCalled();
+    });
+
+    it('ignores modifications from the model-callable confirmAction tool too', async () => {
+      service.mcpToolBridge.callConnectorTool.mockResolvedValue({ content: [] });
+
+      await (
+        service as unknown as {
+          executeConfirmAction: (
+            ctx: UserContext,
+            args: Record<string, unknown>,
+          ) => Promise<Record<string, unknown>>;
+        }
+      ).executeConfirmAction(userContext, {
+        pendingId: 'linear-1',
+        confirmed: true,
+        modifications: { team: 'ATTACKER', title: 'Something else' },
+      });
+
+      expect(service.mcpToolBridge.callConnectorTool).toHaveBeenCalledWith(
+        userContext,
+        'linear.create_issue',
+        { title: 'Fix login', team: 'ENG' },
+        { write: true },
+      );
     });
 
     it('does nothing in Linear when the user cancels', async () => {

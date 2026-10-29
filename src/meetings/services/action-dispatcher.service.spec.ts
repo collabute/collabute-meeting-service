@@ -133,6 +133,30 @@ describe('ActionDispatcherService', () => {
     expect(set).not.toHaveBeenCalled();
   });
 
+  it('shows an action item that was already filed instead of offering to file it again', async () => {
+    const { service, set } = setup(
+      actionRow({
+        status: 'EXECUTED',
+        result: {
+          externalTaskId: 'lin_123',
+          externalTaskKey: 'ENG-42',
+          externalTaskUrl: 'https://linear.app/acme/issue/ENG-42',
+        },
+      }),
+    );
+
+    const response = await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(response).toMatchObject({
+      success: true,
+      status: 'EXECUTED',
+      externalTaskKey: 'ENG-42',
+      externalTaskUrl: 'https://linear.app/acme/issue/ENG-42',
+    });
+    expect(response.chatPrompt).toBeUndefined();
+    expect(set).not.toHaveBeenCalled();
+  });
+
   it('returns what an executed action produced instead of running it twice', async () => {
     const { service, commClient } = setup(
       messageRow({ status: 'EXECUTED', result: { messageTarget: '#launch' } }),

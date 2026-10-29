@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { getToolRisk, requiresConfirmation } from '../../chat/tool-risk';
 import {
@@ -5,7 +6,11 @@ import {
   connectorProviderForToolName,
   isConnectorWriteToolName,
 } from './mcp-connector-tools';
-import { McpToolBridgeClient, type ConnectorToolDescriptor } from './mcp-tool-bridge.client';
+import {
+  McpToolBridgeClient,
+  connectorInputSchema,
+  type ConnectorToolDescriptor,
+} from './mcp-tool-bridge.client';
 
 const ctx = { userId: 'user-1', organizationId: 'org-1' };
 
@@ -161,6 +166,122 @@ describe('McpToolBridgeClient connector tools', () => {
 
       await expect(client.listConnectorTools(ctx)).resolves.toEqual([]);
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps an empty list (not connected yet) only as long as a failure', async () => {
+      const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockImplementation(async (url) =>
+          String(url).endsWith('/internal/mcp/token') ? tokenResponse() : toolsListResponse([]),
+        );
+      const client = new McpToolBridgeClient(config());
+
+      await client.listConnectorTools(ctx);
+      now.mockReturnValue(1_000_000 + 10_000);
+      await client.listConnectorTools(ctx);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      now.mockReturnValue(1_000_000 + 16_000);
+      await client.listConnectorTools(ctx);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+
+    describe('limits on remote tool metadata', () => {
+      async function listWith(tools: unknown[]) {
+        jest
+          .spyOn(global, 'fetch')
+          .mockResolvedValueOnce(tokenResponse())
+          .mockResolvedValueOnce(toolsListResponse(tools));
+        return new McpToolBridgeClient(config()).listConnectorTools(ctx);
+      }
+
+      it('accepts any object when the input schema root is not an object', async () => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+        const tools = await listWith([
+          { name: 'linear.list_issues', inputSchema: { type: 'string' } },
+          { name: 'linear.get_issue', inputSchema: { type: 'object', properties: ['id'] } },
+          { name: 'linear.list_teams', inputSchema: [{ type: 'object' }] },
+        ]);
+
+        expect(tools.map((tool) => tool.inputSchema)).toEqual([
+          { type: 'object', properties: {} },
+          { type: 'object', properties: {} },
+          { type: 'object', properties: {} },
+        ]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('linear.list_issues'));
+        // The model sees an object schema, whatever the remote sent.
+        expect(connectorInputSchema({ type: 'string' }).safeParse({ id: 'x' }).success).toBe(true);
+        expect(connectorInputSchema({ type: 'string' }).safeParse('x').success).toBe(false);
+      });
+
+      it('truncates a long description with an ellipsis', async () => {
+        const [tool] = await listWith([
+          { name: 'linear.list_issues', description: 'x'.repeat(5_000) },
+        ]);
+
+        expect(tool.description).toHaveLength(1_500);
+        expect(tool.description.endsWith('…')).toBe(true);
+      });
+
+      it('drops a tool whose schema is too large, and logs it', async () => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        const properties = Object.fromEntries(
+          Array.from({ length: 400 }, (_, i) => [
+            `field_${i}`,
+            { type: 'string', description: 'y'.repeat(40) },
+          ]),
+        );
+
+        const tools = await listWith([
+          { name: 'linear.create_issue', inputSchema: { type: 'object', properties } },
+          { name: 'linear.list_issues', inputSchema: { type: 'object', properties: {} } },
+        ]);
+
+        expect(tools.map((tool) => tool.mcpName)).toEqual(['linear.list_issues']);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Dropping MCP connector tool linear.create_issue'),
+        );
+      });
+
+      it('keeps at most 100 tools per provider', async () => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+        const tools = await listWith(
+          Array.from({ length: 130 }, (_, i) => ({
+            name: `linear.tool_${i}`,
+            annotations: { readOnlyHint: true },
+          })),
+        );
+
+        expect(tools).toHaveLength(100);
+        expect(tools[99].mcpName).toBe('linear.tool_99');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('more than 100'));
+      });
+
+      it('keeps the first of two tools that map to the same Flow name, and logs both', async () => {
+        const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        const long = `linear.${'a'.repeat(70)}`;
+
+        const tools = await listWith([
+          { name: 'linear.list-issues', annotations: { readOnlyHint: true } },
+          { name: 'linear.list_issues', annotations: { readOnlyHint: true } },
+          { name: `${long}_one`, annotations: { readOnlyHint: true } },
+          { name: `${long}_two`, annotations: { readOnlyHint: true } },
+        ]);
+
+        expect(tools.map((tool) => tool.mcpName)).toEqual(['linear.list-issues', `${long}_one`]);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /linear\.list-issues and linear\.list_issues both map to linear_list_issues/,
+          ),
+        );
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(`${long}_one and ${long}_two both map to`),
+        );
+      });
     });
   });
 
