@@ -497,11 +497,17 @@ function connectorPreviewRecord(value: unknown): Record<string, unknown> | null 
 /**
  * Tool results are sanitized for the prompt, which can redact text inside a
  * connector preview's arguments. The card must show exactly what will run on
- * confirm (the stored arguments), so a preview keeps its arguments as
- * prepared. The model still gets them sanitized, through the connector
- * tools' toModelOutput.
+ * confirm (the stored arguments), so a connector write's preview keeps its
+ * arguments as prepared. The model still gets them sanitized, through the
+ * connector tools' toModelOutput. Any other tool's output stays sanitized,
+ * whatever its shape.
  */
-function withUnsanitizedConnectorPreviewArguments<T>(raw: unknown, sanitized: T): T {
+function withUnsanitizedConnectorPreviewArguments<T>(
+  toolName: string,
+  raw: unknown,
+  sanitized: T,
+): T {
+  if (!isConnectorWriteToolName(toolName)) return sanitized;
   const preview = connectorPreviewRecord(raw);
   const sanitizedPreview = connectorPreviewRecord(sanitized);
   if (!preview || !sanitizedPreview) return sanitized;
@@ -2883,7 +2889,7 @@ export class ChatService {
               id: event.toolResult.id,
               toolName,
               arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
-              result,
+              result: this.observableToolResult(toolName, result),
               success: !result.error,
             });
             unavailableToolName =
@@ -3244,7 +3250,7 @@ export class ChatService {
             traceId: trace?.id,
           });
           span?.end({ output: redactTracePayload(toolName, result) });
-          return withUnsanitizedConnectorPreviewArguments(raw, result);
+          return withUnsanitizedConnectorPreviewArguments(toolName, raw, result);
         } catch (error) {
           span?.end({ output: null, statusMessage: String(error) });
           throw error;
@@ -7949,13 +7955,17 @@ export class ChatService {
     context: ConnectorWriteContext = {},
   ): Promise<Record<string, unknown>> {
     const pendingId = createId();
+    const linkedAction = await this.resolveHandedOffMeetingAction(
+      userContext,
+      context.meetingActionId,
+    );
     const payload: PendingConnectorToolCall['payload'] = {
       mcpName: descriptor.mcpName,
       toolName: descriptor.toolName,
       providerId: descriptor.providerId,
       providerName: descriptor.providerName,
       arguments: args,
-      ...(context.meetingActionId ? { meetingActionId: context.meetingActionId } : {}),
+      ...(linkedAction ? { meetingActionId: linkedAction.id } : {}),
     };
     const pending: PendingConnectorToolCall = {
       action: 'connector_tool_call',
@@ -7998,8 +8008,33 @@ export class ChatService {
       toolName: descriptor.mcpName,
       title: descriptor.description.split('\n')[0].slice(0, 200),
       arguments: args,
+      // Outside arguments: Flow's own link, never sent to the provider.
+      ...(linkedAction ? { linkedActionItem: linkedAction } : {}),
       requiresConfirmation: true,
     };
+  }
+
+  /**
+   * The meeting action item a create may file: only one this user handed to
+   * Flow, with its title from that handoff. An id the model passed without a
+   * handoff behind it is dropped.
+   */
+  private async resolveHandedOffMeetingAction(
+    userContext: UserContext,
+    meetingActionId: string | undefined,
+  ): Promise<{ id: string; title: string } | null> {
+    if (!meetingActionId) return null;
+    const handoff = await this.actionDispatcher.findFlowTaskHandoff(
+      this.toMeetingViewerContext(userContext),
+      meetingActionId,
+    );
+    if (!handoff) {
+      this.logger.warn(
+        `Dropping meeting action item ${meetingActionId}: it was not handed to Flow by this user`,
+      );
+      return null;
+    }
+    return { id: handoff.actionId, title: handoff.title };
   }
 
   /**
@@ -8014,7 +8049,7 @@ export class ChatService {
   ): Promise<void> {
     try {
       const marked = await this.actionDispatcher.markTaskFiledThroughFlow(
-        userContext.organizationId,
+        this.toMeetingViewerContext(userContext),
         meetingActionId,
         connectorResult,
       );
@@ -8026,6 +8061,19 @@ export class ChatService {
         `Could not mark meeting action item ${meetingActionId} as filed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+  }
+
+  /**
+   * A tool result as telemetry and the context graph keep it: a connector
+   * write's preview with its arguments sanitized. Only the UI card gets them
+   * as prepared.
+   */
+  private observableToolResult(
+    toolName: string,
+    result: Record<string, unknown>,
+  ): Record<string, unknown> {
+    if (!isConnectorWriteToolName(toolName)) return result;
+    return this.sanitizeConnectorPreviewArgumentsForModel(result) as Record<string, unknown>;
   }
 
   /** What the model sees of a connector preview: its arguments sanitized like any tool result. */
@@ -10415,7 +10463,7 @@ export class ChatService {
               id: event.toolResult.id,
               toolName,
               arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
-              result,
+              result: this.observableToolResult(toolName, result),
               success: !result.error,
             });
             unavailableToolName =

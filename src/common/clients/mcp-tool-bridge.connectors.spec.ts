@@ -55,7 +55,10 @@ const GATEWAY_TOOLS = [
     annotations: { readOnlyHint: false },
   },
   // No annotations at all: not marked read-only, so it is a write.
-  { name: 'linear.create_comment', description: '[Linear] Comment on an issue' },
+  {
+    name: 'linear.create_comment',
+    description: '[Linear] Comment on an issue',
+  },
   { name: 'github.get_issue', annotations: { readOnlyHint: true } },
   // The gateway's own Linear sync-cache tool, not the user's connector.
   { name: 'linear.search_tasks', annotations: { readOnlyHint: true } },
@@ -83,10 +86,11 @@ describe('McpToolBridgeClient connector tools', () => {
 
       const tools = await new McpToolBridgeClient(config()).listConnectorTools(ctx);
 
+      // Creates first, then other writes, then reads, each by name.
       expect(tools.map((tool) => tool.mcpName)).toEqual([
-        'linear.list_issues',
-        'linear.create_issue',
         'linear.create_comment',
+        'linear.create_issue',
+        'linear.list_issues',
       ]);
       expect(tools[1]).toEqual({
         mcpName: 'linear.create_issue',
@@ -103,7 +107,9 @@ describe('McpToolBridgeClient connector tools', () => {
         organizationId: 'org-1',
         scopes: ['linear:read', 'linear:write'],
       });
-      expect(body(fetchMock.mock.calls[1])).toMatchObject({ method: 'tools/list' });
+      expect(body(fetchMock.mock.calls[1])).toMatchObject({
+        method: 'tools/list',
+      });
     });
 
     it('caches the list per user', async () => {
@@ -122,7 +128,10 @@ describe('McpToolBridgeClient connector tools', () => {
 
       // Another user gets their own list.
       await expect(
-        client.listConnectorTools({ userId: 'user-2', organizationId: 'org-1' }),
+        client.listConnectorTools({
+          userId: 'user-2',
+          organizationId: 'org-1',
+        }),
       ).resolves.toEqual([]);
       expect(fetchMock).toHaveBeenCalledTimes(4);
     });
@@ -201,7 +210,10 @@ describe('McpToolBridgeClient connector tools', () => {
 
         const tools = await listWith([
           { name: 'linear.list_issues', inputSchema: { type: 'string' } },
-          { name: 'linear.get_issue', inputSchema: { type: 'object', properties: ['id'] } },
+          {
+            name: 'linear.get_issue',
+            inputSchema: { type: 'object', properties: ['id'] },
+          },
           { name: 'linear.list_teams', inputSchema: [{ type: 'object' }] },
         ]);
 
@@ -228,7 +240,10 @@ describe('McpToolBridgeClient connector tools', () => {
       it('cuts a long description on code points, never inside a surrogate pair', async () => {
         // A UTF-16 cut at 1,499 units would land between the halves of the first emoji.
         const [tool] = await listWith([
-          { name: 'linear.list_issues', description: `${'x'.repeat(1_498)}${'😀'.repeat(50)}` },
+          {
+            name: 'linear.list_issues',
+            description: `${'x'.repeat(1_498)}${'😀'.repeat(50)}`,
+          },
         ]);
 
         expect(Array.from(tool.description)).toHaveLength(1_500);
@@ -263,7 +278,7 @@ describe('McpToolBridgeClient connector tools', () => {
 
         const tools = await listWith([
           ...Array.from({ length: 20 }, (_, i) => ({
-            name: `linear.tool_${i}`,
+            name: `linear.tool_${String(i).padStart(2, '0')}`,
             description,
             inputSchema,
             annotations: { readOnlyHint: true },
@@ -273,9 +288,69 @@ describe('McpToolBridgeClient connector tools', () => {
         const kept = Math.floor((128 * 1024) / perTool);
         expect(kept).toBeLessThan(20);
         expect(tools).toHaveLength(kept);
-        expect(tools[kept - 1].mcpName).toBe(`linear.tool_${kept - 1}`);
+        expect(tools[kept - 1].mcpName).toBe(`linear.tool_${String(kept - 1).padStart(2, '0')}`);
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('over 131072 bytes'));
+      });
+
+      it('keeps create_issue when the budget is tight, whatever order the remote lists it in', async () => {
+        jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        // About 9 KB each: 14 fit in 128 KB, so most of the 30 reads are dropped.
+        const properties = Object.fromEntries(
+          Array.from({ length: 150 }, (_, i) => [
+            `field_${String(i).padStart(3, '0')}`,
+            { type: 'string', description: 'y'.repeat(40) },
+          ]),
+        );
+        const inputSchema = { type: 'object', properties };
+        const reads = Array.from({ length: 30 }, (_, i) => ({
+          name: `linear.list_${String(i).padStart(2, '0')}`,
+          inputSchema,
+          annotations: { readOnlyHint: true },
+        }));
+
+        const tools = await listWith([
+          ...reads,
+          { name: 'linear.update_issue', inputSchema },
+          {
+            name: 'linear.create_issue',
+            inputSchema,
+            annotations: { readOnlyHint: false },
+          },
+        ]);
+
+        const names = tools.map((tool) => tool.mcpName);
+        expect(names.length).toBeLessThan(32);
+        expect(names.slice(0, 3)).toEqual([
+          'linear.create_issue',
+          'linear.update_issue',
+          'linear.list_00',
+        ]);
+        expect(names).not.toContain('linear.list_29');
+      });
+
+      it('lists the same tools in the same order however the remote orders them', async () => {
+        const remote = [
+          { name: 'linear.list_issues', annotations: { readOnlyHint: true } },
+          { name: 'linear.update_issue' },
+          { name: 'linear.create_issue' },
+          { name: 'linear.get_issue', annotations: { readOnlyHint: true } },
+          { name: 'linear.create_comment' },
+        ];
+
+        const forward = await listWith(remote);
+        jest.restoreAllMocks();
+        const reversed = await listWith([...remote].reverse());
+
+        const expected = [
+          'linear.create_comment',
+          'linear.create_issue',
+          'linear.update_issue',
+          'linear.get_issue',
+          'linear.list_issues',
+        ];
+        expect(forward.map((tool) => tool.mcpName)).toEqual(expected);
+        expect(reversed.map((tool) => tool.mcpName)).toEqual(expected);
       });
 
       it('drops a tool whose schema is too large, and logs it', async () => {
@@ -288,8 +363,14 @@ describe('McpToolBridgeClient connector tools', () => {
         );
 
         const tools = await listWith([
-          { name: 'linear.create_issue', inputSchema: { type: 'object', properties } },
-          { name: 'linear.list_issues', inputSchema: { type: 'object', properties: {} } },
+          {
+            name: 'linear.create_issue',
+            inputSchema: { type: 'object', properties },
+          },
+          {
+            name: 'linear.list_issues',
+            inputSchema: { type: 'object', properties: {} },
+          },
         ]);
 
         expect(tools.map((tool) => tool.mcpName)).toEqual(['linear.list_issues']);
@@ -303,13 +384,13 @@ describe('McpToolBridgeClient connector tools', () => {
 
         const tools = await listWith(
           Array.from({ length: 130 }, (_, i) => ({
-            name: `linear.tool_${i}`,
+            name: `linear.tool_${String(i).padStart(3, '0')}`,
             annotations: { readOnlyHint: true },
           })),
         );
 
         expect(tools).toHaveLength(100);
-        expect(tools[99].mcpName).toBe('linear.tool_99');
+        expect(tools[99].mcpName).toBe('linear.tool_099');
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('more than 100'));
       });
@@ -325,7 +406,8 @@ describe('McpToolBridgeClient connector tools', () => {
           { name: `${long}_two`, annotations: { readOnlyHint: true } },
         ]);
 
-        expect(tools.map((tool) => tool.mcpName)).toEqual(['linear.list-issues', `${long}_one`]);
+        // Listed by name, so the first of each pair by name wins.
+        expect(tools.map((tool) => tool.mcpName)).toEqual([`${long}_one`, 'linear.list-issues']);
         expect(warn).toHaveBeenCalledWith(
           expect.stringMatching(
             /linear\.list-issues and linear\.list_issues both map to linear_list_issues/,
@@ -408,8 +490,14 @@ describe('McpToolBridgeClient connector tools', () => {
       );
 
       await expect(
-        tools.prepare_linear_create_issue.execute({ title: 'Fix login', team: 'ENG' }),
-      ).resolves.toMatchObject({ pendingId: 'pending-1', requiresConfirmation: true });
+        tools.prepare_linear_create_issue.execute({
+          title: 'Fix login',
+          team: 'ENG',
+        }),
+      ).resolves.toMatchObject({
+        pendingId: 'pending-1',
+        requiresConfirmation: true,
+      });
       expect(prepareWrite).toHaveBeenCalledWith(
         writeTool,
         { title: 'Fix login', team: 'ENG' },
@@ -428,10 +516,17 @@ describe('McpToolBridgeClient connector tools', () => {
       const tool = tools.prepare_linear_create_issue;
 
       expect(
-        tool.inputSchema.safeParse({ title: 'Fix login', team: 'ENG', meetingActionId: 'act_1' })
-          .success,
+        tool.inputSchema.safeParse({
+          title: 'Fix login',
+          team: 'ENG',
+          meetingActionId: 'act_1',
+        }).success,
       ).toBe(true);
-      await tool.execute({ title: 'Fix login', team: 'ENG', meetingActionId: 'act_1' });
+      await tool.execute({
+        title: 'Fix login',
+        team: 'ENG',
+        meetingActionId: 'act_1',
+      });
 
       expect(prepareWrite).toHaveBeenCalledWith(
         writeTool,
@@ -467,7 +562,10 @@ describe('McpToolBridgeClient connector tools', () => {
         ...writeTool,
         inputSchema: {
           type: 'object',
-          properties: { title: { type: 'string' }, meetingActionId: { type: 'string' } },
+          properties: {
+            title: { type: 'string' },
+            meetingActionId: { type: 'string' },
+          },
         },
       };
       const tools = new McpToolBridgeClient(config()).buildConnectorTools(
@@ -476,7 +574,10 @@ describe('McpToolBridgeClient connector tools', () => {
         prepareWrite,
       );
 
-      await tools.prepare_linear_create_issue.execute({ title: 'x', meetingActionId: 'm1' });
+      await tools.prepare_linear_create_issue.execute({
+        title: 'x',
+        meetingActionId: 'm1',
+      });
 
       expect(prepareWrite).toHaveBeenCalledWith(
         ownField,
@@ -491,7 +592,10 @@ describe('McpToolBridgeClient connector tools', () => {
         ...writeTool,
         mcpName: 'linear.create_comment',
         toolName: 'prepare_linear_create_comment',
-        inputSchema: { type: 'object', properties: { body: { type: 'string' } } },
+        inputSchema: {
+          type: 'object',
+          properties: { body: { type: 'string' } },
+        },
       };
       const tools = new McpToolBridgeClient(config()).buildConnectorTools(
         ctx,
@@ -520,7 +624,9 @@ describe('McpToolBridgeClient connector tools', () => {
         content: [{ type: 'text', text: '[]' }],
       });
       expect(prepareWrite).not.toHaveBeenCalled();
-      expect(body(fetchMock.mock.calls[0])).toMatchObject({ scopes: ['linear:read'] });
+      expect(body(fetchMock.mock.calls[0])).toMatchObject({
+        scopes: ['linear:read'],
+      });
       expect(body(fetchMock.mock.calls[1])).toMatchObject({
         method: 'tools/call',
         params: { name: 'linear.list_issues', arguments: { query: 'login' } },
@@ -534,7 +640,11 @@ describe('McpToolBridgeClient connector tools', () => {
         .spyOn(global, 'fetch')
         .mockResolvedValueOnce(tokenResponse())
         .mockResolvedValueOnce(
-          json({ result: { content: [{ type: 'text', text: '{"identifier":"ENG-1"}' }] } }),
+          json({
+            result: {
+              content: [{ type: 'text', text: '{"identifier":"ENG-1"}' }],
+            },
+          }),
         );
 
       await new McpToolBridgeClient(config()).callConnectorTool(
@@ -548,7 +658,10 @@ describe('McpToolBridgeClient connector tools', () => {
         scopes: ['linear:read', 'linear:write'],
       });
       expect(body(fetchMock.mock.calls[1])).toMatchObject({
-        params: { name: 'linear.create_issue', arguments: { title: 'Fix login', team: 'ENG' } },
+        params: {
+          name: 'linear.create_issue',
+          arguments: { title: 'Fix login', team: 'ENG' },
+        },
       });
     });
 
@@ -650,7 +763,10 @@ describe('McpToolBridgeClient connector tools', () => {
           { title: 'x' },
           { write: true },
         ),
-      ).resolves.toMatchObject({ type: 'tool_error', integrationName: 'Linear' });
+      ).resolves.toMatchObject({
+        type: 'tool_error',
+        integrationName: 'Linear',
+      });
     });
 
     it('refuses names that are not connector tools', async () => {

@@ -192,6 +192,41 @@ function withMeetingActionIdArg(schema: Record<string, unknown>): Record<string,
   };
 }
 
+/** A remote tool as tools/list returns it, before any checks. */
+interface RemoteConnectorTool {
+  name?: unknown;
+  title?: unknown;
+  description?: unknown;
+  inputSchema?: unknown;
+  annotations?: { readOnlyHint?: unknown } | null;
+}
+
+type NamedRemoteConnectorTool = RemoteConnectorTool & { name: string };
+
+/**
+ * The order tools claim a provider's limits in: creates first, then other
+ * writes, then reads, each by name. A tight budget then drops reads before
+ * create_issue, whatever order the remote listed them in.
+ */
+function connectorToolRank(tool: NamedRemoteConnectorTool): number {
+  if (tool.annotations?.readOnlyHint === true) return 2;
+  return tool.name.includes('create') ? 0 : 1;
+}
+
+function compareConnectorTools(a: NamedRemoteConnectorTool, b: NamedRemoteConnectorTool): number {
+  const byRank = connectorToolRank(a) - connectorToolRank(b);
+  if (byRank !== 0) return byRank;
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+function isNamedRemoteConnectorTool(entry: unknown): entry is NamedRemoteConnectorTool {
+  return (
+    Boolean(entry) &&
+    typeof entry === 'object' &&
+    typeof (entry as RemoteConnectorTool).name === 'string'
+  );
+}
+
 /** Used when a remote tool has no usable input schema of its own. */
 const PERMISSIVE_OBJECT_SCHEMA: Record<string, unknown> = { type: 'object', properties: {} };
 
@@ -875,16 +910,10 @@ export class McpToolBridgeClient {
     const overLimit = new Set<string>();
     const providerBytes = new Map<string, number>();
     const overBudget = new Set<string>();
-    for (const entry of payload.result?.tools ?? []) {
-      if (!entry || typeof entry !== 'object') continue;
-      const tool = entry as {
-        name?: unknown;
-        title?: unknown;
-        description?: unknown;
-        inputSchema?: unknown;
-        annotations?: { readOnlyHint?: unknown } | null;
-      };
-      if (typeof tool.name !== 'string') continue;
+    const remoteTools = (payload.result?.tools ?? [])
+      .filter(isNamedRemoteConnectorTool)
+      .sort(compareConnectorTools);
+    for (const tool of remoteTools) {
       const connector = connectorProviderForMcpName(tool.name);
       if (!connector) continue;
 
