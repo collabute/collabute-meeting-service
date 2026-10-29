@@ -36,7 +36,7 @@ describe('CommunicationServiceClient DM delivery', () => {
     jest.restoreAllMocks();
   });
 
-  it('prefers connected user-enabled iMessage before Slack or Teams', async () => {
+  it('prefers connected user-enabled iMessage before Slack', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ connected: true, enabled: true }));
 
     const platform = await client.pickDeliveryPlatform({
@@ -67,6 +67,21 @@ describe('CommunicationServiceClient DM delivery', () => {
     expect(platform).toBe('slack');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/internal/slack/status');
+  });
+
+  it('picks no platform when neither iMessage nor Slack is connected (Teams is not a choice)', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ connected: false, enabled: true }))
+      .mockResolvedValueOnce(jsonResponse({ isConnected: false }));
+
+    const platform = await client.pickDeliveryPlatform({
+      organizationId: 'org-1',
+      userId: 'user-1',
+    });
+
+    expect(platform).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).join(' ')).not.toContain('teams');
   });
 
   it('sends iMessage DMs through the internal iMessage endpoint', async () => {

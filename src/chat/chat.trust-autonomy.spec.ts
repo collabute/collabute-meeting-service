@@ -68,7 +68,7 @@ const pendingTask: PendingTaskAction = {
   action: 'update',
   userId: userContext.userId,
   organizationId: userContext.organizationId,
-  providerType: 'LINEAR',
+  providerType: 'COLLABUTE',
   createdAt: '2026-05-16T12:00:00.000Z',
   payload: {
     taskId: 'task-1',

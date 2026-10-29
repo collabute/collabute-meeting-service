@@ -2,6 +2,7 @@ import { TOOL_GROUPS, type ChatIntent } from './chat.types';
 import { getToolRisk, type ToolRisk } from './tool-risk';
 import { getToolIntegrationMeta } from './tool-authorization';
 import type { ToolDefinition } from '../ai/vercel-ai.service';
+import { isConnectorToolName } from '../common/clients/mcp-connector-tools';
 
 /**
  * A searchable description of a single tool, derived from existing structures
@@ -16,16 +17,7 @@ export interface ToolRegistryEntry {
   risk: ToolRisk;
   /** Comma-separated top-level parameter names, for load_tools result hints. */
   paramsHint: string;
-  requiredIntegration?:
-    | 'slack'
-    | 'teams'
-    | 'vercel'
-    | 'github'
-    | 'linear'
-    | 'jira'
-    | 'posthog'
-    | 'notion'
-    | 'gmail';
+  requiredIntegration?: 'slack' | 'vercel' | 'github' | 'linear' | 'posthog' | 'notion' | 'gmail';
   requiredFeature?: 'insights' | 'vercelBilling';
 }
 
@@ -79,7 +71,9 @@ export function buildToolRegistry(authorizedTools: Record<string, ToolDefinition
     registry.push({
       name,
       description: def.description,
-      domain: DOMAIN_INDEX.get(name) ?? 'general',
+      // Connector tools (Linear) are listed per user, so they are not in
+      // TOOL_GROUPS; they belong with tasks.
+      domain: DOMAIN_INDEX.get(name) ?? (isConnectorToolName(name) ? 'task' : 'general'),
       risk: getToolRisk(name),
       paramsHint: summarizeParams(def.inputSchema),
       ...getToolIntegrationMeta(name),

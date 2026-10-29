@@ -5,7 +5,6 @@ import {
   meetingDetectedActions,
   type DetectedActionResultJson,
 } from '../../database/schema/meeting-detected-actions';
-import { TaskServiceClient } from '../../common/clients/task-service.client';
 import {
   CommunicationServiceClient,
   type ServiceCallContext,
@@ -28,14 +27,22 @@ import type { DetectedAction, DetectedActionDispatchResponse } from '../lib/dete
  */
 const CLAIM_TTL_MS = 2 * 60 * 1000;
 
-/** Slack and Teams list up to 500 people per call; enough to find a teammate by name. */
+/** Slack lists up to 500 people per call; enough to find a teammate by name. */
 const DIRECTORY_LOOKUP_LIMIT = 500;
 
 /** The response for the caller, and what to keep on the row for the meeting trail. */
 interface DispatchOutcome {
   response: DetectedActionDispatchResponse;
   stored: DetectedActionResultJson | null;
+  /** A handoff to Flow: the action stays a suggestion until Flow acts on it. */
+  keepPending?: boolean;
 }
+
+/**
+ * Kinds that only hand the moment to Flow (the meeting chat) and change
+ * nothing themselves, so a repeat dispatch can run again.
+ */
+const HANDOFF_KINDS = new Set(['ASK_AI', 'CREATE_TASK']);
 
 function pending(error: string): DispatchOutcome {
   return { response: { success: false, status: 'PENDING', error }, stored: null };
@@ -72,7 +79,6 @@ export class ActionDispatcherService {
 
   constructor(
     private readonly drizzle: DrizzleService,
-    private readonly taskClient: TaskServiceClient,
     private readonly commClient: CommunicationServiceClient,
     private readonly inboxClient: InboxClient,
     private readonly scheduleClient: GatewayScheduleClient,
@@ -99,10 +105,12 @@ export class ActionDispatcherService {
 
     const action = toWireDetectedAction(row);
 
-    // A double click must not file a second ticket or send a second message.
-    // Asking AI has no side effects, so it can run again.
-    const hasSideEffects = action.proposal.kind !== 'ASK_AI';
-    if (row.status === 'EXECUTED' && hasSideEffects) {
+    // A double click must not send a second message or save a second note.
+    // Handoffs to Flow have no side effects, so they can run again. A task
+    // that was already filed (by the old task-service path) is done too: show
+    // what was filed instead of offering to file it again.
+    const hasSideEffects = !HANDOFF_KINDS.has(action.proposal.kind);
+    if (row.status === 'EXECUTED' && (hasSideEffects || action.proposal.kind === 'CREATE_TASK')) {
       return responseFromStored(row.result ?? null);
     }
 
@@ -116,7 +124,7 @@ export class ActionDispatcherService {
     try {
       const outcome = await this.run(action, meetingId, user);
 
-      if (outcome.response.success) {
+      if (outcome.response.success && !outcome.keepPending) {
         await this.drizzle.db
           .update(meetingDetectedActions)
           .set({ status: 'EXECUTED', result: outcome.stored, executedAt: new Date() })
@@ -197,7 +205,7 @@ export class ActionDispatcherService {
   ): Promise<DispatchOutcome> {
     switch (action.proposal.kind) {
       case 'CREATE_TASK':
-        return this.createTask(action, meetingId, user);
+        return this.handOffTask(action);
       case 'SEND_MESSAGE':
         return this.sendMessage(action, user);
       case 'LOG_DECISION':
@@ -219,35 +227,28 @@ export class ActionDispatcherService {
     }
   }
 
-  private async createTask(
-    action: DetectedAction,
-    meetingId: string,
-    user: RequestUser,
-  ): Promise<DispatchOutcome> {
-    const created = await this.taskClient.createTaskFromAction({
-      organizationId: user.organizationId,
-      userId: user.id,
-      actionId: action.id,
-      meetingId,
-      title: action.proposal.title,
-      description: action.proposal.body?.trim() || action.span.quote || undefined,
-      providerType: action.proposal.providerType ?? undefined,
-      assigneeExternalId: action.proposal.assigneeExternalId ?? undefined,
-      assigneeName: action.proposal.assigneeName ?? undefined,
-      dueDate: action.proposal.dueDate ?? undefined,
-      sourceSegmentId: action.span.segmentId ?? undefined,
-      sourceStartTime: action.span.startTime ?? undefined,
-    });
-    if (!created.internalTaskId && !created.externalTaskId) {
-      return pending(created.error ?? 'Task creation returned no ticket');
-    }
-
-    const ticket = {
-      externalTaskId: created.externalTaskId,
-      externalTaskKey: created.externalTaskKey,
-      externalTaskUrl: created.externalTaskUrl,
+  /**
+   * Action items stay suggestions on the meeting. Creating one in Linear is
+   * Flow's job: it prepares the issue with the user's Linear connector and the
+   * user confirms it there. Nothing is filed from here.
+   */
+  private handOffTask(action: DetectedAction): DispatchOutcome {
+    const { proposal, span } = action;
+    const details = [
+      proposal.body?.trim() || null,
+      span.quote ? `From the meeting: "${span.quote}"` : null,
+      proposal.assigneeName ? `Owner: ${proposal.assigneeName}` : null,
+      proposal.dueDate ? `Due: ${proposal.dueDate}` : null,
+    ].filter((line): line is string => Boolean(line));
+    const chatPrompt = [
+      `Create a Linear issue for this action item: "${proposal.title}".`,
+      ...details,
+    ].join('\n');
+    return {
+      response: { success: true, status: action.status, chatPrompt },
+      stored: null,
+      keepPending: true,
     };
-    return executed(ticket, ticket);
   }
 
   private async sendMessage(action: DetectedAction, user: RequestUser): Promise<DispatchOutcome> {
@@ -261,30 +262,6 @@ export class ActionDispatcherService {
 
     const { target } = resolution;
     const text = action.proposal.body?.trim() || action.proposal.title;
-
-    if (target.platform === 'teams' && target.kind === 'user') {
-      const sent = await this.commClient.sendTeamsDirectMessage(ctx, target.id, text);
-      if (!sent.delivered) {
-        return pending(sent.error ?? `Couldn't message ${target.label} in Teams`);
-      }
-      return executed(
-        { messageTarget: target.label },
-        {
-          channel: 'teams',
-          channelId: sent.conversationId ?? null,
-          messageTarget: target.label,
-        },
-      );
-    }
-
-    if (target.platform === 'teams') {
-      const sent = await this.commClient.sendTeamsMessage(ctx, target.id, text);
-      if (!sent.messageId) return pending(sent.error ?? 'Teams did not accept the message');
-      return executed(
-        { messageTarget: target.label },
-        { channel: 'teams', channelId: target.id, messageTarget: target.label },
-      );
-    }
 
     const sent = await this.commClient.sendMessage(ctx, target.id, text);
     if (!sent.success || !sent.messageTs) {
@@ -311,17 +288,13 @@ export class ActionDispatcherService {
     request: { channel?: string | null; recipientName?: string | null },
   ): Promise<MessageDirectory> {
     const wantsChannel = Boolean(request.channel?.trim());
-    const [slackChannels, teamsChannels, slackUsers, teamsUsers] = await Promise.all([
+    const [slackChannels, slackUsers] = await Promise.all([
       wantsChannel ? this.commClient.listChannels(ctx, true) : null,
-      wantsChannel ? this.commClient.listTeamsChannels(ctx) : null,
       wantsChannel ? null : this.commClient.listUsers(ctx, DIRECTORY_LOOKUP_LIMIT),
-      wantsChannel ? null : this.commClient.listTeamsUsers(ctx, DIRECTORY_LOOKUP_LIMIT),
     ]);
     return {
       slackChannels: slackChannels?.channels ?? [],
-      teamsChannels: teamsChannels?.channels ?? [],
       slackUsers: slackUsers?.users ?? [],
-      teamsUsers: teamsUsers?.users ?? [],
     };
   }
 

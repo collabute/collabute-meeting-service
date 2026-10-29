@@ -28,7 +28,6 @@ jest.mock('../common', () => ({
   CommunicationServiceClient: class {},
   GatewayMemoryClient: class {},
   McpToolBridgeClient: class {},
-  TaskServiceClient: class {},
   VercelMcpClient: class {},
   WebSearchClient: class {},
 }));
@@ -116,7 +115,6 @@ describe('ChatService smart routing', () => {
     getCompanyBrainIngestionStatus: makeTool(),
     confirmAction: makeTool(),
     getOverdueTasks: makeTool(),
-    getBacklogRiskTasks: makeTool(),
     searchTasks: makeTool(),
     getRecentActivity: makeTool(),
     listVercelProjects: makeTool(),
@@ -209,11 +207,12 @@ describe('ChatService smart routing', () => {
       buildGithubTools: jest.fn().mockReturnValue({}),
       buildNotionTools: jest.fn().mockReturnValue({}),
       buildGmailTools: jest.fn().mockReturnValue({}),
+      buildConnectorTools: jest.fn().mockReturnValue({}),
+      listConnectorTools: jest.fn().mockResolvedValue([]),
     };
     service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
-      activeTaskProvider: 'LINEAR',
+      activeTaskProvider: 'COLLABUTE',
       hasSlackConnected: true,
-      hasTeamsConnected: true,
       hasVercelConnected: true,
       hasPosthogConnected: true,
       hasNotionConnected: true,
@@ -249,9 +248,8 @@ describe('ChatService smart routing', () => {
       },
       { lastIntent: 'posthog' },
       {
-        activeTaskProvider: 'LINEAR',
+        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
-        hasTeamsConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: true,
         posthogOrganizationId: 'posthog-org-1',
@@ -297,9 +295,8 @@ describe('ChatService smart routing', () => {
       },
       { lastIntent: 'posthog' },
       {
-        activeTaskProvider: 'LINEAR',
+        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
-        hasTeamsConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
         hasNotionConnected: true,
@@ -332,9 +329,8 @@ describe('ChatService smart routing', () => {
       },
       {},
       {
-        activeTaskProvider: 'LINEAR',
+        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
-        hasTeamsConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
         hasNotionConnected: true,
@@ -362,9 +358,8 @@ describe('ChatService smart routing', () => {
       },
       {},
       {
-        activeTaskProvider: 'LINEAR',
+        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
-        hasTeamsConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
         hasNotionConnected: true,
@@ -393,9 +388,8 @@ describe('ChatService smart routing', () => {
       },
       {},
       {
-        activeTaskProvider: 'LINEAR',
+        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
-        hasTeamsConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
         hasNotionConnected: true,
@@ -511,39 +505,6 @@ describe('ChatService smart routing', () => {
     );
   });
 
-  it('routes ownerless stalled backlog triage exclusively to the scoped backlog tool', async () => {
-    const message =
-      'Help me prioritize and assign the 136 ownerless tasks in Collabute. Which should be assigned, deferred, or closed? Start with the ones stalled 30+ days.';
-    const plan = await (
-      service as unknown as { planToolsForMessage: Function }
-    ).planToolsForMessage(message, {}, allTools);
-
-    expect(plan.intent).toBe('task');
-    expect(plan.candidateIntents).toContain('task');
-    expect(plan.eligibleToolNames).toEqual(['getBacklogRiskTasks']);
-    expect(plan.selectedTools).toEqual(['getBacklogRiskTasks']);
-    expect(
-      (
-        service as unknown as { shouldRequireToolCallForPlan: Function }
-      ).shouldRequireToolCallForPlan(message, plan, plan.tools),
-    ).toBe(true);
-
-    const dynamicTooling = (
-      service as unknown as { buildDynamicToolingContext: Function }
-    ).buildDynamicToolingContext(plan.tools, plan.selectedTools, {
-      restrictToWarmStart: true,
-    });
-    expect(Object.keys(dynamicTooling.tools)).toEqual(['getBacklogRiskTasks']);
-    expect(dynamicTooling.activeTools).toEqual(['getBacklogRiskTasks']);
-    expect(dynamicTooling.capabilityIndex).toBe('');
-    expect(dynamicTooling.prepareStep({ stepNumber: 0 })).toEqual(
-      expect.objectContaining({ toolChoice: 'required' }),
-    );
-    expect(dynamicTooling.prepareStep({ stepNumber: 1 })).toEqual(
-      expect.objectContaining({ toolChoice: 'auto' }),
-    );
-  });
-
   it('builds a prompt that only mentions the currently available tool families', () => {
     const prompt = (service as unknown as { buildSystemPrompt: Function }).buildSystemPrompt(
       userContext,
@@ -557,7 +518,9 @@ describe('ChatService smart routing', () => {
       null,
     ) as string;
 
-    expect(prompt).toContain('Task management (Linear)');
+    expect(prompt).toContain('Collabute task management');
+    expect(prompt).toContain('connect Linear in Settings › Connectors');
+    expect(prompt).not.toContain('Linear Connector Rules');
     expect(prompt).toContain('prepareCreateTask');
     expect(prompt).toContain('Context: User (user@example.com) at Org.');
     expect(prompt).not.toContain('{{userName}}');
@@ -800,23 +763,113 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
-  it('returns a provider-specific task connect prompt when a Jira mention drives the task tools', async () => {
-    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: null });
+  it('adds Linear connector rules to the prompt only when Linear tools are available', () => {
+    const prompt = (service as unknown as { buildSystemPrompt: Function }).buildSystemPrompt(
+      userContext,
+      {
+        fetchWorkspaceContext: allTools.fetchWorkspaceContext,
+        linear_list_issues: makeTool(),
+        prepare_linear_create_issue: makeTool(),
+        confirmAction: allTools.confirmAction,
+      },
+      null,
+    ) as string;
+
+    expect(prompt).toContain('Linear Connector Rules');
+    expect(prompt).toContain('Nothing changes in Linear until the user confirms');
+    expect(prompt).toContain('use the prepare_linear_* tools');
+    expect(prompt).not.toMatch(/JiraSubTask|JiraIssue|TeamsMessage|LinearSubIssue|getIssueContext/);
+  });
+
+  it('exposes the Linear tools the gateway listed, and a Linear write only prepares', async () => {
+    const descriptors = [
+      {
+        mcpName: 'linear.list_issues',
+        toolName: 'linear_list_issues',
+        providerId: 'linear',
+        providerName: 'Linear',
+        readOnly: true,
+        description: '[Linear] List issues',
+        inputSchema: { type: 'object', properties: {} },
+      },
+      {
+        mcpName: 'linear.create_issue',
+        toolName: 'prepare_linear_create_issue',
+        providerId: 'linear',
+        providerName: 'Linear',
+        readOnly: false,
+        description: '[Linear] Create an issue',
+        inputSchema: {
+          type: 'object',
+          properties: { title: { type: 'string' }, team: { type: 'string' } },
+          required: ['title', 'team'],
+        },
+      },
+    ];
+    const { McpToolBridgeClient } = jest.requireActual('../common/clients/mcp-tool-bridge.client');
+    const bridge = new McpToolBridgeClient({ get: () => undefined });
+    service.mcpToolBridge.buildConnectorTools = bridge.buildConnectorTools.bind(bridge);
+    service.mcpToolBridge.callConnectorTool = jest.fn();
+    service.redis = { isAvailable: () => true, setJSON: jest.fn().mockResolvedValue(undefined) };
+
     const tools = (ChatService.prototype as unknown as { buildTools: Function }).buildTools.call(
       service,
       userContext,
       undefined,
-      { preferredTaskProvider: 'JIRA' },
+      undefined,
+      {
+        activeTaskProvider: 'COLLABUTE',
+        hasSlackConnected: false,
+        hasVercelConnected: false,
+        hasPosthogConnected: false,
+        hasNotionConnected: false,
+        hasInsightsFeature: false,
+        hasVercelBillingAccess: false,
+        connectorTools: descriptors,
+      },
     );
 
-    const result = await tools.prepareCreateTask.execute({ title: 'Draft the runbook' });
+    expect(tools.linear_list_issues).toBeDefined();
+    expect(tools.prepare_linear_create_issue).toBeDefined();
+    const removedTools = [
+      'prepareCreateLinearSubIssue',
+      'prepareUpdateLinearIssue',
+      'getIssueContext',
+      'findRelatedMeetings',
+      'getBacklogRiskTasks',
+      'prepareCreateJiraSubTask',
+      'prepareUpdateJiraIssue',
+      'getJiraIssueContext',
+      'getTeamsConversations',
+      'prepareSendTeamsMessage',
+    ];
+    expect(removedTools.filter((name) => name in tools)).toEqual([]);
 
-    expect(result).toMatchObject({
-      type: 'connect_prompt',
-      integrationType: 'jira',
-      integrationName: 'Jira',
-      toolName: 'task_preview',
+    const preview = await tools.prepare_linear_create_issue.execute({
+      title: 'Fix login',
+      team: 'ENG',
     });
+
+    expect(preview).toMatchObject({
+      type: 'connector_action_preview',
+      pendingId: 'mock-id',
+      provider: 'linear',
+      toolName: 'linear.create_issue',
+      arguments: { title: 'Fix login', team: 'ENG' },
+      requiresConfirmation: true,
+    });
+    expect(service.redis.setJSON).toHaveBeenCalledWith(
+      'pending:action:mock-id',
+      expect.objectContaining({
+        action: 'connector_tool_call',
+        payload: expect.objectContaining({
+          mcpName: 'linear.create_issue',
+          arguments: { title: 'Fix login', team: 'ENG' },
+        }),
+      }),
+      expect.any(Number),
+    );
+    expect(service.mcpToolBridge.callConnectorTool).not.toHaveBeenCalled();
   });
 
   it('routes broad org overview questions across meeting, calendar, and task tools', async () => {
@@ -1015,20 +1068,6 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
-  it('keeps backlog triage when event-prep phrasing collides', async () => {
-    const plan = await (
-      service as unknown as { planToolsForMessage: Function }
-    ).planToolsForMessage(
-      'Prep me for the ownerless stalled tasks',
-      {},
-      allTools,
-    );
-
-    expect(plan.routeReason).not.toBe('rule:event_prep');
-    expect(plan.selectedTools).toEqual(['getBacklogRiskTasks']);
-    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
-  });
-
   it('activates search_tools matches without requiring load_tools', async () => {
     const dynamicTooling = (
       service as unknown as { buildDynamicToolingContext: Function }
@@ -1046,9 +1085,10 @@ describe('ChatService smart routing', () => {
   });
 
   it('uses native Collabute tasks for project status without a Linear/Jira connect prompt', async () => {
-    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'COLLABUTE' });
     const previousTaskServiceUrl = process.env.TASK_SERVICE_URL;
+    const previousInternalKey = process.env.INTERNAL_SERVICE_KEY;
     process.env.TASK_SERVICE_URL = 'http://task-service.test';
+    process.env.INTERNAL_SERVICE_KEY = 'internal-key';
     const fetchMock = jest.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -1077,11 +1117,16 @@ describe('ChatService smart routing', () => {
       });
       expect(result.type).not.toBe('connect_prompt');
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://task-service.test/external-tasks/stats',
+        'http://task-service.test/external-tasks/stats?providerType=COLLABUTE',
         expect.objectContaining({ headers: expect.any(Object) }),
       );
     } finally {
       global.fetch = previousFetch;
+      if (previousInternalKey === undefined) {
+        delete process.env.INTERNAL_SERVICE_KEY;
+      } else {
+        process.env.INTERNAL_SERVICE_KEY = previousInternalKey;
+      }
       if (previousTaskServiceUrl === undefined) {
         delete process.env.TASK_SERVICE_URL;
       } else {
@@ -1274,7 +1319,6 @@ describe('ChatService smart routing', () => {
   });
 
   it('rejects invalid assignee emails before resolving or preparing a task', async () => {
-    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
     service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
     service.maybeAutoExecutePreparedTaskAction = jest.fn(
       (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
@@ -1296,7 +1340,6 @@ describe('ChatService smart routing', () => {
   });
 
   it('normalizes a valid assignee email before task resolution', async () => {
-    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
     service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
     service.maybeAutoExecutePreparedTaskAction = jest.fn(
       (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
@@ -1313,7 +1356,7 @@ describe('ChatService smart routing', () => {
       userContext.organizationId,
       userContext.userId,
       'owner@example.com',
-      'LINEAR',
+      'COLLABUTE',
     );
     expect(result).toMatchObject({
       type: 'task_preview',
@@ -1322,7 +1365,6 @@ describe('ChatService smart routing', () => {
   });
 
   it('rejects invalid assignee emails in bulk task preparation', async () => {
-    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
     service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
     service.maybeAutoExecutePreparedTaskAction = jest.fn(
       (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
@@ -1342,7 +1384,6 @@ describe('ChatService smart routing', () => {
   });
 
   it('rejects an invalid assignment email before fetching task data', async () => {
-    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'LINEAR' });
     service.resolveTaskId = jest.fn().mockResolvedValue({
       taskId: 'task-1',
       taskKey: 'ENG-1',
@@ -1405,8 +1446,6 @@ describe('ChatService smart routing', () => {
       [],
       { ...userContext, permissions: ['task:create'] },
       'conv_imessage',
-      undefined,
-      undefined,
       'imessage',
       { platformUserId: 'imessage-user-1', timezone: 'America/New_York', tone: 'funny' },
     )) {
@@ -1460,8 +1499,6 @@ describe('ChatService smart routing', () => {
       [],
       { ...userContext, permissions: ['org:view'] },
       'conv_imessage_web',
-      undefined,
-      undefined,
       'imessage',
       { tone: 'funny' },
     )) {
@@ -1489,8 +1526,6 @@ describe('ChatService smart routing', () => {
       [],
       { ...userContext, permissions: [] },
       'conv_imessage_missing_auth',
-      undefined,
-      undefined,
       'imessage',
       { tone: 'concise' },
     )) {
@@ -1892,9 +1927,8 @@ describe('ChatService smart routing', () => {
   });
 
   const disconnectedPosthogSettings = {
-    activeTaskProvider: 'LINEAR' as const,
+    activeTaskProvider: 'COLLABUTE' as const,
     hasSlackConnected: true,
-    hasTeamsConnected: true,
     hasVercelConnected: true,
     hasPosthogConnected: false,
     hasNotionConnected: true,
@@ -2212,7 +2246,6 @@ describe('ChatService.executePrepareImplementTask', () => {
 
   let service: {
     logger: { error: jest.Mock };
-    getActiveTaskProvider: jest.Mock;
     resolveTaskId: jest.Mock;
     buildTaskServiceHeaders: jest.Mock;
     redis: { isAvailable: jest.Mock; setJSON: jest.Mock };
@@ -2227,7 +2260,6 @@ describe('ChatService.executePrepareImplementTask', () => {
     process.env.TASK_SERVICE_URL = 'http://task.test';
     service = Object.create(ChatService.prototype) as typeof service;
     service.logger = { error: jest.fn() };
-    service.getActiveTaskProvider = jest.fn().mockResolvedValue({ provider: 'COLLABUTE' });
     service.resolveTaskId = jest.fn();
     service.buildTaskServiceHeaders = jest.fn().mockReturnValue({ Authorization: 'internal' });
     service.redis = {
@@ -2318,7 +2350,6 @@ describe('ChatService.executePrepareImplementTask', () => {
         title: 'Existing issue',
       }),
     );
-    expect(service.getActiveTaskProvider).not.toHaveBeenCalled();
     expect(global.fetch).toHaveBeenCalledWith(
       'http://task.test/external-tasks/task_1',
       expect.anything(),

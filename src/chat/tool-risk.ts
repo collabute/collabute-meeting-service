@@ -1,3 +1,8 @@
+import {
+  isConnectorToolName,
+  isConnectorWriteToolName,
+} from '../common/clients/mcp-connector-tools';
+
 /**
  * Tool risk classification registry.
  *
@@ -66,19 +71,6 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   prepareSendSlackMessage: 'mutate_external',
   sendSlackMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
 
-  // Microsoft Teams (read)
-  getTeamsConversations: 'read',
-  searchTeamsMessages: 'read',
-  listTeamsChannels: 'read',
-  getTeamsChannelInfo: 'read',
-  listTeamsUsers: 'read',
-  getTeamsUserInfo: 'read',
-  getTeamsThreadReplies: 'read',
-
-  // Microsoft Teams (mutation — gated by prepare+confirm)
-  prepareSendTeamsMessage: 'mutate_external',
-  sendTeamsMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
-
   // Vercel (read-only)
   listVercelTeams: 'read',
   listVercelProjects: 'read',
@@ -111,20 +103,8 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   getPainPointDetails: 'read',
   getFeatureRequestDetails: 'read',
 
-  // Linear agent (mutations — gated by prepare+confirm)
-  prepareCreateLinearSubIssue: 'mutate_external',
-  prepareUpdateLinearIssue: 'mutate_external',
-
-  // Linear agent (read)
-  findRelatedMeetings: 'read',
-  getIssueContext: 'read',
-
-  // Jira agent (mutations — gated by prepare+confirm)
-  prepareCreateJiraSubTask: 'mutate_external',
-  prepareUpdateJiraIssue: 'mutate_external',
-
-  // Jira agent (read)
-  getJiraIssueContext: 'read',
+  // Remote MCP connector tools (`linear_*` reads, `prepare_linear_*` writes)
+  // are listed per user at request time; getToolRisk classifies them by name.
 
   // Disambiguation (system interaction)
   requestDisambiguation: 'read',
@@ -154,7 +134,13 @@ export const REQUIRES_CONFIRMATION: Set<ToolRisk> = new Set([
 ]);
 
 export function getToolRisk(toolName: string): ToolRisk {
-  return TOOL_RISK_REGISTRY[toolName] ?? 'read';
+  const registered = TOOL_RISK_REGISTRY[toolName];
+  if (registered) return registered;
+  // A connector tool the remote server did not mark read-only is a write.
+  if (isConnectorToolName(toolName)) {
+    return isConnectorWriteToolName(toolName) ? 'mutate_external' : 'read';
+  }
+  return 'read';
 }
 
 export function requiresConfirmation(toolName: string): boolean {
@@ -182,6 +168,6 @@ export function getMutationToolsInPlan(toolNames: string[]): Array<{
  */
 export function hasUngatedMutations(toolNames: string[]): boolean {
   return toolNames.some(
-    (name) => TOOL_RISK_REGISTRY[name] === 'mutate_external' && !name.startsWith('prepare'),
+    (name) => getToolRisk(name) === 'mutate_external' && !name.startsWith('prepare'),
   );
 }

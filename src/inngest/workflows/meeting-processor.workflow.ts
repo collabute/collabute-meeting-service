@@ -1,4 +1,3 @@
-import { createHmac } from 'crypto';
 import { inngest } from '../inngest.client';
 import {
   meetings,
@@ -32,8 +31,6 @@ import {
   persistMeetingBriefForGeneration,
   persistMeetingEnrichmentForGeneration,
 } from '../meeting-processing-persistence';
-
-const INTERNAL_CONTEXT_TTL_MS = 60_000;
 
 type MeetingProcessingPhase = 'transcript' | 'overview' | 'enrichment' | 'total';
 
@@ -315,12 +312,6 @@ function meetingProcessingErrorMetadata(input: {
 function meetingDashboardUrl(meetingId: string): string {
   const baseUrl = process.env.FRONTEND_URL ?? 'https://collabute.ai';
   return new URL(`/app/meetings/${encodeURIComponent(meetingId)}`, baseUrl).toString();
-}
-
-function signInternalContext(payload: Record<string, unknown>, secret: string): string {
-  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const signature = createHmac('sha256', secret).update(encodedPayload).digest('base64url');
-  return `${encodedPayload}.${signature}`;
 }
 
 export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
@@ -1003,128 +994,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
         });
 
-        // Step 9: Generate task suggestions via Task Service
-        await step.run('generate-suggestions', async () => {
-          await assertActiveMeetingProcessingGeneration(deps.drizzle, processingFence);
-          const taskServiceUrl = process.env.TASK_SERVICE_URL;
-          const internalServiceKey = process.env.INTERNAL_SERVICE_KEY;
-          const userId = backgroundMeetingInfo?.createdBy;
-          if (!taskServiceUrl || !transcription.fullText || !internalServiceKey || !userId) {
-            console.log('Task suggestion generation prerequisites missing, skipping suggestions');
-            return;
-          }
-
-          try {
-            const participants = await deps.drizzle.db
-              .select({
-                displayName: meetingParticipants.displayName,
-                email: meetingParticipants.email,
-                platformUserId: meetingParticipants.matchedUserId,
-              })
-              .from(meetingParticipants)
-              .where(eq(meetingParticipants.meetingId, meetingId));
-
-            const segments = await deps.drizzle.db
-              .select({
-                id: transcriptionSegments.id,
-                text: transcriptionSegments.text,
-                startTime: transcriptionSegments.startTime,
-                endTime: transcriptionSegments.endTime,
-                speakerLabel: transcriptionSegments.speakerLabel,
-                speakerId: transcriptionSegments.speakerId,
-              })
-              .from(transcriptionSegments)
-              .where(eq(transcriptionSegments.transcriptionId, transcription.id))
-              .limit(100);
-
-            const [meetingDetails] = await deps.drizzle.db
-              .select({
-                actualStart: meetings.actualStart,
-                scheduledStart: meetings.scheduledStart,
-              })
-              .from(meetings)
-              .where(
-                and(
-                  eq(meetings.id, meetingId),
-                  eq(meetings.organizationId, organizationId),
-                  eq(meetings.activeProcessingGeneration, processingGeneration),
-                  eq(meetings.status, 'TRANSCRIPT_READY'),
-                ),
-              );
-
-            const meetingStartTime =
-              meetingDetails?.actualStart || meetingDetails?.scheduledStart || new Date();
-            const now = Date.now();
-            const internalContext = signInternalContext(
-              {
-                userId,
-                organizationId,
-                userRole: 'member',
-                iat: now,
-                exp: now + INTERNAL_CONTEXT_TTL_MS,
-              },
-              internalServiceKey,
-            );
-
-            await assertActiveMeetingProcessingGeneration(deps.drizzle, {
-              ...processingFence,
-              expectedStatus: 'TRANSCRIPT_READY',
-            });
-            const response = await fetch(`${taskServiceUrl}/suggestions/generate`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-collabute-internal-context': internalContext,
-              },
-              body: JSON.stringify({
-                meetingId,
-                organizationId,
-                userId,
-                transcriptSummary: briefResult?.summary || transcription.fullText,
-                participants: participants.map((p) => ({
-                  displayName: p.displayName,
-                  email: p.email,
-                  platformUserId: p.platformUserId,
-                })),
-                transcriptSegments: segments.map((s) => ({
-                  id: s.id,
-                  text: s.text,
-                  startTime: s.startTime,
-                  endTime: s.endTime,
-                  speakerLabel: s.speakerLabel,
-                  speakerId: s.speakerId,
-                })),
-                meetingStartTime: meetingStartTime.toISOString(),
-              }),
-            });
-
-            if (!response.ok) {
-              console.error('Suggestion generation upstream failure', {
-                code: 'SUGGESTION_GENERATION_UPSTREAM_ERROR',
-                status: response.status,
-                requestId: response.headers.get('x-request-id') ?? null,
-                route: '/api/suggestions/generate',
-              });
-            } else {
-              const result = await response.json();
-              console.log(
-                `Generated ${result.generatedCount} suggestions for meeting ${meetingId}`,
-              );
-            }
-          } catch (error) {
-            if (isSupersededMeetingProcessingError(error)) throw error;
-            logger.warn(
-              'meeting_processing_optional_phase_failed',
-              meetingProcessingErrorMetadata({
-                eventId: event.id ?? 'unknown',
-                runId,
-                processingGeneration,
-                phase: 'suggestions',
-                error,
-              }),
-            );
-          }
-        });
+        // Action items stay suggestions on the meeting (brief and detected
+        // actions). Flow files them in Linear through the user's Linear
+        // connector when the user asks; nothing is pushed from here.
 
         // Step 10: Publish meeting.completed event to context graph
         await step.run('publish-context-graph', async () => {

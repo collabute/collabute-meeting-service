@@ -54,18 +54,13 @@ const PREVIEW_ARTIFACT_BY_TOOL: Record<string, string> = {
   prepareAssignTask: 'task_preview',
   prepareImplementTask: 'implementation_preview',
   prepareSendSlackMessage: 'slack_message_preview',
-  prepareCreateLinearSubIssue: 'linear_issue_preview',
-  prepareUpdateLinearIssue: 'linear_issue_preview',
-  prepareCreateJiraSubTask: 'jira_issue_preview',
-  prepareUpdateJiraIssue: 'jira_issue_preview',
 };
 
 const EXECUTED_ARTIFACT_BY_PREVIEW: Record<string, string> = {
   task_preview: 'task_executed',
   bulk_task_preview: 'tasks_executed',
   slack_message_preview: 'slack_message_sent',
-  linear_issue_preview: 'linear_issue_executed',
-  jira_issue_preview: 'jira_issue_executed',
+  connector_action_preview: 'connector_action_executed',
 };
 
 const summarizeArtifact = (artifactType: string | undefined): string | undefined => {
@@ -79,14 +74,12 @@ const summarizeArtifact = (artifactType: string | undefined): string | undefined
     case 'task_preview':
     case 'bulk_task_preview':
     case 'slack_message_preview':
-    case 'linear_issue_preview':
-    case 'jira_issue_preview':
+    case 'connector_action_preview':
       return 'Prepared a preview and waiting for confirmation.';
     case 'task_executed':
     case 'tasks_executed':
     case 'slack_message_sent':
-    case 'linear_issue_executed':
-    case 'jira_issue_executed':
+    case 'connector_action_executed':
       return 'The confirmed action was executed.';
     default:
       return undefined;

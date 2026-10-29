@@ -18,9 +18,8 @@ const baseUser = (
 const baseSettings = (
   overrides: Partial<OrganizationToolSettings> = {},
 ): OrganizationToolSettings => ({
-  activeTaskProvider: 'LINEAR',
+  activeTaskProvider: 'COLLABUTE',
   hasSlackConnected: true,
-  hasTeamsConnected: true,
   hasVercelConnected: true,
   hasPosthogConnected: true,
   hasNotionConnected: true,
@@ -161,7 +160,6 @@ describe('authorizeToolAccess', () => {
         baseUser(),
         baseSettings({
           hasSlackConnected: false,
-          hasTeamsConnected: false,
           hasVercelConnected: false,
           hasPosthogConnected: false,
           hasNotionConnected: false,
@@ -187,10 +185,66 @@ describe('authorizeToolAccess', () => {
     const result = authorizeToolAccess(
       'confirmAction',
       baseUser({ permissions: [Permission.TASK_CREATE] }),
-      baseSettings({ activeTaskProvider: 'LINEAR', hasSlackConnected: false }),
+      baseSettings({ activeTaskProvider: 'COLLABUTE', hasSlackConnected: false }),
     );
 
     expect(result.allowed).toBe(true);
+  });
+
+  describe('Linear connector tools', () => {
+    const linearTools = [
+      {
+        mcpName: 'linear.list_issues',
+        toolName: 'linear_list_issues',
+        providerId: 'linear',
+        providerName: 'Linear',
+        readOnly: true,
+        description: '[Linear] List issues',
+        inputSchema: { type: 'object' },
+      },
+      {
+        mcpName: 'linear.create_issue',
+        toolName: 'prepare_linear_create_issue',
+        providerId: 'linear',
+        providerName: 'Linear',
+        readOnly: false,
+        description: '[Linear] Create an issue',
+        inputSchema: { type: 'object' },
+      },
+    ];
+
+    it('allows the tools the gateway listed for the user, whatever their org role', () => {
+      const member = baseUser({ permissions: [Permission.MEETING_VIEW] });
+      const settings = baseSettings({ connectorTools: linearTools });
+
+      expect(authorizeToolAccess('linear_list_issues', member, settings).allowed).toBe(true);
+      expect(authorizeToolAccess('prepare_linear_create_issue', member, settings).allowed).toBe(
+        true,
+      );
+    });
+
+    it('denies a Linear tool the gateway did not list, saying Linear is not connected', () => {
+      expect(
+        authorizeToolAccess('prepare_linear_create_issue', baseUser(), baseSettings()),
+      ).toEqual({ allowed: false, reason: 'Linear is not connected.' });
+    });
+
+    it('lets confirmAction through for a user whose only write tools are Linear ones', () => {
+      const member = baseUser({ permissions: [Permission.MEETING_VIEW] });
+
+      expect(
+        authorizeToolAccess(
+          'confirmAction',
+          member,
+          baseSettings({
+            activeTaskProvider: null,
+            hasSlackConnected: false,
+            hasNotionConnected: false,
+            connectorTools: linearTools,
+          }),
+        ).allowed,
+      ).toBe(true);
+    });
   });
 
   it('allows members to read but not modify the company brain', () => {

@@ -656,7 +656,7 @@ const WEB_APP =
  * here: they are sources for a fill, and the browser plan has their tools.
  */
 const OTHER_INTEGRATION_WRITE_TARGET =
-  /\b(?:linear|jira|github|notion|slack|teams|calendar)\b|\b(?:tickets?|issues?|prs?|pull requests?|channels?|dms?|calendar events?|invites?)\b/i;
+  /\b(?:linear|github|notion|slack|calendar)\b|\b(?:tickets?|issues?|prs?|pull requests?|channels?|dms?|calendar events?|invites?)\b/i;
 
 /**
  * Decide whether a message should run as the browser agent. Returns a route

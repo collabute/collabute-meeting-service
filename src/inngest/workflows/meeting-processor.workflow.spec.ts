@@ -70,7 +70,6 @@ function createCompletionStepMocks(): MeetingProcessorStepMock[] {
     { id: 'get-background-meeting-info', handler: () => meeting },
     { id: 'rebuild-meeting-search-index', handler: () => undefined },
     { id: 'extract-decisions', handler: () => undefined },
-    { id: 'generate-suggestions', handler: () => undefined },
     { id: 'publish-context-graph', handler: () => undefined },
     { id: 'publish-topics', handler: () => undefined },
     { id: 'analyze-quality', handler: () => null },

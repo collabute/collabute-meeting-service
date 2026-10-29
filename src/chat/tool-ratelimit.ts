@@ -21,10 +21,8 @@ export const TOOL_RATE_LIMITS: Record<string, ToolRateLimitConfig> = {
   updateTask: { windowMs: 60_000, maxCalls: 20 },
   assignTask: { windowMs: 60_000, maxCalls: 20 },
   sendSlackMessage: { windowMs: 60_000, maxCalls: 10 },
-  createLinearSubIssue: { windowMs: 60_000, maxCalls: 10 },
-  updateLinearIssue: { windowMs: 60_000, maxCalls: 15 },
-  createJiraSubTask: { windowMs: 60_000, maxCalls: 10 },
-  updateJiraIssue: { windowMs: 60_000, maxCalls: 15 },
+  // Confirmed writes on a remote MCP connector (Linear), shared across its tools.
+  connectorToolCall: { windowMs: 60_000, maxCalls: 15 },
   createNotionPage: { windowMs: 60_000, maxCalls: 10 },
   updateNotionPage: { windowMs: 60_000, maxCalls: 15 },
   webSearch: { windowMs: 60_000, maxCalls: 10 },

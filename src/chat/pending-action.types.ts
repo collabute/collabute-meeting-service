@@ -170,11 +170,7 @@ export type PendingAction =
   | PendingBookingAction
   | PendingCreateEmail
   | PendingSendSlackMessage
-  | PendingSendTeamsMessage
-  | PendingCreateLinearSubIssue
-  | PendingUpdateLinearIssue
-  | PendingCreateJiraSubTask
-  | PendingUpdateJiraIssue
+  | PendingConnectorToolCall
   | PendingCreateNotionPage
   | PendingUpdateNotionPage
   | PendingCloudBrowserClick
@@ -271,20 +267,6 @@ export interface PendingSendSlackMessage {
   };
 }
 
-// --- Microsoft Teams message pending action ---
-
-export interface PendingSendTeamsMessage {
-  action: 'send_teams_message';
-  userId: string;
-  organizationId: string;
-  createdAt: string;
-  payload: {
-    channelId: string;
-    text: string;
-    replyToId?: string;
-  };
-}
-
 // --- Notion pending actions ---
 
 export interface PendingCreateNotionPage {
@@ -320,65 +302,34 @@ export interface PendingUpdateNotionPage {
   };
 }
 
-// --- Linear pending actions ---
+// --- Remote MCP connector pending action ---
 
-export interface PendingCreateLinearSubIssue {
-  action: 'create_linear_sub_issue';
+/**
+ * A write tool on one of the user's remote MCP connectors (e.g.
+ * `linear.create_issue`). It runs through the gateway only after the user
+ * confirms, with a token that carries the provider's write scope.
+ */
+export interface PendingConnectorToolCall {
+  action: 'connector_tool_call';
   userId: string;
   organizationId: string;
   createdAt: string;
   payload: {
-    parentIssueId: string;
-    title: string;
-    description?: string;
-    priority?: number;
+    /** Gateway MCP tool name, e.g. `linear.create_issue`. */
+    mcpName: string;
+    /** Flow tool name the model called, e.g. `prepare_linear_create_issue`. */
+    toolName: string;
+    providerId: string;
+    providerName: string;
+    arguments: Record<string, unknown>;
   };
 }
 
-export interface PendingUpdateLinearIssue {
-  action: 'update_linear_issue';
-  userId: string;
-  organizationId: string;
-  createdAt: string;
-  payload: {
-    issueId: string;
-    title?: string;
-    description?: string;
-    priority?: number;
-    addComment?: string;
-  };
-}
-
-// --- Jira pending actions ---
-
-export interface PendingCreateJiraSubTask {
-  action: 'create_jira_sub_task';
-  userId: string;
-  organizationId: string;
-  createdAt: string;
-  payload: {
-    parentIssueId: string;
-    summary: string;
-    description?: string;
-    priorityName?: string;
-  };
-}
-
-export interface PendingUpdateJiraIssue {
-  action: 'update_jira_issue';
-  userId: string;
-  organizationId: string;
-  createdAt: string;
-  payload: {
-    issueId: string;
-    summary?: string;
-    description?: string;
-    priorityName?: string;
-    addComment?: string;
-  };
-}
-
-export type TaskProviderType = 'LINEAR' | 'JIRA' | 'COLLABUTE';
+/**
+ * Task tools write native Collabute tasks only. Linear goes through the user's
+ * Linear connector (`linear.*` tools); Jira is no longer supported.
+ */
+export type TaskProviderType = 'COLLABUTE';
 
 export interface PendingCreateTask {
   action: 'create';
