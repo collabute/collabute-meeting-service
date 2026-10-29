@@ -45,6 +45,8 @@ export class ScheduleAgentRunner {
         meetingId: input.meetingId ?? undefined,
       },
       input.userContext,
+      // Nobody is watching a scheduled run: it only reads what Flow remembers.
+      { unattended: true },
     )) {
       if (event.type === 'chunk' && event.content) {
         fullMessage += event.content;

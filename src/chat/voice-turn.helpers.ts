@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { activeTabPromptTitle, activeTabPromptUrl } from './client-tools/browser-tools';
 
 export const VoiceTurnSchema = z.object({
   transcript: z.string().trim().min(1).max(4_000),
@@ -76,8 +77,9 @@ export function buildVoiceMessage(input: VoiceTurnInput): string {
   const c = input.context;
   const facts = [
     c?.appName && `App: ${c.appName}`,
-    c?.windowTitle && `Window: ${c.windowTitle}`,
-    c?.url && `URL: ${c.url}`,
+    // Like the browser's active tab line: a short title, origin and path only.
+    c?.windowTitle && `Window: ${activeTabPromptTitle(c.windowTitle)}`,
+    c?.url && `URL: ${activeTabPromptUrl(c.url)}`,
     c?.selectedText && `Selected text: ${JSON.stringify(c.selectedText)}`,
   ].filter((fact): fact is string => Boolean(fact));
   if (facts.length > 0) {
@@ -88,6 +90,16 @@ export function buildVoiceMessage(input: VoiceTurnInput): string {
     );
   }
   return lines.join('\n');
+}
+
+/**
+ * What buildVoiceMessage folds in from the screen besides the user's words,
+ * or null when nothing: selected text is page content, so the turn can't
+ * change what Flow remembers without asking. The window title and URL are
+ * cut down like the browser's active tab line, which doesn't taint either.
+ */
+export function voiceUntrustedInput(input: VoiceTurnInput): string | null {
+  return input.context?.selectedText ? 'on-screen context' : null;
 }
 
 export function pendingConfirmationFrom(

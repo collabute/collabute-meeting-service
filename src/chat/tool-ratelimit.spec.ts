@@ -52,4 +52,33 @@ describe('checkToolRateLimit', () => {
 
     expect(result).toEqual({ allowed: false, retryAfterMs: 42_000 });
   });
+
+  it.each([
+    ['memory_write', 5],
+    ['memory_delete', 3],
+  ])('lets %s run %i times a minute per user', async (toolName, maxCalls) => {
+    const counts = new Map<string, number>();
+    const redis = {
+      isAvailable: () => true,
+      incr: async (key: string) => {
+        const next = (counts.get(key) ?? 0) + 1;
+        counts.set(key, next);
+        return next;
+      },
+      expire: async () => undefined,
+      ttl: async () => 30,
+    };
+
+    const results = [];
+    for (let call = 0; call <= maxCalls; call += 1) {
+      results.push(await checkToolRateLimit(toolName, 'user_1', redis, 10_000));
+    }
+
+    expect(results.slice(0, maxCalls).every((result) => result.allowed)).toBe(true);
+    expect(results[maxCalls]).toEqual({ allowed: false, retryAfterMs: 30_000 });
+    // Another user has their own budget.
+    await expect(checkToolRateLimit(toolName, 'user_2', redis, 10_000)).resolves.toEqual({
+      allowed: true,
+    });
+  });
 });

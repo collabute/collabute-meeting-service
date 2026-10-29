@@ -39,6 +39,7 @@ type TestService = Pick<ChatService, 'confirmAction'> & {
     getPosthogStatus: jest.Mock;
     getNotionStatus: jest.Mock;
     listConnectorTools: jest.Mock;
+    listMemoryTools: jest.Mock;
   };
   logger: { debug: jest.Mock; error: jest.Mock; log: jest.Mock; warn: jest.Mock };
   redis: {
@@ -104,6 +105,7 @@ describe('ChatService CalDAV and booking actions', () => {
         .mockResolvedValue({ isConnected: false, status: 'not_connected' }),
       getNotionStatus: jest.fn().mockResolvedValue({ isConnected: false, status: 'not_connected' }),
       listConnectorTools: jest.fn().mockResolvedValue([]),
+      listMemoryTools: jest.fn().mockResolvedValue([]),
     };
     service.logger = { error: jest.fn(), warn: jest.fn(), debug: jest.fn(), log: jest.fn() };
   });

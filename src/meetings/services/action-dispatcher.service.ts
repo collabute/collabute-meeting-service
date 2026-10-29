@@ -199,9 +199,11 @@ export class ActionDispatcherService {
   }
 
   /**
-   * The action item this user handed to Flow, or null when they never did (or
-   * the handoff expired). Flow links a connector create to an action item only
-   * through this record, never on the model's word alone.
+   * The action item this user handed to Flow, or null when they never did,
+   * the handoff expired, or the item is no longer open (PENDING or
+   * DISPATCHING), since only an open one is marked once filed. Flow links a
+   * connector create to an action item only through this record, never on
+   * the model's word alone.
    */
   async findFlowTaskHandoff(
     viewer: MeetingViewerContext,
@@ -218,6 +220,22 @@ export class ActionDispatcherService {
         handoff.userId !== viewer.userId ||
         handoff.organizationId !== viewer.organizationId
       ) {
+        return null;
+      }
+      const [row] = await this.drizzle.db
+        .select({ status: meetingDetectedActions.status })
+        .from(meetingDetectedActions)
+        .where(
+          and(
+            eq(meetingDetectedActions.id, actionId),
+            eq(meetingDetectedActions.organizationId, viewer.organizationId),
+            eq(meetingDetectedActions.kind, 'CREATE_TASK'),
+          ),
+        );
+      if (!row || !FILEABLE_STATUSES.includes(row.status)) {
+        this.logger.warn(
+          `Action item ${actionId} is ${row ? row.status : 'gone'}; not linking it to a new issue`,
+        );
         return null;
       }
       return handoff;
@@ -402,8 +420,14 @@ export class ActionDispatcherService {
       `Meeting action item id: ${action.id}`,
     ].join('\n');
     await this.recordFlowHandoff(action, meetingId, user);
-    // A row a cut-off dispatch left DISPATCHING is open again, not running.
+    // A row a cut-off dispatch of the old task-service path left DISPATCHING
+    // is open again, not running. Store that too, or it can't be dismissed.
     const status = action.status === 'DISPATCHING' ? 'PENDING' : action.status;
+    if (action.status === 'DISPATCHING') {
+      await this.release(action.id, 'PENDING').catch((error: unknown) =>
+        this.logger.warn(`Could not reopen stuck action item ${action.id}: ${String(error)}`),
+      );
+    }
     return {
       response: { success: true, status, chatPrompt },
       stored: null,

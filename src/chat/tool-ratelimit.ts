@@ -29,6 +29,9 @@ export const TOOL_RATE_LIMITS: Record<string, ToolRateLimitConfig> = {
   fetchWebPage: { windowMs: 60_000, maxCalls: 10 },
   // Each call is a long generation on a larger model.
   createArtifact: { windowMs: 300_000, maxCalls: 10 },
+  // Unconfirmed writes to what Flow remembers about the user.
+  memory_write: { windowMs: 60_000, maxCalls: 5 },
+  memory_delete: { windowMs: 60_000, maxCalls: 3 },
 };
 
 const buildRateLimitKey = (toolName: string, userId: string, now: number): string => {

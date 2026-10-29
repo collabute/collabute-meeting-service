@@ -138,6 +138,7 @@ export class DecisionExtractorService {
             organizationId,
             intentType: 'decision_extraction',
             meetingId,
+            purpose: 'background',
           })
         : Promise.resolve({
             systemPromptAddendum: '',
