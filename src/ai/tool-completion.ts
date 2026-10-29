@@ -40,6 +40,24 @@ function compactValue(value: unknown, depth = 0): unknown {
   return String(value);
 }
 
+/**
+ * A run that stopped right after a click waiting for the user's OK needs no
+ * model call to say so: the question is fixed ("Press "Send" on
+ * web.telegram.org?"). Null when the last result isn't one.
+ */
+export function confirmationQuestion(records: ToolCompletionRecord[]): string | null {
+  const last = records.at(-1)?.result;
+  if (!last || typeof last !== 'object') return null;
+  const result = last as Record<string, unknown>;
+  if (result.type !== 'chrome_click' || result.requiresConfirmation !== true) return null;
+  const page = (result.untrustedPageContent ?? {}) as Record<string, unknown>;
+  const label =
+    typeof page.label === 'string' ? page.label.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+  const site = typeof result.site === 'string' ? result.site : '';
+  if (!label) return null;
+  return site ? `Press "${label}" on ${site}?` : `Press "${label}"?`;
+}
+
 export function serializeToolCompletionContext(records: ToolCompletionRecord[]): string {
   const included: ToolCompletionRecord[] = [];
 

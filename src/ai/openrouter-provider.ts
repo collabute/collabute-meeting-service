@@ -66,6 +66,44 @@ export const PROMPT_CACHE_BREAKPOINT = {
   openrouter: { cacheControl: { type: 'ephemeral' } },
 } as const;
 
+/**
+ * Moves the second cache breakpoint to the newest message, so each step of a
+ * tool loop reads everything before it (page snapshots included) from the
+ * cache the previous step wrote. The system prompt keeps its own breakpoint;
+ * Anthropic allows four, and the SDK carries message overrides into later
+ * steps, so earlier ones are cleared here.
+ */
+export function withRollingCacheBreakpoint<
+  M extends { role: string; providerOptions?: Record<string, unknown> },
+>(messages: M[]): M[] {
+  const last = messages.length - 1;
+  return messages.map((message, index) => {
+    if (message.role === 'system') return message;
+    const { openrouter, ...others } = message.providerOptions ?? {};
+    const {
+      cacheControl: _cacheControl,
+      cache_control: _cache_control,
+      ...openrouterRest
+    } = (openrouter ?? {}) as Record<string, unknown>;
+    const kept: Record<string, unknown> = {
+      ...others,
+      ...(Object.keys(openrouterRest).length ? { openrouter: openrouterRest } : {}),
+    };
+    if (index === last) {
+      return {
+        ...message,
+        providerOptions: {
+          ...kept,
+          openrouter: { ...openrouterRest, ...PROMPT_CACHE_BREAKPOINT.openrouter },
+        },
+      };
+    }
+    if (!message.providerOptions) return message;
+    const { providerOptions: _old, ...rest } = message;
+    return (Object.keys(kept).length ? { ...rest, providerOptions: kept } : rest) as M;
+  });
+}
+
 const openRouterHeaders = {
   'HTTP-Referer': 'https://collabute.ai',
   'X-Title': 'Collabute',

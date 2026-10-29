@@ -4,6 +4,7 @@ import {
   matchBrowserIntent,
   redactBrowserTracePayload,
   buildConnectChromeTool,
+  frameBrowserResult,
 } from './browser-tools';
 import type { BrowserCapability } from './client-tool.types';
 
@@ -203,7 +204,13 @@ describe('buildBrowserTools', () => {
 
     const full = makeTools({
       ok: true,
-      result: { tabId: 't1', url: 'https://x.com', title: 'X', markdown: 'x'.repeat(500), page: { textLength: 900 } },
+      result: {
+        tabId: 't1',
+        url: 'https://x.com',
+        title: 'X',
+        markdown: 'x'.repeat(500),
+        page: { textLength: 900 },
+      },
     });
     const fullResult = (await full.tools.browserRead.execute({}, { toolCallId: 'tc-2' })) as Record<
       string,
@@ -215,7 +222,13 @@ describe('buildBrowserTools', () => {
   it("turns a Send click in the user's Chrome into an approval, and never lets the model approve", async () => {
     const call = jest.fn().mockResolvedValue({
       ok: true,
-      result: { needsApproval: true, tabId: 't9', ref: 'f4.e2', label: 'Send', url: 'https://x.com/i/chat' },
+      result: {
+        needsApproval: true,
+        tabId: 't9',
+        ref: 'f4.e2',
+        label: 'Send',
+        url: 'https://x.com/i/chat',
+      },
     });
     const prepareCommitClick = jest.fn().mockResolvedValue({
       type: 'chrome_click',
@@ -383,5 +396,38 @@ describe('buildConnectChromeTool', () => {
         scope: 'gmail.com',
       }),
     );
+  });
+});
+
+describe('frameBrowserResult with the page after the action', () => {
+  it('passes the snapshot through on open and click, and says to use it', () => {
+    const opened = frameBrowserResult('browserOpen', {
+      tabId: 't1',
+      url: 'https://web.telegram.org/a/',
+      title: 'Telegram',
+      snapshot: '[e1] link "Ali"',
+      elementCount: 1,
+    });
+    expect(opened.untrustedPageContent).toMatchObject({
+      snapshot: '[e1] link "Ali"',
+      elementCount: 1,
+    });
+    expect(String(opened.note)).toContain('use its refs directly');
+
+    const clicked = frameBrowserResult('browserClick', {
+      tabId: 't1',
+      snapshot: '[e9] editable "Message"',
+      truncated: true,
+    });
+    expect(clicked.untrustedPageContent).toMatchObject({
+      snapshot: '[e9] editable "Message"',
+      truncated: true,
+    });
+  });
+
+  it('adds nothing when an older executor sends no snapshot', () => {
+    const clicked = frameBrowserResult('browserClick', { tabId: 't1', url: 'u', title: 't' });
+    expect(clicked.untrustedPageContent).toEqual({ url: 'u', title: 't' });
+    expect(String(clicked.note)).not.toContain('use its refs');
   });
 });
