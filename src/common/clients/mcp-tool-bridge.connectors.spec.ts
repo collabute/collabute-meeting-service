@@ -1,0 +1,403 @@
+import type { ConfigService } from '@nestjs/config';
+import { getToolRisk, requiresConfirmation } from '../../chat/tool-risk';
+import {
+  connectorFlowToolName,
+  connectorProviderForToolName,
+  isConnectorWriteToolName,
+} from './mcp-connector-tools';
+import { McpToolBridgeClient, type ConnectorToolDescriptor } from './mcp-tool-bridge.client';
+
+const ctx = { userId: 'user-1', organizationId: 'org-1' };
+
+function config(): ConfigService {
+  return {
+    get: jest.fn((key: string) => {
+      if (key === 'API_GATEWAY_URL') return 'https://gateway.example';
+      if (key === 'INTERNAL_SERVICE_KEY') return 'internal-key';
+      return undefined;
+    }),
+  } as unknown as ConfigService;
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const tokenResponse = () => json({ accessToken: 'mcp-token' });
+
+const GATEWAY_TOOLS = [
+  { name: 'posthog.list_projects', annotations: { readOnlyHint: true } },
+  {
+    name: 'linear.list_issues',
+    description: '[Linear] List issues',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' }, limit: { type: 'number' } },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'linear.create_issue',
+    description: '[Linear] Create an issue',
+    inputSchema: {
+      type: 'object',
+      properties: { title: { type: 'string' }, team: { type: 'string' } },
+      required: ['title', 'team'],
+    },
+    annotations: { readOnlyHint: false },
+  },
+  // No annotations at all: not marked read-only, so it is a write.
+  { name: 'linear.create_comment', description: '[Linear] Comment on an issue' },
+  { name: 'github.get_issue', annotations: { readOnlyHint: true } },
+  // The gateway's own Linear sync-cache tool, not the user's connector.
+  { name: 'linear.search_tasks', annotations: { readOnlyHint: true } },
+];
+
+function toolsListResponse(tools: unknown[] = GATEWAY_TOOLS): Response {
+  return json({ jsonrpc: '2.0', id: 'x', result: { tools } });
+}
+
+function body(call: unknown[] | undefined): Record<string, unknown> {
+  return JSON.parse(String((call?.[1] as RequestInit | undefined)?.body));
+}
+
+describe('McpToolBridgeClient connector tools', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  describe('listConnectorTools', () => {
+    it('lists only connector-prefixed tools, with their own name, description and schema', async () => {
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(toolsListResponse());
+
+      const tools = await new McpToolBridgeClient(config()).listConnectorTools(ctx);
+
+      expect(tools.map((tool) => tool.mcpName)).toEqual([
+        'linear.list_issues',
+        'linear.create_issue',
+        'linear.create_comment',
+      ]);
+      expect(tools[1]).toEqual({
+        mcpName: 'linear.create_issue',
+        toolName: 'prepare_linear_create_issue',
+        providerId: 'linear',
+        providerName: 'Linear',
+        readOnly: false,
+        description: '[Linear] Create an issue',
+        inputSchema: GATEWAY_TOOLS[2].inputSchema,
+      });
+      // Listing must see write tools too, so the list token carries both scopes.
+      expect(body(fetchMock.mock.calls[0])).toMatchObject({
+        userId: 'user-1',
+        organizationId: 'org-1',
+        scopes: ['linear:read', 'linear:write'],
+      });
+      expect(body(fetchMock.mock.calls[1])).toMatchObject({ method: 'tools/list' });
+    });
+
+    it('caches the list per user', async () => {
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(toolsListResponse())
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(toolsListResponse([]));
+      const client = new McpToolBridgeClient(config());
+
+      const first = await client.listConnectorTools(ctx);
+      const second = await client.listConnectorTools(ctx);
+      expect(second).toBe(first);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Another user gets their own list.
+      await expect(
+        client.listConnectorTools({ userId: 'user-2', organizationId: 'org-1' }),
+      ).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('lists again once the cache expires', async () => {
+      const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockImplementation(async (url) =>
+          String(url).endsWith('/internal/mcp/token') ? tokenResponse() : toolsListResponse(),
+        );
+      const client = new McpToolBridgeClient(config());
+
+      await client.listConnectorTools(ctx);
+      now.mockReturnValue(1_000_000 + 61_000);
+      await client.listConnectorTools(ctx);
+
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('degrades to no connector tools when the gateway is down', async () => {
+      jest.spyOn(global, 'fetch').mockRejectedValue(new Error('connect ECONNREFUSED'));
+
+      await expect(new McpToolBridgeClient(config()).listConnectorTools(ctx)).resolves.toEqual([]);
+    });
+
+    it('degrades to no connector tools when tools/list fails', async () => {
+      jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(json({ error: 'boom' }, 502));
+
+      await expect(new McpToolBridgeClient(config()).listConnectorTools(ctx)).resolves.toEqual([]);
+    });
+
+    it('returns nothing, without calling anything, when the gateway is not configured', async () => {
+      const fetchMock = jest.spyOn(global, 'fetch');
+      const client = new McpToolBridgeClient({
+        get: jest.fn(() => undefined),
+      } as unknown as ConfigService);
+
+      await expect(client.listConnectorTools(ctx)).resolves.toEqual([]);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('read/write classification', () => {
+    it('names read-only tools linear_* and every other tool prepare_linear_*', () => {
+      expect(connectorFlowToolName('linear.list_issues', true)).toBe('linear_list_issues');
+      expect(connectorFlowToolName('linear.create_issue', false)).toBe(
+        'prepare_linear_create_issue',
+      );
+      expect(connectorProviderForToolName('prepare_linear_create_issue')?.id).toBe('linear');
+      expect(connectorProviderForToolName('linear_list_issues')?.id).toBe('linear');
+      expect(connectorProviderForToolName('prepareCreateTask')).toBeUndefined();
+      expect(isConnectorWriteToolName('prepare_linear_create_issue')).toBe(true);
+      expect(isConnectorWriteToolName('linear_list_issues')).toBe(false);
+    });
+
+    it('classifies connector reads as read and writes as confirmation-gated mutations', () => {
+      expect(getToolRisk('linear_list_issues')).toBe('read');
+      expect(requiresConfirmation('linear_list_issues')).toBe(false);
+      expect(getToolRisk('prepare_linear_create_issue')).toBe('mutate_external');
+      expect(requiresConfirmation('prepare_linear_create_comment')).toBe(true);
+    });
+  });
+
+  describe('buildConnectorTools', () => {
+    const readTool: ConnectorToolDescriptor = {
+      mcpName: 'linear.list_issues',
+      toolName: 'linear_list_issues',
+      providerId: 'linear',
+      providerName: 'Linear',
+      readOnly: true,
+      description: '[Linear] List issues',
+      inputSchema: GATEWAY_TOOLS[1].inputSchema as Record<string, unknown>,
+    };
+    const writeTool: ConnectorToolDescriptor = {
+      mcpName: 'linear.create_issue',
+      toolName: 'prepare_linear_create_issue',
+      providerId: 'linear',
+      providerName: 'Linear',
+      readOnly: false,
+      description: '[Linear] Create an issue',
+      inputSchema: GATEWAY_TOOLS[2].inputSchema as Record<string, unknown>,
+    };
+
+    it('converts the remote JSON schema to a zod input schema', () => {
+      const tools = new McpToolBridgeClient(config()).buildConnectorTools(
+        ctx,
+        [writeTool],
+        jest.fn(),
+      );
+      const schema = tools.prepare_linear_create_issue.inputSchema;
+
+      expect(schema.safeParse({ title: 'Fix login', team: 'ENG' }).success).toBe(true);
+      expect(schema.safeParse({ title: 'Fix login' }).success).toBe(false);
+      expect(tools.prepare_linear_create_issue.description).toContain(
+        'nothing runs until the user confirms',
+      );
+    });
+
+    it('only prepares a write: no gateway call happens before confirmation', async () => {
+      const fetchMock = jest.spyOn(global, 'fetch');
+      const prepareWrite = jest.fn().mockResolvedValue({
+        type: 'connector_action_preview',
+        pendingId: 'pending-1',
+        requiresConfirmation: true,
+      });
+      const tools = new McpToolBridgeClient(config()).buildConnectorTools(
+        ctx,
+        [writeTool],
+        prepareWrite,
+      );
+
+      await expect(
+        tools.prepare_linear_create_issue.execute({ title: 'Fix login', team: 'ENG' }),
+      ).resolves.toMatchObject({ pendingId: 'pending-1', requiresConfirmation: true });
+      expect(prepareWrite).toHaveBeenCalledWith(writeTool, { title: 'Fix login', team: 'ENG' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('runs a read straight away with a read-only token', async () => {
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(json({ result: { content: [{ type: 'text', text: '[]' }] } }));
+      const prepareWrite = jest.fn();
+      const tools = new McpToolBridgeClient(config()).buildConnectorTools(
+        ctx,
+        [readTool],
+        prepareWrite,
+      );
+
+      await expect(tools.linear_list_issues.execute({ query: 'login' })).resolves.toEqual({
+        content: [{ type: 'text', text: '[]' }],
+      });
+      expect(prepareWrite).not.toHaveBeenCalled();
+      expect(body(fetchMock.mock.calls[0])).toMatchObject({ scopes: ['linear:read'] });
+      expect(body(fetchMock.mock.calls[1])).toMatchObject({
+        method: 'tools/call',
+        params: { name: 'linear.list_issues', arguments: { query: 'login' } },
+      });
+    });
+  });
+
+  describe('callConnectorTool', () => {
+    it('adds the write scope only for a confirmed write', async () => {
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(
+          json({ result: { content: [{ type: 'text', text: '{"identifier":"ENG-1"}' }] } }),
+        );
+
+      await new McpToolBridgeClient(config()).callConnectorTool(
+        ctx,
+        'linear.create_issue',
+        { title: 'Fix login', team: 'ENG' },
+        { write: true },
+      );
+
+      expect(body(fetchMock.mock.calls[0])).toMatchObject({
+        scopes: ['linear:read', 'linear:write'],
+      });
+      expect(body(fetchMock.mock.calls[1])).toMatchObject({
+        params: { name: 'linear.create_issue', arguments: { title: 'Fix login', team: 'ENG' } },
+      });
+    });
+
+    it('tells the user to connect Linear in Settings › Connectors when it is not connected', async () => {
+      // The gateway's structured "not connected" tool result.
+      const data = {
+        code: 'MCP_NOT_CONNECTED',
+        message: 'Linear is not connected.',
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationType: 'mcp_linear',
+        integrationName: 'Linear',
+        reason: 'not_connected',
+        requiredAction: 'connect',
+        scope: 'linear:read',
+      };
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        // A cached list from before the user disconnected.
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(toolsListResponse())
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(
+          json({
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(data) }],
+              data,
+              isError: true,
+            },
+          }),
+        )
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(toolsListResponse([]));
+      const client = new McpToolBridgeClient(config());
+      await client.listConnectorTools(ctx);
+
+      const result = await client.callConnectorTool(
+        ctx,
+        'linear.list_issues',
+        {},
+        { write: false },
+      );
+
+      expect(result).toMatchObject({
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationType: 'mcp_linear',
+        integrationName: 'Linear',
+        requiredAction: 'connect',
+        settingsLocation: 'Settings › Connectors',
+        message: "Linear isn't connected. Connect it in Settings › Connectors and I'll continue.",
+      });
+      // The stale list is dropped, so the next turn lists the current tools.
+      await expect(client.listConnectorTools(ctx)).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+    });
+
+    it('asks for a reconnect in Settings › Connectors when the connection needs it', async () => {
+      jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(
+          json({
+            result: {
+              data: {
+                code: 'MCP_RECONNECT_REQUIRED',
+                type: 'connect_prompt',
+                reason: 'reconnect_required',
+                requiredAction: 'reconnect',
+                integrationName: 'Linear',
+              },
+              isError: true,
+            },
+          }),
+        );
+
+      await expect(
+        new McpToolBridgeClient(config()).callConnectorTool(
+          ctx,
+          'linear.list_issues',
+          {},
+          { write: false },
+        ),
+      ).resolves.toMatchObject({
+        type: 'connect_prompt',
+        requiredAction: 'reconnect',
+        message:
+          "Linear needs to be reconnected. Reconnect it in Settings › Connectors and I'll continue.",
+      });
+    });
+
+    it('returns a tool error instead of throwing when the gateway is down', async () => {
+      jest.spyOn(global, 'fetch').mockRejectedValue(new Error('connect ECONNREFUSED'));
+
+      await expect(
+        new McpToolBridgeClient(config()).callConnectorTool(
+          ctx,
+          'linear.create_issue',
+          { title: 'x' },
+          { write: true },
+        ),
+      ).resolves.toMatchObject({ type: 'tool_error', integrationName: 'Linear' });
+    });
+
+    it('refuses names that are not connector tools', async () => {
+      await expect(
+        new McpToolBridgeClient(config()).callConnectorTool(
+          ctx,
+          'posthog.list_projects',
+          {},
+          { write: false },
+        ),
+      ).rejects.toThrow('posthog.list_projects is not a connector tool');
+    });
+  });
+});

@@ -1,3 +1,8 @@
+import {
+  isConnectorToolName,
+  isConnectorWriteToolName,
+} from '../common/clients/mcp-connector-tools';
+
 /**
  * Tool risk classification registry.
  *
@@ -154,7 +159,13 @@ export const REQUIRES_CONFIRMATION: Set<ToolRisk> = new Set([
 ]);
 
 export function getToolRisk(toolName: string): ToolRisk {
-  return TOOL_RISK_REGISTRY[toolName] ?? 'read';
+  const registered = TOOL_RISK_REGISTRY[toolName];
+  if (registered) return registered;
+  // A connector tool the remote server did not mark read-only is a write.
+  if (isConnectorToolName(toolName)) {
+    return isConnectorWriteToolName(toolName) ? 'mutate_external' : 'read';
+  }
+  return 'read';
 }
 
 export function requiresConfirmation(toolName: string): boolean {
@@ -182,6 +193,6 @@ export function getMutationToolsInPlan(toolNames: string[]): Array<{
  */
 export function hasUngatedMutations(toolNames: string[]): boolean {
   return toolNames.some(
-    (name) => TOOL_RISK_REGISTRY[name] === 'mutate_external' && !name.startsWith('prepare'),
+    (name) => getToolRisk(name) === 'mutate_external' && !name.startsWith('prepare'),
   );
 }
