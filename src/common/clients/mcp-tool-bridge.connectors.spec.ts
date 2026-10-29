@@ -441,15 +441,11 @@ describe('McpToolBridgeClient connector tools', () => {
       expect(requiresConfirmation('prepare_linear_create_comment')).toBe(true);
     });
 
-    it('classifies memory writes as internal mutations that need no confirmation', () => {
+    it('classifies memory writes as internal mutations', () => {
       expect(getToolRisk('memory_list')).toBe('read');
       expect(getToolRisk('memory_read')).toBe('read');
       expect(getToolRisk('memory_write')).toBe('mutate_internal');
       expect(getToolRisk('memory_delete')).toBe('mutate_internal');
-      expect(requiresConfirmation('memory_write')).toBe(false);
-      expect(requiresConfirmation('memory_delete')).toBe(false);
-      // Other internal mutations still need one.
-      expect(requiresConfirmation('prepareCreateTask')).toBe(true);
     });
   });
 
@@ -527,7 +523,7 @@ describe('McpToolBridgeClient connector tools', () => {
       await expect(new McpToolBridgeClient(config()).listMemoryTools(ctx)).resolves.toEqual([]);
     });
 
-    it('keeps a list with only memory tools for the full cache time', async () => {
+    it('keeps a list with memory tools but no connector tools only briefly', async () => {
       const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
       const fetchMock = jest
         .spyOn(global, 'fetch')
@@ -539,10 +535,54 @@ describe('McpToolBridgeClient connector tools', () => {
       const client = new McpToolBridgeClient(config());
 
       await client.listMemoryTools(ctx);
-      now.mockReturnValue(1_000_000 + 30_000);
+      now.mockReturnValue(1_000_000 + 10_000);
       await client.listMemoryTools(ctx);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      // Past the short TTL: a user who just connected Linear sees it.
+      now.mockReturnValue(1_000_000 + 16_000);
+      await client.listConnectorTools(ctx);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('keeps a list with connector tools for the full cache time', async () => {
+      const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockImplementation(async (url) =>
+          String(url).endsWith('/internal/mcp/token')
+            ? tokenResponse()
+            : toolsListResponse([...GATEWAY_TOOLS, ...MEMORY_TOOLS]),
+        );
+      const client = new McpToolBridgeClient(config());
+
+      await client.listConnectorTools(ctx);
+      now.mockReturnValue(1_000_000 + 30_000);
+      await client.listConnectorTools(ctx);
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('lists the connector tools without memory scopes when the gateway refuses them', async () => {
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(json({ error: 'invalid_scope' }, 400))
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(toolsListResponse());
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const client = new McpToolBridgeClient(config());
+
+      const connectorTools = await client.listConnectorTools(ctx);
+
+      expect(connectorTools.map((tool) => tool.toolName)).toContain('linear_list_issues');
+      await expect(client.listMemoryTools(ctx)).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      const firstScopes = body(fetchMock.mock.calls[0]).scopes as string[];
+      const retryScopes = body(fetchMock.mock.calls[1]).scopes as string[];
+      expect(firstScopes).toEqual(expect.arrayContaining(['memory:read', 'memory:write']));
+      expect(retryScopes).not.toContain('memory:read');
+      expect(retryScopes).not.toContain('memory:write');
+      expect(retryScopes).toEqual(expect.arrayContaining(['linear:read', 'linear:write']));
     });
 
     function memoryDescriptor(mcpName: string, readOnly: boolean): ConnectorToolDescriptor {

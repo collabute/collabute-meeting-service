@@ -837,10 +837,13 @@ export class McpToolBridgeClient {
     } catch (error) {
       this.logger.warn(`Listing MCP connector tools failed: ${String(error)}`);
     }
-    // An empty list usually means "not connected yet": keep it only briefly,
-    // so a user who connects right after isn't told to connect for a minute.
-    const empty = listing.connectorTools.length === 0 && listing.memoryTools.length === 0;
-    const ttlMs = empty ? CONNECTOR_TOOLS_FAILURE_TTL_MS : CONNECTOR_TOOLS_CACHE_TTL_MS;
+    // No connector tools usually means "not connected yet": keep that only
+    // briefly, so a user who connects Linear right after isn't told to connect
+    // for a minute. The memory tools don't count: they are there either way.
+    const ttlMs =
+      listing.connectorTools.length === 0
+        ? CONNECTOR_TOOLS_FAILURE_TTL_MS
+        : CONNECTOR_TOOLS_CACHE_TTL_MS;
 
     if (this.connectorToolsCache.size >= MAX_CONNECTOR_TOOLS_CACHE_ENTRIES) {
       const oldest = this.connectorToolsCache.keys().next().value;
@@ -984,13 +987,26 @@ export class McpToolBridgeClient {
     // this token carries both, and the memory scopes for the memory tools. It
     // is only used for tools/list; every call mints its own token with just
     // the scopes that call needs.
-    const scopes = [
-      ...MCP_CONNECTOR_PROVIDERS.flatMap((provider) => [provider.readScope, provider.writeScope]),
-      MEMORY_READ_SCOPE,
-      MEMORY_WRITE_SCOPE,
-    ];
+    const connectorScopes = MCP_CONNECTOR_PROVIDERS.flatMap((provider) => [
+      provider.readScope,
+      provider.writeScope,
+    ]);
     const signal = AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS);
-    const token = await this.mintToken(ctx, scopes, signal);
+    let token: string;
+    try {
+      token = await this.mintToken(
+        ctx,
+        [...connectorScopes, MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE],
+        signal,
+      );
+    } catch (error) {
+      // A gateway that refuses the memory scopes must not cost the user their
+      // connector tools: list once more without them (and so without memory tools).
+      this.logger.warn(
+        `Minting the tools/list token with memory scopes failed, listing without them: ${String(error)}`,
+      );
+      token = await this.mintToken(ctx, connectorScopes, signal);
+    }
     const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
       method: 'POST',
       headers: {

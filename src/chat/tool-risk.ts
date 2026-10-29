@@ -2,7 +2,6 @@ import {
   isConnectorToolName,
   isConnectorWriteToolName,
 } from '../common/clients/mcp-connector-tools';
-import { FLOW_MEMORY_WRITE_TOOL_NAMES } from '../common/clients/mcp-memory-tools';
 
 /**
  * Tool risk classification registry.
@@ -127,22 +126,13 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   webSearch: 'read',
   fetchWebPage: 'read',
 
-  // What Flow remembers about the user (gateway memory.* MCP tools)
+  // What Flow remembers about the user (gateway memory.* MCP tools). Writes run
+  // without prepare + confirm, behind the per-turn guard in memory-write-guard.ts.
   memory_list: 'read',
   memory_read: 'read',
   memory_write: 'mutate_internal',
   memory_delete: 'mutate_internal',
 };
-
-/**
- * Writes that run without prepare + confirm. memory_write and memory_delete
- * only change what Flow remembers about the user who is talking to it: the
- * gateway scopes them to that user's own memories, nobody else sees them, and
- * the user can read, correct or delete them at any time. Asking "save this
- * memory?" on every turn would defeat the point, unlike a Linear issue or a
- * Slack message, which other people see and which needs a confirmation.
- */
-const CONFIRMATION_EXEMPT_TOOLS: ReadonlySet<string> = FLOW_MEMORY_WRITE_TOOL_NAMES;
 
 export const REQUIRES_CONFIRMATION: Set<ToolRisk> = new Set([
   'mutate_internal',
@@ -161,7 +151,6 @@ export function getToolRisk(toolName: string): ToolRisk {
 }
 
 export function requiresConfirmation(toolName: string): boolean {
-  if (CONFIRMATION_EXEMPT_TOOLS.has(toolName)) return false;
   return REQUIRES_CONFIRMATION.has(getToolRisk(toolName));
 }
 

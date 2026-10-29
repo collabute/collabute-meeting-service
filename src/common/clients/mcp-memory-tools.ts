@@ -6,7 +6,9 @@
  *
  * Flow tool names cannot contain dots: `memory.read` becomes `memory_read`.
  * Writes run directly (no prepare + confirm): they only change the user's own
- * memories, never anyone else's data. See tool-risk.ts.
+ * memories, never anyone else's data. ChatService still holds them back on
+ * turns that read outside content, and in unattended runs: see
+ * chat/memory-write-guard.ts.
  */
 
 export const MEMORY_READ_SCOPE = 'memory:read';
