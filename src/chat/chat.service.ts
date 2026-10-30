@@ -117,6 +117,7 @@ import {
   implementationWorkTitle,
   PREPARE_IMPLEMENT_TASK_DESCRIPTION,
 } from './implementation-prepare';
+import { buildSignedInternalHeaders } from '../common/utils/internal-context';
 import { getInstantCasualResponse } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
@@ -229,6 +230,8 @@ import {
   PENDING_ACTION_RESULT_TTL_SECONDS,
   PENDING_ACTION_TTL_SECONDS,
   PENDING_ACTION_KEY_PREFIX,
+  RETIRED_PENDING_ACTIONS,
+  RETIRED_PENDING_ACTION_MESSAGE,
   CODING_AGENT_PROVIDERS,
   parseCodingAgentProvider,
 } from './pending-action.types';
@@ -3954,11 +3957,15 @@ export class ChatService {
       prepareImplementTask: {
         description: PREPARE_IMPLEMENT_TASK_DESCRIPTION,
         inputSchema: z.object({
-          title: z.string().optional().describe('Short title for this work'),
+          taskIdentifier: z
+            .string()
+            .optional()
+            .describe('Task ID or key only if the user named one (e.g. ENG-123)'),
+          title: z.string().optional().describe('Short title when creating a task for this work'),
           prompt: z
             .string()
             .optional()
-            .describe('What to implement, including any issue key the user named.'),
+            .describe('What to implement. Required when taskIdentifier is omitted.'),
           provider: z
             .enum(CODING_AGENT_PROVIDERS)
             .optional()
@@ -6180,23 +6187,139 @@ export class ChatService {
     };
   }
 
+  // --- Kept until implement works without a task ---
+  // The desktop implementation strip and gateway /api/implementations still
+  // need a task id, so prepareImplementTask looks up or creates a Collabute
+  // task through the task service, exactly as before.
+
+  private buildTaskServiceHeaders(context: {
+    organizationId: string;
+    permissions?: string[];
+    role?: string;
+    userId: string;
+  }): Record<string, string> {
+    return {
+      'Content-Type': 'application/json',
+      ...buildSignedInternalHeaders(context, process.env.INTERNAL_SERVICE_KEY),
+    };
+  }
+
   /**
-   * Coding-agent work starts from a title and prompt. The task-service lookup
-   * (task keys) and task creation are gone with the task service.
+   * Resolve task identifier (ENG-123 or internal id) to internal task id
    */
+  private async resolveTaskId(
+    userContext: UserContext,
+    taskIdentifier: string,
+  ): Promise<{ taskId: string; taskKey?: string } | null> {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    if (!taskServiceUrl) return null;
+
+    const trimmed = taskIdentifier.trim();
+    if (!trimmed) return null;
+
+    const isLikelyInternalId = /^[a-z0-9]{20,}$/i.test(trimmed) || /^[0-9a-f-]{36}$/i.test(trimmed);
+    if (isLikelyInternalId) {
+      try {
+        const res = await fetch(`${taskServiceUrl}/external-tasks/${encodeURIComponent(trimmed)}`, {
+          headers: this.buildTaskServiceHeaders(userContext),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            task?: { id: string; externalKey?: string };
+          };
+          if (data.task) {
+            return { taskId: data.task.id, taskKey: data.task.externalKey };
+          }
+        }
+      } catch {
+        // Ignore lookup failures and fall through to null.
+      }
+      return null;
+    }
+
+    try {
+      const params = new URLSearchParams({ providerType: 'COLLABUTE', limit: '50' });
+      const res = await fetch(`${taskServiceUrl}/external-tasks?${params}`, {
+        headers: this.buildTaskServiceHeaders(userContext),
+      });
+      if (!res.ok) return null;
+
+      const data = (await res.json()) as {
+        tasks: Array<{ id: string; externalKey?: string }>;
+      };
+      const upper = trimmed.toUpperCase();
+      const task = data.tasks?.find(
+        (t) => t.externalKey?.toUpperCase() === upper || t.id === trimmed,
+      );
+      return task ? { taskId: task.id, taskKey: task.externalKey } : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async executePrepareImplementTask(
     userContext: UserContext,
     args: Record<string, unknown>,
+    defaultTaskIdentifier?: string,
   ): Promise<Record<string, unknown>> {
-    const title = implementationWorkTitle(args);
-    if (!title) {
-      return {
-        type: 'implementation_preview',
-        error: 'Describe the work to implement.',
-        requiresConfirmation: true,
-      };
+    const taskIdentifier = String(
+      args.taskIdentifier ?? args.taskId ?? defaultTaskIdentifier ?? '',
+    ).trim();
+
+    let resolved: { taskId: string; taskKey?: string } | null = null;
+    let title: string | undefined;
+
+    if (taskIdentifier) {
+      resolved = await this.resolveTaskId(userContext, taskIdentifier);
+      if (!resolved) {
+        return {
+          type: 'implementation_preview',
+          error: `Task "${taskIdentifier}" not found`,
+          requiresConfirmation: true,
+        };
+      }
+    } else {
+      const workTitle = implementationWorkTitle(args);
+      if (!workTitle) {
+        return {
+          type: 'implementation_preview',
+          error: 'Describe the work to implement.',
+          requiresConfirmation: true,
+        };
+      }
+      const created = await this.createTaskForImplementation(
+        userContext,
+        workTitle,
+        typeof args.prompt === 'string' ? args.prompt.trim() : undefined,
+      );
+      if ('error' in created) {
+        return {
+          type: 'implementation_preview',
+          error: created.error,
+          requiresConfirmation: true,
+        };
+      }
+      resolved = created;
+      title = workTitle;
     }
-    const prompt = typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt.trim() : undefined;
+
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    if (taskServiceUrl && !title) {
+      try {
+        const taskRes = await fetch(
+          `${taskServiceUrl}/external-tasks/${encodeURIComponent(resolved.taskId)}`,
+          { headers: this.buildTaskServiceHeaders(userContext) },
+        );
+        if (taskRes.ok) {
+          const taskData = (await taskRes.json()) as {
+            task?: { title?: string };
+          };
+          title = taskData.task?.title;
+        }
+      } catch {
+        // Title is optional; the strip still works with taskId/key.
+      }
+    }
 
     const rawRepo = typeof args.repo === 'string' ? args.repo.trim() : '';
     const suggestedRepo = /^[^/\s]+\/[^/\s]+$/.test(rawRepo) ? rawRepo : undefined;
@@ -6214,8 +6337,9 @@ export class ChatService {
           organizationId: userContext.organizationId,
           createdAt: new Date().toISOString(),
           payload: {
+            taskId: resolved.taskId,
+            taskKey: resolved.taskKey,
             title,
-            prompt,
             suggestedRepo,
             suggestedProvider,
             suggestedBranch,
@@ -6229,13 +6353,53 @@ export class ChatService {
       type: 'implementation_preview',
       pendingId,
       confirmationState: 'pending',
+      taskId: resolved.taskId,
+      taskKey: resolved.taskKey,
       title,
-      prompt,
       suggestedRepo,
       suggestedProvider,
       suggestedBranch,
       requiresConfirmation: true,
     };
+  }
+
+  private async createTaskForImplementation(
+    userContext: UserContext,
+    title: string,
+    description?: string,
+  ): Promise<{ taskId: string; taskKey?: string } | { error: string }> {
+    const taskServiceUrl = process.env.TASK_SERVICE_URL;
+    if (!taskServiceUrl) {
+      return { error: 'Task service not available' };
+    }
+
+        try {
+      const res = await fetch(`${taskServiceUrl}/external-tasks`, {
+        method: 'POST',
+        headers: this.buildTaskServiceHeaders(userContext),
+        body: JSON.stringify({
+          providerType: 'COLLABUTE',
+          title,
+          description: description || undefined,
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        this.logger.error(`Implement task create error: ${res.status} ${errText}`);
+        return { error: 'Failed to create a task for this implementation' };
+      }
+      const data = (await res.json()) as {
+        task?: { id?: string; externalKey?: string };
+      };
+      const taskId = data.task?.id;
+      if (!taskId) {
+        return { error: 'Failed to create a task for this implementation' };
+      }
+      return { taskId, taskKey: data.task?.externalKey };
+    } catch (createError) {
+      this.logger.error(`Implement task create failed: ${createError}`);
+      return { error: 'Failed to create a task for this implementation' };
+    }
   }
 
   private async executePrepareSendSlackMessage(
@@ -7370,6 +7534,15 @@ export class ChatService {
       return { type: 'task_cancelled', message: 'Unauthorized' };
     }
 
+    if (RETIRED_PENDING_ACTIONS.has(pending.action)) {
+      await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`).catch(() => undefined);
+      return this.withOptionalAutonomyMetadata(
+        { type: 'task_cancelled', message: RETIRED_PENDING_ACTION_MESSAGE },
+        autonomyDecision,
+        false,
+      );
+    }
+
     // A connector write runs exactly what the user saw in the preview. Edits
     // from the model or the confirm UI are ignored; changing anything needs a
     // fresh prepare_* call and a new preview.
@@ -7710,8 +7883,9 @@ export class ChatService {
           type: 'implementation_preview',
           pendingId,
           confirmationState: 'succeeded',
+          taskId: pending.payload.taskId,
+          taskKey: pending.payload.taskKey,
           title: pending.payload.title,
-          prompt: pending.payload.prompt,
           suggestedRepo: pending.payload.suggestedRepo,
           suggestedProvider: pending.payload.suggestedProvider,
           suggestedBranch: pending.payload.suggestedBranch,
@@ -8945,7 +9119,7 @@ PostHog tools are read-only and require a PostHog projectId for project data.
 
       if (toolNames.includes('prepareImplementTask')) {
         mutationGuidelines.push(
-          `- Implementations: if the user wants code changed or a PR (fix, add, implement, refactor, typecheck, ship), call prepareImplementTask. Do not write a setup-blocked card. Do not ask them to create a ticket. Put any issue key they named in the prompt. Do NOT call confirmAction — the user Approves on the strip. Never guess a repository.`,
+          `- Implementations: if the user wants code changed or a PR (fix, add, implement, refactor, typecheck, ship), call prepareImplementTask. Do not write a setup-blocked card. Do not ask them to create a ticket. Pass taskIdentifier only when they named a key. Do NOT call confirmAction — the user Approves on the strip. Never guess a repository.`,
         );
       }
       if (toolNames.includes('prepareSendSlackMessage')) {

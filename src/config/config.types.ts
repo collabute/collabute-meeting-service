@@ -156,6 +156,9 @@ export const EnvSchema = z
     AI_GATEWAY_API_KEY: z.string().optional(),
 
     // Service URLs (for cross-service communication)
+    // Only prepareImplementTask still uses this (task lookup/creation for the
+    // implementation strip). Remove once implement works without a task.
+    TASK_SERVICE_URL: optionalUrlString,
     // iMessage and Slack sends (CommunicationServiceClient). Unset: they are off.
     COMMUNICATION_SERVICE_URL: optionalUrlString,
     API_GATEWAY_URL: optionalUrlString,

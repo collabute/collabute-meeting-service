@@ -95,6 +95,7 @@ pnpm run start:prod
 | `REDIS_URL`            | No       | Redis URL for real-time features             |
 | `DEEPGRAM_API_KEY`     | No       | Deepgram API key for real-time transcription |
 | `S3_*`                 | No       | S3 configuration for audio storage           |
+| `TASK_SERVICE_URL`     | No       | Task lookup/creation for Flow's implement strip only |
 | `COMMUNICATION_SERVICE_URL` | No   | iMessage and Slack sends; unset turns them off |
 | `INTERNAL_SERVICE_KEY` | No       | Shared secret for service-to-service auth    |
 

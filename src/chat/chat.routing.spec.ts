@@ -2730,19 +2730,26 @@ describe('ChatService.executePrepareImplementTask', () => {
   };
 
   const originalFetch = global.fetch;
+  const originalTaskUrl = process.env.TASK_SERVICE_URL;
 
   let service: {
     logger: { error: jest.Mock };
+    resolveTaskId: jest.Mock;
+    buildTaskServiceHeaders: jest.Mock;
     redis: { isAvailable: jest.Mock; setJSON: jest.Mock };
     executePrepareImplementTask: (
       context: UserContext,
       args: Record<string, unknown>,
+      defaultTaskIdentifier?: string,
     ) => Promise<Record<string, unknown>>;
   };
 
   beforeEach(() => {
+    process.env.TASK_SERVICE_URL = 'http://task.test';
     service = Object.create(ChatService.prototype) as typeof service;
     service.logger = { error: jest.fn() };
+    service.resolveTaskId = jest.fn();
+    service.buildTaskServiceHeaders = jest.fn().mockReturnValue({ Authorization: 'internal' });
     service.redis = {
       isAvailable: jest.fn().mockReturnValue(true),
       setJSON: jest.fn().mockResolvedValue(undefined),
@@ -2752,6 +2759,7 @@ describe('ChatService.executePrepareImplementTask', () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+    process.env.TASK_SERVICE_URL = originalTaskUrl;
   });
 
   it('errors when title and prompt are empty', async () => {
@@ -2764,49 +2772,110 @@ describe('ChatService.executePrepareImplementTask', () => {
     expect(service.redis.setJSON).not.toHaveBeenCalled();
   });
 
-  it('prepares the work from its title and prompt without creating a task', async () => {
+  it('creates a task when no identifier is given', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { id: 'task_new', externalKey: 'COL-12' } }),
+    });
+
     await expect(
       service.executePrepareImplementTask(userContext, {
         title: 'Add typecheck',
-        prompt: 'Add a typecheck command for ENG-123',
+        prompt: 'Add a typecheck command',
       }),
-    ).resolves.toEqual({
-      type: 'implementation_preview',
-      pendingId: 'mock-id',
-      confirmationState: 'pending',
-      title: 'Add typecheck',
-      prompt: 'Add a typecheck command for ENG-123',
-      suggestedRepo: undefined,
-      suggestedProvider: undefined,
-      suggestedBranch: undefined,
-      requiresConfirmation: true,
-    });
-    expect(global.fetch).not.toHaveBeenCalled();
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        pendingId: 'mock-id',
+        confirmationState: 'pending',
+        taskId: 'task_new',
+        taskKey: 'COL-12',
+        title: 'Add typecheck',
+        requiresConfirmation: true,
+      }),
+    );
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://task.test/external-tasks',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          providerType: 'COLLABUTE',
+          title: 'Add typecheck',
+          description: 'Add a typecheck command',
+        }),
+      }),
+    );
     expect(service.redis.setJSON).toHaveBeenCalledWith(
       expect.stringContaining('mock-id'),
       expect.objectContaining({
         action: 'implement',
         payload: expect.objectContaining({
+          taskId: 'task_new',
+          taskKey: 'COL-12',
           title: 'Add typecheck',
-          prompt: 'Add a typecheck command for ENG-123',
         }),
       }),
       expect.any(Number),
     );
   });
 
-  it('takes the title from the first prompt line', async () => {
-    const result = await service.executePrepareImplementTask(userContext, {
-      prompt: 'Fix login\nMore detail',
+  it('resolves a named key without creating', async () => {
+    service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { title: 'Existing issue' } }),
     });
-    expect(result).toMatchObject({ title: 'Fix login', prompt: 'Fix login\nMore detail' });
+
+    await expect(
+      service.executePrepareImplementTask(userContext, { taskIdentifier: 'ENG-123' }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        pendingId: 'mock-id',
+        confirmationState: 'pending',
+        taskId: 'task_1',
+        taskKey: 'ENG-123',
+        title: 'Existing issue',
+      }),
+    );
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://task.test/external-tasks/task_1',
+      expect.anything(),
+    );
+  });
+
+  it('allows Collabute tasks', async () => {
+    service.resolveTaskId.mockResolvedValue({ taskId: 'task_col', taskKey: 'COL-9' });
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { title: 'Native work', providerType: 'COLLABUTE' } }),
+    });
+
+    await expect(
+      service.executePrepareImplementTask(userContext, { taskIdentifier: 'COL-9' }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        type: 'implementation_preview',
+        pendingId: 'mock-id',
+        confirmationState: 'pending',
+        taskId: 'task_col',
+        taskKey: 'COL-9',
+        title: 'Native work',
+      }),
+    );
   });
 
   it.each(['cursor', 'tembo', 'devin'] as const)(
     'keeps the %s provider the user asked for',
     async (provider) => {
+      service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ task: { title: 'Existing issue' } }),
+      });
+
       await expect(
-        service.executePrepareImplementTask(userContext, { title: 'Fix login', provider }),
+        service.executePrepareImplementTask(userContext, { taskIdentifier: 'ENG-123', provider }),
       ).resolves.toEqual(expect.objectContaining({ suggestedProvider: provider }));
       expect(service.redis.setJSON).toHaveBeenCalledWith(
         expect.any(String),
@@ -2818,14 +2887,18 @@ describe('ChatService.executePrepareImplementTask', () => {
     },
   );
 
-  it('drops an unknown provider and an invented repo shape', async () => {
+  it('drops an unknown provider instead of guessing one', async () => {
+    service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ task: { title: 'Existing issue' } }),
+    });
+
     const result = await service.executePrepareImplementTask(userContext, {
-      title: 'Fix login',
+      taskIdentifier: 'ENG-123',
       provider: 'copilot',
-      repo: 'not a repo',
     });
     expect(result).toEqual(expect.objectContaining({ pendingId: 'mock-id' }));
     expect(result.suggestedProvider).toBeUndefined();
-    expect(result.suggestedRepo).toBeUndefined();
   });
 });

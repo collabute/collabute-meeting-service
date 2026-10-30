@@ -141,8 +141,9 @@ export interface PendingImplementTask {
   organizationId: string;
   createdAt: string;
   payload: {
-    title: string;
-    prompt?: string;
+    taskId: string;
+    taskKey?: string;
+    title?: string;
     suggestedRepo?: string;
     suggestedProvider?: CodingAgentProvider;
     suggestedBranch?: string;
@@ -317,6 +318,21 @@ export interface PendingConnectorToolCall {
     meetingActionId?: string;
   };
 }
+
+/**
+ * Collabute task actions removed with the task service. Pending actions saved
+ * before the deploy (agent jobs can extend them for days) are cancelled with
+ * this message instead of running.
+ */
+export const RETIRED_PENDING_ACTIONS: ReadonlySet<string> = new Set([
+  'create',
+  'bulk_create',
+  'update',
+  'bulk_update',
+  'assign',
+]);
+export const RETIRED_PENDING_ACTION_MESSAGE =
+  "Collabute tasks are no longer supported, so this wasn't done. Ask Flow again to do it in Linear.";
 
 export const PENDING_ACTION_TTL_SECONDS = 300; // 5 minutes
 export const PENDING_ACTION_KEY_PREFIX = 'pending:action:';

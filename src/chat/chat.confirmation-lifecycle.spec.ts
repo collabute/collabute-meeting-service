@@ -13,6 +13,7 @@ import {
   PENDING_ACTION_KEY_PREFIX,
   PENDING_ACTION_LOCK_KEY_PREFIX,
   PENDING_ACTION_RESULT_KEY_PREFIX,
+  RETIRED_PENDING_ACTION_MESSAGE,
   type PendingConnectorToolCall,
   type PendingIngestCompanyBrain,
 } from './pending-action.types';
@@ -347,6 +348,63 @@ describe('ChatService confirmation lifecycle', () => {
     });
     expect(values.has(`${PENDING_ACTION_KEY_PREFIX}pending-remove`)).toBe(false);
     expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
+  });
+
+  describe('task actions saved before the task service was retired', () => {
+    const originalFetch = global.fetch;
+
+    beforeEach(() => {
+      global.fetch = jest.fn() as typeof fetch;
+    });
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it.each([
+      ['create', { title: 'Old task' }],
+      ['bulk_create', { tasks: [{ title: 'Old task' }] }],
+      ['update', { taskId: 'task_1', currentValues: {}, proposedChanges: { status: 'DONE' } }],
+      ['bulk_update', { tasks: [{ taskId: 'task_1' }], proposedChanges: { status: 'DONE' } }],
+      ['assign', { taskId: 'task_1', newAssigneeEmail: 'a@example.com' }],
+    ])('cancels a stored %s action with a clear message', async (action, payload) => {
+      values.set(`${PENDING_ACTION_KEY_PREFIX}pending-old`, {
+        action,
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        providerType: 'COLLABUTE',
+        createdAt: new Date().toISOString(),
+        payload,
+      });
+
+      await expect(service.confirmAction(userContext, 'pending-old', true)).resolves.toMatchObject({
+        type: 'task_cancelled',
+        message: RETIRED_PENDING_ACTION_MESSAGE,
+        continuation: { state: 'failed', retryable: false },
+      });
+      expect(values.has(`${PENDING_ACTION_KEY_PREFIX}pending-old`)).toBe(false);
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
+    });
+
+    it('also cancels it cleanly when the user dismisses it', async () => {
+      values.set(`${PENDING_ACTION_KEY_PREFIX}pending-old`, {
+        action: 'create',
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        providerType: 'COLLABUTE',
+        createdAt: new Date().toISOString(),
+        payload: { title: 'Old task' },
+      });
+
+      await expect(service.confirmAction(userContext, 'pending-old', false)).resolves.toMatchObject(
+        {
+          type: 'task_cancelled',
+          message: RETIRED_PENDING_ACTION_MESSAGE,
+        },
+      );
+      expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps a successful side effect successful when trust bookkeeping fails', async () => {
