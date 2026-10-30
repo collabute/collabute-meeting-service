@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { ChatController } from './chat.controller';
 import { ChatService } from './chat.service';
 import { ScheduleAgentRunner } from './schedule-agent-runner.service';
@@ -32,6 +32,8 @@ import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import { BoatClient } from '../agent-sandbox/boat.client';
+import { InboxClient } from '../common/clients/inbox.client';
+import { WebSocketModule } from '../websocket/websocket.module';
 
 @Module({
   imports: [
@@ -44,6 +46,8 @@ import { BoatClient } from '../agent-sandbox/boat.client';
     TranscriptStoreModule,
     FileProcessingModule,
     ClientToolsModule,
+    // notifyUser pushes the inbox item it creates to the desktop.
+    forwardRef(() => WebSocketModule),
   ],
   controllers: [ChatController, ChatArtifactsInternalController],
   providers: [
@@ -67,6 +71,7 @@ import { BoatClient } from '../agent-sandbox/boat.client';
     MacAgentJobsService,
     BoatClient,
     AgentSandboxService,
+    InboxClient,
   ],
   exports: [
     ChatService,

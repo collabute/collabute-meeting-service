@@ -110,6 +110,10 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   memory_read: 'read',
   memory_write: 'mutate_internal',
   memory_delete: 'mutate_internal',
+
+  // A message in the user's own inbox. Runs without prepare + confirm, behind
+  // a per-user rate limit in tool-ratelimit.ts.
+  notifyUser: 'mutate_internal',
 };
 
 export const REQUIRES_CONFIRMATION: Set<ToolRisk> = new Set([

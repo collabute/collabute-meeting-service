@@ -158,6 +158,9 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
   // tools that already passed authorization, so they are always safe to expose.
   'search_tools',
   'load_tools',
+  // Only ever messages the current user's own inbox; the recipient comes from
+  // the run's user context, never from tool input.
+  'notifyUser',
 ]);
 
 /**

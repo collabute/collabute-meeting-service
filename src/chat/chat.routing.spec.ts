@@ -518,6 +518,102 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
   });
 
+  describe('notifyUser', () => {
+    type BuildToolsWithSession = (
+      userContext: UserContext,
+      trace: undefined,
+      sessionContext: { notifyUser?: boolean },
+    ) => Record<string, ToolDefinition>;
+    const buildToolsWith = (sessionContext: { notifyUser?: boolean }) =>
+      (ChatService.prototype as unknown as { buildTools: BuildToolsWithSession }).buildTools.call(
+        service,
+        userContext,
+        undefined,
+        sessionContext,
+      );
+
+    beforeEach(() => {
+      service.inboxClient = {
+        isAvailable: jest.fn().mockReturnValue(true),
+        notifyUserAsFlow: jest.fn().mockResolvedValue({ status: 'queued' }),
+      };
+      service.websocket = { emitInboxNotification: jest.fn() };
+    });
+
+    it('is only built for runs allowed to message the user', () => {
+      expect(buildToolsWith({ notifyUser: true })).toHaveProperty('notifyUser');
+      expect(buildToolsWith({ notifyUser: false })).not.toHaveProperty('notifyUser');
+      expect(buildRealTools()).not.toHaveProperty('notifyUser');
+    });
+
+    it('is not built when the inbox is not configured', () => {
+      service.inboxClient.isAvailable.mockReturnValue(false);
+      expect(buildToolsWith({ notifyUser: true })).not.toHaveProperty('notifyUser');
+    });
+
+    it('always messages the chat user, whatever the tool input says', async () => {
+      const tools = buildToolsWith({ notifyUser: true });
+
+      const result = await tools.notifyUser.execute!(
+        { title: 'Done', userId: 'someone_else', organizationId: 'org_2' },
+        {} as never,
+      );
+
+      expect(service.inboxClient.notifyUserAsFlow).toHaveBeenCalledWith({
+        userId: 'user_1',
+        organizationId: 'org_1',
+        title: 'Done',
+        description: undefined,
+        actionUrl: undefined,
+        priority: 'normal',
+      });
+      expect(result).toEqual(expect.objectContaining({ status: 'queued' }));
+    });
+
+    it('stops at 10 messages per user per hour', async () => {
+      let count = 0;
+      service.redis = {
+        isAvailable: jest.fn().mockReturnValue(true),
+        incr: jest.fn(async (key: string) => {
+          expect(key).toContain('ratelimit:tool:notifyUser:user_1:');
+          count += 1;
+          return count;
+        }),
+        expire: jest.fn().mockResolvedValue(undefined),
+        ttl: jest.fn().mockResolvedValue(1800),
+      };
+      const tools = buildToolsWith({ notifyUser: true });
+
+      const results = [];
+      for (let i = 0; i < 11; i += 1) {
+        results.push(await tools.notifyUser.execute!({ title: `Update ${i}` }, {} as never));
+      }
+
+      expect(service.inboxClient.notifyUserAsFlow).toHaveBeenCalledTimes(10);
+      expect(service.redis.expire).toHaveBeenCalledWith(expect.any(String), 3600);
+      expect(results[10]).toEqual(expect.objectContaining({ rateLimited: true }));
+    });
+
+    it('warm-starts the tool when the run has it, whatever the domain', async () => {
+      const plan = await (
+        service as unknown as {
+          planToolsForMessage: (
+            message: string,
+            scope: object,
+            tools: Record<string, ToolDefinition>,
+          ) => Promise<{ primaryIntent: string; selectedTools: string[]; routeReason: string }>;
+        }
+      ).planToolsForMessage('ping me when the Vercel deploy is done', {}, {
+        ...allTools,
+        notifyUser: makeTool(),
+      });
+
+      expect(plan.primaryIntent).toBe('vercel');
+      expect(plan.selectedTools).toContain('notifyUser');
+      expect(plan.routeReason).toContain('rule:notify_user');
+    });
+  });
+
   it('keeps task creation on the task rule even when it names a document', async () => {
     service.aiService.generateChatText.mockResolvedValue(
       JSON.stringify({ isCasual: false, intent: 'artifact' }),
@@ -2098,6 +2194,28 @@ describe('ChatService smart routing', () => {
     expect(service.buildTools).toHaveBeenCalled();
     for (const [, , session] of service.buildTools.mock.calls) {
       expect(session).toMatchObject(expected);
+    }
+  });
+
+  it.each([
+    ['a background job round', 'Research our top 3 competitors', { backgroundJobId: 'job-1' }, true],
+    ['a scheduled routine', 'Summarize my week', { unattended: true }, true],
+    ['an admin replay', "Ping me when you're done", { replayOfRunId: 'run-1' }, false],
+    ['a live chat that asks for a ping', "Ping me when you're done", undefined, true],
+    ['a live chat that asks for an inbox reminder', 'Remind me in the inbox to call Sara', undefined, true],
+    ['an ordinary live chat question', 'What is on my plate today?', undefined, false],
+  ])('lets %s use notifyUser: %s', async (_label, message, replayOptions, expected) => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Done.' }, { type: 'done' }]),
+    );
+
+    for await (const _event of service.streamChat({ message }, userContext, replayOptions)) {
+      // Drain the stream.
+    }
+
+    expect(service.buildTools).toHaveBeenCalled();
+    for (const [, , session] of service.buildTools.mock.calls) {
+      expect((session as { notifyUser?: boolean }).notifyUser).toBe(expected);
     }
   });
 

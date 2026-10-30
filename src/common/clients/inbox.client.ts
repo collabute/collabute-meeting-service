@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 export interface CreateNotificationInput {
   userId: string;
   organizationId: string;
-  category?: 'MEETING_SUMMARY' | 'TICKET_UPDATE' | 'BLOCKER_ALERT';
+  category?: 'MEETING_SUMMARY' | 'TICKET_UPDATE' | 'BLOCKER_ALERT' | 'AGENT_MESSAGES';
   type:
     | 'SUGGESTION_CREATED'
     | 'TASK_APPROVED'
@@ -14,10 +14,11 @@ export interface CreateNotificationInput {
     | 'MEETING_STARTING_SOON'
     | 'TRANSCRIPT_READY'
     | 'SYNC_COMPLETED'
-    | 'ACTION_ITEM_DETECTED';
+    | 'ACTION_ITEM_DETECTED'
+    | 'AGENT_MESSAGE';
   title: string;
   description?: string;
-  sourceType?: 'MEETING' | 'SUGGESTION' | 'EXTERNAL_TASK' | 'SYSTEM';
+  sourceType?: 'MEETING' | 'SUGGESTION' | 'EXTERNAL_TASK' | 'SYSTEM' | 'AGENT';
   sourceId?: string;
   actionUrl?: string;
   metadata?: Record<string, unknown>;
@@ -27,6 +28,23 @@ type CreateNotificationResponse =
   | { notification: InboxNotificationResponse }
   | { queued: true; deliveryMode: 'BATCHED' }
   | { skipped: true; reason: string };
+
+/** A message Flow leaves in the user's own inbox (Activity › Inbox). */
+export interface FlowMessageInput {
+  userId: string;
+  organizationId: string;
+  title: string;
+  description?: string;
+  actionUrl?: string;
+  priority: 'normal' | 'high';
+}
+
+/** What the gateway did with a Flow message; `failed` covers config, HTTP and timeout errors. */
+export type FlowMessageOutcome =
+  | { status: 'created'; notification: InboxNotificationResponse }
+  | { status: 'queued' }
+  | { status: 'skipped'; reason: string }
+  | { status: 'failed' };
 
 export interface InboxNotificationResponse {
   id: string;
@@ -93,9 +111,43 @@ export class InboxClient {
     return { id: `${input.meetingId}:${Date.now()}` };
   }
 
+  /**
+   * Leave the user a message from Flow. The gateway files it under
+   * AGENT_MESSAGES and skips it when the user turned agent messages off.
+   */
+  async notifyUserAsFlow(input: FlowMessageInput): Promise<FlowMessageOutcome> {
+    const result = await this.postCreate({
+      userId: input.userId,
+      organizationId: input.organizationId,
+      type: 'AGENT_MESSAGE',
+      title: input.title,
+      description: input.description,
+      sourceType: 'AGENT',
+      sourceId: 'flow',
+      actionUrl: input.actionUrl,
+      metadata: { agent: { id: 'flow', label: 'Flow' }, priority: input.priority },
+    });
+    if (!result) return { status: 'failed' };
+    if ('notification' in result) return { status: 'created', notification: result.notification };
+    if ('queued' in result) return { status: 'queued' };
+    return { status: 'skipped', reason: result.reason };
+  }
+
   async createNotification(
     input: CreateNotificationInput,
   ): Promise<InboxNotificationResponse | null> {
+    const result = await this.postCreate(input);
+    if (!result) return null;
+    if ('notification' in result) {
+      return result.notification;
+    }
+    this.logger.debug(`Gateway inbox create did not emit immediately: ${JSON.stringify(result)}`);
+    return null;
+  }
+
+  private async postCreate(
+    input: CreateNotificationInput,
+  ): Promise<CreateNotificationResponse | null> {
     if (!this.gatewayUrl || !this.internalKey) {
       this.logger.warn(
         'API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured, skipping inbox create',
@@ -141,12 +193,7 @@ export class InboxClient {
         return null;
       }
 
-      const result = (await response.json()) as CreateNotificationResponse;
-      if ('notification' in result) {
-        return result.notification;
-      }
-      this.logger.debug(`Gateway inbox create did not emit immediately: ${JSON.stringify(result)}`);
-      return null;
+      return (await response.json()) as CreateNotificationResponse;
     } catch (error) {
       clearTimeout(timeoutId);
 

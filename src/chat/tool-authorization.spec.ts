@@ -145,6 +145,21 @@ describe('authorizeToolAccess', () => {
     },
   );
 
+  it('allows notifyUser for any member, with no integration connected', () => {
+    const result = authorizeToolAccess(
+      'notifyUser',
+      baseUser({ permissions: [Permission.MEETING_VIEW] }),
+      baseSettings({
+        hasSlackConnected: false,
+        hasVercelConnected: false,
+        hasPosthogConnected: false,
+        hasNotionConnected: false,
+      }),
+    );
+
+    expect(result.allowed).toBe(true);
+  });
+
   it('denies insights tools when the feature is disabled', () => {
     const result = authorizeToolAccess(
       'getProductInsights',

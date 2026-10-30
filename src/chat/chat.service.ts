@@ -185,6 +185,17 @@ import { ArtifactGenerationService } from './artifacts/artifact-generation.servi
 import { ChatArtifactsService } from './artifacts/chat-artifacts.service';
 import { isArtifactRequest, mayBeArtifactRequest } from './artifacts/artifact-intent';
 import {
+  NOTIFY_USER_DESCRIPTION,
+  NOTIFY_USER_TOOL_NAME,
+  buildNotifyUserPromptSection,
+  executeNotifyUser,
+  isNotifyMeRequest,
+  notifyUserInputSchema,
+  offersNotifyUser,
+} from './notify-user-tool';
+import { InboxClient } from '../common/clients/inbox.client';
+import { WebSocketService } from '../websocket/websocket.service';
+import {
   CHAT_ARTIFACT_KINDS,
   toArtifactToolModelOutput,
   type ArtifactStreamEvent,
@@ -372,6 +383,11 @@ interface ChatToolSessionContext {
   macAgents?: MacAgentsPresence | null;
   /** Set only for runs whose stream timeouts leave room for a 3-minute generation. */
   artifacts?: ChatArtifactToolContext;
+  /**
+   * Flow may message the user's inbox (notifyUser): background jobs, scheduled
+   * runs, and chats where the user asked to be pinged. See offersNotifyUser.
+   */
+  notifyUser?: boolean;
   meetingId?: string;
   scheduleId?: string;
   posthogProjectId?: string;
@@ -621,6 +637,8 @@ export class ChatService {
     @Optional() private readonly browserExtension?: BrowserExtensionService,
     @Optional() private readonly macAgents?: MacAgentsService,
     @Optional() private readonly macAgentJobs?: MacAgentJobsService,
+    @Optional() private readonly inboxClient?: InboxClient,
+    @Optional() private readonly websocket?: WebSocketService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -1383,7 +1401,7 @@ export class ChatService {
     // per-domain regex routing to pre-prune within a domain — the model expands
     // beyond the warm-start on demand via the search_tools/load_tools meta-tools,
     // so over-pruning here can no longer make a capability unreachable.
-    const tools =
+    let tools =
       this.isCompanyBrainIngestionQuery(message) && eligibleTools.prepareCompanyBrainIngestion
         ? this.pickToolsByNames(['prepareCompanyBrainIngestion'], eligibleTools)
         : routeReason.startsWith('rule:event_prep') ||
@@ -1399,6 +1417,14 @@ export class ChatService {
               eligibleTools,
             )
           : eligibleTools;
+    // notifyUser is only built for runs that may message the user (see
+    // offersNotifyUser); when it is, it must not wait behind load_tools.
+    const notifyUserTool = allTools[NOTIFY_USER_TOOL_NAME];
+    if (notifyUserTool && !tools[NOTIFY_USER_TOOL_NAME]) {
+      tools = { ...tools, [NOTIFY_USER_TOOL_NAME]: notifyUserTool };
+      routeReason = `${routeReason}+rule:notify_user`;
+      detail = `${detail}, notifyUser=warm_start`;
+    }
     const eligibleToolNames = Object.keys(tools);
     const selectedTools = eligibleToolNames;
 
@@ -2252,6 +2278,14 @@ export class ChatService {
       [this.describeUntrustedChatInput(input, pastedTexts), replayOptions?.untrustedInput]
         .filter(Boolean)
         .join(', ') || null;
+    // Jobs and scheduled runs report back; a live chat only when asked to.
+    // Admin replays never message the user.
+    const notifyUserAllowed =
+      !replayOptions?.replayOfRunId &&
+      offersNotifyUser({
+        message: routingText,
+        unattended: Boolean(replayOptions?.backgroundJobId || replayOptions?.unattended),
+      });
     // Jobs run unattended, so only live chats hand work to the user's Mac.
     const macAgents =
       replayOptions?.backgroundJobId || !this.macAgentJobs
@@ -2270,6 +2304,7 @@ export class ChatService {
       ),
       clientTools: clientToolContext,
       artifacts: artifactToolContext,
+      notifyUser: notifyUserAllowed,
       conversationId,
       backgroundJobId: replayOptions?.backgroundJobId,
       unattended: unattendedRun,
@@ -2545,6 +2580,7 @@ export class ChatService {
         ? { ...clientToolContext, longRunning: browserIntentRun }
         : undefined,
       artifacts: artifactsAllowed ? artifactToolContext : undefined,
+      notifyUser: notifyUserAllowed,
       // Same as the routing context: jobs get the cloud browser and can't
       // start jobs, and a started job links back to this chat.
       conversationId,
@@ -2630,8 +2666,10 @@ export class ChatService {
         )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
         }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
-          macPrompt ? `\n\n${macPrompt}` : ''
-        }`;
+          dynamicTooling.warmStartTools[NOTIFY_USER_TOOL_NAME]
+            ? `\n\n${buildNotifyUserPromptSection({ unattended: unattendedRun })}`
+            : ''
+        }${macPrompt ? `\n\n${macPrompt}` : ''}`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
           conversationSummary,
@@ -4624,6 +4662,23 @@ export class ChatService {
       description:
         'Compatibility alias for fetchWorkspaceContext. Load workspace-specific memory and organizational context for this request.',
     };
+
+    // A message in the user's own inbox. The recipient is always this run's
+    // user, never a tool argument.
+    const inboxClient = this.inboxClient;
+    if (sessionContext?.notifyUser && inboxClient?.isAvailable()) {
+      tools[NOTIFY_USER_TOOL_NAME] = {
+        description: NOTIFY_USER_DESCRIPTION,
+        inputSchema: notifyUserInputSchema,
+        execute: wrapWithSpan(NOTIFY_USER_TOOL_NAME, (args: unknown) =>
+          executeNotifyUser(
+            args,
+            { userId: userContext.userId, organizationId: userContext.organizationId },
+            { inboxClient, websocket: this.websocket },
+          ),
+        ),
+      };
+    }
 
     // Files (HTML, PDF, Word, image). Only runs with stream timeouts long
     // enough for a generation get the tool; see ChatArtifactToolContext.
@@ -8505,6 +8560,7 @@ export class ChatService {
           emit: (event) => toolEventChannel.push(event),
           abortSignal,
         },
+        notifyUser: isNotifyMeRequest(safeMessage),
       },
       authorizationSettings,
     );
@@ -8552,6 +8608,9 @@ export class ChatService {
     );
     tools = dynamicTooling.tools;
     systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
+    if (dynamicTooling.warmStartTools[NOTIFY_USER_TOOL_NAME]) {
+      systemPrompt = `${systemPrompt}\n\n${buildNotifyUserPromptSection({ unattended: false })}`;
+    }
 
     conversationScope = await this.mergeAndSaveConversationScope(
       conversationId,

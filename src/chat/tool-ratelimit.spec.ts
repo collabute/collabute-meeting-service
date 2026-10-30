@@ -81,4 +81,26 @@ describe('checkToolRateLimit', () => {
       allowed: true,
     });
   });
+
+  it('allows 10 notifyUser messages per user per hour', async () => {
+    let count = 0;
+    const redis = {
+      isAvailable: () => true,
+      incr: async () => {
+        count += 1;
+        return count;
+      },
+      expire: jest.fn(async () => undefined),
+      ttl: async () => 1_200,
+    };
+
+    const results = [];
+    for (let i = 0; i < 11; i += 1) {
+      results.push(await checkToolRateLimit('notifyUser', 'user_1', redis, 1_000));
+    }
+
+    expect(results.slice(0, 10).every((result) => result.allowed)).toBe(true);
+    expect(results[10]).toEqual({ allowed: false, retryAfterMs: 1_200_000 });
+    expect(redis.expire).toHaveBeenCalledWith(expect.stringContaining('notifyUser:user_1'), 3_600);
+  });
 });
