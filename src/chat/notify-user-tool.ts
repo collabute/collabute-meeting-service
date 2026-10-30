@@ -7,7 +7,8 @@ import type { WebSocketService } from '../websocket/websocket.service';
  * notifyUser: Flow leaves the current user a message in Activity › Inbox.
  * It only writes to the user's own inbox, so it runs without prepare +
  * confirm, behind a per-run cap, a duplicate check and a per-user rate limit
- * (tool-ratelimit.ts).
+ * (tool-ratelimit.ts). Only background jobs and scheduled runs get it (see
+ * offersNotifyUser).
  */
 export const NOTIFY_USER_TOOL_NAME = 'notifyUser';
 
@@ -180,23 +181,34 @@ export async function executeNotifyUser(
     };
   }
 
-  const refusal = await deps.guard?.admit(validated.input);
-  if (refusal) return refusal;
+  const admission = await deps.guard?.admit(validated.input);
+  if (admission && !admission.ok) return admission.result;
 
-  let result: NotifyUserResult | undefined;
+  let outcome: FlowMessageOutcome | undefined;
   try {
-    result = toNotifyUserResult(
-      await deps.inboxClient.notifyUserAsFlow({
-        userId: owner.userId,
-        organizationId: owner.organizationId,
-        ...validated.input,
-      }),
-      owner.userId,
-      deps,
-    );
-    return result;
+    outcome = await deps.inboxClient.notifyUserAsFlow({
+      userId: owner.userId,
+      organizationId: owner.organizationId,
+      ...validated.input,
+    });
   } finally {
-    await deps.guard?.settle(validated.input, result?.delivered === true);
+    // A throw leaves the outcome unknown: the item may exist.
+    await admission?.settle(settlementFor(outcome));
+  }
+  return toNotifyUserResult(outcome, owner.userId, deps);
+}
+
+function settlementFor(outcome: FlowMessageOutcome | undefined): NotifyUserSettlement {
+  switch (outcome?.status) {
+    case 'created':
+    case 'queued':
+      return 'sent';
+    case 'skipped':
+      return 'not_sent';
+    case 'failed':
+      return outcome.maybeSent ? 'unknown' : 'not_sent';
+    default:
+      return 'unknown';
   }
 }
 
@@ -250,31 +262,44 @@ function toNotifyUserResult(
         success: false,
         status: 'failed',
         delivered: false,
-        error: "Couldn't reach the inbox. Nothing was sent.",
+        error: outcome.maybeSent
+          ? "The inbox didn't confirm it, so it may have been sent anyway. Don't retry; mention it in your answer."
+          : "The inbox didn't take it. Nothing was sent. Don't retry; mention it in your answer.",
       };
   }
 }
 
-/** Inbox messages one run (a chat turn, a job, a scheduled run) may send. */
+/** Inbox messages one run may send, over all its rounds and retries. */
 export const NOTIFY_USER_MAX_PER_RUN = 2;
-/** How long a sent title counts as a repeat for the same run, e.g. on an Inngest retry. */
+/** How long a run's sent messages and count are kept, e.g. for an Inngest retry. */
 export const NOTIFY_USER_REPEAT_TTL_SECONDS = 24 * 60 * 60;
 const LOCAL_SENT_MAX = 5_000;
 
+/**
+ * What became of an admitted send. `unknown`: the gateway timed out or failed
+ * in a way that may have created the item, so it counts as sent.
+ */
+export type NotifyUserSettlement = 'sent' | 'not_sent' | 'unknown';
+
+export type NotifyUserAdmission =
+  | { ok: true; settle(outcome: NotifyUserSettlement): Promise<void> }
+  | { ok: false; result: NotifyUserResult };
+
 export interface NotifyUserGuard {
-  /** null to send, or the result that stops it. Reserves a slot under the cap. */
-  admit(input: NotifyUserInput): Promise<NotifyUserResult | null>;
-  /** After an admitted send: frees the slot unless it was delivered, and records it. */
-  settle(input: NotifyUserInput, delivered: boolean): Promise<void>;
+  /** A reserved slot under the cap to send with, or the result that stops the send. */
+  admit(input: NotifyUserInput): Promise<NotifyUserAdmission>;
 }
 
-export interface NotifyUserRepeatStore {
+export interface NotifyUserRunStore {
   isAvailable(): boolean;
   get(key: string): Promise<string | null>;
   set(key: string, value: string, ttl?: number): Promise<void>;
+  incr(key: string): Promise<number>;
+  decr(key: string): Promise<number>;
+  expire(key: string, seconds: number): Promise<void>;
 }
 
-/** Sent titles when Redis is down: expiry time in ms by key, for this process only. */
+/** Sent messages when Redis is down: expiry time in ms by key, for this process only. */
 const localSent = new Map<string, number>();
 
 function rememberLocally(key: string, now: number): void {
@@ -302,27 +327,31 @@ export function resetNotifyUserRepeatsForTest(): void {
 
 /**
  * The cap, repeat check and rate limit for one run's notifyUser. `runKey`
- * names the run (job or conversation id), so a retried run sees what it
- * already sent; without one, only the cap applies.
+ * names the run (`job:<id>` or `schedule:<id>`) and stays the same across a
+ * job's rounds and Inngest retries, so the count and the sent messages live in
+ * Redis under it. When Redis is down, this guard's own count and an
+ * in-process copy of what was sent stand in. Without a runKey, only this
+ * guard's count applies.
  */
 export function createNotifyUserGuard(options: {
   userId: string;
   runKey?: string;
-  store?: NotifyUserRepeatStore;
+  store?: NotifyUserRunStore;
   rateLimit?: () => Promise<{ allowed: boolean; retryAfterMs?: number }>;
   now?: () => number;
 }): NotifyUserGuard {
   const now = options.now ?? Date.now;
   let reserved = 0;
-  // Titles admitted and still sending: parallel calls in one step.
+  // Messages admitted and still sending: parallel calls in one step.
   const sending = new Set<string>();
   const keyFor = (input: NotifyUserInput) =>
     options.runKey
       ? `notify_user:sent:${options.userId}:${options.runKey}:${createHash('sha256')
-          .update(input.title.toLowerCase())
+          .update(JSON.stringify([input.title.toLowerCase(), input.description ?? '']))
           .digest('hex')
           .slice(0, 32)}`
       : null;
+  const countKey = options.runKey ? `notify_user:count:${options.runKey}` : null;
   const redis = () => (options.store?.isAvailable() ? options.store : null);
 
   const alreadySent = async (key: string): Promise<boolean> => {
@@ -336,140 +365,161 @@ export function createNotifyUserGuard(options: {
     }
   };
 
+  /** Count the send toward the run in Redis: false when Redis can't, so only this guard counts. */
+  const countRun = async (): Promise<{ counted: boolean; over: boolean }> => {
+    const store = redis();
+    if (!countKey || !store) return { counted: false, over: false };
+    let count: number;
+    try {
+      count = await store.incr(countKey);
+    } catch {
+      return { counted: false, over: false };
+    }
+    try {
+      await store.expire(countKey, NOTIFY_USER_REPEAT_TTL_SECONDS);
+    } catch {
+      // The count still holds for this run; it just keeps its earlier expiry.
+    }
+    if (count > NOTIFY_USER_MAX_PER_RUN) {
+      await uncountRun();
+      return { counted: false, over: true };
+    }
+    return { counted: true, over: false };
+  };
+
+  const uncountRun = async (): Promise<void> => {
+    const store = redis();
+    if (!countKey || !store) return;
+    try {
+      await store.decr(countKey);
+    } catch {
+      // The run keeps one slot fewer; the cap still holds.
+    }
+  };
+
+  // A failing rate limiter (a Redis timeout) allows the send, as when Redis is down.
+  const checkRateLimit = async () => {
+    try {
+      return await options.rateLimit?.();
+    } catch {
+      return undefined;
+    }
+  };
+
+  const remember = async (key: string): Promise<void> => {
+    rememberLocally(key, now());
+    const store = redis();
+    if (!store) return;
+    try {
+      await store.set(key, '1', NOTIFY_USER_REPEAT_TTL_SECONDS);
+    } catch {
+      // The in-process copy still catches a retry on this instance.
+    }
+  };
+
+  const limited: NotifyUserResult = {
+    success: false,
+    status: 'limited',
+    delivered: false,
+    error: `Not sent: a run can send at most ${NOTIFY_USER_MAX_PER_RUN} inbox messages and this one already has. Do not retry; put the rest in your answer.`,
+  };
+  const duplicate: NotifyUserResult = {
+    success: false,
+    status: 'duplicate',
+    delivered: false,
+    message: 'Already sent: this run left them this message. Not sent again; do not retry.',
+  };
+
   return {
     async admit(input) {
-      if (reserved >= NOTIFY_USER_MAX_PER_RUN) {
-        return {
-          success: false,
-          status: 'limited',
-          delivered: false,
-          error: `Not sent: a run can send at most ${NOTIFY_USER_MAX_PER_RUN} inbox messages and this one already has. Do not retry; put the rest in your answer.`,
-        };
-      }
+      if (reserved >= NOTIFY_USER_MAX_PER_RUN) return { ok: false, result: limited };
       const key = keyFor(input);
-      const duplicate: NotifyUserResult = {
-        success: false,
-        status: 'duplicate',
-        delivered: false,
-        message:
-          'Already sent: this run left them a message with this title. Not sent again; do not retry.',
-      };
-      if (key && sending.has(key)) return duplicate;
+      if (key && sending.has(key)) return { ok: false, result: duplicate };
       // Reserve before any await, so parallel calls in one step see it.
       reserved += 1;
       if (key) sending.add(key);
-      const release = () => {
+      let counted = false;
+      let released = false;
+      const release = async () => {
+        if (released) return;
+        released = true;
         reserved -= 1;
         if (key) sending.delete(key);
+        if (counted) await uncountRun();
       };
-      if (key && (await alreadySent(key))) {
-        release();
-        return duplicate;
-      }
-      const rateLimit = await options.rateLimit?.();
-      if (rateLimit && !rateLimit.allowed) {
-        release();
-        return {
-          success: false,
-          status: 'rate_limited',
-          delivered: false,
-          rateLimited: true,
-          retryAfterMs: rateLimit.retryAfterMs,
-          error:
-            'Not sent: too many inbox messages lately. Do not retry; put what you wanted to tell them in your answer.',
-        };
-      }
-      return null;
-    },
-    async settle(input, delivered) {
-      const key = keyFor(input);
-      if (key) sending.delete(key);
-      if (!delivered) {
-        reserved -= 1;
-        return;
-      }
-      if (!key) return;
-      rememberLocally(key, now());
-      const store = redis();
-      if (!store) return;
+
       try {
-        await store.set(key, '1', NOTIFY_USER_REPEAT_TTL_SECONDS);
-      } catch {
-        // The in-process copy still catches a retry on this instance.
+        if (key && (await alreadySent(key))) {
+          await release();
+          return { ok: false, result: duplicate };
+        }
+        const run = await countRun();
+        counted = run.counted;
+        if (run.over) {
+          await release();
+          return { ok: false, result: limited };
+        }
+        const rateLimit = await checkRateLimit();
+        if (rateLimit && !rateLimit.allowed) {
+          await release();
+          return {
+            ok: false,
+            result: {
+              success: false,
+              status: 'rate_limited',
+              delivered: false,
+              rateLimited: true,
+              retryAfterMs: rateLimit.retryAfterMs,
+              error:
+                'Not sent: too many inbox messages lately. Do not retry; put what you wanted to tell them in your answer.',
+            },
+          };
+        }
+      } catch (error) {
+        await release();
+        throw error;
       }
+
+      let settled = false;
+      return {
+        ok: true,
+        async settle(outcome) {
+          if (settled) return;
+          settled = true;
+          // Only a send the gateway clearly didn't take frees its slot; one
+          // that may have gone through counts, so a retry doesn't post it twice.
+          if (outcome === 'not_sent') {
+            await release();
+            return;
+          }
+          if (key) sending.delete(key);
+          if (key) await remember(key);
+        },
+      };
     },
   };
 }
 
-/** Text in quotes, code or a quoted reply: words the user is citing, not saying. */
-const QUOTED_TEXT: RegExp[] = [
-  /```[\s\S]*?```/g,
-  /`[^`\n]*`/g,
-  /^[ \t]*>.*$/gm,
-  /"[^"\n]*"/g,
-  /“[^”\n]*”/g,
-  /„[^“”\n]*[“”]/g,
-  /«[^»\n]*»/g,
-  /‘[^’\n]*’/g,
-  // 'like this', but not the apostrophe in "you're"
-  /(^|[\s([{])'[^'\n]*'(?=$|[\s.,;:!?)\]}])/gm,
-];
-
-function withoutQuotedText(message: string): string {
-  return QUOTED_TEXT.reduce(
-    // Keep the space or bracket in front of a 'single-quoted' run.
-    (text, pattern) =>
-      text.replace(pattern, (_match, lead?: unknown) => (typeof lead === 'string' ? `${lead} ` : ' ')),
-    message,
-  );
-}
-
-// "ping me", "let me know", "tell me", "message me"
-const PING_ME =
-  /\b(?:(?:ping|notify|nudge|alert|buzz|message|text)\s+me|let\s+me\s+know|tell\s+me|get\s+back\s+to\s+me)\b/i;
-// Flow finishing this turn's work: "when you're done", "once you finish", "when it's ready"
-const WHEN_DONE =
-  /\b(?:when|once|after|as\s+soon\s+as)\s+(?:you(?:['’]re|\s+are)\s+(?:done|finished|through)|you(?:['’]ve|\s+have)\s+(?:finished|completed)|you\s+(?:finish|complete|wrap\s+up)|(?:it|that|this)(?:['’]s|\s+is)\s+(?:done|finished|ready|complete|completed)(?!\s+\w+ing\b))/i;
-// "in my inbox", "to the inbox", with a verb that leaves something there
-const INBOX = /\b(?:in|to|into|via|through)\s+(?:my|the)\s+(?:collabute\s+)?inbox\b/i;
-const INBOX_VERB = /\b(?:remind|send|leave|drop|put|add|post)\b/i;
-// A time to wait for: notifyUser sends now, so these belong to the schedule tool.
-const TIMED =
-  /\b(?:later|tomorrow(?!['’]s)|tonight(?!['’]s)|this\s+(?:morning|afternoon|evening|weekend)|in\s+the\s+(?:morning|afternoon|evening)|next\s+(?:week|month|year|(?:mon|tues|wednes|thurs|fri|satur|sun)day)|in\s+(?:an?|a\s+few|a\s+couple(?:\s+of)?|\d+|one|two|three|five|ten|fifteen|thirty)\s+(?:sec(?:ond)?|min(?:ute)?|hour|hr|day|week|month)s?|at\s+(?:\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?|noon|midnight)|(?:on|by|until|till|next|this)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mon|tues|wednes|thurs|fri|satur|sun)day\s+(?:morning|afternoon|evening)|every\s+(?:\d+\s+\w+|other\s+\w+|day|morning|afternoon|evening|night|week|weekday|month|hour|year|(?:mon|tues|wednes|thurs|fri|satur|sun)day)|end\s+of\s+(?:the\s+)?(?:day|week|month))\b/i;
-// Something else happening: "when the deploy finishes", "once John replies"
-const OTHER_EVENT =
-  /\b(?:when|once|after|as\s+soon\s+as|if|whenever)\s+(?!you\b)(?:[\w'’-]+\s+){0,4}?(?:replies|responds|answers|writes\s+back|emails|calls|texts|arrives?|lands|deploys?|deployed|ships|shipped|merges|merged|goes\s+(?:live|out|down)|is\s+(?:live|deployed|merged|out|down)|starts|begins|ends|finishes|completes|passes|fails|breaks|changes|happens|comes\s+(?:in|back)|gets\s+back|signs|joins|books|cancels|updates)\b/i;
-
 /**
- * Does a chat message ask Flow to ping the user once it finishes this turn's
- * work, or to leave something in their inbox now? Only then does a live chat
- * get notifyUser; on ordinary turns Flow just answers. notifyUser sends right
- * away, so requests that wait for a time or for something else to happen
- * ("remind me tomorrow", "notify me when John replies") don't count; quoted
- * text is ignored.
+ * Runs that get notifyUser: background jobs and scheduled runs, where nobody
+ * is watching, so Flow can report back. A live chat (typed, voice, or a Slack,
+ * Teams or iMessage thread) never gets it: Flow answers the user there
+ * directly. Admin replays and scheduled runs whose inbox delivery is off don't
+ * get it either.
  */
-export function isNotifyMeRequest(message: string): boolean {
-  const text = withoutQuotedText(message);
-  if (TIMED.test(text) || OTHER_EVENT.test(text)) return false;
-  return (PING_ME.test(text) && WHEN_DONE.test(text)) || (INBOX.test(text) && INBOX_VERB.test(text));
-}
-
-/**
- * Runs that get notifyUser: background jobs and scheduled runs, so Flow can
- * report back, and chats where the user asked to be pinged. A scheduled run
- * whose inbox delivery is off doesn't get it.
- */
-export function offersNotifyUser(input: {
-  message: string;
-  unattended: boolean;
-  inboxDelivery?: boolean;
+export function offersNotifyUser(run: {
+  backgroundJobId?: string;
+  unattended?: boolean;
+  scheduledRun?: { inboxDelivery: boolean };
+  replayOfRunId?: string;
 }): boolean {
-  if (input.inboxDelivery === false) return false;
-  return input.unattended || isNotifyMeRequest(input.message);
+  if (run.replayOfRunId) return false;
+  if (run.scheduledRun?.inboxDelivery === false) return false;
+  return Boolean(run.backgroundJobId || run.unattended);
 }
 
-/** chat: a live chat; job: a background job; scheduled: a scheduled run. */
-export type NotifyUserRunKind = 'chat' | 'job' | 'scheduled';
+/** job: a background job; scheduled: a scheduled run. */
+export type NotifyUserRunKind = 'job' | 'scheduled';
 
 export function buildNotifyUserPromptSection(options: { run: NotifyUserRunKind }): string {
   const lines = [
@@ -477,22 +527,18 @@ export function buildNotifyUserPromptSection(options: { run: NotifyUserRunKind }
     '- notifyUser leaves the user a message in their Collabute inbox. It reaches only them, and it is sent immediately when you call it.',
     "- It can't wait for a time or an event. Never use it for a reminder at a later time (\"remind me tomorrow\", \"in 2 hours\", \"on Monday\") or for something that hasn't happened yet (\"when the deploy finishes\", \"when John replies\"): a timed reminder is a schedule, so use prepareCreateSchedule (load it with load_tools if needed). Don't say you will remind them later unless a schedule does it.",
     '- Use it when you finished something they asked to hear about, are blocked, need their input, or found something important.',
-    `- Never use it for progress updates or to repeat what you already said in this chat. Send at most one per task; a run can send at most ${NOTIFY_USER_MAX_PER_RUN}.`,
+    `- Never use it for progress updates or to repeat your answer. Send at most one per task; a run can send at most ${NOTIFY_USER_MAX_PER_RUN}.`,
     '- Keep the title short and specific ("Q3 churn report is ready", "Need your OK on the Acme invoice"). Put the detail in body.',
     '- Set actionUrl only to a Collabute page that helps, e.g. /chat/<id> or /meetings/<id>; web links are refused. Use priority high only when they must act soon.',
-    '- If it says Not sent, do not retry; tell them in your answer instead.',
+    '- If it says Not sent or failed, do not retry; tell them in your answer instead.',
   ];
   if (options.run === 'scheduled') {
     lines.push(
       '- This is a scheduled run: your final answer is the reminder or report, and the schedule delivers it to their inbox. Do not call notifyUser for it. Use notifyUser only when you are blocked or need their input to go on.',
     );
-  } else if (options.run === 'job') {
-    lines.push(
-      '- Your final answer here already reaches the user. Use notifyUser for a separate heads-up they should see now (you are blocked, need their input, or found something urgent), not to repeat the result.',
-    );
   } else {
     lines.push(
-      '- In this chat, use it only because the user asked to be pinged when you finish, or asked for a note in their inbox now.',
+      '- Your final answer here already reaches the user. Use notifyUser for a separate heads-up they should see now (you are blocked, need their input, or found something urgent), not to repeat the result.',
     );
   }
   return lines.join('\n');

@@ -110,12 +110,36 @@ describe('InboxClient.notifyUserAsFlow', () => {
     ).resolves.toEqual(outcome);
   });
 
-  it('reports failed on an upstream error', async () => {
+  it('reports a 4xx as failed and not sent', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ error: 'bad' }, false, 400));
 
     await expect(
       client.notifyUserAsFlow({ userId: 'u', organizationId: 'o', title: 'Hi', priority: 'normal' }),
-    ).resolves.toEqual({ status: 'failed' });
+    ).resolves.toEqual({ status: 'failed', maybeSent: false });
+  });
+
+  it('reports a 5xx as failed and maybe sent', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: 'boom' }, false, 502));
+
+    await expect(
+      client.notifyUserAsFlow({ userId: 'u', organizationId: 'o', title: 'Hi', priority: 'normal' }),
+    ).resolves.toEqual({ status: 'failed', maybeSent: true });
+  });
+
+  it('reports a timeout as failed and maybe sent', async () => {
+    fetchMock.mockRejectedValue(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+
+    await expect(
+      client.notifyUserAsFlow({ userId: 'u', organizationId: 'o', title: 'Hi', priority: 'normal' }),
+    ).resolves.toEqual({ status: 'failed', maybeSent: true });
+  });
+
+  it('reports a dropped connection as failed and maybe sent', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+
+    await expect(
+      client.notifyUserAsFlow({ userId: 'u', organizationId: 'o', title: 'Hi', priority: 'normal' }),
+    ).resolves.toEqual({ status: 'failed', maybeSent: true });
   });
 
   it('reports failed without calling the gateway when it is not configured', async () => {
@@ -128,7 +152,7 @@ describe('InboxClient.notifyUserAsFlow', () => {
         title: 'Hi',
         priority: 'normal',
       }),
-    ).resolves.toEqual({ status: 'failed' });
+    ).resolves.toEqual({ status: 'failed', maybeSent: false });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

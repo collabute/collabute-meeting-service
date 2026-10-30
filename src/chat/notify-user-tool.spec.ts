@@ -5,7 +5,6 @@ import {
   createNotifyUserGuard,
   executeNotifyUser,
   isAllowedActionUrl,
-  isNotifyMeRequest,
   offersNotifyUser,
   notifyUserInputSchema,
   resetNotifyUserRepeatsForTest,
@@ -238,8 +237,8 @@ describe('executeNotifyUser', () => {
     );
   });
 
-  it('reports a gateway failure, without pushing', async () => {
-    const deps = makeDeps({ status: 'failed' });
+  it('reports a gateway rejection, without pushing', async () => {
+    const deps = makeDeps({ status: 'failed', maybeSent: false });
 
     const result = await executeNotifyUser({ title: 'Hi' }, owner, deps);
 
@@ -247,6 +246,23 @@ describe('executeNotifyUser', () => {
     expect(result).toEqual(
       expect.objectContaining({ success: false, status: 'failed', delivered: false }),
     );
+    const error = 'error' in result ? result.error : '';
+    expect(error).toContain('Nothing was sent');
+    expect(error).toContain("Don't retry; mention it in your answer");
+  });
+
+  it('says a timed-out send may have gone through and must not be retried', async () => {
+    const deps = makeDeps({ status: 'failed', maybeSent: true });
+
+    const result = await executeNotifyUser({ title: 'Hi' }, owner, deps);
+
+    expect(result).toEqual(
+      expect.objectContaining({ success: false, status: 'failed', delivered: false }),
+    );
+    const error = 'error' in result ? result.error : '';
+    expect(error).toContain('may have been sent');
+    expect(error).not.toContain('Nothing was sent');
+    expect(error).toContain("Don't retry; mention it in your answer");
   });
 
   it('does not call the gateway for invalid input', async () => {
@@ -283,95 +299,33 @@ describe('executeNotifyUser', () => {
   });
 });
 
-describe('notifyUser routing', () => {
-  it.each([
-    "ping me when you're done",
-    'Research our top 3 competitors and ping me when you are done',
-    'remind me in the inbox to review the Acme contract',
-    'leave a note in my inbox about the pricing call',
-    'let me know when you are done',
-    "tell me once it's ready",
-    'notify me once you finish the report',
-    'Draft the QBR deck and message me when you’re finished',
-    'Summarize every meeting from this week and ping me when you are done',
-  ])('offers notifyUser for "%s"', (message) => {
-    expect(isNotifyMeRequest(message)).toBe(true);
-    expect(offersNotifyUser({ message, unattended: false })).toBe(true);
-  });
-
-  it.each([
-    // Ordinary questions
-    'What meetings do I have tomorrow?',
-    'remind me what we decided in the pricing meeting',
-    "what's in my inbox?",
-    'tell me about the Acme deal',
-    'let me know which tasks are overdue',
-    'summarize the last standup',
-    'when is the deploy done?',
-    // Timed reminders: they need a schedule, notifyUser sends now
-    'remind me tomorrow to follow up with Sara',
-    'remind me tomorrow at 9 to send the deck',
-    'remind me later to call the bank',
-    'remind me in 2 hours to check the build',
-    'remind me in an hour',
-    'remind me on Monday to file expenses',
-    'Remind me next week about the renewal',
-    'remind me at 3pm to join the call',
-    'leave a reminder in my inbox tomorrow to call Sara',
-    'put it in my inbox on Friday',
-    'ping me tomorrow when you are done',
-    'remind me every Monday to send the report',
-    'ping me every morning once you finish the digest',
-    // Events Flow doesn't control
-    'notify me when the deploy finishes',
-    'Ping me when the deploy finishes',
-    'ping me when the Vercel deploy is done',
-    'alert me when John replies',
-    'notify me when John replies to the thread',
-    'let me know once the PR is merged',
-    "tell me when it's done deploying",
-    'notify me if anything breaks',
-    'send it to my inbox when Sara signs the contract',
-    // Asking for content, not a ping
-    'Can you notify me of any blockers?',
-    'Alert me to risks in this contract',
-    'ping me the link',
-    'notify me about overdue tasks',
-  ])('does not offer notifyUser for "%s"', (message) => {
-    expect(isNotifyMeRequest(message)).toBe(false);
-    expect(offersNotifyUser({ message, unattended: false })).toBe(false);
-  });
-
-  it.each([
-    'Translate this: "ping me when you\'re done"',
-    'What does “let me know when you are done” mean?',
-    "Reply to 'ping me when you are done' politely",
-    'Fix the copy in `notify me once you finish`',
-    'Summarize this email:\n> Please ping me when you are done\n> Thanks',
-    'Rewrite «leave a note in my inbox» in French',
-  ])('ignores quoted text: "%s"', (message) => {
-    expect(isNotifyMeRequest(message)).toBe(false);
-  });
-
-  it("still reads the user's own words around an apostrophe", () => {
-    expect(isNotifyMeRequest("Check the team's notes and ping me when you're done")).toBe(true);
-  });
-
-  it('always offers it to background jobs and scheduled runs', () => {
-    expect(offersNotifyUser({ message: 'Summarize my week', unattended: true })).toBe(true);
+describe('offersNotifyUser', () => {
+  it('offers it to background jobs and scheduled runs', () => {
+    expect(offersNotifyUser({ backgroundJobId: 'job_1' })).toBe(true);
+    expect(offersNotifyUser({ unattended: true })).toBe(true);
+    expect(offersNotifyUser({ unattended: true, scheduledRun: { inboxDelivery: true } })).toBe(
+      true,
+    );
   });
 
   it('does not offer it to a scheduled run whose inbox delivery is off', () => {
-    expect(
-      offersNotifyUser({ message: 'Summarize my week', unattended: true, inboxDelivery: false }),
-    ).toBe(false);
-    expect(
-      offersNotifyUser({ message: 'Summarize my week', unattended: true, inboxDelivery: true }),
-    ).toBe(true);
+    expect(offersNotifyUser({ unattended: true, scheduledRun: { inboxDelivery: false } })).toBe(
+      false,
+    );
+  });
+
+  it('does not offer it to an admin replay', () => {
+    expect(offersNotifyUser({ replayOfRunId: 'run_1' })).toBe(false);
+    expect(offersNotifyUser({ backgroundJobId: 'job_1', replayOfRunId: 'run_1' })).toBe(false);
+  });
+
+  it('never offers it to a live chat or a voice turn', () => {
+    expect(offersNotifyUser({})).toBe(false);
   });
 });
 
 describe('createNotifyUserGuard', () => {
+  /** A fake Redis that guards on different instances can share. */
   const makeStore = (available = true) => {
     const data = new Map<string, string>();
     return {
@@ -381,6 +335,17 @@ describe('createNotifyUserGuard', () => {
       set: jest.fn(async (key: string, value: string) => {
         data.set(key, value);
       }),
+      incr: jest.fn(async (key: string) => {
+        const next = Number(data.get(key) ?? 0) + 1;
+        data.set(key, String(next));
+        return next;
+      }),
+      decr: jest.fn(async (key: string) => {
+        const next = Number(data.get(key) ?? 0) - 1;
+        data.set(key, String(next));
+        return next;
+      }),
+      expire: jest.fn().mockResolvedValue(undefined),
     };
   };
 
@@ -388,7 +353,7 @@ describe('createNotifyUserGuard', () => {
 
   it('sends at most 2 per run, with a clear error after that', async () => {
     const deps = makeDeps();
-    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'conv:c1' });
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1' });
 
     const results = [];
     for (const title of ['One', 'Two', 'Three']) {
@@ -404,8 +369,78 @@ describe('createNotifyUserGuard', () => {
     });
   });
 
+  it("caps the whole run in Redis across a job's rounds and retries", async () => {
+    const store = makeStore();
+    const deps = makeDeps();
+    // Each round (and each Inngest retry) builds a fresh guard for the same job.
+    const round1 = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
+    const round2 = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
+
+    await executeNotifyUser({ title: 'One' }, owner, { ...deps, guard: round1 });
+    await executeNotifyUser({ title: 'Two' }, owner, { ...deps, guard: round2 });
+    const third = await executeNotifyUser({ title: 'Three' }, owner, { ...deps, guard: round2 });
+    const fourth = await executeNotifyUser({ title: 'Four' }, owner, {
+      ...deps,
+      guard: createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store }),
+    });
+
+    expect(deps.inboxClient.notifyUserAsFlow).toHaveBeenCalledTimes(2);
+    expect(third).toEqual(expect.objectContaining({ status: 'limited' }));
+    expect(fourth).toEqual(expect.objectContaining({ status: 'limited' }));
+    expect(store.data.get('notify_user:count:job:j1')).toBe('2');
+    expect(store.expire).toHaveBeenCalledWith('notify_user:count:job:j1', 86400);
+  });
+
+  it('keeps separate counts for separate runs', async () => {
+    const store = makeStore();
+    const deps = makeDeps();
+    for (const title of ['One', 'Two']) {
+      await executeNotifyUser({ title }, owner, {
+        ...deps,
+        guard: createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store }),
+      });
+    }
+
+    const otherRun = await executeNotifyUser({ title: 'One' }, owner, {
+      ...deps,
+      guard: createNotifyUserGuard({ userId: 'user_1', runKey: 'schedule:schedule_run_r1', store }),
+    });
+
+    expect(otherRun).toEqual(expect.objectContaining({ status: 'sent' }));
+  });
+
+  it("frees the run's Redis slot when the gateway refuses the send", async () => {
+    const store = makeStore();
+    const deps = makeDeps({ status: 'failed', maybeSent: false });
+    const first = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
+    await executeNotifyUser({ title: 'One' }, owner, { ...deps, guard: first });
+    await executeNotifyUser({ title: 'Two' }, owner, { ...deps, guard: first });
+    expect(store.data.get('notify_user:count:job:j1')).toBe('0');
+
+    deps.inboxClient.notifyUserAsFlow.mockResolvedValue({ status: 'created', notification });
+    const second = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
+    const sent = await executeNotifyUser({ title: 'Three' }, owner, { ...deps, guard: second });
+
+    expect(sent).toEqual(expect.objectContaining({ status: 'sent' }));
+    expect(store.data.get('notify_user:count:job:j1')).toBe('1');
+  });
+
+  it('falls back to its own count when Redis fails mid-run', async () => {
+    const store = makeStore();
+    store.incr.mockRejectedValue(new Error('Redis INCR timed out'));
+    const deps = makeDeps();
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
+
+    const results = [];
+    for (const title of ['One', 'Two', 'Three']) {
+      results.push(await executeNotifyUser({ title }, owner, { ...deps, guard }));
+    }
+
+    expect(results.map((r) => r.status)).toEqual(['sent', 'sent', 'limited']);
+  });
+
   it('does not count sends that were not delivered toward the cap', async () => {
-    const deps = makeDeps({ status: 'failed' });
+    const deps = makeDeps({ status: 'failed', maybeSent: false });
     const guard = createNotifyUserGuard({ userId: 'user_1' });
 
     await executeNotifyUser({ title: 'One' }, owner, { ...deps, guard });
@@ -416,16 +451,19 @@ describe('createNotifyUserGuard', () => {
     expect(third).toEqual(expect.objectContaining({ status: 'sent' }));
   });
 
-  it('skips a title the same run already sent when it is retried, via Redis', async () => {
+  it('skips a message the same run already sent when it is retried, via Redis', async () => {
     const store = makeStore();
     const deps = makeDeps();
     const first = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
-    await executeNotifyUser({ title: 'Report ready' }, owner, { ...deps, guard: first });
+    await executeNotifyUser({ title: 'Report ready', body: 'Churn is up.' }, owner, {
+      ...deps,
+      guard: first,
+    });
     resetNotifyUserRepeatsForTest();
 
     // An Inngest retry runs the job again with a fresh guard.
     const retry = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
-    const result = await executeNotifyUser({ title: 'report ready' }, owner, {
+    const result = await executeNotifyUser({ title: 'report ready', body: 'Churn is up.' }, owner, {
       ...deps,
       guard: retry,
     });
@@ -437,6 +475,25 @@ describe('createNotifyUserGuard', () => {
       '1',
       86400,
     );
+  });
+
+  it('sends a message with the same title but a different body', async () => {
+    const store = makeStore();
+    const deps = makeDeps();
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
+
+    await executeNotifyUser({ title: 'Need your input', body: 'Which Acme contact?' }, owner, {
+      ...deps,
+      guard,
+    });
+    const second = await executeNotifyUser(
+      { title: 'Need your input', body: 'Which invoice date?' },
+      owner,
+      { ...deps, guard: createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store }) },
+    );
+
+    expect(second).toEqual(expect.objectContaining({ status: 'sent' }));
+    expect(deps.inboxClient.notifyUserAsFlow).toHaveBeenCalledTimes(2);
   });
 
   it('falls back to memory when Redis is down', async () => {
@@ -454,10 +511,11 @@ describe('createNotifyUserGuard', () => {
 
     expect(result).toEqual(expect.objectContaining({ status: 'duplicate' }));
     expect(store.set).not.toHaveBeenCalled();
+    expect(store.incr).not.toHaveBeenCalled();
   });
 
-  it('sends the same title again for another run, or after a failed send', async () => {
-    const deps = makeDeps({ status: 'failed' });
+  it('sends the same message again for another run, or after the gateway refused it', async () => {
+    const deps = makeDeps({ status: 'failed', maybeSent: false });
     const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1' });
     await executeNotifyUser({ title: 'Report ready' }, owner, { ...deps, guard });
     deps.inboxClient.notifyUserAsFlow.mockResolvedValue({ status: 'created', notification });
@@ -472,9 +530,42 @@ describe('createNotifyUserGuard', () => {
     expect(otherRun).toEqual(expect.objectContaining({ status: 'sent' }));
   });
 
-  it('sends one of two parallel calls with the same title', async () => {
+  it('does not post a second copy after a timeout, and keeps the slot used', async () => {
+    const store = makeStore();
+    const deps = makeDeps({ status: 'failed', maybeSent: true });
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
+    await executeNotifyUser({ title: 'Report ready' }, owner, { ...deps, guard });
+    deps.inboxClient.notifyUserAsFlow.mockResolvedValue({ status: 'created', notification });
+
+    const sameRound = await executeNotifyUser({ title: 'Report ready' }, owner, { ...deps, guard });
+    resetNotifyUserRepeatsForTest();
+    const retry = await executeNotifyUser({ title: 'Report ready' }, owner, {
+      ...deps,
+      guard: createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store }),
+    });
+
+    expect(deps.inboxClient.notifyUserAsFlow).toHaveBeenCalledTimes(1);
+    expect(sameRound).toEqual(expect.objectContaining({ status: 'duplicate' }));
+    expect(retry).toEqual(expect.objectContaining({ status: 'duplicate' }));
+    expect(store.data.get('notify_user:count:job:j1')).toBe('1');
+  });
+
+  it('treats a thrown send as possibly delivered', async () => {
     const deps = makeDeps();
-    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'conv:c1' });
+    deps.inboxClient.notifyUserAsFlow.mockRejectedValueOnce(new Error('socket hang up'));
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1' });
+
+    await expect(
+      executeNotifyUser({ title: 'Report ready' }, owner, { ...deps, guard }),
+    ).rejects.toThrow('socket hang up');
+    const again = await executeNotifyUser({ title: 'Report ready' }, owner, { ...deps, guard });
+
+    expect(again).toEqual(expect.objectContaining({ status: 'duplicate' }));
+  });
+
+  it('sends one of two parallel calls with the same message', async () => {
+    const deps = makeDeps();
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1' });
 
     const results = await Promise.all([
       executeNotifyUser({ title: 'Done' }, owner, { ...deps, guard }),
@@ -488,7 +579,7 @@ describe('createNotifyUserGuard', () => {
   it('checks the rate limit only for valid, new messages under the cap', async () => {
     const deps = makeDeps();
     const rateLimit = jest.fn().mockResolvedValue({ allowed: true });
-    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'conv:c1', rateLimit });
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', rateLimit });
 
     await executeNotifyUser({ title: '' }, owner, { ...deps, guard });
     await executeNotifyUser({ title: 'ok', actionUrl: 'https://evil.example' }, owner, {
@@ -503,12 +594,13 @@ describe('createNotifyUserGuard', () => {
   });
 
   it('reports a rate limit without sending or using up the run cap', async () => {
+    const store = makeStore();
     const deps = makeDeps();
     const rateLimit = jest
       .fn()
       .mockResolvedValueOnce({ allowed: false, retryAfterMs: 60_000 })
       .mockResolvedValue({ allowed: true });
-    const guard = createNotifyUserGuard({ userId: 'user_1', rateLimit });
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store, rateLimit });
 
     const limited = await executeNotifyUser({ title: 'One' }, owner, { ...deps, guard });
     await executeNotifyUser({ title: 'Two' }, owner, { ...deps, guard });
@@ -519,21 +611,60 @@ describe('createNotifyUserGuard', () => {
     );
     expect(third).toEqual(expect.objectContaining({ status: 'sent' }));
     expect(deps.inboxClient.notifyUserAsFlow).toHaveBeenCalledTimes(2);
+    expect(store.data.get('notify_user:count:job:j1')).toBe('2');
+  });
+
+  it('sends anyway when the rate limiter throws, and leaks no slot', async () => {
+    const store = makeStore();
+    const deps = makeDeps();
+    const rateLimit = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('Redis INCR timed out'))
+      .mockResolvedValue({ allowed: true });
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store, rateLimit });
+
+    const first = await executeNotifyUser({ title: 'One' }, owner, { ...deps, guard });
+    const second = await executeNotifyUser({ title: 'Two' }, owner, { ...deps, guard });
+
+    expect(first).toEqual(expect.objectContaining({ status: 'sent' }));
+    expect(second).toEqual(expect.objectContaining({ status: 'sent' }));
+    expect(deps.inboxClient.notifyUserAsFlow).toHaveBeenCalledTimes(2);
+  });
+
+  it('frees the slot and the title when a check throws after reserving', async () => {
+    const store = makeStore();
+    // Redis vanishing between the repeat check and the run count.
+    store.isAvailable.mockReturnValueOnce(true).mockImplementationOnce(() => {
+      throw new Error('Redis client gone');
+    });
+    const deps = makeDeps();
+    const guard = createNotifyUserGuard({ userId: 'user_1', runKey: 'job:j1', store });
+
+    await expect(executeNotifyUser({ title: 'One' }, owner, { ...deps, guard })).rejects.toThrow(
+      'Redis client gone',
+    );
+    store.isAvailable.mockReturnValue(true);
+    const results = [];
+    for (const title of ['One', 'Two']) {
+      results.push(await executeNotifyUser({ title }, owner, { ...deps, guard }));
+    }
+
+    expect(results.map((r) => r.status)).toEqual(['sent', 'sent']);
   });
 });
 
 describe('buildNotifyUserPromptSection', () => {
   it('says when to use it and to keep titles short', () => {
-    const section = buildNotifyUserPromptSection({ run: 'chat' });
+    const section = buildNotifyUserPromptSection({ run: 'job' });
     expect(section).toContain('finished');
     expect(section).toContain('blocked');
     expect(section).toContain('need their input');
     expect(section).toContain('Never use it for progress updates');
     expect(section).toContain('short and specific');
-    expect(section).toContain('asked to be pinged');
+    expect(section).not.toContain('asked to be pinged');
   });
 
-  it.each(['chat', 'job', 'scheduled'] as const)(
+  it.each(['job', 'scheduled'] as const)(
     'tells a %s run it sends now and timed reminders go through the schedule tool',
     (run) => {
       const section = buildNotifyUserPromptSection({ run });

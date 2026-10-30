@@ -233,6 +233,10 @@ export class RedisService implements OnModuleDestroy {
     return this.withTimeout(`INCR ${key}`, this.ensureClient().incr(key));
   }
 
+  async decr(key: string): Promise<number> {
+    return this.withTimeout(`DECR ${key}`, this.ensureClient().decr(key));
+  }
+
   async append(key: string, value: string): Promise<number> {
     return this.withTimeout(`APPEND ${key}`, this.ensureClient().append(key, value));
   }

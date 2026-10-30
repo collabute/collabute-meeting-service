@@ -191,7 +191,6 @@ import {
   buildNotifyUserPromptSection,
   createNotifyUserGuard,
   executeNotifyUser,
-  isNotifyMeRequest,
   notifyUserInputSchema,
   offersNotifyUser,
 } from './notify-user-tool';
@@ -386,8 +385,8 @@ interface ChatToolSessionContext {
   /** Set only for runs whose stream timeouts leave room for a 3-minute generation. */
   artifacts?: ChatArtifactToolContext;
   /**
-   * Flow may message the user's inbox (notifyUser): background jobs, scheduled
-   * runs, and chats where the user asked to be pinged. See offersNotifyUser.
+   * Flow may message the user's inbox (notifyUser): background jobs and
+   * scheduled runs only, never a live chat. See offersNotifyUser.
    */
   notifyUser?: boolean;
   meetingId?: string;
@@ -442,12 +441,6 @@ interface ReplayChatOptions {
    * screen for a voice turn); it taints the turn for memory writes.
    */
   untrustedInput?: string | null;
-  /**
-   * Only the words the user said or typed, when the message folds in more (a
-   * voice turn's transcript without the on-screen context). Only these can
-   * ask Flow to ping them.
-   */
-  userWords?: string;
 }
 
 const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
@@ -2310,20 +2303,10 @@ export class ChatService {
       [this.describeUntrustedChatInput(input, pastedTexts), replayOptions?.untrustedInput]
         .filter(Boolean)
         .join(', ') || null;
-    // Jobs and scheduled runs report back; a live chat only when the user's
-    // own words ask to be pinged. Admin replays never message the user.
-    const notifyUserRun: NotifyUserRunKind = replayOptions?.backgroundJobId
-      ? 'job'
-      : replayOptions?.scheduledRun || replayOptions?.unattended
-        ? 'scheduled'
-        : 'chat';
-    const notifyUserAllowed =
-      !replayOptions?.replayOfRunId &&
-      offersNotifyUser({
-        message: replayOptions?.userWords ?? routingText,
-        unattended: Boolean(replayOptions?.backgroundJobId || replayOptions?.unattended),
-        inboxDelivery: replayOptions?.scheduledRun?.inboxDelivery,
-      });
+    // Jobs and scheduled runs report back to the inbox; in a live chat (typed
+    // or spoken) Flow answers the user directly. Admin replays never message.
+    const notifyUserRun: NotifyUserRunKind = replayOptions?.backgroundJobId ? 'job' : 'scheduled';
+    const notifyUserAllowed = offersNotifyUser(replayOptions ?? {});
     // Jobs run unattended, so only live chats hand work to the user's Mac.
     const macAgents =
       replayOptions?.backgroundJobId || !this.macAgentJobs
@@ -4709,17 +4692,18 @@ export class ChatService {
     // user, never a tool argument.
     const inboxClient = this.inboxClient;
     if (sessionContext?.notifyUser && inboxClient?.isAvailable()) {
-      // One guard per run: at most NOTIFY_USER_MAX_PER_RUN messages, and a
-      // retried job or scheduled run doesn't send the same title again.
-      const notifyRunId =
-        sessionContext.backgroundJobId ??
-        sessionContext.conversationId ??
-        sessionContext.artifacts?.conversationId;
+      // One guard per round: at most NOTIFY_USER_MAX_PER_RUN messages per run,
+      // counted in Redis under the job id or the scheduled run's conversation
+      // (schedule_run_<id>), which stay the same across rounds and retries,
+      // and a retry doesn't send the same message again.
+      const notifyRunKey = sessionContext.backgroundJobId
+        ? `job:${sessionContext.backgroundJobId}`
+        : sessionContext.conversationId
+          ? `schedule:${sessionContext.conversationId}`
+          : undefined;
       const notifyGuard = createNotifyUserGuard({
         userId: userContext.userId,
-        runKey: notifyRunId
-          ? `${sessionContext.backgroundJobId ? 'job' : 'conv'}:${notifyRunId}`
-          : undefined,
+        runKey: notifyRunKey,
         store: this.redis,
         rateLimit: () =>
           checkToolRateLimit(NOTIFY_USER_TOOL_NAME, userContext.userId, this.redis),
@@ -8617,7 +8601,6 @@ export class ChatService {
           emit: (event) => toolEventChannel.push(event),
           abortSignal,
         },
-        notifyUser: isNotifyMeRequest(safeMessage),
       },
       authorizationSettings,
     );
@@ -8665,9 +8648,6 @@ export class ChatService {
     );
     tools = dynamicTooling.tools;
     systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
-    if (dynamicTooling.tools[NOTIFY_USER_TOOL_NAME]) {
-      systemPrompt = `${systemPrompt}\n\n${buildNotifyUserPromptSection({ run: 'chat' })}`;
-    }
 
     conversationScope = await this.mergeAndSaveConversationScope(
       conversationId,

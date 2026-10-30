@@ -97,13 +97,7 @@ export class VoiceTurnService {
       // A spoken turn is a conversation: answer fast rather than think long,
       // in sentences that can be read out as they are.
       // What was on screen is folded into the message: page data, not the user.
-      // Only the transcript can ask Flow to ping the user.
-      {
-        reasoningEffort: 'none',
-        spoken: true,
-        untrustedInput: voiceUntrustedInput(input),
-        userWords: input.transcript,
-      },
+      { reasoningEffort: 'none', spoken: true, untrustedInput: voiceUntrustedInput(input) },
       abortSignal,
     )) {
       if (event.type === 'conversation_id') {
