@@ -187,7 +187,9 @@ import { isArtifactRequest, mayBeArtifactRequest } from './artifacts/artifact-in
 import {
   NOTIFY_USER_DESCRIPTION,
   NOTIFY_USER_TOOL_NAME,
+  type NotifyUserRunKind,
   buildNotifyUserPromptSection,
+  createNotifyUserGuard,
   executeNotifyUser,
   isNotifyMeRequest,
   notifyUserInputSchema,
@@ -431,10 +433,21 @@ interface ReplayChatOptions {
   /** Nobody is watching the run (a scheduled routine), like a background job. */
   unattended?: boolean;
   /**
+   * A scheduled run: its answer is what the schedule delivers. With inbox
+   * delivery off, Flow can't message the inbox either.
+   */
+  scheduledRun?: { inboxDelivery: boolean };
+  /**
    * Outside content the caller folded into the message (e.g. what was on
    * screen for a voice turn); it taints the turn for memory writes.
    */
   untrustedInput?: string | null;
+  /**
+   * Only the words the user said or typed, when the message folds in more (a
+   * voice turn's transcript without the on-screen context). Only these can
+   * ask Flow to ping them.
+   */
+  userWords?: string;
 }
 
 const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
@@ -1361,7 +1374,7 @@ export class ChatService {
         )
       : null;
     if (browserPlan) {
-      return browserPlan;
+      return this.withNotifyUserWarmStart(browserPlan, allTools);
     }
 
     let { intent, primaryIntent, candidateIntents, maxSteps, routeReason, detail } =
@@ -1401,7 +1414,7 @@ export class ChatService {
     // per-domain regex routing to pre-prune within a domain — the model expands
     // beyond the warm-start on demand via the search_tools/load_tools meta-tools,
     // so over-pruning here can no longer make a capability unreachable.
-    let tools =
+    const tools =
       this.isCompanyBrainIngestionQuery(message) && eligibleTools.prepareCompanyBrainIngestion
         ? this.pickToolsByNames(['prepareCompanyBrainIngestion'], eligibleTools)
         : routeReason.startsWith('rule:event_prep') ||
@@ -1417,34 +1430,53 @@ export class ChatService {
               eligibleTools,
             )
           : eligibleTools;
-    // notifyUser is only built for runs that may message the user (see
-    // offersNotifyUser); when it is, it must not wait behind load_tools.
-    const notifyUserTool = allTools[NOTIFY_USER_TOOL_NAME];
-    if (notifyUserTool && !tools[NOTIFY_USER_TOOL_NAME]) {
-      tools = { ...tools, [NOTIFY_USER_TOOL_NAME]: notifyUserTool };
-      routeReason = `${routeReason}+rule:notify_user`;
-      detail = `${detail}, notifyUser=warm_start`;
-    }
     const eligibleToolNames = Object.keys(tools);
     const selectedTools = eligibleToolNames;
 
     const mutationRiskSummary = getMutationToolsInPlan(selectedTools);
 
+    return this.withNotifyUserWarmStart(
+      {
+        intent,
+        primaryIntent,
+        candidateIntents,
+        maxSteps,
+        routeReason,
+        retryMode: 'none',
+        eligibleToolNames,
+        selectedTools,
+        tools,
+        detail:
+          `${detail}, eligibleToolCount=${eligibleToolNames.length}, ` +
+          `eligibleTools=${eligibleToolNames.join('|')}, ` +
+          `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
+        mutationRiskSummary,
+      },
+      allTools,
+    );
+  }
+
+  /**
+   * notifyUser is only built for runs that may message the user (see
+   * offersNotifyUser); when it is, it must not wait behind load_tools, on any
+   * route, so its prompt section always comes with it.
+   */
+  private withNotifyUserWarmStart(
+    plan: RoutedMessagePlan,
+    allTools: Record<string, ToolDefinition>,
+  ): RoutedMessagePlan {
+    const notifyUserTool = allTools[NOTIFY_USER_TOOL_NAME];
+    if (!notifyUserTool || plan.tools[NOTIFY_USER_TOOL_NAME]) return plan;
+    const tools = { ...plan.tools, [NOTIFY_USER_TOOL_NAME]: notifyUserTool };
+    const selectedTools = Object.keys(tools);
     return {
-      intent,
-      primaryIntent,
-      candidateIntents,
-      maxSteps,
-      routeReason,
-      retryMode: 'none',
-      eligibleToolNames,
+      ...plan,
+      routeReason: `${plan.routeReason}+rule:notify_user`,
+      eligibleToolNames: selectedTools,
       selectedTools,
       tools,
-      detail:
-        `${detail}, eligibleToolCount=${eligibleToolNames.length}, ` +
-        `eligibleTools=${eligibleToolNames.join('|')}, ` +
-        `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
-      mutationRiskSummary,
+      detail: `${plan.detail}, notifyUser=warm_start`,
+      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
     };
   }
 
@@ -2278,13 +2310,19 @@ export class ChatService {
       [this.describeUntrustedChatInput(input, pastedTexts), replayOptions?.untrustedInput]
         .filter(Boolean)
         .join(', ') || null;
-    // Jobs and scheduled runs report back; a live chat only when asked to.
-    // Admin replays never message the user.
+    // Jobs and scheduled runs report back; a live chat only when the user's
+    // own words ask to be pinged. Admin replays never message the user.
+    const notifyUserRun: NotifyUserRunKind = replayOptions?.backgroundJobId
+      ? 'job'
+      : replayOptions?.scheduledRun || replayOptions?.unattended
+        ? 'scheduled'
+        : 'chat';
     const notifyUserAllowed =
       !replayOptions?.replayOfRunId &&
       offersNotifyUser({
-        message: routingText,
+        message: replayOptions?.userWords ?? routingText,
         unattended: Boolean(replayOptions?.backgroundJobId || replayOptions?.unattended),
+        inboxDelivery: replayOptions?.scheduledRun?.inboxDelivery,
       });
     // Jobs run unattended, so only live chats hand work to the user's Mac.
     const macAgents =
@@ -2666,8 +2704,8 @@ export class ChatService {
         )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
         }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
-          dynamicTooling.warmStartTools[NOTIFY_USER_TOOL_NAME]
-            ? `\n\n${buildNotifyUserPromptSection({ unattended: unattendedRun })}`
+          dynamicTooling.tools[NOTIFY_USER_TOOL_NAME]
+            ? `\n\n${buildNotifyUserPromptSection({ run: notifyUserRun })}`
             : ''
         }${macPrompt ? `\n\n${macPrompt}` : ''}`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
@@ -3306,7 +3344,11 @@ export class ChatService {
             return memoryRefusal as T;
           }
 
-          const rateLimit = await checkToolRateLimit(toolName, userContext.userId, this.redis);
+          // notifyUser counts toward its limit only once its input is valid.
+          const rateLimit =
+            toolName === NOTIFY_USER_TOOL_NAME
+              ? { allowed: true }
+              : await checkToolRateLimit(toolName, userContext.userId, this.redis);
           if (!rateLimit.allowed) {
             const rateLimitedResult = this.createToolRateLimitErrorResult(
               toolName,
@@ -4667,6 +4709,21 @@ export class ChatService {
     // user, never a tool argument.
     const inboxClient = this.inboxClient;
     if (sessionContext?.notifyUser && inboxClient?.isAvailable()) {
+      // One guard per run: at most NOTIFY_USER_MAX_PER_RUN messages, and a
+      // retried job or scheduled run doesn't send the same title again.
+      const notifyRunId =
+        sessionContext.backgroundJobId ??
+        sessionContext.conversationId ??
+        sessionContext.artifacts?.conversationId;
+      const notifyGuard = createNotifyUserGuard({
+        userId: userContext.userId,
+        runKey: notifyRunId
+          ? `${sessionContext.backgroundJobId ? 'job' : 'conv'}:${notifyRunId}`
+          : undefined,
+        store: this.redis,
+        rateLimit: () =>
+          checkToolRateLimit(NOTIFY_USER_TOOL_NAME, userContext.userId, this.redis),
+      });
       tools[NOTIFY_USER_TOOL_NAME] = {
         description: NOTIFY_USER_DESCRIPTION,
         inputSchema: notifyUserInputSchema,
@@ -4674,7 +4731,7 @@ export class ChatService {
           executeNotifyUser(
             args,
             { userId: userContext.userId, organizationId: userContext.organizationId },
-            { inboxClient, websocket: this.websocket },
+            { inboxClient, websocket: this.websocket, guard: notifyGuard },
           ),
         ),
       };
@@ -8608,8 +8665,8 @@ export class ChatService {
     );
     tools = dynamicTooling.tools;
     systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
-    if (dynamicTooling.warmStartTools[NOTIFY_USER_TOOL_NAME]) {
-      systemPrompt = `${systemPrompt}\n\n${buildNotifyUserPromptSection({ unattended: false })}`;
+    if (dynamicTooling.tools[NOTIFY_USER_TOOL_NAME]) {
+      systemPrompt = `${systemPrompt}\n\n${buildNotifyUserPromptSection({ run: 'chat' })}`;
     }
 
     conversationScope = await this.mergeAndSaveConversationScope(
