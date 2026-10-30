@@ -257,7 +257,7 @@ export interface UserContext {
 export type ChatIntent =
   | 'calendar' // Calendar/schedule queries
   | 'meeting' // Meeting transcripts, summaries
-  | 'task' // Collabute tasks, project status, and the user's Linear connector tools
+  | 'task' // Project status and the user's Linear connector tools
   | 'slack' // Slack messages, channels
   | 'vercel' // Vercel deployments and runtime logs
   | 'github' // GitHub repos, issues, PRs, files, and Actions

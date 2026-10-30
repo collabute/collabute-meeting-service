@@ -387,6 +387,24 @@ describe('ChatService confirmation lifecycle', () => {
       expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
     });
 
+    it('returns the same message when the retired action is confirmed again', async () => {
+      values.set(`${PENDING_ACTION_KEY_PREFIX}pending-old`, {
+        action: 'create',
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        providerType: 'COLLABUTE',
+        createdAt: new Date().toISOString(),
+        payload: { title: 'Old task' },
+      });
+
+      const first = await service.confirmAction(userContext, 'pending-old', true);
+      const repeat = await service.confirmAction(userContext, 'pending-old', true);
+
+      expect(first).toMatchObject({ message: RETIRED_PENDING_ACTION_MESSAGE });
+      expect(repeat).toEqual(first);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
     it('also cancels it cleanly when the user dismisses it', async () => {
       values.set(`${PENDING_ACTION_KEY_PREFIX}pending-old`, {
         action: 'create',

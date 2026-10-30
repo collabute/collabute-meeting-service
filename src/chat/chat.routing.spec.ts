@@ -402,6 +402,102 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
+  describe('forced tool call on task turns without Linear', () => {
+    const withoutLinear = Object.fromEntries(
+      Object.entries(allTools).filter(([name]) => !name.includes('linear')),
+    );
+    type PlanForTest = {
+      routeReason: string;
+      candidateIntents: string[];
+      selectedTools: string[];
+    };
+    const routing = () =>
+      service as unknown as {
+        planToolsForMessage: (
+          message: string,
+          context: Record<string, unknown>,
+          tools: Record<string, ToolDefinition>,
+        ) => Promise<PlanForTest>;
+        shouldRequireToolCallForPlan: (
+          message: string,
+          plan: PlanForTest,
+          tools: Record<string, ToolDefinition>,
+        ) => boolean;
+      };
+    const requiresToolCall = async (
+      message: string,
+      tools: Record<string, ToolDefinition> = withoutLinear,
+    ) => {
+      const plan = await routing().planToolsForMessage(message, {}, tools);
+      const forced = routing().shouldRequireToolCallForPlan(message, plan, tools);
+      return { plan, forced };
+    };
+
+    it('does not force prepareImplementTask for a non-code task', async () => {
+      const { plan, forced } = await requiresToolCall(
+        'create a task to email the vendor about pricing',
+      );
+
+      expect(plan.routeReason).toBe('rule:task_mutation');
+      expect(plan.selectedTools).toContain('prepareImplementTask');
+      expect(forced).toBe(false);
+    });
+
+    it('still forces the tool call for code work', async () => {
+      const { plan, forced } = await requiresToolCall(
+        'create a task to fix the login redirect bug in the auth service',
+      );
+
+      expect(plan.routeReason).toBe('rule:task_mutation');
+      expect(plan.selectedTools).toContain('prepareImplementTask');
+      expect(forced).toBe(true);
+    });
+
+    it('still forces the tool call when a Linear write tool is offered', async () => {
+      const { plan, forced } = await requiresToolCall(
+        'create a task to email the vendor about pricing',
+        allTools,
+      );
+
+      expect(plan.selectedTools).toContain('prepare_linear_create_issue');
+      expect(forced).toBe(true);
+    });
+  });
+
+  describe('system prompt sections', () => {
+    const buildSections = (toolNames: string[]) =>
+      (
+        service as unknown as {
+          buildSystemPromptSections: (tools: Record<string, ToolDefinition>) => {
+            capabilities: string;
+            toolGuidance: string;
+            conditionalSections: string;
+          };
+        }
+      ).buildSystemPromptSections(Object.fromEntries(toolNames.map((name) => [name, makeTool()])));
+
+    it('leaves out the coding-agent and Slack sections when only confirmAction is present', () => {
+      const sections = buildSections(['confirmAction', 'prepareCreateCalendarEvent']);
+      const prompt = Object.values(sections).join('\n');
+
+      expect(prompt).not.toContain('Handing code changes to a coding agent');
+      expect(prompt).not.toContain('## Slack Rules');
+    });
+
+    it('adds them when their tools are present', () => {
+      const sections = buildSections([
+        'confirmAction',
+        'prepareImplementTask',
+        'prepareSendSlackMessage',
+      ]);
+      const prompt = Object.values(sections).join('\n');
+
+      expect(prompt).toContain('Handing code changes to a coding agent');
+      expect(prompt).toContain('## Slack Rules');
+      expect(prompt).toContain("If search_tools finds none, Linear isn't connected");
+    });
+  });
+
   it('gives createArtifact to a file request inside a meeting chat', async () => {
     service.aiService.generateChatText.mockResolvedValue(
       JSON.stringify({ isCasual: false, intent: 'artifact' }),
