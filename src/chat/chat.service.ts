@@ -6373,7 +6373,7 @@ export class ChatService {
       return { error: 'Task service not available' };
     }
 
-        try {
+    try {
       const res = await fetch(`${taskServiceUrl}/external-tasks`, {
         method: 'POST',
         headers: this.buildTaskServiceHeaders(userContext),
