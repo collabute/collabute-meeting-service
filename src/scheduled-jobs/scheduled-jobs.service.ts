@@ -11,7 +11,7 @@ import {
 import { CalendarNotificationService } from '../calendar/calendar-notification.service';
 import { CaldavSyncService } from '../calendar/providers/caldav/caldav-sync.service';
 import { BookingSyncService } from '../calendar/bookings/booking-sync.service';
-import { ActionDetectorService } from '../context-graph/action-detector.service';
+import { ActionDetectorService } from '../action-detection/action-detector.service';
 import { CronLockService } from './cron-lock.service';
 
 /**

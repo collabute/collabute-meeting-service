@@ -106,4 +106,20 @@ describe('CommunicationServiceClient DM delivery', () => {
       reason: 'manual',
     });
   });
+
+  it('turns every platform off without COMMUNICATION_SERVICE_URL', async () => {
+    const unconfigured = new CommunicationServiceClient({
+      get: jest.fn(() => undefined),
+    } as unknown as ConfigService);
+    const ctx = { organizationId: 'org-1', userId: 'user-1' };
+
+    await expect(unconfigured.pickDeliveryPlatform(ctx)).resolves.toBeNull();
+    await expect(
+      unconfigured.sendDirectMessageToUser(ctx, { userId: 'user-1', text: 'Hi' }, 'imessage'),
+    ).resolves.toEqual({ delivered: false, reason: 'not_configured' });
+    await expect(unconfigured.sendMessage(ctx, 'C0123456789', 'Hi')).resolves.toMatchObject({
+      error: 'Communication service is not configured',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

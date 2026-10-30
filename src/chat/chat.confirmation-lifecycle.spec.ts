@@ -108,7 +108,6 @@ describe('ChatService confirmation lifecycle', () => {
       log: jest.fn(),
     };
     service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
-      activeTaskProvider: 'COLLABUTE',
       hasSlackConnected: false,
       hasVercelConnected: false,
       hasPosthogConnected: false,

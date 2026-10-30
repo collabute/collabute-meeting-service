@@ -41,7 +41,7 @@ describe('GatewayMemoryClient', () => {
   });
 
   describe('forgetConversation', () => {
-    it('waits past the 5s default, since the gateway may wait 15s for Memgraph', async () => {
+    it('waits past the 5s default, since the gateway may take 15s to confirm', async () => {
       jest.useFakeTimers();
       const fetchMock = hangingFetch();
       const client = new GatewayMemoryClient(config());

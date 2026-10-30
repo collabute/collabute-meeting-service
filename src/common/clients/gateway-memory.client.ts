@@ -194,7 +194,7 @@ const TIMEOUT = 5000;
 const COMPANY_BRAIN_READ_TIMEOUT = 12_000;
 /** Read before every meeting overview; a slow gateway falls back to the organization default. */
 const USER_LANGUAGE_TIMEOUT = 1500;
-/** The gateway may wait up to 15s for Memgraph before it confirms a forget. */
+/** The gateway may take up to 15s to confirm a forget. */
 const FORGET_CONVERSATION_TIMEOUT = 20_000;
 
 const TRUST_UNAVAILABLE_PROFILE: TrustProfile = {

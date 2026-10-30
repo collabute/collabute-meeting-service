@@ -3,8 +3,6 @@ import {
   meetingProcessingFailed,
   meetingProcessingStarted,
   scheduleTrigger,
-  slackProactiveTrigger,
-  suggestionReady,
 } from './inngest.events';
 
 describe('Inngest v4 events', () => {
@@ -33,25 +31,6 @@ describe('Inngest v4 events', () => {
         error: 'BOUNDED_ERROR',
       }),
     ).toMatchObject({ name: 'meeting/processing.failed' });
-    expect(
-      suggestionReady.create({
-        userId: 'user-1',
-        organizationId: 'organization-1',
-        suggestion: {
-          id: 'suggestion-1',
-          contextType: 'meeting',
-          contextId: 'meeting-1',
-          preview: 'Preview',
-        },
-      }),
-    ).toMatchObject({ name: 'notification/suggestion.ready' });
-    expect(
-      slackProactiveTrigger.create({
-        userId: 'user-1',
-        organizationId: 'organization-1',
-        proactiveType: 'post_meeting_auto_draft',
-      }),
-    ).toMatchObject({ name: 'slack/proactive.trigger' });
     expect(
       scheduleTrigger.create({
         scheduleId: 'schedule-1',

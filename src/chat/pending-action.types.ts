@@ -123,13 +123,6 @@ export interface PendingCreateEmail {
   };
 }
 
-export type PendingTaskAction =
-  | PendingCreateTask
-  | PendingBulkCreateTasks
-  | PendingUpdateTask
-  | PendingBulkUpdateTasks
-  | PendingAssignTask;
-
 /** Cloud coding agents that can implement a task. Order matches the gateway. */
 export const CODING_AGENT_PROVIDERS = ['cursor', 'tembo', 'devin'] as const;
 export type CodingAgentProvider = (typeof CODING_AGENT_PROVIDERS)[number];
@@ -148,9 +141,8 @@ export interface PendingImplementTask {
   organizationId: string;
   createdAt: string;
   payload: {
-    taskId: string;
-    taskKey?: string;
-    title?: string;
+    title: string;
+    prompt?: string;
     suggestedRepo?: string;
     suggestedProvider?: CodingAgentProvider;
     suggestedBranch?: string;
@@ -158,7 +150,6 @@ export interface PendingImplementTask {
 }
 
 export type PendingAction =
-  | PendingTaskAction
   | PendingImplementTask
   | PendingIngestCompanyBrain
   | PendingCorrectCompanyBrain
@@ -324,94 +315,6 @@ export interface PendingConnectorToolCall {
     arguments: Record<string, unknown>;
     /** The meeting action item this create files; marked EXECUTED once it succeeds. */
     meetingActionId?: string;
-  };
-}
-
-/**
- * Task tools write native Collabute tasks only. Linear goes through the user's
- * Linear connector (`linear.*` tools); Jira is no longer supported.
- */
-export type TaskProviderType = 'COLLABUTE';
-
-export interface PendingCreateTask {
-  action: 'create';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    title: string;
-    description?: string;
-    priority?: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
-    assigneeEmail?: string;
-    assigneeExternalId?: string;
-    assigneeName?: string;
-    dueDate?: string;
-    projectId?: string;
-  };
-}
-
-export interface PendingBulkCreateTasks {
-  action: 'bulk_create';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    tasks: Array<{
-      title: string;
-      description?: string;
-      priority?: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
-      assigneeEmail?: string;
-      assigneeExternalId?: string;
-      assigneeName?: string;
-      dueDate?: string;
-      projectId?: string;
-    }>;
-  };
-}
-
-export interface PendingUpdateTask {
-  action: 'update';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    taskId: string;
-    taskKey?: string;
-    currentValues: Record<string, unknown>;
-    proposedChanges: Record<string, unknown>;
-  };
-}
-
-/** One change (status, priority, due date) applied to many tasks at once. */
-export interface PendingBulkUpdateTasks {
-  action: 'bulk_update';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    tasks: Array<{ taskId: string; taskKey?: string; title?: string }>;
-    proposedChanges: Record<string, unknown>;
-  };
-}
-
-export interface PendingAssignTask {
-  action: 'assign';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    taskId: string;
-    taskKey?: string;
-    currentAssigneeId?: string;
-    currentAssigneeName?: string;
-    newAssigneeEmail: string;
-    newAssigneeExternalId?: string;
-    newAssigneeName?: string;
   };
 }
 

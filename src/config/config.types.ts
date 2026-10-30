@@ -156,7 +156,7 @@ export const EnvSchema = z
     AI_GATEWAY_API_KEY: z.string().optional(),
 
     // Service URLs (for cross-service communication)
-    TASK_SERVICE_URL: optionalUrlString,
+    // iMessage and Slack sends (CommunicationServiceClient). Unset: they are off.
     COMMUNICATION_SERVICE_URL: optionalUrlString,
     API_GATEWAY_URL: optionalUrlString,
     CALENDAR_WEBHOOK_BASE_URL: optionalUrlString,

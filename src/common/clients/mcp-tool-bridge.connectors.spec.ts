@@ -60,8 +60,6 @@ const GATEWAY_TOOLS = [
     description: '[Linear] Comment on an issue',
   },
   { name: 'github.get_issue', annotations: { readOnlyHint: true } },
-  // The gateway's own Linear sync-cache tool, not the user's connector.
-  { name: 'linear.search_tasks', annotations: { readOnlyHint: true } },
 ];
 
 function toolsListResponse(tools: unknown[] = GATEWAY_TOOLS): Response {

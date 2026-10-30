@@ -19,7 +19,6 @@ import {
   type CalendarEventReminderPayload,
   type CalendarWatchSyncStartedPayload,
   type CalendarWatchSyncCompletedPayload,
-  type SuggestionReadyPayload,
   type MeetingOverviewStartedPayload,
   type MeetingOverviewDeltaPayload,
   type MeetingOverviewCompletedPayload,
@@ -127,11 +126,6 @@ export class WebSocketService {
 
   emitCalendarWatchSyncCompleted(userId: string, payload: CalendarWatchSyncCompletedPayload): void {
     this.emitToUser(userId, ServerEvents.CALENDAR_WATCH_SYNC_COMPLETED, payload);
-  }
-
-  // Slack suggestion events (from communication-service via Inngest)
-  emitSuggestionReady(userId: string, payload: SuggestionReadyPayload): void {
-    this.emitToUser(userId, ServerEvents.SUGGESTION_READY, payload);
   }
 
   emitMeetingOverviewStarted(userId: string, payload: MeetingOverviewStartedPayload): void {

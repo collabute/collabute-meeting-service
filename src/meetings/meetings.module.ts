@@ -22,6 +22,7 @@ import { MeetingAccessModule } from './meeting-access.module';
 import { CaptureModule } from '../capture/capture.module';
 import { CalendarModule } from '../calendar';
 import { BriefingModule } from '../briefing';
+import { ActionDetectionModule } from '../action-detection/action-detection.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { BriefingModule } from '../briefing';
     forwardRef(() => CaptureModule),
     CalendarModule,
     BriefingModule,
+    ActionDetectionModule,
   ],
   controllers: [MeetingsController, ShareLinkController],
   providers: [

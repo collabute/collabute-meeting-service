@@ -1,4 +1,4 @@
-import { detectBlockerSignal, detectDecisionRequest } from './meeting-signal-detection';
+import { detectBlockerSignal } from './meeting-signal-detection';
 
 describe('meeting-signal-detection', () => {
   describe('detectBlockerSignal', () => {
@@ -18,40 +18,6 @@ describe('meeting-signal-detection', () => {
       });
 
       expect(result).toEqual({ severity: 'high' });
-    });
-  });
-
-  describe('detectDecisionRequest', () => {
-    it('ignores generic product mentions', () => {
-      expect(
-        detectDecisionRequest({
-          summary: 'The product team shared an update on the roadmap.',
-          actionItems: ['Review product metrics next week'],
-        }),
-      ).toBeNull();
-    });
-
-    it('detects explicit decision requests', () => {
-      const result = detectDecisionRequest({
-        actionItems: [
-          'We need a decision from the product manager on whether to approve the API sign-off before Friday.',
-        ],
-      });
-
-      expect(result).toEqual({
-        title: 'Decision response needed',
-        question:
-          'We need a decision from the product manager on whether to approve the API sign-off before Friday.',
-      });
-    });
-
-    it('detects waiting-for-approval language', () => {
-      const result = detectDecisionRequest({
-        summary:
-          'Engineering is waiting for approval from leadership to proceed with the migration plan this sprint.',
-      });
-
-      expect(result?.question).toContain('waiting for approval');
     });
   });
 });

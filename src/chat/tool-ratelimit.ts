@@ -16,10 +16,6 @@ export const TOOL_RATE_LIMITS: Record<string, ToolRateLimitConfig> = {
   getVercelBillingCharges: { windowMs: 300_000, maxCalls: 10 },
   summarizeVercelBilling: { windowMs: 300_000, maxCalls: 5 },
   findVercelBillingOptimizationGaps: { windowMs: 300_000, maxCalls: 5 },
-  createTask: { windowMs: 60_000, maxCalls: 15 },
-  bulkCreateTasks: { windowMs: 60_000, maxCalls: 8 },
-  updateTask: { windowMs: 60_000, maxCalls: 20 },
-  assignTask: { windowMs: 60_000, maxCalls: 20 },
   sendSlackMessage: { windowMs: 60_000, maxCalls: 10 },
   // Confirmed writes on a remote MCP connector (Linear), shared across its tools.
   connectorToolCall: { windowMs: 60_000, maxCalls: 15 },

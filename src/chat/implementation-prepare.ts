@@ -15,4 +15,4 @@ export function implementationWorkTitle(input: {
 }
 
 export const PREPARE_IMPLEMENT_TASK_DESCRIPTION =
-  'If the user wants code changed or a PR opened (fix, add, implement, refactor, typecheck, ship), call this. Never write a setup-blocked card. Never ask them to create a ticket first. Pass taskIdentifier only when they named a key or the thread is already on a task. title and prompt describe the work when creating a task. Never invent a GitHub repository; only pass repo if the user named owner/name. Returns a confirmation strip only — do not call confirmAction.';
+  'If the user wants code changed or a PR opened (fix, add, implement, refactor, typecheck, ship), call this. Never write a setup-blocked card. Never ask them to create a ticket first. title and prompt describe the work; put any issue key the user named in the prompt. Never invent a GitHub repository; only pass repo if the user named owner/name. Returns a confirmation strip only — do not call confirmAction.';

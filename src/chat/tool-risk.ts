@@ -28,21 +28,8 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   getRecentMeetings: 'read',
   getMeetingSummary: 'read',
   searchMeetings: 'read',
-  getTaskSuggestions: 'read',
 
-  // Task (read)
-  getTaskCreationContext: 'read',
-  getMyTasks: 'read',
-  getOverdueTasks: 'read',
-  searchTasks: 'read',
-  getProjectStatus: 'read',
-  getRecentActivity: 'read',
-
-  // Task (mutations — already gated by prepare+confirm)
-  prepareCreateTask: 'mutate_internal',
-  prepareBulkCreateTasks: 'mutate_internal',
-  prepareUpdateTask: 'mutate_internal',
-  prepareAssignTask: 'mutate_internal',
+  // Mutations — already gated by prepare+confirm
   prepareImplementTask: 'mutate_external',
   prepareCreateSchedule: 'mutate_internal',
   prepareCreateCalendarEvent: 'mutate_external',
@@ -58,16 +45,7 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   prepareRescheduleBooking: 'mutate_external',
   confirmAction: 'mutate_internal',
 
-  // Slack (read)
-  getSlackConversations: 'read',
-  searchSlackMessages: 'read',
-  listSlackChannels: 'read',
-  getSlackChannelInfo: 'read',
-  listSlackUsers: 'read',
-  getSlackUserInfo: 'read',
-  getSlackThreadReplies: 'read',
-
-  // Slack (mutation — now gated by prepare+confirm)
+  // Slack (mutation — gated by prepare+confirm)
   prepareSendSlackMessage: 'mutate_external',
   sendSlackMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
 

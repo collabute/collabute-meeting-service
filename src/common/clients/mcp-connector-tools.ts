@@ -29,13 +29,6 @@ export const MCP_CONNECTOR_PROVIDERS: readonly McpConnectorProvider[] = [
   { id: 'linear', displayName: 'Linear', readScope: 'linear:read', writeScope: 'linear:write' },
 ];
 
-/**
- * The gateway's own tools in a connector namespace: they read the org-level
- * Linear sync cache, not the user's connection, so Flow never exposes them.
- * tools/list carries no marker that tells the two apart.
- */
-const GATEWAY_NATIVE_TOOL_NAMES = new Set(['linear.search_tasks', 'linear.get_task']);
-
 export const CONNECTOR_WRITE_TOOL_PREFIX = 'prepare_';
 
 /** Where users connect these providers, for "not connected" replies. */
@@ -45,7 +38,6 @@ const MAX_TOOL_NAME_LENGTH = 64;
 
 /** The provider that owns a gateway MCP tool name (`linear.create_issue`), if any. */
 export function connectorProviderForMcpName(mcpName: string): McpConnectorProvider | undefined {
-  if (GATEWAY_NATIVE_TOOL_NAMES.has(mcpName)) return undefined;
   return MCP_CONNECTOR_PROVIDERS.find((provider) => mcpName.startsWith(`${provider.id}.`));
 }
 

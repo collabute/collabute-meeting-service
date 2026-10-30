@@ -27,7 +27,7 @@ import type {
 /**
  * A meeting becomes shareable as soon as its transcript + summary exist
  * (TRANSCRIPT_READY) — it does not need to wait for background enrichment
- * (topics, embeddings, context graph) to advance the meeting to COMPLETED.
+ * (topics, embeddings) to advance the meeting to COMPLETED.
  * The summary-existence check in createShareLink is the real guard for "there
  * is something to share"; this set only ensures the meeting has actually ended.
  */

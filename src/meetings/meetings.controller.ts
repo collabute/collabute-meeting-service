@@ -42,7 +42,7 @@ import { MeetingAccessService } from './services/meeting-access.service';
 import { MeetingSearchService } from './services/meeting-search.service';
 import { MeetingActionsService } from './services/meeting-actions.service';
 import { ActionDispatcherService } from './services/action-dispatcher.service';
-import { ActionDetectorService } from '../context-graph/action-detector.service';
+import { ActionDetectorService } from '../action-detection/action-detector.service';
 import {
   DetectActionSelectionSchema,
   SetActionStatusSchema,

@@ -25,8 +25,7 @@ import { WebSocketService } from './websocket/websocket.service';
 import { AppWebSocketGateway } from './websocket/websocket.gateway';
 import { RedisIoAdapter } from './websocket/redis-io.adapter';
 import { RedisService } from './redis/redis.service';
-import { ContextGraphPublisherService, DecisionExtractorService } from './context-graph';
-import { ActionDetectorService } from './context-graph/action-detector.service';
+import { ActionDetectorService } from './action-detection/action-detector.service';
 import { QualityAnalyzerService } from './meetings/services/quality-analyzer.service';
 import { ShareGeneratorService } from './meetings/services/share-generator.service';
 import { MeetingSearchService } from './meetings/services/meeting-search.service';
@@ -116,8 +115,6 @@ async function bootstrap() {
     calendarSync: app.get(CalendarSyncService),
     calendarNotification: app.get(CalendarNotificationService),
     websocket: app.get(WebSocketService),
-    contextGraphPublisher: app.get(ContextGraphPublisherService),
-    decisionExtractor: app.get(DecisionExtractorService),
     qualityAnalyzer: app.get(QualityAnalyzerService),
     shareGenerator: app.get(ShareGeneratorService),
     meetingSearch: app.get(MeetingSearchService),
