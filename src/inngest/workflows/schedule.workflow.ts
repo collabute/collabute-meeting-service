@@ -189,6 +189,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             userContext,
             message: prompt,
             conversationId: `schedule_run_${run.id}`,
+            inboxDelivery: delivery.inbox !== false,
             meetingId:
               typeof schedule.context === 'object' &&
               schedule.context &&

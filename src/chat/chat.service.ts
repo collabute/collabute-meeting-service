@@ -185,6 +185,18 @@ import { ArtifactGenerationService } from './artifacts/artifact-generation.servi
 import { ChatArtifactsService } from './artifacts/chat-artifacts.service';
 import { isArtifactRequest, mayBeArtifactRequest } from './artifacts/artifact-intent';
 import {
+  NOTIFY_USER_DESCRIPTION,
+  NOTIFY_USER_TOOL_NAME,
+  type NotifyUserRunKind,
+  buildNotifyUserPromptSection,
+  createNotifyUserGuard,
+  executeNotifyUser,
+  notifyUserInputSchema,
+  offersNotifyUser,
+} from './notify-user-tool';
+import { InboxClient } from '../common/clients/inbox.client';
+import { WebSocketService } from '../websocket/websocket.service';
+import {
   CHAT_ARTIFACT_KINDS,
   toArtifactToolModelOutput,
   type ArtifactStreamEvent,
@@ -372,6 +384,11 @@ interface ChatToolSessionContext {
   macAgents?: MacAgentsPresence | null;
   /** Set only for runs whose stream timeouts leave room for a 3-minute generation. */
   artifacts?: ChatArtifactToolContext;
+  /**
+   * Flow may message the user's inbox (notifyUser): background jobs and
+   * scheduled runs only, never a live chat. See offersNotifyUser.
+   */
+  notifyUser?: boolean;
   meetingId?: string;
   scheduleId?: string;
   posthogProjectId?: string;
@@ -414,6 +431,11 @@ interface ReplayChatOptions {
   backgroundJobId?: string;
   /** Nobody is watching the run (a scheduled routine), like a background job. */
   unattended?: boolean;
+  /**
+   * A scheduled run: its answer is what the schedule delivers. With inbox
+   * delivery off, Flow can't message the inbox either.
+   */
+  scheduledRun?: { inboxDelivery: boolean };
   /**
    * Outside content the caller folded into the message (e.g. what was on
    * screen for a voice turn); it taints the turn for memory writes.
@@ -621,6 +643,8 @@ export class ChatService {
     @Optional() private readonly browserExtension?: BrowserExtensionService,
     @Optional() private readonly macAgents?: MacAgentsService,
     @Optional() private readonly macAgentJobs?: MacAgentJobsService,
+    @Optional() private readonly inboxClient?: InboxClient,
+    @Optional() private readonly websocket?: WebSocketService,
   ) {}
 
   private buildHomepageAnalyticsContext(
@@ -1343,7 +1367,7 @@ export class ChatService {
         )
       : null;
     if (browserPlan) {
-      return browserPlan;
+      return this.withNotifyUserWarmStart(browserPlan, allTools);
     }
 
     let { intent, primaryIntent, candidateIntents, maxSteps, routeReason, detail } =
@@ -1404,21 +1428,48 @@ export class ChatService {
 
     const mutationRiskSummary = getMutationToolsInPlan(selectedTools);
 
+    return this.withNotifyUserWarmStart(
+      {
+        intent,
+        primaryIntent,
+        candidateIntents,
+        maxSteps,
+        routeReason,
+        retryMode: 'none',
+        eligibleToolNames,
+        selectedTools,
+        tools,
+        detail:
+          `${detail}, eligibleToolCount=${eligibleToolNames.length}, ` +
+          `eligibleTools=${eligibleToolNames.join('|')}, ` +
+          `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
+        mutationRiskSummary,
+      },
+      allTools,
+    );
+  }
+
+  /**
+   * notifyUser is only built for runs that may message the user (see
+   * offersNotifyUser); when it is, it must not wait behind load_tools, on any
+   * route, so its prompt section always comes with it.
+   */
+  private withNotifyUserWarmStart(
+    plan: RoutedMessagePlan,
+    allTools: Record<string, ToolDefinition>,
+  ): RoutedMessagePlan {
+    const notifyUserTool = allTools[NOTIFY_USER_TOOL_NAME];
+    if (!notifyUserTool || plan.tools[NOTIFY_USER_TOOL_NAME]) return plan;
+    const tools = { ...plan.tools, [NOTIFY_USER_TOOL_NAME]: notifyUserTool };
+    const selectedTools = Object.keys(tools);
     return {
-      intent,
-      primaryIntent,
-      candidateIntents,
-      maxSteps,
-      routeReason,
-      retryMode: 'none',
-      eligibleToolNames,
+      ...plan,
+      routeReason: `${plan.routeReason}+rule:notify_user`,
+      eligibleToolNames: selectedTools,
       selectedTools,
       tools,
-      detail:
-        `${detail}, eligibleToolCount=${eligibleToolNames.length}, ` +
-        `eligibleTools=${eligibleToolNames.join('|')}, ` +
-        `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
-      mutationRiskSummary,
+      detail: `${plan.detail}, notifyUser=warm_start`,
+      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
     };
   }
 
@@ -2252,6 +2303,10 @@ export class ChatService {
       [this.describeUntrustedChatInput(input, pastedTexts), replayOptions?.untrustedInput]
         .filter(Boolean)
         .join(', ') || null;
+    // Jobs and scheduled runs report back to the inbox; in a live chat (typed
+    // or spoken) Flow answers the user directly. Admin replays never message.
+    const notifyUserRun: NotifyUserRunKind = replayOptions?.backgroundJobId ? 'job' : 'scheduled';
+    const notifyUserAllowed = offersNotifyUser(replayOptions ?? {});
     // Jobs run unattended, so only live chats hand work to the user's Mac.
     const macAgents =
       replayOptions?.backgroundJobId || !this.macAgentJobs
@@ -2270,6 +2325,7 @@ export class ChatService {
       ),
       clientTools: clientToolContext,
       artifacts: artifactToolContext,
+      notifyUser: notifyUserAllowed,
       conversationId,
       backgroundJobId: replayOptions?.backgroundJobId,
       unattended: unattendedRun,
@@ -2545,6 +2601,7 @@ export class ChatService {
         ? { ...clientToolContext, longRunning: browserIntentRun }
         : undefined,
       artifacts: artifactsAllowed ? artifactToolContext : undefined,
+      notifyUser: notifyUserAllowed,
       // Same as the routing context: jobs get the cloud browser and can't
       // start jobs, and a started job links back to this chat.
       conversationId,
@@ -2630,8 +2687,10 @@ export class ChatService {
         )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
         }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
-          macPrompt ? `\n\n${macPrompt}` : ''
-        }`;
+          dynamicTooling.tools[NOTIFY_USER_TOOL_NAME]
+            ? `\n\n${buildNotifyUserPromptSection({ run: notifyUserRun })}`
+            : ''
+        }${macPrompt ? `\n\n${macPrompt}` : ''}`;
         const systemPromptWithSummary = this.appendConversationSummaryToSystemPrompt(
           systemPromptBase,
           conversationSummary,
@@ -3268,7 +3327,11 @@ export class ChatService {
             return memoryRefusal as T;
           }
 
-          const rateLimit = await checkToolRateLimit(toolName, userContext.userId, this.redis);
+          // notifyUser counts toward its limit only once its input is valid.
+          const rateLimit =
+            toolName === NOTIFY_USER_TOOL_NAME
+              ? { allowed: true }
+              : await checkToolRateLimit(toolName, userContext.userId, this.redis);
           if (!rateLimit.allowed) {
             const rateLimitedResult = this.createToolRateLimitErrorResult(
               toolName,
@@ -4624,6 +4687,39 @@ export class ChatService {
       description:
         'Compatibility alias for fetchWorkspaceContext. Load workspace-specific memory and organizational context for this request.',
     };
+
+    // A message in the user's own inbox. The recipient is always this run's
+    // user, never a tool argument.
+    const inboxClient = this.inboxClient;
+    if (sessionContext?.notifyUser && inboxClient?.isAvailable()) {
+      // One guard per round: at most NOTIFY_USER_MAX_PER_RUN messages per run,
+      // counted in Redis under the job id or the scheduled run's conversation
+      // (schedule_run_<id>), which stay the same across rounds and retries,
+      // and a retry doesn't send the same message again.
+      const notifyRunKey = sessionContext.backgroundJobId
+        ? `job:${sessionContext.backgroundJobId}`
+        : sessionContext.conversationId
+          ? `schedule:${sessionContext.conversationId}`
+          : undefined;
+      const notifyGuard = createNotifyUserGuard({
+        userId: userContext.userId,
+        runKey: notifyRunKey,
+        store: this.redis,
+        rateLimit: () =>
+          checkToolRateLimit(NOTIFY_USER_TOOL_NAME, userContext.userId, this.redis),
+      });
+      tools[NOTIFY_USER_TOOL_NAME] = {
+        description: NOTIFY_USER_DESCRIPTION,
+        inputSchema: notifyUserInputSchema,
+        execute: wrapWithSpan(NOTIFY_USER_TOOL_NAME, (args: unknown) =>
+          executeNotifyUser(
+            args,
+            { userId: userContext.userId, organizationId: userContext.organizationId },
+            { inboxClient, websocket: this.websocket, guard: notifyGuard },
+          ),
+        ),
+      };
+    }
 
     // Files (HTML, PDF, Word, image). Only runs with stream timeouts long
     // enough for a generation get the tool; see ChatArtifactToolContext.

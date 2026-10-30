@@ -74,6 +74,21 @@ describe('application bootstrap module graph', () => {
     }
   });
 
+  it('gives ChatService the inbox client and desktop push that notifyUser needs', async () => {
+    const app = await NestFactory.createApplicationContext(await loadAppModule(), {
+      logger: false,
+    });
+
+    try {
+      const { ChatService } = await import('./chat/chat.service');
+      const chat = app.get(ChatService) as unknown as { inboxClient?: unknown; websocket?: unknown };
+      expect(chat.inboxClient).toBeDefined();
+      expect(chat.websocket).toBeDefined();
+    } finally {
+      await app.close();
+    }
+  });
+
   it('boots and initializes the HTTP application composition', async () => {
     const app = await NestFactory.create<NestExpressApplication>(await loadAppModule(), {
       logger: false,
