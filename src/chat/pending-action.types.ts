@@ -123,13 +123,6 @@ export interface PendingCreateEmail {
   };
 }
 
-export type PendingTaskAction =
-  | PendingCreateTask
-  | PendingBulkCreateTasks
-  | PendingUpdateTask
-  | PendingBulkUpdateTasks
-  | PendingAssignTask;
-
 /** Cloud coding agents that can implement a task. Order matches the gateway. */
 export const CODING_AGENT_PROVIDERS = ['cursor', 'tembo', 'devin'] as const;
 export type CodingAgentProvider = (typeof CODING_AGENT_PROVIDERS)[number];
@@ -158,7 +151,6 @@ export interface PendingImplementTask {
 }
 
 export type PendingAction =
-  | PendingTaskAction
   | PendingImplementTask
   | PendingIngestCompanyBrain
   | PendingCorrectCompanyBrain
@@ -328,92 +320,19 @@ export interface PendingConnectorToolCall {
 }
 
 /**
- * Task tools write native Collabute tasks only. Linear goes through the user's
- * Linear connector (`linear.*` tools); Jira is no longer supported.
+ * Collabute task actions removed with the task service. Pending actions saved
+ * before the deploy (agent jobs can extend them for days) are cancelled with
+ * this message instead of running.
  */
-export type TaskProviderType = 'COLLABUTE';
-
-export interface PendingCreateTask {
-  action: 'create';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    title: string;
-    description?: string;
-    priority?: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
-    assigneeEmail?: string;
-    assigneeExternalId?: string;
-    assigneeName?: string;
-    dueDate?: string;
-    projectId?: string;
-  };
-}
-
-export interface PendingBulkCreateTasks {
-  action: 'bulk_create';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    tasks: Array<{
-      title: string;
-      description?: string;
-      priority?: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
-      assigneeEmail?: string;
-      assigneeExternalId?: string;
-      assigneeName?: string;
-      dueDate?: string;
-      projectId?: string;
-    }>;
-  };
-}
-
-export interface PendingUpdateTask {
-  action: 'update';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    taskId: string;
-    taskKey?: string;
-    currentValues: Record<string, unknown>;
-    proposedChanges: Record<string, unknown>;
-  };
-}
-
-/** One change (status, priority, due date) applied to many tasks at once. */
-export interface PendingBulkUpdateTasks {
-  action: 'bulk_update';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    tasks: Array<{ taskId: string; taskKey?: string; title?: string }>;
-    proposedChanges: Record<string, unknown>;
-  };
-}
-
-export interface PendingAssignTask {
-  action: 'assign';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    taskId: string;
-    taskKey?: string;
-    currentAssigneeId?: string;
-    currentAssigneeName?: string;
-    newAssigneeEmail: string;
-    newAssigneeExternalId?: string;
-    newAssigneeName?: string;
-  };
-}
+export const RETIRED_PENDING_ACTIONS: ReadonlySet<string> = new Set([
+  'create',
+  'bulk_create',
+  'update',
+  'bulk_update',
+  'assign',
+]);
+export const RETIRED_PENDING_ACTION_MESSAGE =
+  "Collabute tasks are no longer supported, so this wasn't done. Ask Flow again to do it in Linear.";
 
 export const PENDING_ACTION_TTL_SECONDS = 300; // 5 minutes
 export const PENDING_ACTION_KEY_PREFIX = 'pending:action:';

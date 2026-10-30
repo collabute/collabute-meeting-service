@@ -25,13 +25,8 @@ own Linear connector on the gateway.
 | `prepareCreateSchedulingLink`, `prepareBookMeeting`, `prepareRescheduleBooking`, `prepareCancelBooking` | Calendly / Cal.com | Write | |
 | `prepareCreateSchedule` | Gateway schedules (`GatewayScheduleClient`) | Write (internal) | |
 | `getRecentMeetings`, `getMeetingSummary`, `getMeetingTranscript`, `searchMeetings` | Meeting-service DB | Read | Action items stay on the meeting as suggestions. |
-| `getTaskSuggestions` | Task service `/suggestions` | Read | Task service. New meetings no longer generate task-service suggestions (see below). |
-| `getTaskCreationContext` | Gateway memory + task service | Read | Task service and memory. |
-| `getMyTasks`, `getOverdueTasks`, `searchTasks`, `getProjectStatus`, `getRecentActivity` | Task service `/external-tasks*` with `providerType=COLLABUTE` | Read | Native Collabute tasks only. |
-| `prepareCreateTask`, `prepareBulkCreateTasks`, `prepareUpdateTask`, `prepareBulkUpdateTasks`, `prepareAssignTask` | Task service `/external-tasks*` (`COLLABUTE`) | Write (internal) | Never Linear. |
-| `prepareImplementTask` | Task service (creates a `COLLABUTE` task when needed) + coding agents | Write (external) | |
-| `getSlackConversations`, `searchSlackMessages`, `listSlackChannels`, `getSlackChannelInfo`, `listSlackUsers`, `getSlackUserInfo`, `getSlackThreadReplies` | Communication service (Slack) | Read | Unchanged; moves to Slack's MCP later. |
-| `prepareSendSlackMessage` | Communication service (Slack) | Write | Unchanged. |
+| `prepareImplementTask` | Coding agents (gateway `/api/implementations`, from the desktop strip) | Write (external) | Carries a title and prompt; no task lookup or task creation. |
+| `prepareSendSlackMessage` | Communication service (Slack) | Write | Kept until Slack's MCP connector. Needs a channel ID. |
 | `listVercelTeams`, `listVercelProjects`, `getVercelProject`, `listVercelDeployments`, `getVercelDeployment`, `getVercelDeploymentBuildLogs`, `getVercelRuntimeLogs`, `getVercelAccessLink`, `fetchVercelUrl` | Gateway (`VercelMcpClient`) | Read | |
 | `getVercelBillingCharges`, `summarizeVercelBilling`, `findVercelBillingOptimizationGaps` | Gateway (`VercelMcpClient`) | Read | Behind the Vercel billing flag. |
 | `posthogListProjects` … `posthogSearchDocs` (14 tools) | Gateway MCP `posthog.*` | Read | |
@@ -71,38 +66,42 @@ own Linear connector on the gateway.
   platform (`pickDeliveryPlatform` picks iMessage, then Slack). Joining and
   transcribing Teams meetings is unchanged.
 
+## Removed with the task service, comms reads and the context graph
+
+- Collabute task tools: `getTaskSuggestions`, `getTaskCreationContext`,
+  `getMyTasks`, `getOverdueTasks`, `searchTasks`, `getProjectStatus`,
+  `getRecentActivity`, `prepareCreateTask`, `prepareBulkCreateTasks`,
+  `prepareUpdateTask`, `prepareBulkUpdateTasks`, `prepareAssignTask`, and their
+  pending actions. Task requests go to the Linear connector tools.
+- Slack read tools: `getSlackConversations`, `searchSlackMessages`,
+  `listSlackChannels`, `getSlackChannelInfo`, `listSlackUsers`,
+  `getSlackUserInfo`, `getSlackThreadReplies`.
+- `src/context-graph/` (publisher, decision extractor). Action detection moved
+  to `src/action-detection/`.
+- The comms channel-monitor relay (`notification/suggestion.ready` →
+  `suggestion:ready`) and the meeting processor's `slack/proactive.trigger`
+  events.
+
 ## Left for the next phase
 
 - **Memory.** `src/chat/agent-memory*.ts`, `src/chat/scope-memory.ts`,
   `src/common/clients/gateway-memory.client.ts` (`fetchWorkspaceContext`,
-  `getTaskCreationContext`, memory injection on every turn),
-  `src/context-graph/` (meeting/chat publishing, decision extraction, action
-  detection), `src/common/clients/participant-context.client.ts` (meeting prep
-  facts, calendar).
-- **Slack tools via comms.** The seven Slack read tools and
-  `prepareSendSlackMessage` (`CommunicationServiceClient`); Slack in
-  detected-action SEND_MESSAGE dispatch; Slack as a DM delivery platform.
+  memory injection on every turn), `src/common/clients/participant-context.client.ts`
+  (meeting prep facts, calendar).
+- **Slack sends via comms.** `prepareSendSlackMessage`, Slack in
+  detected-action SEND_MESSAGE dispatch (with the channel and people lists that
+  address it), and Slack as a DM delivery platform (`CommunicationServiceClient`).
   They move to Slack's MCP connector: add `slack` to `MCP_CONNECTOR_PROVIDERS`
   in `src/common/clients/mcp-connector-tools.ts`.
 - **iMessage via comms.** iMessage DM delivery (`sendDirectMessageToUser`,
   `pickDeliveryPlatform`, meeting prep, schedule runs) and the inbound iMessage
   agent channel (`POST /chat/agent-stream` with `source: 'imessage'`).
-- **Remaining task-service calls.** Native Collabute task tools
-  (`getMyTasks`, `getOverdueTasks`, `searchTasks`, `getProjectStatus`,
-  `getRecentActivity`, `getTaskCreationContext`, `getTaskSuggestions`,
-  `prepareCreateTask`, `prepareBulkCreateTasks`, `prepareUpdateTask`,
-  `prepareBulkUpdateTasks`, `prepareAssignTask`, `prepareImplementTask`) all
-  call `TASK_SERVICE_URL`. `POST /internal/...` in `src/internal/internal.controller.ts`
-  is still called *by* the task service for WebSocket notifications.
-- **Remaining comms calls.** `src/chat/chat.service.ts` (Slack tools),
-  `src/meetings/services/action-dispatcher.service.ts` (Slack messages),
-  `src/calendar/meeting-prep.service.ts` and
-  `src/inngest/workflows/schedule.workflow.ts` (iMessage/Slack DMs).
-- **Anything that reads Memgraph.** Nothing in this repo opens Memgraph
-  directly. It is reached through the gateway by `GatewayMemoryClient`
-  (`getMemory`, `getUserContext`), `ParticipantContextClient`, and the
-  context-graph publisher and extractors in `src/context-graph/` (writes).
-- **Confirm path behind the task service.** In `executePendingActionOnce`,
-  confirmed Slack and Notion writes still sit behind the `TASK_SERVICE_URL`
-  check. Connector writes were moved ahead of it; Slack and Notion should
-  follow when the task service is retired.
+- **Inbound from the task service.** `POST /internal/emit-inbox-notification`
+  (`src/internal/internal.controller.ts`) still relays inbox notifications to
+  the WebSocket; it goes when nothing calls it.
+- **Implementations.** The desktop strip still expects a `taskId`, and the
+  gateway's `/api/implementations` still creates a task through the task service
+  when none is given. Both need to start from the title and prompt.
+- **Evals.** `src/chat/evals/` cases and the offline planner in `run-evals.ts`
+  still name the removed task and Slack read tools; retarget them to the Linear
+  connector tools.

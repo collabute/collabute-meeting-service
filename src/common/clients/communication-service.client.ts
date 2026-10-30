@@ -2,34 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 /**
- * Slack message from Communication Service
- */
-export interface SlackMessage {
-  ts: string;
-  text: string;
-  userId?: string;
-  userName?: string;
-  channelId: string;
-  channelName?: string;
-  threadTs?: string;
-  replyCount?: number;
-  timestamp: string;
-}
-
-/**
- * Slack channel info
- */
-export interface SlackChannelInfo {
-  id: string;
-  name: string;
-  isPrivate: boolean;
-  isMember: boolean;
-  topic?: string;
-  purpose?: string;
-  memberCount?: number;
-}
-
-/**
  * Slack channel (basic)
  */
 export interface SlackChannel {
@@ -56,26 +28,6 @@ export interface SlackUser {
   };
 }
 
-/**
- * Response types from Communication Service internal API
- */
-export interface SlackConversationsResponse {
-  type: 'slack_conversations';
-  channelId: string;
-  channelName?: string;
-  messages: SlackMessage[];
-  hasMore: boolean;
-  error?: string;
-}
-
-export interface SlackSearchResponse {
-  type: 'slack_search';
-  query: string;
-  messages: SlackMessage[];
-  total: number;
-  error?: string;
-}
-
 export interface SlackChannelsResponse {
   type: 'slack_channels';
   channels: SlackChannel[];
@@ -85,29 +37,9 @@ export interface SlackChannelsResponse {
   error?: string;
 }
 
-export interface SlackChannelInfoResponse {
-  type: 'slack_channel_info';
-  channel: SlackChannelInfo | null;
-  error?: string;
-}
-
 export interface SlackUsersResponse {
   type: 'slack_users';
   users: SlackUser[];
-  error?: string;
-}
-
-export interface SlackUserInfoResponse {
-  type: 'slack_user_info';
-  user: SlackUser | null;
-  error?: string;
-}
-
-export interface SlackThreadRepliesResponse {
-  type: 'slack_thread_replies';
-  channelId: string;
-  threadTs: string;
-  messages: SlackMessage[];
   error?: string;
 }
 
@@ -184,18 +116,19 @@ export interface SlackStatusResponse {
 }
 
 /**
- * Client for Communication Service internal Slack API.
- * Used by AI tools to access Slack data.
+ * The communication service's sends: iMessage and Slack direct messages, and a
+ * Slack message the user confirmed (with the channel and people lists that
+ * address it). Nothing here reads Slack content. With COMMUNICATION_SERVICE_URL
+ * unset, every platform reports as not connected and nothing is sent.
  */
 @Injectable()
 export class CommunicationServiceClient {
   private readonly logger = new Logger(CommunicationServiceClient.name);
-  private readonly baseUrl: string;
+  private readonly baseUrl: string | null;
   private readonly serviceKey: string | undefined;
 
   constructor(private readonly configService: ConfigService) {
-    this.baseUrl =
-      this.configService.get<string>('COMMUNICATION_SERVICE_URL') ?? 'http://localhost:3003';
+    this.baseUrl = this.configService.get<string>('COMMUNICATION_SERVICE_URL')?.trim() || null;
     this.serviceKey = this.configService.get<string>('INTERNAL_SERVICE_KEY');
   }
 
@@ -205,7 +138,7 @@ export class CommunicationServiceClient {
    * selectable even if the organization has other communication integrations.
    */
   async getImessageConnectionStatus(ctx: ServiceCallContext): Promise<ImessageStatusResponse> {
-    if (!ctx.userId) {
+    if (!ctx.userId || !this.baseUrl) {
       return { isConnected: false, isEnabled: false };
     }
 
@@ -273,6 +206,7 @@ export class CommunicationServiceClient {
    * Check if Slack is connected for an organization
    */
   async getConnectionStatus(ctx: ServiceCallContext): Promise<SlackStatusResponse> {
+    if (!this.baseUrl) return { isConnected: false };
     try {
       const response = await fetch(`${this.baseUrl}/internal/slack/status`, {
         method: 'GET',
@@ -320,40 +254,7 @@ export class CommunicationServiceClient {
     }
   }
 
-  /**
-   * Get messages from a Slack channel or DM
-   */
-  async getConversations(
-    ctx: ServiceCallContext,
-    channelId: string,
-    limit = 20,
-  ): Promise<SlackConversationsResponse> {
-    const params = new URLSearchParams({
-      channelId,
-      limit: String(limit),
-    });
-
-    return this.call<SlackConversationsResponse>(ctx, `/internal/slack/conversations?${params}`);
-  }
-
-  /**
-   * Search Slack messages
-   */
-  async searchMessages(
-    ctx: ServiceCallContext,
-    query: string,
-    options?: { channelId?: string; limit?: number },
-  ): Promise<SlackSearchResponse> {
-    const params = new URLSearchParams({ query });
-    if (options?.channelId) params.append('channelId', options.channelId);
-    if (options?.limit) params.append('limit', String(options.limit));
-
-    return this.call<SlackSearchResponse>(ctx, `/internal/slack/search?${params}`);
-  }
-
-  /**
-   * List Slack channels
-   */
+  /** Slack channels, only to address a message the user confirmed. */
   async listChannels(
     ctx: ServiceCallContext,
     includePrivate = true,
@@ -365,51 +266,10 @@ export class CommunicationServiceClient {
     return this.call<SlackChannelsResponse>(ctx, `/internal/slack/channels?${params}`);
   }
 
-  /**
-   * Get Slack channel info
-   */
-  async getChannelInfo(
-    ctx: ServiceCallContext,
-    channelId: string,
-  ): Promise<SlackChannelInfoResponse> {
-    return this.call<SlackChannelInfoResponse>(
-      ctx,
-      `/internal/slack/channels/${encodeURIComponent(channelId)}`,
-    );
-  }
-
-  /**
-   * List Slack users
-   */
+  /** Slack people, only to address a message the user confirmed. */
   async listUsers(ctx: ServiceCallContext, limit = 100): Promise<SlackUsersResponse> {
     const params = new URLSearchParams({ limit: String(limit) });
     return this.call<SlackUsersResponse>(ctx, `/internal/slack/users?${params}`);
-  }
-
-  /**
-   * Get Slack user info
-   */
-  async getUserInfo(ctx: ServiceCallContext, userId: string): Promise<SlackUserInfoResponse> {
-    return this.call<SlackUserInfoResponse>(
-      ctx,
-      `/internal/slack/users/${encodeURIComponent(userId)}`,
-    );
-  }
-
-  /**
-   * Get thread replies
-   */
-  async getThreadReplies(
-    ctx: ServiceCallContext,
-    channelId: string,
-    threadTs: string,
-    limit = 50,
-  ): Promise<SlackThreadRepliesResponse> {
-    const params = new URLSearchParams({ limit: String(limit) });
-    return this.call<SlackThreadRepliesResponse>(
-      ctx,
-      `/internal/slack/threads/${encodeURIComponent(channelId)}/${encodeURIComponent(threadTs)}?${params}`,
-    );
   }
 
   /**
@@ -438,6 +298,7 @@ export class CommunicationServiceClient {
     payload: DirectMessagePayload,
     platform: DmPlatform,
   ): Promise<DirectMessageResponse> {
+    if (!this.baseUrl) return { delivered: false, reason: 'not_configured' };
     const pathByPlatform: Record<DmPlatform, string> = {
       imessage: '/internal/imessage/dm',
       slack: '/internal/slack/dm',
@@ -522,6 +383,9 @@ export class CommunicationServiceClient {
     path: string,
     options?: { method?: string; body?: string },
   ): Promise<T> {
+    if (!this.baseUrl) {
+      return { type: 'error', error: 'Communication service is not configured' } as T;
+    }
     const url = `${this.baseUrl}${path}`;
     const method = options?.method ?? 'GET';
 

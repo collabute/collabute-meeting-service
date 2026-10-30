@@ -558,7 +558,7 @@ export class ChatController {
    *
    * Differences from /stream:
    * - Accepts conversation history in request body (client manages history)
-   * - Generates/returns conversation ID for future context graph integration
+   * - Generates/returns a conversation ID
    * - Stores conversation in Redis for tracing
    */
   @Post('agent-stream')

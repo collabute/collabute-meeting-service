@@ -10,8 +10,6 @@ export interface ToolAuthorizationUserContext {
 }
 
 export interface OrganizationToolSettings {
-  /** Task tools write native Collabute tasks only. */
-  activeTaskProvider: 'COLLABUTE' | null;
   hasSlackConnected: boolean;
   hasVercelConnected: boolean;
   hasPosthogConnected: boolean;
@@ -43,34 +41,8 @@ export interface ToolAuthorizationResult {
 
 const ROLE_ORDER = ['member', 'admin', 'owner'] as const;
 
-const TASK_READ_TOOLS = new Set([
-  'getTaskCreationContext',
-  'getMyTasks',
-  'getOverdueTasks',
-  'searchTasks',
-  'getProjectStatus',
-  'getRecentActivity',
-  'getTaskSuggestions',
-]);
-
-const TASK_WRITE_TOOLS = new Set([
-  'prepareCreateTask',
-  'prepareBulkCreateTasks',
-  'prepareUpdateTask',
-  'prepareBulkUpdateTasks',
-  'prepareAssignTask',
-  'prepareImplementTask',
-]);
-
-const SLACK_READ_TOOLS = new Set([
-  'getSlackConversations',
-  'searchSlackMessages',
-  'listSlackChannels',
-  'getSlackChannelInfo',
-  'listSlackUsers',
-  'getSlackUserInfo',
-  'getSlackThreadReplies',
-]);
+/** Hands work to a coding agent; gated like the task writes it used to start from. */
+const IMPLEMENT_TOOLS = new Set(['prepareImplementTask']);
 
 const SLACK_WRITE_TOOLS = new Set(['prepareSendSlackMessage']);
 
@@ -197,7 +169,7 @@ export function getToolIntegrationMeta(toolName: string): {
   requiredIntegration?: 'slack' | 'vercel' | 'github' | 'linear' | 'posthog' | 'notion' | 'gmail';
   requiredFeature?: 'insights' | 'vercelBilling';
 } {
-  if (SLACK_READ_TOOLS.has(toolName) || SLACK_WRITE_TOOLS.has(toolName)) {
+  if (SLACK_WRITE_TOOLS.has(toolName)) {
     return { requiredIntegration: 'slack' };
   }
   if (connectorProviderForToolName(toolName)?.id === 'linear') {
@@ -281,22 +253,6 @@ const canWriteIntegrations = (userContext: ToolAuthorizationUserContext): boolea
   );
 };
 
-const canReadTasks = (userContext: ToolAuthorizationUserContext): boolean => {
-  const permissions = userContext.permissions ?? [];
-  if (permissions.length === 0) {
-    return true;
-  }
-
-  return (
-    hasRoleAtLeast(userContext.role, 'admin') ||
-    hasAnyPermission(userContext, [
-      Permission.TASK_VIEW,
-      Permission.TASK_SYNC,
-      Permission.TASK_CREATE,
-    ])
-  );
-};
-
 const canWriteTasks = (userContext: ToolAuthorizationUserContext): boolean => {
   const permissions = userContext.permissions ?? [];
   if (permissions.length === 0) {
@@ -367,23 +323,9 @@ export function authorizeToolAccess(
         };
   }
 
-  if (TASK_READ_TOOLS.has(toolName)) {
-    if (!canReadTasks(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to view tasks.' };
-    }
-    return { allowed: true };
-  }
-
-  if (TASK_WRITE_TOOLS.has(toolName)) {
+  if (IMPLEMENT_TOOLS.has(toolName)) {
     if (!canWriteTasks(userContext)) {
       return { allowed: false, reason: 'You do not have permission to modify tasks.' };
-    }
-    return { allowed: true };
-  }
-
-  if (SLACK_READ_TOOLS.has(toolName)) {
-    if (!canReadIntegrations(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to access Slack tools.' };
     }
     return { allowed: true };
   }
@@ -486,7 +428,7 @@ export function authorizeToolAccess(
   if (toolName === 'confirmAction') {
     // Mirrors the per-provider gates above: any connected integration whose
     // write tools (Slack/Notion) this user could authorize, a write tool on
-    // one of the user's own connectors, or native tasks they can write to.
+    // one of the user's own connectors, or coding-agent work they can start.
     const hasIntegrationWriteAccess =
       (orgSettings.hasSlackConnected || orgSettings.hasNotionConnected) &&
       canWriteIntegrations(userContext);
@@ -495,7 +437,7 @@ export function authorizeToolAccess(
     const allowed =
       hasIntegrationWriteAccess ||
       hasConnectorWriteTool ||
-      (orgSettings.activeTaskProvider !== null && canWriteTasks(userContext)) ||
+      canWriteTasks(userContext) ||
       canWriteCompanyBrain(userContext);
 
     return allowed

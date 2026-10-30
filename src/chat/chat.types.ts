@@ -257,7 +257,7 @@ export interface UserContext {
 export type ChatIntent =
   | 'calendar' // Calendar/schedule queries
   | 'meeting' // Meeting transcripts, summaries
-  | 'task' // Collabute tasks, project status, and the user's Linear connector tools
+  | 'task' // Project status and the user's Linear connector tools
   | 'slack' // Slack messages, channels
   | 'vercel' // Vercel deployments and runtime logs
   | 'github' // GitHub repos, issues, PRs, files, and Actions
@@ -291,7 +291,6 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getMeetingSummary',
     'getMeetingTranscript',
     'searchMeetings',
-    'getTaskSuggestions',
     'searchCompanyBrain',
     'getCompanyBrainSource',
     'listCompanyBrainImports',
@@ -301,33 +300,8 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareCompanyBrainRemoval',
     'confirmAction',
   ],
-  task: [
-    'getTaskCreationContext',
-    'getMyTasks',
-    'getOverdueTasks',
-    'searchTasks',
-    'getProjectStatus',
-    'getRecentActivity',
-    'prepareCreateTask',
-    'prepareBulkCreateTasks',
-    'prepareUpdateTask',
-    'prepareBulkUpdateTasks',
-    'prepareAssignTask',
-    'prepareImplementTask',
-    'prepareCreateSchedule',
-    'confirmAction',
-  ],
-  slack: [
-    'getSlackConversations',
-    'searchSlackMessages',
-    'listSlackChannels',
-    'getSlackChannelInfo',
-    'listSlackUsers',
-    'getSlackUserInfo',
-    'getSlackThreadReplies',
-    'prepareSendSlackMessage',
-    'confirmAction',
-  ],
+  task: ['prepareImplementTask', 'prepareCreateSchedule', 'confirmAction'],
+  slack: ['prepareSendSlackMessage', 'confirmAction'],
   vercel: [
     'listVercelTeams',
     'listVercelProjects',

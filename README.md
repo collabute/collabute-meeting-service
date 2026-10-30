@@ -95,7 +95,8 @@ pnpm run start:prod
 | `REDIS_URL`            | No       | Redis URL for real-time features             |
 | `DEEPGRAM_API_KEY`     | No       | Deepgram API key for real-time transcription |
 | `S3_*`                 | No       | S3 configuration for audio storage           |
-| `TASK_SERVICE_URL`     | No       | URL of Task Management Service               |
+| `TASK_SERVICE_URL`     | No       | Task lookup/creation for Flow's implement strip only |
+| `COMMUNICATION_SERVICE_URL` | No   | iMessage and Slack sends; unset turns them off |
 | `INTERNAL_SERVICE_KEY` | No       | Shared secret for service-to-service auth    |
 
 ## Service Communication
@@ -109,16 +110,9 @@ All requests come through the API Gateway with user context in headers:
 
 ### Outgoing (to other services)
 
-After meeting processing, notifies Task Service:
-
-```
-POST {TASK_SERVICE_URL}/internal/tasks/extract
-{
-  meetingId: string,
-  organizationId: string,
-  transcription: string
-}
-```
+Action items stay suggestions on the meeting; Flow files them in Linear through
+the user's Linear connector on the gateway. iMessage and Slack sends go through
+`COMMUNICATION_SERVICE_URL` until they move.
 
 ## Database Schema
 

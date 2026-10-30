@@ -34,10 +34,6 @@ jest.mock('../common', () => ({
   WebSearchClient: class {},
 }));
 
-jest.mock('../context-graph', () => ({
-  ContextGraphPublisherService: class {},
-}));
-
 jest.mock('@paralleldrive/cuid2', () => ({
   createId: () => 'mock-id',
 }));
@@ -104,21 +100,14 @@ describe('ChatService smart routing', () => {
     getUpcomingCalendarEvents: makeTool(),
     getCalendarEventsForDate: makeTool(),
     prepareCreateCalendarEvent: makeTool(),
-    getProjectStatus: makeTool(),
-    getMyTasks: makeTool(),
-    getTaskCreationContext: makeTool(),
-    prepareCreateTask: makeTool(),
-    prepareBulkCreateTasks: makeTool(),
-    prepareUpdateTask: makeTool(),
-    prepareAssignTask: makeTool(),
+    linear_list_issues: makeTool(),
+    prepare_linear_create_issue: makeTool(),
+    prepare_linear_update_issue: makeTool(),
     prepareImplementTask: makeTool(),
     prepareCompanyBrainIngestion: makeTool(),
     searchCompanyBrain: makeTool(),
     getCompanyBrainIngestionStatus: makeTool(),
     confirmAction: makeTool(),
-    getOverdueTasks: makeTool(),
-    searchTasks: makeTool(),
-    getRecentActivity: makeTool(),
     listVercelProjects: makeTool(),
     listVercelDeployments: makeTool(),
     getVercelDeployment: makeTool(),
@@ -138,13 +127,6 @@ describe('ChatService smart routing', () => {
     posthogWebAnalyticsDigest: makeTool(),
     posthogLlmCostSummary: makeTool(),
     posthogSearchDocs: makeTool(),
-    getSlackConversations: makeTool(),
-    searchSlackMessages: makeTool(),
-    listSlackChannels: makeTool(),
-    getSlackChannelInfo: makeTool(),
-    listSlackUsers: makeTool(),
-    getSlackUserInfo: makeTool(),
-    getSlackThreadReplies: makeTool(),
     prepareSendSlackMessage: makeTool(),
     sendSlackMessage: makeTool(),
     webSearch: makeTool(),
@@ -196,9 +178,6 @@ describe('ChatService smart routing', () => {
       isSupportedFileType: jest.fn().mockReturnValue(false),
       extractText: jest.fn(),
     };
-    service.contextGraph = {
-      publishChatCompleted: jest.fn().mockResolvedValue(undefined),
-    };
     service.webSearchClient = {
       buildWebSearchTools: jest.fn().mockReturnValue({}),
     };
@@ -215,7 +194,6 @@ describe('ChatService smart routing', () => {
       listMemoryTools: jest.fn().mockResolvedValue([]),
     };
     service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
-      activeTaskProvider: 'COLLABUTE',
       hasSlackConnected: true,
       hasVercelConnected: true,
       hasPosthogConnected: true,
@@ -252,7 +230,6 @@ describe('ChatService smart routing', () => {
       },
       { lastIntent: 'posthog' },
       {
-        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: true,
@@ -299,7 +276,6 @@ describe('ChatService smart routing', () => {
       },
       { lastIntent: 'posthog' },
       {
-        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
@@ -333,7 +309,6 @@ describe('ChatService smart routing', () => {
       },
       {},
       {
-        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
@@ -358,11 +333,10 @@ describe('ChatService smart routing', () => {
       'conversation-1',
       {
         primaryIntent: 'general',
-        selectedTools: ['posthogAskAnalytics', 'posthogListProjects', 'getMyTasks'],
+        selectedTools: ['posthogAskAnalytics', 'posthogListProjects', 'linear_list_issues'],
       },
       {},
       {
-        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
@@ -388,11 +362,10 @@ describe('ChatService smart routing', () => {
       'conversation-1',
       {
         primaryIntent: 'general',
-        selectedTools: ['getMyTasks'],
+        selectedTools: ['linear_list_issues'],
       },
       {},
       {
-        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
@@ -423,10 +396,106 @@ describe('ChatService smart routing', () => {
     expect(plan.routeReason).toBe('rule:task_mutation');
     expect(plan.retryMode).toBe('none');
     expect(plan.selectedTools).toEqual(
-      expect.arrayContaining(['prepareCreateTask', 'prepareBulkCreateTasks']),
+      expect.arrayContaining(['prepare_linear_create_issue', 'confirmAction']),
     );
     expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['sendSlackMessage']));
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  describe('forced tool call on task turns without Linear', () => {
+    const withoutLinear = Object.fromEntries(
+      Object.entries(allTools).filter(([name]) => !name.includes('linear')),
+    );
+    type PlanForTest = {
+      routeReason: string;
+      candidateIntents: string[];
+      selectedTools: string[];
+    };
+    const routing = () =>
+      service as unknown as {
+        planToolsForMessage: (
+          message: string,
+          context: Record<string, unknown>,
+          tools: Record<string, ToolDefinition>,
+        ) => Promise<PlanForTest>;
+        shouldRequireToolCallForPlan: (
+          message: string,
+          plan: PlanForTest,
+          tools: Record<string, ToolDefinition>,
+        ) => boolean;
+      };
+    const requiresToolCall = async (
+      message: string,
+      tools: Record<string, ToolDefinition> = withoutLinear,
+    ) => {
+      const plan = await routing().planToolsForMessage(message, {}, tools);
+      const forced = routing().shouldRequireToolCallForPlan(message, plan, tools);
+      return { plan, forced };
+    };
+
+    it('does not force prepareImplementTask for a non-code task', async () => {
+      const { plan, forced } = await requiresToolCall(
+        'create a task to email the vendor about pricing',
+      );
+
+      expect(plan.routeReason).toBe('rule:task_mutation');
+      expect(plan.selectedTools).toContain('prepareImplementTask');
+      expect(forced).toBe(false);
+    });
+
+    it('still forces the tool call for code work', async () => {
+      const { plan, forced } = await requiresToolCall(
+        'create a task to fix the login redirect bug in the auth service',
+      );
+
+      expect(plan.routeReason).toBe('rule:task_mutation');
+      expect(plan.selectedTools).toContain('prepareImplementTask');
+      expect(forced).toBe(true);
+    });
+
+    it('still forces the tool call when a Linear write tool is offered', async () => {
+      const { plan, forced } = await requiresToolCall(
+        'create a task to email the vendor about pricing',
+        allTools,
+      );
+
+      expect(plan.selectedTools).toContain('prepare_linear_create_issue');
+      expect(forced).toBe(true);
+    });
+  });
+
+  describe('system prompt sections', () => {
+    const buildSections = (toolNames: string[]) =>
+      (
+        service as unknown as {
+          buildSystemPromptSections: (tools: Record<string, ToolDefinition>) => {
+            capabilities: string;
+            toolGuidance: string;
+            conditionalSections: string;
+          };
+        }
+      ).buildSystemPromptSections(Object.fromEntries(toolNames.map((name) => [name, makeTool()])));
+
+    it('leaves out the coding-agent and Slack sections when only confirmAction is present', () => {
+      const sections = buildSections(['confirmAction', 'prepareCreateCalendarEvent']);
+      const prompt = Object.values(sections).join('\n');
+
+      expect(prompt).not.toContain('Handing code changes to a coding agent');
+      expect(prompt).not.toContain('## Slack Rules');
+    });
+
+    it('adds them when their tools are present', () => {
+      const sections = buildSections([
+        'confirmAction',
+        'prepareImplementTask',
+        'prepareSendSlackMessage',
+      ]);
+      const prompt = Object.values(sections).join('\n');
+
+      expect(prompt).toContain('Handing code changes to a coding agent');
+      expect(prompt).toContain('## Slack Rules');
+      expect(prompt).toContain("If search_tools finds none, Linear isn't connected");
+    });
   });
 
   it('gives createArtifact to a file request inside a meeting chat', async () => {
@@ -493,7 +562,7 @@ describe('ChatService smart routing', () => {
     expect(plan.routeReason).toBe('rule:task_mutation');
     expect(plan.retryMode).toBe('none');
     expect(plan.selectedTools).toEqual(
-      expect.arrayContaining(['prepareUpdateTask', 'confirmAction']),
+      expect.arrayContaining(['prepare_linear_update_issue', 'confirmAction']),
     );
   });
 
@@ -505,7 +574,7 @@ describe('ChatService smart routing', () => {
     expect(plan.intent).toBe('task');
     expect(plan.candidateIntents).toContain('task');
     expect(plan.selectedTools).toEqual(
-      expect.arrayContaining(['prepareUpdateTask', 'prepareAssignTask']),
+      expect.arrayContaining(['linear_list_issues', 'prepare_linear_update_issue']),
     );
   });
 
@@ -514,18 +583,17 @@ describe('ChatService smart routing', () => {
       userContext,
       {
         fetchWorkspaceContext: allTools.fetchWorkspaceContext,
-        getTaskCreationContext: allTools.getTaskCreationContext,
-        prepareCreateTask: allTools.prepareCreateTask,
-        prepareBulkCreateTasks: allTools.prepareBulkCreateTasks,
+        prepareImplementTask: allTools.prepareImplementTask,
         confirmAction: allTools.confirmAction,
       },
       null,
     ) as string;
 
-    expect(prompt).toContain('Collabute task management');
+    expect(prompt).toContain('Collabute keeps no task list of its own');
     expect(prompt).toContain('connect Linear in Settings › Connectors');
     expect(prompt).not.toContain('Linear Connector Rules');
-    expect(prompt).toContain('prepareCreateTask');
+    expect(prompt).toContain('prepareImplementTask');
+    expect(prompt).not.toContain('prepareCreateTask');
     expect(prompt).toContain('Context: User (user@example.com) at Org.');
     expect(prompt).not.toContain('{{userName}}');
     expect(prompt).not.toContain('sendSlackMessage');
@@ -536,9 +604,7 @@ describe('ChatService smart routing', () => {
       userContext,
       {
         fetchWorkspaceContext: allTools.fetchWorkspaceContext,
-        getTaskCreationContext: allTools.getTaskCreationContext,
-        prepareCreateTask: allTools.prepareCreateTask,
-        prepareBulkCreateTasks: allTools.prepareBulkCreateTasks,
+        prepareImplementTask: allTools.prepareImplementTask,
         confirmAction: allTools.confirmAction,
         listVercelProjects: allTools.listVercelProjects,
         listVercelDeployments: allTools.listVercelDeployments,
@@ -573,7 +639,7 @@ describe('ChatService smart routing', () => {
     ).formatSlackConnectionError(
       '401 Unauthorized: INTERNAL_SERVICE_KEY mismatch between meeting-service and communication-service',
     );
-    const uiResult = service.buildUiToolResult('listSlackChannels', {
+    const uiResult = service.buildUiToolResult('prepareSendSlackMessage', {
       type: 'slack_channels',
       error: message,
     });
@@ -591,7 +657,7 @@ describe('ChatService smart routing', () => {
       .mockResolvedValueOnce(JSON.stringify({ isCasual: false, intent: 'task' }))
       .mockResolvedValueOnce(
         JSON.stringify({
-          tools: ['prepareBulkCreateTasks', 'getTaskCreationContext', 'listVercelProjects'],
+          tools: ['prepare_linear_create_issue', 'listVercelProjects'],
         }),
       );
 
@@ -610,20 +676,14 @@ describe('ChatService smart routing', () => {
     expect(plan.candidateIntents).toEqual(expect.arrayContaining(['task', 'vercel']));
     expect(plan.eligibleToolNames).toEqual(
       expect.arrayContaining([
-        'prepareCreateTask',
-        'prepareBulkCreateTasks',
-        'getTaskCreationContext',
+        'prepare_linear_create_issue',
         'listVercelProjects',
         'listVercelDeployments',
         'getVercelDeployment',
       ]),
     );
     expect(plan.selectedTools).toEqual(
-      expect.arrayContaining([
-        'prepareBulkCreateTasks',
-        'getTaskCreationContext',
-        'listVercelProjects',
-      ]),
+      expect.arrayContaining(['prepare_linear_create_issue', 'listVercelProjects']),
     );
     expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
   });
@@ -645,11 +705,11 @@ describe('ChatService smart routing', () => {
         'getVercelDeployment',
       ]),
     );
-    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepareCreateTask']));
+    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepare_linear_create_issue']));
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
-  it('routes broad Slack observation requests to Slack reads without workspace memory', async () => {
+  it('routes Slack requests to the Slack send tool without workspace memory', async () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }
     ).planToolsForMessage('what are your observations from my slack channel?', {}, allTools);
@@ -661,17 +721,7 @@ describe('ChatService smart routing', () => {
     expect(plan.retryMode).toBe('none');
     expect(plan.candidateIntents).toEqual(['slack']);
     expect(plan.eligibleToolNames).not.toContain('fetchWorkspaceContext');
-    expect(plan.selectedTools).toEqual([
-      'getSlackConversations',
-      'searchSlackMessages',
-      'listSlackChannels',
-      'getSlackChannelInfo',
-      'listSlackUsers',
-      'getSlackUserInfo',
-      'getSlackThreadReplies',
-      'prepareSendSlackMessage',
-      'confirmAction',
-    ]);
+    expect(plan.selectedTools).toEqual(['prepareSendSlackMessage', 'confirmAction']);
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
@@ -693,7 +743,7 @@ describe('ChatService smart routing', () => {
         'posthogRunQuery',
       ]),
     );
-    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepareCreateTask']));
+    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepare_linear_create_issue']));
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
@@ -719,7 +769,7 @@ describe('ChatService smart routing', () => {
         'posthogRunQuery',
       ]),
     );
-    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepareCreateTask']));
+    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepare_linear_create_issue']));
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
@@ -739,14 +789,14 @@ describe('ChatService smart routing', () => {
     expect(plan.selectedTools).toEqual(
       expect.arrayContaining(['posthogListProjects', 'posthogAskAnalytics']),
     );
-    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepareCreateTask']));
+    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['prepare_linear_create_issue']));
     expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
   });
 
   it('keeps task tools available when a task request mentions another provider', async () => {
     service.aiService.generateChatText.mockResolvedValueOnce(
       JSON.stringify({
-        tools: ['prepareCreateTask', 'getTaskCreationContext', 'listVercelProjects'],
+        tools: ['prepare_linear_create_issue', 'listVercelProjects'],
       }),
     );
 
@@ -759,10 +809,10 @@ describe('ChatService smart routing', () => {
     expect(plan.routeReason).toContain('provider_mentions:vercel');
     expect(plan.candidateIntents).toEqual(expect.arrayContaining(['task', 'vercel']));
     expect(plan.eligibleToolNames).toEqual(
-      expect.arrayContaining(['prepareCreateTask', 'getTaskCreationContext', 'listVercelProjects']),
+      expect.arrayContaining(['prepare_linear_create_issue', 'listVercelProjects']),
     );
     expect(plan.selectedTools).toEqual(
-      expect.arrayContaining(['prepareCreateTask', 'getTaskCreationContext', 'listVercelProjects']),
+      expect.arrayContaining(['prepare_linear_create_issue', 'listVercelProjects']),
     );
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
@@ -822,7 +872,6 @@ describe('ChatService smart routing', () => {
       undefined,
       undefined,
       {
-        activeTaskProvider: 'COLLABUTE',
         hasSlackConnected: false,
         hasVercelConnected: false,
         hasPosthogConnected: false,
@@ -960,7 +1009,6 @@ describe('ChatService smart routing', () => {
       ttl: jest.fn().mockResolvedValue(60),
     };
     const settings: OrganizationToolSettings = {
-      activeTaskProvider: 'COLLABUTE',
       hasSlackConnected: false,
       hasVercelConnected: false,
       hasPosthogConnected: false,
@@ -1038,7 +1086,6 @@ describe('ChatService smart routing', () => {
         undefined,
         session,
         {
-          activeTaskProvider: 'COLLABUTE',
           hasSlackConnected: false,
           hasVercelConnected: false,
           hasPosthogConnected: false,
@@ -1309,7 +1356,6 @@ describe('ChatService smart routing', () => {
       beforeEach(() => {
         service.buildTools = jest.fn(realBuildTools);
         service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
-          activeTaskProvider: 'COLLABUTE',
           hasSlackConnected: false,
           hasVercelConnected: false,
           hasPosthogConnected: false,
@@ -1445,7 +1491,7 @@ describe('ChatService smart routing', () => {
         'fetchWorkspaceContext',
         'getRecentMeetings',
         'getUpcomingCalendarEvents',
-        'getProjectStatus',
+        'linear_list_issues',
       ]),
     );
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
@@ -1474,13 +1520,12 @@ describe('ChatService smart routing', () => {
         'getMeetingTranscript',
         'getUpcomingCalendarEvents',
         'getCalendarEventsForDate',
-        'searchTasks',
-        'getMyTasks',
+        'linear_list_issues',
       ]),
     );
     expect(plan.selectedTools).not.toContain('fetchWorkspaceContext');
     expect(plan.selectedTools).not.toContain('prepareCreateCalendarEvent');
-    expect(plan.selectedTools).not.toContain('prepareCreateTask');
+    expect(plan.selectedTools).not.toContain('prepare_linear_create_issue');
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
@@ -1491,7 +1536,7 @@ describe('ChatService smart routing', () => {
 
     expect(plan.routeReason).toBe('rule:event_prep');
     expect(plan.selectedTools).toEqual(
-      expect.arrayContaining(['searchMeetings', 'getUpcomingCalendarEvents', 'searchTasks']),
+      expect.arrayContaining(['searchMeetings', 'getUpcomingCalendarEvents', 'linear_list_issues']),
     );
     expect(plan.selectedTools).not.toContain('fetchWorkspaceContext');
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
@@ -1523,12 +1568,12 @@ describe('ChatService smart routing', () => {
         'getMeetingSummary',
         'getMeetingTranscript',
         'getUpcomingCalendarEvents',
-        'getMyTasks',
+        'linear_list_issues',
       ]),
     );
     expect(plan.selectedTools).not.toContain('fetchWorkspaceContext');
-    expect(plan.selectedTools).not.toContain('prepareCreateTask');
-    expect(plan.selectedTools).not.toContain('getSlackConversations');
+    expect(plan.selectedTools).not.toContain('prepare_linear_create_issue');
+    expect(plan.selectedTools).not.toContain('prepareSendSlackMessage');
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
 
     const restrictToWarmStart = (
@@ -1577,7 +1622,9 @@ describe('ChatService smart routing', () => {
     );
 
     expect(plan.routeReason).toBe('rule:routine_preview');
-    expect(plan.selectedTools).toEqual(expect.arrayContaining(['getMeetingSummary', 'getMyTasks']));
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['getMeetingSummary', 'linear_list_issues']),
+    );
     expect(plan.selectedTools).not.toContain('fetchWorkspaceContext');
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
@@ -1593,7 +1640,7 @@ describe('ChatService smart routing', () => {
 
     expect(plan.intent).toBe('task');
     expect(plan.routeReason).toBe('rule:single_candidate:task');
-    expect(plan.selectedTools).toContain('prepareCreateTask');
+    expect(plan.selectedTools).toContain('prepare_linear_create_issue');
     expect(plan.selectedTools).not.toContain('searchMeetings');
     expect(plan.selectedTools).not.toContain('getUpcomingCalendarEvents');
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
@@ -1642,55 +1689,33 @@ describe('ChatService smart routing', () => {
     );
   });
 
-  it('uses native Collabute tasks for project status without a Linear/Jira connect prompt', async () => {
-    const previousTaskServiceUrl = process.env.TASK_SERVICE_URL;
-    const previousInternalKey = process.env.INTERNAL_SERVICE_KEY;
-    process.env.TASK_SERVICE_URL = 'http://task-service.test';
-    process.env.INTERNAL_SERVICE_KEY = 'internal-key';
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        total: 2,
-        byStatus: { TODO: 1, IN_PROGRESS: 1 },
-        byPriority: { HIGH: 1, MEDIUM: 1 },
-        overdue: 0,
-      }),
-    });
-    const previousFetch = global.fetch;
-    global.fetch = fetchMock as typeof fetch;
-
-    try {
-      const result = await (
-        service as unknown as { executeProjectStatusTool: Function }
-      ).executeProjectStatusTool(userContext);
-
-      expect(result).toEqual({
-        type: 'project_status',
-        stats: {
-          total: 2,
-          byStatus: { TODO: 1, IN_PROGRESS: 1 },
-          byPriority: { HIGH: 1, MEDIUM: 1 },
-          overdue: 0,
-        },
-      });
-      expect(result.type).not.toBe('connect_prompt');
-      expect(fetchMock).toHaveBeenCalledWith(
-        'http://task-service.test/external-tasks/stats?providerType=COLLABUTE',
-        expect.objectContaining({ headers: expect.any(Object) }),
-      );
-    } finally {
-      global.fetch = previousFetch;
-      if (previousInternalKey === undefined) {
-        delete process.env.INTERNAL_SERVICE_KEY;
-      } else {
-        process.env.INTERNAL_SERVICE_KEY = previousInternalKey;
-      }
-      if (previousTaskServiceUrl === undefined) {
-        delete process.env.TASK_SERVICE_URL;
-      } else {
-        process.env.TASK_SERVICE_URL = previousTaskServiceUrl;
-      }
+  it('builds no task-service or Slack-read tools', () => {
+    const tools = buildRealTools();
+    for (const removed of [
+      'getTaskSuggestions',
+      'getProjectStatus',
+      'getTaskCreationContext',
+      'linear_list_issues',
+      'getRecentActivity',
+      'getOverdueTasks',
+      'searchTasks',
+      'prepareCreateTask',
+      'prepareBulkCreateTasks',
+      'prepareUpdateTask',
+      'prepareBulkUpdateTasks',
+      'prepareAssignTask',
+      'getSlackConversations',
+      'searchSlackMessages',
+      'listSlackChannels',
+      'getSlackChannelInfo',
+      'listSlackUsers',
+      'getSlackUserInfo',
+      'getSlackThreadReplies',
+    ]) {
+      expect(tools).not.toHaveProperty(removed);
     }
+    expect(tools).toHaveProperty('prepareSendSlackMessage');
+    expect(tools).toHaveProperty('prepareImplementTask');
   });
 
   it('publishes provider-compatible built-in tool schemas without regex lookaround', () => {
@@ -1826,7 +1851,7 @@ describe('ChatService smart routing', () => {
       analytics: { properties: { primaryIntent: string } };
     };
     expect(request.activeTools).toContain('prepareCompanyBrainIngestion');
-    expect(request.activeTools).not.toContain('prepareCreateTask');
+    expect(request.activeTools).not.toContain('prepare_linear_create_issue');
     expect(request.toolChoice).toBe('required');
     expect(request.analytics.properties.primaryIntent).toBe('meeting');
     expect(service.saveConversationHistory).toHaveBeenCalledWith(
@@ -1876,92 +1901,6 @@ describe('ChatService smart routing', () => {
     expect(serialized.match(/Speaker A: exact pasted body/g)).toHaveLength(1);
   });
 
-  it('rejects invalid assignee emails before resolving or preparing a task', async () => {
-    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
-    service.maybeAutoExecutePreparedTaskAction = jest.fn(
-      (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
-        preview,
-    );
-    const tools = buildRealTools();
-
-    const result = await tools.prepareCreateTask.execute({
-      title: 'Prepare launch',
-      assigneeEmail: 'not-an-email',
-    });
-
-    expect(result).toMatchObject({
-      type: 'task_preview',
-      error: 'Assignee email must be valid',
-    });
-    expect(service.resolveAssigneeExternalId).not.toHaveBeenCalled();
-    expect(service.maybeAutoExecutePreparedTaskAction).not.toHaveBeenCalled();
-  });
-
-  it('normalizes a valid assignee email before task resolution', async () => {
-    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
-    service.maybeAutoExecutePreparedTaskAction = jest.fn(
-      (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
-        preview,
-    );
-    const tools = buildRealTools();
-
-    const result = await tools.prepareCreateTask.execute({
-      title: 'Prepare launch',
-      assigneeEmail: '  Owner@Example.COM  ',
-    });
-
-    expect(service.resolveAssigneeExternalId).toHaveBeenCalledWith(
-      userContext.organizationId,
-      userContext.userId,
-      'owner@example.com',
-      'COLLABUTE',
-    );
-    expect(result).toMatchObject({
-      type: 'task_preview',
-      task: { assigneeEmail: 'owner@example.com' },
-    });
-  });
-
-  it('rejects invalid assignee emails in bulk task preparation', async () => {
-    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
-    service.maybeAutoExecutePreparedTaskAction = jest.fn(
-      (_userContext: UserContext, _pendingId: string, _pending: unknown, preview: unknown) =>
-        preview,
-    );
-    const tools = buildRealTools();
-
-    const result = await tools.prepareBulkCreateTasks.execute({
-      tasks: [{ title: 'Prepare launch', assigneeEmail: 'not-an-email' }],
-    });
-
-    expect(result).toMatchObject({
-      type: 'bulk_task_preview',
-      error: 'Task 1 assignee email must be valid',
-    });
-    expect(service.resolveAssigneeExternalId).not.toHaveBeenCalled();
-  });
-
-  it('rejects an invalid assignment email before fetching task data', async () => {
-    service.resolveTaskId = jest.fn().mockResolvedValue({
-      taskId: 'task-1',
-      taskKey: 'ENG-1',
-    });
-    service.resolveAssigneeExternalId = jest.fn().mockResolvedValue(null);
-    const tools = buildRealTools();
-
-    const result = await tools.prepareAssignTask.execute({
-      taskIdentifier: 'ENG-1',
-      assigneeEmail: 'not-an-email',
-    });
-
-    expect(result).toMatchObject({
-      type: 'task_preview',
-      error: 'Assignee email must be valid',
-    });
-    expect(service.resolveTaskId).not.toHaveBeenCalled();
-    expect(service.resolveAssigneeExternalId).not.toHaveBeenCalled();
-  });
-
   it('streams deterministic task routes without buffering for retry', async () => {
     service.aiService.streamChatWithTools.mockReturnValueOnce(
       makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the tasks.' }, { type: 'done' }]),
@@ -1983,7 +1922,7 @@ describe('ChatService smart routing', () => {
     };
 
     expect(Object.keys(firstCall.tools)).toEqual(
-      expect.arrayContaining(['prepareCreateTask', 'prepareBulkCreateTasks']),
+      expect.arrayContaining(['prepare_linear_create_issue', 'confirmAction']),
     );
     expect(firstCall.toolChoice).toBe('required');
     expect(events).toEqual(
@@ -2022,8 +1961,7 @@ describe('ChatService smart routing', () => {
 
     expect(Object.keys(firstCall.tools)).toEqual(
       expect.arrayContaining([
-        'prepareCreateTask',
-        'getTaskCreationContext',
+        'prepare_linear_create_issue',
         'webSearch',
         'fetchWebPage',
       ]),
@@ -2302,7 +2240,7 @@ describe('ChatService smart routing', () => {
           type: 'tool_call',
           toolCall: {
             id: 'tool-1',
-            name: 'getMyTasks',
+            name: 'linear_list_issues',
             arguments: { limit: 10 },
           },
         },
@@ -2310,7 +2248,7 @@ describe('ChatService smart routing', () => {
           type: 'tool_result',
           toolResult: {
             id: 'tool-1',
-            name: 'getMyTasks',
+            name: 'linear_list_issues',
             result: {
               type: 'connect_prompt',
               notConnected: true,
@@ -2349,7 +2287,7 @@ describe('ChatService smart routing', () => {
 
     expect(events).toEqual(
       expect.arrayContaining([
-        { type: 'tool_result', content: undefined, error: undefined, toolResultName: 'getMyTasks' },
+        { type: 'tool_result', content: undefined, error: undefined, toolResultName: 'linear_list_issues' },
         {
           type: 'chunk',
           content: 'I can help with that, but Linear or Jira isn\'t connected yet. Connect it and I\'ll continue.',
@@ -2382,7 +2320,7 @@ describe('ChatService smart routing', () => {
           type: 'tool_call',
           toolCall: {
             id: 'tool-1',
-            name: 'getMyTasks',
+            name: 'linear_list_issues',
             arguments: { limit: 10 },
           },
         },
@@ -2390,7 +2328,7 @@ describe('ChatService smart routing', () => {
           type: 'tool_result',
           toolResult: {
             id: 'tool-1',
-            name: 'getMyTasks',
+            name: 'linear_list_issues',
             result: {
               type: 'connect_prompt',
               notConnected: true,
@@ -2453,7 +2391,7 @@ describe('ChatService smart routing', () => {
 
     expect(events).toEqual(
       expect.arrayContaining([
-        { type: 'tool_result', content: undefined, error: undefined, toolResultName: 'getMyTasks' },
+        { type: 'tool_result', content: undefined, error: undefined, toolResultName: 'linear_list_issues' },
         {
           type: 'tool_result',
           content: undefined,
@@ -2494,7 +2432,7 @@ describe('ChatService smart routing', () => {
             name: 'listVercelProjects',
             result: {
               error:
-                "Model tried to call unavailable tool 'prepareBulkCreateTasks'. Available tools: listVercelProjects.",
+                "Model tried to call unavailable tool 'prepare_linear_update_issue'. Available tools: listVercelProjects.",
             },
           },
         },
@@ -2521,7 +2459,7 @@ describe('ChatService smart routing', () => {
     };
 
     expect(Object.keys(firstCall.tools)).toEqual(
-      expect.arrayContaining(['prepareBulkCreateTasks', 'listVercelProjects']),
+      expect.arrayContaining(['prepare_linear_create_issue', 'listVercelProjects']),
     );
     expect(events).toEqual(
       expect.arrayContaining([
@@ -2574,7 +2512,6 @@ describe('ChatService smart routing', () => {
   });
 
   const disconnectedPosthogSettings = {
-    activeTaskProvider: 'COLLABUTE' as const,
     hasSlackConnected: true,
     hasVercelConnected: true,
     hasPosthogConnected: false,
@@ -2844,9 +2781,9 @@ describe('ChatService code-work routing', () => {
   };
   const allTools: Record<string, ToolDefinition> = {
     fetchWorkspaceContext: makeTool(),
-    prepareCreateTask: makeTool(),
+    prepare_linear_create_issue: makeTool(),
     prepareImplementTask: makeTool(),
-    prepareUpdateTask: makeTool(),
+    prepare_linear_update_issue: makeTool(),
     confirmAction: makeTool(),
     githubListRepositories: makeTool(),
     githubProposeAction: makeTool(),
