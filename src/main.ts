@@ -1,3 +1,4 @@
+import { requestTimeZoneMiddleware } from './common/time-zone/request-time-zone';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { serve } from 'inngest/express';
@@ -84,6 +85,8 @@ async function bootstrap() {
 
   app.use(helmet());
   app.use(cookieParser());
+  // The Mac app sends the user's own time zone; Flow reads times as local to it.
+  app.use(requestTimeZoneMiddleware);
   app.use((req: Request, res: Response, next: NextFunction) => {
     const isAudioChunkUpload = /^\/meetings\/[^/]+\/audio\/chunks(?:[/?#]|$)/.test(req.url);
     json({ limit: isAudioChunkUpload ? '25mb' : '1mb' })(req, res, next);
