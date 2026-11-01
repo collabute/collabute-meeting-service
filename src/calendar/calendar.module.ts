@@ -16,7 +16,7 @@ import {
   CommunicationServiceClient,
 } from '../common';
 import { BriefingModule } from '../briefing';
-import { CalendarCaptureOutboxRepository } from '../capture/persistence/calendar-capture-outbox.repository';
+import { CalendarEventTombstoneRepository } from './calendar-event-tombstone.repository';
 import { CaldavCredentialsClient } from './providers/caldav/caldav-credentials.client';
 import { CaldavSyncService } from './providers/caldav/caldav-sync.service';
 import { CaldavWriteService } from './providers/caldav/caldav-write.service';
@@ -43,7 +43,7 @@ import { BookingWebhookController } from './bookings/booking-webhook.controller'
     CalendarNotificationService,
     MeetingPrepService,
     CalendarAvatarService,
-    CalendarCaptureOutboxRepository,
+    CalendarEventTombstoneRepository,
     CaldavCredentialsClient,
     CaldavSyncService,
     CaldavWriteService,
@@ -60,7 +60,7 @@ import { BookingWebhookController } from './bookings/booking-webhook.controller'
   exports: [
     CalendarSyncService,
     CalendarNotificationService,
-    CalendarCaptureOutboxRepository,
+    CalendarEventTombstoneRepository,
     CaldavSyncService,
     CaldavWriteService,
     BookingSyncService,

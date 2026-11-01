@@ -223,7 +223,7 @@ describe('InternalAuthGuard', () => {
           version: 2,
           audience: 'meeting',
           method: 'POST',
-          path: '/meeting-capture/browser',
+          path: '/meeting-capture/browser/speaker-observations',
           jti: 'request-browser-1',
           userId,
           organizationId,
@@ -240,7 +240,7 @@ describe('InternalAuthGuard', () => {
             .digest('hex'),
         }),
       },
-      { method: 'POST', originalUrl: '/meeting-capture/browser' },
+      { method: 'POST', originalUrl: '/meeting-capture/browser/speaker-observations' },
     );
     expect(guard.canActivate(context)).toBe(true);
     expect(

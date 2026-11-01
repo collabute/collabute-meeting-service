@@ -13,9 +13,7 @@ import {
   recoverCaptureOwnershipAtomically,
   resolvePreferredCaptureMode,
 } from '../../database/schema/meeting-capture.contracts';
-import { BotOwnershipFence } from './bot-ownership-fence';
-import { BotCommandOwnershipGuard } from './bot-command-fence';
-import { assertTrustedBotProvenance } from './trusted-provenance';
+import { assertTrustedCaptureProvenance } from './trusted-provenance';
 import { CaptureOwnershipService, SAFE_OFF_OWNERSHIP_ROLLOUT } from './ownership.service';
 
 const token = 't'.repeat(32);
@@ -178,7 +176,7 @@ describe('capture ownership core', () => {
     expect(settled.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
   });
 
-  it('rejects cross-mode recovery and LEGACY bot provenance', () => {
+  it('rejects cross-mode recovery and LEGACY provenance', () => {
     const current = {
       ...claimCaptureOwnership(null, {
         expectedGeneration: 0,
@@ -204,7 +202,7 @@ describe('capture ownership core', () => {
       }),
     ).toThrow('cross-mode handoff');
     expect(() =>
-      assertTrustedBotProvenance({
+      assertTrustedCaptureProvenance({
         trusted: true,
         organizationId: 'org-1',
         userId: 'user-1',
@@ -216,75 +214,10 @@ describe('capture ownership core', () => {
         installationIdSha256: null,
         requestId: null,
       } as never),
-    ).toThrow('Trusted bot capture provenance');
+    ).toThrow('Trusted capture provenance');
   });
 
-  it('compensates a provider create when activation loses ownership', async () => {
-    const ownership = {
-      activate: jest.fn().mockRejectedValue(new Error('CAS lost')),
-    };
-    const fence = new BotOwnershipFence(ownership as never);
-    const attempt = { providerAttemptId: 'provider-1', botSessionId: 'session-1' };
-    const compensate = jest.fn().mockResolvedValue(undefined);
-    await expect(
-      fence.createProviderAttempt({
-        claim: {
-          ownershipId: 'own-1',
-          organizationId: 'org-1',
-          occurrenceId: 'occ-1',
-          canonicalTargetSha256: 'a'.repeat(64),
-          state: 'CLAIMED',
-          ownerMode: 'BOT',
-          ownerSurface: 'WEB',
-          generation: 1,
-          leaseExpiresAt: new Date(now.getTime() + 45_000),
-          leaseToken: token,
-        },
-        create: async () => attempt,
-        compensateCancel: compensate,
-        provenance: {
-          trusted: true,
-          organizationId: 'org-1',
-          userId: 'user-1',
-          membershipId: 'member-1',
-          clientSessionId: 'capture-session-1',
-          provenanceVersion: 1,
-          provenanceExpiresAt: new Date('2099-01-01T00:00:00.000Z'),
-          surface: 'WEB',
-          installationIdSha256: null,
-          requestId: 'request-1',
-        },
-        now,
-      }),
-    ).rejects.toThrow('CAS lost');
-    expect(compensate).toHaveBeenCalledWith(attempt);
-  });
-
-  it('allows legacy commands only in shadow and denies them when enforced', async () => {
-    const guard = new BotCommandOwnershipGuard({ assertFence: jest.fn() } as never);
-    const legacy = {
-      commandId: 'command-1',
-      organizationId: 'org-1',
-      sessionId: null,
-      calendarEventId: null,
-      occurrenceId: null,
-      expectedOwnershipGeneration: null,
-      actorUserId: null,
-      type: 'PLAN',
-      targetKind: 'MANUAL',
-      idempotencyKey: 'key',
-      requestPayload: { meetingUrl: 'https://meet.google.com/abc-defg-hij' },
-      leaseGeneration: 1,
-    } as const;
-    await expect(guard.assertClaim(legacy, { enforced: false, shadow: true, now })).resolves.toBe(
-      false,
-    );
-    await expect(guard.assertClaim(legacy, { enforced: true, shadow: false, now })).rejects.toThrow(
-      'Legacy capture command',
-    );
-  });
-
-  it('keeps shadow mode provider-safe while duplicate calendar copies converge', async () => {
+  it('converges duplicate calendar copies onto one occurrence', async () => {
     const repository = {
       loadPreferenceAndControls: jest.fn().mockResolvedValue({ preference: null, controls: null }),
       resolveOccurrence: jest.fn().mockResolvedValue({ id: 'occurrence-1' }),
@@ -320,105 +253,6 @@ describe('capture ownership core', () => {
       cohortKey: 'stable-key',
     });
     expect(first.occurrenceId).toBe(second.occurrenceId);
-    expect(first.providerAllowed).toBe(false);
-    await expect(
-      service.claimBot({
-        provenance,
-        occurrenceId: first.occurrenceId,
-        canonicalTargetSha256: 'a'.repeat(64),
-        expectedGeneration: 0,
-        decision: first,
-        now,
-      }),
-    ).resolves.toBeNull();
-  });
-
-  it('honors the persisted all-eligible policy for an explicit desktop bot action', async () => {
-    const repository = {
-      loadPreferenceAndControls: jest.fn().mockResolvedValue({ preference: null, controls: null }),
-      resolveOccurrence: jest.fn().mockResolvedValue({ id: 'occurrence-1' }),
-    };
-    const service = new CaptureOwnershipService(repository as never, {
-      masterEnabled: true,
-      shadowMode: false,
-      providerEnabled: true,
-      webBotEnabled: true,
-      desktopBotEnabled: true,
-    });
-    const provenance = {
-      trusted: true,
-      organizationId: 'org-1',
-      userId: 'user-1',
-      membershipId: 'member-1',
-      clientSessionId: 'desktop-session-1',
-      provenanceVersion: 1,
-      provenanceExpiresAt: new Date('2099-01-01T00:00:00.000Z'),
-      surface: 'DESKTOP',
-      installationIdSha256: null,
-      requestId: 'request-1',
-    } as const;
-    const decision = await service.resolveDecision({
-      provenance,
-      cohortKey: provenance.clientSessionId,
-      allowOptedInDesktopBot: true,
-      occurrence: {
-        organizationId: provenance.organizationId,
-        meetingUrl: 'https://meet.google.com/abc-defg-hij',
-        scheduledAnchor: now,
-        desiredMode: 'BOT',
-        decisionSource: 'USER_PREFERENCE',
-      },
-    });
-
-    expect(decision).toMatchObject({
-      mode: 'BOT',
-      decisionSource: 'USER_PREFERENCE',
-      providerAllowed: true,
-    });
-  });
-
-  it('uses explicit two-phase bot release and never recovers cross-mode', async () => {
-    const order: string[] = [];
-    const ownership = {
-      beginBotToLocalRelease: jest.fn(async () => {
-        order.push('RELEASING');
-      }),
-      finishRelease: jest.fn(async () => {
-        order.push('RELEASED');
-      }),
-    };
-    const fence = new BotOwnershipFence(ownership as never);
-    await fence.handoffToLocal({
-      claim: {
-        ownershipId: 'own-1',
-        organizationId: 'org-1',
-        occurrenceId: 'occ-1',
-        canonicalTargetSha256: 'a'.repeat(64),
-        state: 'ACTIVE',
-        ownerMode: 'BOT',
-        ownerSurface: 'WEB',
-        generation: 1,
-        leaseExpiresAt: new Date(now.getTime() + 45_000),
-        leaseToken: token,
-      },
-      botSessionId: 'session-1',
-      provenance: {
-        trusted: true,
-        organizationId: 'org-1',
-        userId: 'user-1',
-        membershipId: 'member-1',
-        clientSessionId: 'capture-session-1',
-        provenanceVersion: 1,
-        provenanceExpiresAt: new Date('2099-01-01T00:00:00.000Z'),
-        surface: 'WEB',
-        installationIdSha256: null,
-        requestId: 'request-1',
-      },
-      cancelAndConfirm: async () => {
-        order.push('PROVIDER_CANCELLED');
-      },
-      now,
-    });
-    expect(order).toEqual(['RELEASING', 'PROVIDER_CANCELLED', 'RELEASED']);
+    expect(service.isEnforced(first)).toBe(false);
   });
 });

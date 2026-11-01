@@ -10,7 +10,7 @@ import {
   type BookingProviderConnection,
   type CalendarBooking,
 } from '../../database';
-import { CalendarCaptureOutboxRepository } from '../../capture/persistence/calendar-capture-outbox.repository';
+import { CalendarEventTombstoneRepository } from '../calendar-event-tombstone.repository';
 import { CalendarSyncService } from '../calendar-sync.service';
 import type { SyncResult } from '../calendar.types';
 import type {
@@ -99,7 +99,7 @@ export class BookingSyncService implements OnModuleInit {
     private readonly tokens: BookingTokenClient,
     private readonly calendly: CalendlyApiClient,
     private readonly calcom: CalcomApiClient,
-    private readonly captureOutbox: CalendarCaptureOutboxRepository,
+    private readonly calendarTombstones: CalendarEventTombstoneRepository,
   ) {}
 
   onModuleInit(): void {
@@ -900,11 +900,10 @@ export class BookingSyncService implements OnModuleInit {
       .from(calendarEvents)
       .where(and(eq(calendarEvents.userId, userId), eq(calendarEvents.provider, provider)));
     for (const { organizationId } of organizations) {
-      await this.captureOutbox.cancelProviderEvents({
+      await this.calendarTombstones.tombstoneProviderEvents({
         userId,
         organizationId,
         provider,
-        reason: 'INTEGRATION_DISCONNECTED',
       });
     }
   }

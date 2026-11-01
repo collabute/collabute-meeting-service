@@ -1,9 +1,9 @@
 import type { RequestUser } from '../common';
-import type { BrowserSpeakerObservationsInput } from '../capture/api/capture-api.schemas';
+import type { BrowserSpeakerObservationsInput } from './browser-speaker-attribution.schemas';
 import type {
   BrowserSpeakerSessionBindInput,
   BrowserSpeakerSessionResolveInput,
-} from '../capture/api/capture-api.schemas';
+} from './browser-speaker-attribution.schemas';
 
 export const BROWSER_SPEAKER_ATTRIBUTION = Symbol('BROWSER_SPEAKER_ATTRIBUTION');
 

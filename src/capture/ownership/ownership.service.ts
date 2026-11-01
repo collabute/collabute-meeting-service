@@ -1,17 +1,15 @@
-import { randomBytes } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   DEFAULT_CAPTURE_MODE_CONTROLS,
   resolvePreferredCaptureMode,
 } from '../../database/schema/meeting-capture.contracts';
-import { assertTrustedBotProvenance } from './trusted-provenance';
+import { assertTrustedCaptureProvenance } from './trusted-provenance';
 import type {
   CaptureOwnershipRepository,
   CaptureOwnershipTransaction,
 } from './ownership.repository';
 import type {
   CaptureOccurrenceRequest,
-  CaptureOwnershipClaim,
   CaptureOwnershipDecision,
   TrustedCaptureProvenance,
   LocalCaptureFence,
@@ -21,17 +19,11 @@ import type { InngestService } from '../../inngest/inngest.service';
 export interface CaptureOwnershipRollout {
   masterEnabled: boolean;
   shadowMode: boolean;
-  providerEnabled: boolean;
-  webBotEnabled: boolean;
-  desktopBotEnabled: boolean;
 }
 
 export const SAFE_OFF_OWNERSHIP_ROLLOUT: CaptureOwnershipRollout = {
   masterEnabled: false,
   shadowMode: true,
-  providerEnabled: false,
-  webBotEnabled: false,
-  desktopBotEnabled: false,
 };
 
 /** Keeps consumers from loading the Drizzle adapter just to name this service. */
@@ -50,14 +42,8 @@ export class CaptureOwnershipService {
     provenance: TrustedCaptureProvenance;
     occurrence: CaptureOccurrenceRequest;
     cohortKey: string;
-    /**
-     * Internal-only manual desktop path for a session whose persisted capture
-     * policy has already opted into eligible meeting bots. This is never
-     * accepted from an HTTP or IPC payload.
-     */
-    allowOptedInDesktopBot?: boolean;
   }): Promise<CaptureOwnershipDecision> {
-    const provenance = assertTrustedBotProvenance(input.provenance);
+    const provenance = assertTrustedCaptureProvenance(input.provenance);
     const { preference, controls } = await this.repository.loadPreferenceAndControls(
       provenance.organizationId,
       provenance.userId,
@@ -84,22 +70,12 @@ export class CaptureOwnershipService {
           ownershipEnforcementPercent: controls.ownershipEnforcementPercent,
         }
       : DEFAULT_CAPTURE_MODE_CONTROLS;
-    const baseDecision = resolvePreferredCaptureMode({
+    const decision = resolvePreferredCaptureMode({
       surface: provenance.surface,
       preference: effectivePreference,
       controls: effectiveControls,
       cohortKey: input.cohortKey,
     });
-    const optedInDesktopBot =
-      input.allowOptedInDesktopBot === true &&
-      provenance.surface === 'DESKTOP' &&
-      effectiveControls.forcedDesktopMode === null &&
-      effectiveControls.allowDesktopBot &&
-      effectivePreference?.desktopMode !== 'DISABLED' &&
-      baseDecision.mode === 'LOCAL_SYSTEM_AUDIO';
-    const decision = optedInDesktopBot
-      ? { ...baseDecision, mode: 'BOT' as const, decisionSource: 'USER_PREFERENCE' as const }
-      : baseDecision;
     const occurrence = await this.repository.resolveOccurrence({
       ...input.occurrence,
       organizationId: provenance.organizationId,
@@ -109,64 +85,10 @@ export class CaptureOwnershipService {
       policyVersion: controls?.version ?? null,
       createdByUserId: provenance.userId,
     });
-    const surfaceRollout =
-      provenance.surface === 'DESKTOP'
-        ? this.rollout.desktopBotEnabled
-        : this.rollout.webBotEnabled;
     return {
       occurrenceId: occurrence.id,
       ...decision,
       controls: effectiveControls,
-      providerAllowed:
-        this.rollout.masterEnabled &&
-        !this.rollout.shadowMode &&
-        this.rollout.providerEnabled &&
-        surfaceRollout &&
-        decision.mode === 'BOT',
-    };
-  }
-
-  async claimBot(input: {
-    provenance: TrustedCaptureProvenance;
-    occurrenceId: string;
-    canonicalTargetSha256: string;
-    expectedGeneration: number;
-    decision: CaptureOwnershipDecision;
-    now: Date;
-  }): Promise<CaptureOwnershipClaim | null> {
-    const provenance = assertTrustedBotProvenance(input.provenance);
-    if (input.decision.mode !== 'BOT') throw new Error('BOT ownership decision is required');
-    if (!input.decision.providerAllowed) {
-      if (this.rollout.shadowMode || !input.decision.enforced) return null;
-      throw new Error('BOT provider rollout is disabled');
-    }
-    const leaseToken = randomBytes(32).toString('base64url');
-    const row = await this.repository.claim({
-      organizationId: provenance.organizationId,
-      occurrenceId: input.occurrenceId,
-      canonicalTargetSha256: input.canonicalTargetSha256,
-      expectedGeneration: input.expectedGeneration,
-      ownerMode: 'BOT',
-      leaseToken,
-      provenance,
-      reason:
-        input.decision.decisionSource === 'LEGACY'
-          ? 'LEGACY_COMPATIBILITY'
-          : input.decision.decisionSource,
-      decisionSource: input.decision.decisionSource,
-      now: input.now,
-    });
-    return {
-      ownershipId: row.id,
-      organizationId: row.organizationId,
-      occurrenceId: row.occurrenceId,
-      canonicalTargetSha256: row.canonicalTargetSha256,
-      state: row.state,
-      ownerMode: row.ownerMode,
-      ownerSurface: row.ownerSurface,
-      generation: row.generation,
-      leaseExpiresAt: row.leaseExpiresAt!,
-      leaseToken,
     };
   }
 
@@ -233,7 +155,7 @@ export class CaptureOwnershipService {
   }
 
   async assertTrustedProvenance(provenance: TrustedCaptureProvenance, now = new Date()) {
-    const trusted = assertTrustedBotProvenance(provenance);
+    const trusted = assertTrustedCaptureProvenance(provenance);
     if (trusted.surface === 'BROWSER_EXTENSION') {
       await this.repository.assertActiveBrowserCompanionInstallation({
         id: trusted.clientSessionId,
@@ -332,34 +254,6 @@ export class CaptureOwnershipService {
       reason: 'MEETING_ENDED',
       now,
     });
-  }
-
-  async requestBotToLocalHandoff(input: {
-    provenance: TrustedCaptureProvenance;
-    occurrenceId: string;
-    expectedGeneration: number;
-    now?: Date;
-  }) {
-    const now = input.now ?? new Date();
-    const provenance = await this.assertTrustedProvenance(input.provenance, now);
-    if (provenance.surface !== 'DESKTOP') {
-      throw new Error('BOT to local handoff requires trusted DESKTOP provenance');
-    }
-    const ownership = await this.repository.requestBotToLocalHandoff({
-      organizationId: provenance.organizationId,
-      occurrenceId: input.occurrenceId,
-      expectedGeneration: input.expectedGeneration,
-      provenance,
-      now,
-    });
-    return {
-      ownershipId: ownership.id,
-      generation: ownership.generation,
-      state: ownership.state,
-      // The local quick-start must wait until the provider worker has used its
-      // BOT token to finish release and moved this generation terminal.
-      nextAction: 'WAIT_FOR_PROVIDER_TERMINAL_CONFIRMATION' as const,
-    };
   }
 
   async finishLocalAudioEnd(input: {

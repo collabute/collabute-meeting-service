@@ -6,11 +6,6 @@ import { pino } from 'pino';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
-import {
-  CAPTURE_WEBHOOK_CONFIG,
-  type CaptureWebhookRuntimeConfig,
-} from './capture/webhooks/recall-webhook.service';
-import { registerRecallWebhookRawBody } from './capture/webhooks/recall-webhook.raw-body';
 import { inngest } from './inngest/inngest.client';
 import { createInngestFunctions } from './inngest/inngest.functions';
 import { syncInngestApp } from './inngest/inngest-sync';
@@ -89,7 +84,6 @@ async function bootstrap() {
 
   app.use(helmet());
   app.use(cookieParser());
-  registerRecallWebhookRawBody(app, app.get<CaptureWebhookRuntimeConfig>(CAPTURE_WEBHOOK_CONFIG));
   app.use((req: Request, res: Response, next: NextFunction) => {
     const isAudioChunkUpload = /^\/meetings\/[^/]+\/audio\/chunks(?:[/?#]|$)/.test(req.url);
     json({ limit: isAudioChunkUpload ? '25mb' : '1mb' })(req, res, next);

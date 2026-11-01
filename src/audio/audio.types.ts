@@ -48,9 +48,5 @@ export const LocalCaptureReleaseSchema = LocalCaptureFenceSchema.extend({
   terminalState: z.enum(['COMPLETED', 'CANCELLED']).default('CANCELLED'),
 });
 
-export const BotToLocalHandoffSchema = z.object({
-  expectedGeneration: z.number().int().min(0),
-});
 export type LocalCaptureFence = z.infer<typeof LocalCaptureFenceSchema>;
 export type LocalCaptureRelease = z.infer<typeof LocalCaptureReleaseSchema>;
-export type BotToLocalHandoff = z.infer<typeof BotToLocalHandoffSchema>;
