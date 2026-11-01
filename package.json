@@ -87,7 +87,7 @@
     "socket.io": "^4.8.3",
     "tsdav": "2.4.0",
     "ws": "^8.21.0",
-    "zod": "^4.3.6"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@inngest/test": "1.0.0",
