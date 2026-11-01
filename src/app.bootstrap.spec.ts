@@ -77,7 +77,10 @@ describe('application bootstrap module graph', () => {
 
     try {
       const { ChatService } = await import('./chat/chat.service');
-      const chat = app.get(ChatService) as unknown as { inboxClient?: unknown; websocket?: unknown };
+      const chat = app.get(ChatService) as unknown as {
+        inboxClient?: unknown;
+        websocket?: unknown;
+      };
       expect(chat.inboxClient).toBeDefined();
       expect(chat.websocket).toBeDefined();
     } finally {

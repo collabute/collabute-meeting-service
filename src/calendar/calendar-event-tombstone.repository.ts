@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { type CalendarProvider, DrizzleService, calendarEvents } from '../database';
 import type { Database } from '../database/drizzle.service';
 
@@ -64,6 +64,8 @@ export class CalendarEventTombstoneRepository {
             eq(calendarEvents.provider, input.provider),
           ),
         )
+        // Lock in a stable order so concurrent batches cannot deadlock.
+        .orderBy(asc(calendarEvents.id))
         .for('update');
 
       const results: CalendarEventTombstoneResult[] = [];
@@ -93,6 +95,7 @@ export class CalendarEventTombstoneRepository {
             inArray(calendarEvents.externalEventId, input.externalEventIds),
           ),
         )
+        .orderBy(asc(calendarEvents.id))
         .for('update');
 
       const results: CalendarEventTombstoneResult[] = [];

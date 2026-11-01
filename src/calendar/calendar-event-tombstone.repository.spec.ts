@@ -26,6 +26,10 @@ class FakeQuery<T> implements PromiseLike<T[]> {
     return this;
   }
 
+  orderBy(): this {
+    return this;
+  }
+
   for(): Promise<T[]> {
     return Promise.resolve(this.rows());
   }
