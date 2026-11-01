@@ -1,11 +1,10 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
-import { and, eq, lt, notInArray, or } from 'drizzle-orm';
+import { and, eq, inArray, lt, notInArray, or } from 'drizzle-orm';
 import { DrizzleService } from '../../database/drizzle.service';
 import {
   meetingDetectedActions,
   type DetectedActionResultJson,
 } from '../../database/schema/meeting-detected-actions';
-import { TaskServiceClient } from '../../common/clients/task-service.client';
 import {
   CommunicationServiceClient,
   type ServiceCallContext,
@@ -13,7 +12,10 @@ import {
 import { InboxClient } from '../../common/clients/inbox.client';
 import { GatewayScheduleClient } from '../../common/clients/gateway-schedule.client';
 import { CalendarSyncService } from '../../calendar/calendar-sync.service';
+import { RedisService } from '../../redis';
+import { MeetingAccessService, type MeetingViewerContext } from './meeting-access.service';
 import { toWireDetectedAction } from '../lib/detected-action.mapper';
+import { filedIssueFromConnectorResult } from '../lib/filed-issue';
 import {
   resolveMessageTarget,
   slackChannelMessageUrl,
@@ -28,24 +30,70 @@ import type { DetectedAction, DetectedActionDispatchResponse } from '../lib/dete
  */
 const CLAIM_TTL_MS = 2 * 60 * 1000;
 
-/** Slack and Teams list up to 500 people per call; enough to find a teammate by name. */
+/** Slack lists up to 500 people per call; enough to find a teammate by name. */
 const DIRECTORY_LOOKUP_LIMIT = 500;
 
 /** The response for the caller, and what to keep on the row for the meeting trail. */
 interface DispatchOutcome {
   response: DetectedActionDispatchResponse;
   stored: DetectedActionResultJson | null;
+  /** A handoff to Flow: the action stays a suggestion until Flow acts on it. */
+  keepPending?: boolean;
+}
+
+/**
+ * Kinds that only hand the moment to Flow (the meeting chat) and change
+ * nothing themselves, so a repeat dispatch can run again.
+ */
+const HANDOFF_KINDS = new Set(['ASK_AI', 'CREATE_TASK']);
+
+/**
+ * How long Flow may file an action item it was handed. The handoff is what
+ * lets a connector create mark the item done, so the model can't name one it
+ * was never handed.
+ */
+const FLOW_HANDOFF_TTL_SECONDS = 24 * 60 * 60;
+const FLOW_HANDOFF_KEY_PREFIX = 'flow:handoff:';
+
+/** Action items Flow may still mark filed: never a dismissed or filed one. */
+const FILEABLE_STATUSES = ['PENDING', 'DISPATCHING'];
+
+/** An action item handed to Flow, recorded server-side when the user hands it off. */
+export interface FlowTaskHandoff {
+  actionId: string;
+  meetingId: string;
+  organizationId: string;
+  userId: string;
+  title: string;
+  /** The chat the action went to, when the handoff knows it. */
+  conversationId: string | null;
+  handedOffAt: string;
+}
+
+function flowHandoffKey(userId: string, actionId: string): string {
+  return `${FLOW_HANDOFF_KEY_PREFIX}${userId}:${actionId}`;
+}
+
+/** True when a stored result names the issue that was filed. */
+function hasFiledIssue(stored: DetectedActionResultJson | null | undefined): boolean {
+  return Boolean(stored?.externalTaskKey || stored?.externalTaskUrl);
 }
 
 function pending(error: string): DispatchOutcome {
-  return { response: { success: false, status: 'PENDING', error }, stored: null };
+  return {
+    response: { success: false, status: 'PENDING', error },
+    stored: null,
+  };
 }
 
 function executed(
   response: Omit<DetectedActionDispatchResponse, 'success' | 'status'>,
   stored: DetectedActionResultJson | null,
 ): DispatchOutcome {
-  return { response: { success: true, status: 'EXECUTED', ...response }, stored };
+  return {
+    response: { success: true, status: 'EXECUTED', ...response },
+    stored,
+  };
 }
 
 /** The response a repeat dispatch gets: what the first one produced. */
@@ -72,11 +120,12 @@ export class ActionDispatcherService {
 
   constructor(
     private readonly drizzle: DrizzleService,
-    private readonly taskClient: TaskServiceClient,
     private readonly commClient: CommunicationServiceClient,
     private readonly inboxClient: InboxClient,
     private readonly scheduleClient: GatewayScheduleClient,
     private readonly calendarService: CalendarSyncService,
+    private readonly redis: RedisService,
+    private readonly accessService: MeetingAccessService,
   ) {}
 
   async dispatch(
@@ -99,10 +148,18 @@ export class ActionDispatcherService {
 
     const action = toWireDetectedAction(row);
 
-    // A double click must not file a second ticket or send a second message.
-    // Asking AI has no side effects, so it can run again.
-    const hasSideEffects = action.proposal.kind !== 'ASK_AI';
-    if (row.status === 'EXECUTED' && hasSideEffects) {
+    // A double click must not send a second message or save a second note.
+    // Handoffs to Flow have no side effects, so they can run again. A task
+    // that was already filed (through Flow, or by the old task-service path)
+    // is done too: show what was filed instead of offering to file it again.
+    // A task left DISPATCHING by the old path counts as filed only when it
+    // kept the issue it filed; otherwise it was cut off before filing, so it
+    // is handed off again.
+    const hasSideEffects = !HANDOFF_KINDS.has(action.proposal.kind);
+    const taskFiled =
+      action.proposal.kind === 'CREATE_TASK' &&
+      (row.status === 'EXECUTED' || (row.status === 'DISPATCHING' && hasFiledIssue(row.result)));
+    if (taskFiled || (row.status === 'EXECUTED' && hasSideEffects)) {
       return responseFromStored(row.result ?? null);
     }
 
@@ -116,10 +173,14 @@ export class ActionDispatcherService {
     try {
       const outcome = await this.run(action, meetingId, user);
 
-      if (outcome.response.success) {
+      if (outcome.response.success && !outcome.keepPending) {
         await this.drizzle.db
           .update(meetingDetectedActions)
-          .set({ status: 'EXECUTED', result: outcome.stored, executedAt: new Date() })
+          .set({
+            status: 'EXECUTED',
+            result: outcome.stored,
+            executedAt: new Date(),
+          })
           .where(eq(meetingDetectedActions.id, actionId));
       } else if (hasSideEffects) {
         await this.release(actionId, releaseTo);
@@ -135,6 +196,115 @@ export class ActionDispatcherService {
       }
       return pending(error instanceof Error ? error.message : 'Dispatch failed').response;
     }
+  }
+
+  /**
+   * The action item this user handed to Flow, or null when they never did,
+   * the handoff expired, or the item is no longer open (PENDING or
+   * DISPATCHING), since only an open one is marked once filed. Flow links a
+   * connector create to an action item only through this record, never on
+   * the model's word alone.
+   */
+  async findFlowTaskHandoff(
+    viewer: MeetingViewerContext,
+    actionId: string,
+  ): Promise<FlowTaskHandoff | null> {
+    if (!this.redis.isAvailable()) return null;
+    try {
+      const handoff = await this.redis.getJSON<FlowTaskHandoff>(
+        flowHandoffKey(viewer.userId, actionId),
+      );
+      if (
+        !handoff ||
+        handoff.actionId !== actionId ||
+        handoff.userId !== viewer.userId ||
+        handoff.organizationId !== viewer.organizationId
+      ) {
+        return null;
+      }
+      const [row] = await this.drizzle.db
+        .select({ status: meetingDetectedActions.status })
+        .from(meetingDetectedActions)
+        .where(
+          and(
+            eq(meetingDetectedActions.id, actionId),
+            eq(meetingDetectedActions.organizationId, viewer.organizationId),
+            eq(meetingDetectedActions.kind, 'CREATE_TASK'),
+          ),
+        );
+      if (!row || !FILEABLE_STATUSES.includes(row.status)) {
+        this.logger.warn(
+          `Action item ${actionId} is ${row ? row.status : 'gone'}; not linking it to a new issue`,
+        );
+        return null;
+      }
+      return handoff;
+    } catch (error) {
+      this.logger.warn(
+        `Could not read the Flow handoff for ${actionId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Marks an action item EXECUTED once Flow filed it: the user confirmed the
+   * connector's create-issue write, and it succeeded. Keeps the issue key and
+   * link from the connector's result. The user must still see the meeting,
+   * and only an open (PENDING or DISPATCHING) action item is marked. False,
+   * with a warning, when any of that doesn't hold.
+   */
+  async markTaskFiledThroughFlow(
+    viewer: MeetingViewerContext,
+    actionId: string,
+    connectorResult: unknown,
+  ): Promise<boolean> {
+    const [row] = await this.drizzle.db
+      .select({ meetingId: meetingDetectedActions.meetingId })
+      .from(meetingDetectedActions)
+      .where(
+        and(
+          eq(meetingDetectedActions.id, actionId),
+          eq(meetingDetectedActions.organizationId, viewer.organizationId),
+          eq(meetingDetectedActions.kind, 'CREATE_TASK'),
+        ),
+      );
+    if (!row) {
+      this.logger.warn(`No action item ${actionId} to mark as filed`);
+      return false;
+    }
+
+    try {
+      await this.accessService.assertViewerCanAccessMeeting(row.meetingId, viewer);
+    } catch {
+      this.logger.warn(
+        `User ${viewer.userId} can't access the meeting of action item ${actionId}; not marking it filed`,
+      );
+      return false;
+    }
+
+    const updated = await this.drizzle.db
+      .update(meetingDetectedActions)
+      .set({
+        status: 'EXECUTED',
+        result: filedIssueFromConnectorResult(connectorResult),
+        executedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(meetingDetectedActions.id, actionId),
+          eq(meetingDetectedActions.organizationId, viewer.organizationId),
+          eq(meetingDetectedActions.kind, 'CREATE_TASK'),
+          inArray(meetingDetectedActions.status, FILEABLE_STATUSES),
+        ),
+      )
+      .returning({ id: meetingDetectedActions.id });
+    if (updated.length === 0) {
+      this.logger.warn(`Action item ${actionId} is no longer open; not marking it filed`);
+      return false;
+    }
+    await this.redis.del(flowHandoffKey(viewer.userId, actionId)).catch(() => undefined);
+    return true;
   }
 
   /** Atomically marks the action as dispatching; false if someone else holds it. */
@@ -187,7 +357,11 @@ export class ActionDispatcherService {
         ),
       );
     if (current?.status === 'EXECUTED') return responseFromStored(current.result ?? null);
-    return { success: false, status: 'DISPATCHING', error: 'This action is already running' };
+    return {
+      success: false,
+      status: 'DISPATCHING',
+      error: 'This action is already running',
+    };
   }
 
   private async run(
@@ -197,7 +371,7 @@ export class ActionDispatcherService {
   ): Promise<DispatchOutcome> {
     switch (action.proposal.kind) {
       case 'CREATE_TASK':
-        return this.createTask(action, meetingId, user);
+        return this.handOffTask(action, meetingId, user);
       case 'SEND_MESSAGE':
         return this.sendMessage(action, user);
       case 'LOG_DECISION':
@@ -219,39 +393,89 @@ export class ActionDispatcherService {
     }
   }
 
-  private async createTask(
+  /**
+   * Action items stay suggestions on the meeting. Creating one in Linear is
+   * Flow's job: it prepares the issue with the user's Linear connector and the
+   * user confirms it there. Nothing is filed from here. The prompt names the
+   * action, so Flow can pass it along with the issue it prepares, and the
+   * confirmed create marks this action as done (markTaskFiledThroughFlow).
+   * The handoff is recorded for this user, so Flow links only an action item
+   * it was actually handed.
+   */
+  private async handOffTask(
     action: DetectedAction,
     meetingId: string,
     user: RequestUser,
   ): Promise<DispatchOutcome> {
-    const created = await this.taskClient.createTaskFromAction({
-      organizationId: user.organizationId,
-      userId: user.id,
+    const { proposal, span } = action;
+    const details = [
+      proposal.body?.trim() || null,
+      span.quote ? `From the meeting: "${span.quote}"` : null,
+      proposal.assigneeName ? `Owner: ${proposal.assigneeName}` : null,
+      proposal.dueDate ? `Due: ${proposal.dueDate}` : null,
+    ].filter((line): line is string => Boolean(line));
+    const chatPrompt = [
+      `Create a Linear issue for this action item: "${proposal.title}".`,
+      ...details,
+      `Meeting action item id: ${action.id}`,
+    ].join('\n');
+    await this.recordFlowHandoff(action, meetingId, user);
+    // A row a cut-off dispatch of the old task-service path left DISPATCHING
+    // is open again, not running. Store that too, or it can't be dismissed.
+    const status = action.status === 'DISPATCHING' ? 'PENDING' : action.status;
+    if (action.status === 'DISPATCHING') {
+      await this.release(action.id, 'PENDING').catch((error: unknown) =>
+        this.logger.warn(`Could not reopen stuck action item ${action.id}: ${String(error)}`),
+      );
+    }
+    return {
+      response: { success: true, status, chatPrompt },
+      stored: null,
+      keepPending: true,
+    };
+  }
+
+  /**
+   * Remembers that this user handed the action item to Flow. Without it the
+   * issue can still be filed, it just won't mark the action item done.
+   */
+  private async recordFlowHandoff(
+    action: DetectedAction,
+    meetingId: string,
+    user: RequestUser,
+  ): Promise<void> {
+    const handoff: FlowTaskHandoff = {
       actionId: action.id,
       meetingId,
+      organizationId: user.organizationId,
+      userId: user.id,
       title: action.proposal.title,
-      description: action.proposal.body?.trim() || action.span.quote || undefined,
-      providerType: action.proposal.providerType ?? undefined,
-      assigneeExternalId: action.proposal.assigneeExternalId ?? undefined,
-      assigneeName: action.proposal.assigneeName ?? undefined,
-      dueDate: action.proposal.dueDate ?? undefined,
-      sourceSegmentId: action.span.segmentId ?? undefined,
-      sourceStartTime: action.span.startTime ?? undefined,
-    });
-    if (!created.internalTaskId && !created.externalTaskId) {
-      return pending(created.error ?? 'Task creation returned no ticket');
-    }
-
-    const ticket = {
-      externalTaskId: created.externalTaskId,
-      externalTaskKey: created.externalTaskKey,
-      externalTaskUrl: created.externalTaskUrl,
+      // The dispatch comes from the meeting view, before any chat exists.
+      conversationId: null,
+      handedOffAt: new Date().toISOString(),
     };
-    return executed(ticket, ticket);
+    if (!this.redis.isAvailable()) {
+      this.logger.warn(`Redis is unavailable; Flow can't mark action item ${action.id} filed`);
+      return;
+    }
+    try {
+      await this.redis.setJSON(
+        flowHandoffKey(user.id, action.id),
+        handoff,
+        FLOW_HANDOFF_TTL_SECONDS,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Could not record the Flow handoff for ${action.id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private async sendMessage(action: DetectedAction, user: RequestUser): Promise<DispatchOutcome> {
-    const ctx: ServiceCallContext = { organizationId: user.organizationId, userId: user.id };
+    const ctx: ServiceCallContext = {
+      organizationId: user.organizationId,
+      userId: user.id,
+    };
     const request = {
       channel: action.proposal.channel,
       recipientName: action.proposal.recipientName,
@@ -261,30 +485,6 @@ export class ActionDispatcherService {
 
     const { target } = resolution;
     const text = action.proposal.body?.trim() || action.proposal.title;
-
-    if (target.platform === 'teams' && target.kind === 'user') {
-      const sent = await this.commClient.sendTeamsDirectMessage(ctx, target.id, text);
-      if (!sent.delivered) {
-        return pending(sent.error ?? `Couldn't message ${target.label} in Teams`);
-      }
-      return executed(
-        { messageTarget: target.label },
-        {
-          channel: 'teams',
-          channelId: sent.conversationId ?? null,
-          messageTarget: target.label,
-        },
-      );
-    }
-
-    if (target.platform === 'teams') {
-      const sent = await this.commClient.sendTeamsMessage(ctx, target.id, text);
-      if (!sent.messageId) return pending(sent.error ?? 'Teams did not accept the message');
-      return executed(
-        { messageTarget: target.label },
-        { channel: 'teams', channelId: target.id, messageTarget: target.label },
-      );
-    }
 
     const sent = await this.commClient.sendMessage(ctx, target.id, text);
     if (!sent.success || !sent.messageTs) {
@@ -311,17 +511,13 @@ export class ActionDispatcherService {
     request: { channel?: string | null; recipientName?: string | null },
   ): Promise<MessageDirectory> {
     const wantsChannel = Boolean(request.channel?.trim());
-    const [slackChannels, teamsChannels, slackUsers, teamsUsers] = await Promise.all([
+    const [slackChannels, slackUsers] = await Promise.all([
       wantsChannel ? this.commClient.listChannels(ctx, true) : null,
-      wantsChannel ? this.commClient.listTeamsChannels(ctx) : null,
       wantsChannel ? null : this.commClient.listUsers(ctx, DIRECTORY_LOOKUP_LIMIT),
-      wantsChannel ? null : this.commClient.listTeamsUsers(ctx, DIRECTORY_LOOKUP_LIMIT),
     ]);
     return {
       slackChannels: slackChannels?.channels ?? [],
-      teamsChannels: teamsChannels?.channels ?? [],
       slackUsers: slackUsers?.users ?? [],
-      teamsUsers: teamsUsers?.users ?? [],
     };
   }
 

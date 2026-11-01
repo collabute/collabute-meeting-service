@@ -1,7 +1,7 @@
 import type { TrustedCaptureProvenance } from './ownership.types';
 
 /** Constructed only after RequestUser/signed-context verification. */
-export function assertTrustedBotProvenance(
+export function assertTrustedCaptureProvenance(
   value: TrustedCaptureProvenance,
 ): TrustedCaptureProvenance {
   if (
@@ -18,7 +18,7 @@ export function assertTrustedBotProvenance(
     value.surface === ('LEGACY' as never) ||
     !['WEB', 'DESKTOP', 'BROWSER_EXTENSION', 'AUTOMATION'].includes(value.surface)
   ) {
-    throw new Error('Trusted bot capture provenance is required');
+    throw new Error('Trusted capture provenance is required');
   }
   if (value.installationIdSha256 !== null && !/^[0-9a-f]{64}$/.test(value.installationIdSha256)) {
     throw new Error('Trusted capture installation identity is invalid');

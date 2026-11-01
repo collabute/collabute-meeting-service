@@ -6,11 +6,6 @@ import { pino } from 'pino';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
-import {
-  CAPTURE_WEBHOOK_CONFIG,
-  type CaptureWebhookRuntimeConfig,
-} from './capture/webhooks/recall-webhook.service';
-import { registerRecallWebhookRawBody } from './capture/webhooks/recall-webhook.raw-body';
 import { inngest } from './inngest/inngest.client';
 import { createInngestFunctions } from './inngest/inngest.functions';
 import { syncInngestApp } from './inngest/inngest-sync';
@@ -25,8 +20,7 @@ import { WebSocketService } from './websocket/websocket.service';
 import { AppWebSocketGateway } from './websocket/websocket.gateway';
 import { RedisIoAdapter } from './websocket/redis-io.adapter';
 import { RedisService } from './redis/redis.service';
-import { ContextGraphPublisherService, DecisionExtractorService } from './context-graph';
-import { ActionDetectorService } from './context-graph/action-detector.service';
+import { ActionDetectorService } from './action-detection/action-detector.service';
 import { QualityAnalyzerService } from './meetings/services/quality-analyzer.service';
 import { ShareGeneratorService } from './meetings/services/share-generator.service';
 import { MeetingSearchService } from './meetings/services/meeting-search.service';
@@ -90,7 +84,6 @@ async function bootstrap() {
 
   app.use(helmet());
   app.use(cookieParser());
-  registerRecallWebhookRawBody(app, app.get<CaptureWebhookRuntimeConfig>(CAPTURE_WEBHOOK_CONFIG));
   app.use((req: Request, res: Response, next: NextFunction) => {
     const isAudioChunkUpload = /^\/meetings\/[^/]+\/audio\/chunks(?:[/?#]|$)/.test(req.url);
     json({ limit: isAudioChunkUpload ? '25mb' : '1mb' })(req, res, next);
@@ -116,8 +109,6 @@ async function bootstrap() {
     calendarSync: app.get(CalendarSyncService),
     calendarNotification: app.get(CalendarNotificationService),
     websocket: app.get(WebSocketService),
-    contextGraphPublisher: app.get(ContextGraphPublisherService),
-    decisionExtractor: app.get(DecisionExtractorService),
     qualityAnalyzer: app.get(QualityAnalyzerService),
     shareGenerator: app.get(ShareGeneratorService),
     meetingSearch: app.get(MeetingSearchService),

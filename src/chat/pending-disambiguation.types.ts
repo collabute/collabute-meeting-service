@@ -61,13 +61,6 @@ export interface ConversationScopeMemory {
     issueKey?: string;
     issueTitle?: string;
   };
-  jira?: {
-    issueId?: string;
-    issueKey?: string;
-    issueSummary?: string;
-    projectId?: string;
-    projectKey?: string;
-  };
   task?: {
     taskId?: string;
     taskKey?: string;

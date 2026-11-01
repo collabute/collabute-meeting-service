@@ -12,9 +12,8 @@ import {
 import { WebSocketService } from '../websocket/websocket.service';
 import { CALENDAR_FRESHNESS } from './calendar.constants';
 import { CalendarAvatarService } from './calendar-avatar.service';
-import { CalendarCaptureOutboxRepository } from '../capture/persistence/calendar-capture-outbox.repository';
-import { canonicalizeMeetingUrl } from '../capture/scheduler/capture-eligibility';
-import type { CapturePlatform } from '../capture/contracts/capture.types';
+import { CalendarEventTombstoneRepository } from './calendar-event-tombstone.repository';
+import { canonicalizeMeetingUrl, type MeetingPlatform } from './meeting-url';
 import type { Database } from '../database/drizzle.service';
 import type {
   CalendarAttendeeProfile,
@@ -68,7 +67,7 @@ const MAX_CONSECUTIVE_CALENDAR_ACCESS_ERRORS = 5;
 interface CaptureMaterial {
   fingerprint: string;
   meetingUrl: string;
-  meetingPlatform: CapturePlatform;
+  meetingPlatform: MeetingPlatform;
 }
 
 interface ProviderWatchOperations {
@@ -95,7 +94,7 @@ export class CalendarSyncService {
     private readonly configService: ConfigService,
     private readonly wsService: WebSocketService,
     private readonly calendarAvatarService: CalendarAvatarService,
-    private readonly captureOutbox: CalendarCaptureOutboxRepository,
+    private readonly calendarTombstones: CalendarEventTombstoneRepository,
   ) {
     this.adapters = {
       google: new GoogleCalendarAdapter(
@@ -980,12 +979,11 @@ export class CalendarSyncService {
     externalEventId: string,
   ): Promise<UpsertCalendarEventResult> {
     const result = await this.withActiveProviderConnection(userId, organizationId, provider, () =>
-      this.captureOutbox.cancelProviderEvent({
+      this.calendarTombstones.tombstoneProviderEvent({
         userId,
         organizationId,
         provider,
         externalEventId,
-        reason: 'PROVIDER_CANCELLED',
       }),
     );
     return result ? 'deleted' : 'skipped';
@@ -993,7 +991,7 @@ export class CalendarSyncService {
 
   /**
    * Upserts one normalized provider event inside the provider-connection fence
-   * and reserves capture planning when its material fingerprint changes.
+   * and bumps its material version when the meeting fingerprint changes.
    */
   private async persistNormalizedEvent(
     userId: string,
@@ -1119,19 +1117,11 @@ export class CalendarSyncService {
                 ),
               );
           }
-          if (supportedMaterialChange) {
-            await this.captureOutbox.reserveCalendarPlan(
-              tx,
-              { id: existing.id, organizationId, materialChangeVersion: materialVersion },
-              now,
-            );
-          }
           return 'updated' as const;
         }
 
-        let inserted: Array<{ id: string }>;
         try {
-          inserted = await tx
+          await tx
             .insert(calendarEvents)
             .values({ ...eventDataWithProfiles, ...materialData, userId })
             .returning({ id: calendarEvents.id });
@@ -1140,17 +1130,10 @@ export class CalendarSyncService {
           this.logger.warn(
             'calendar_events.attendee_profiles is missing; saving events without attendee profile enrichment.',
           );
-          inserted = await tx
+          await tx
             .insert(calendarEvents)
             .values({ ...baseEventData, ...materialData, userId })
             .returning({ id: calendarEvents.id });
-        }
-        if (supportedMaterialChange && inserted[0]) {
-          await this.captureOutbox.reserveCalendarPlan(
-            tx,
-            { id: inserted[0].id, organizationId, materialChangeVersion: materialVersion },
-            now,
-          );
         }
         return 'created' as const;
       })) ?? 'skipped'
@@ -1173,7 +1156,7 @@ export class CalendarSyncService {
     eventStatus: string | null;
   }): CaptureMaterial | null {
     if (!input.meetingUrl) return null;
-    let platform: CapturePlatform;
+    let platform: MeetingPlatform;
     try {
       const hostname = new URL(input.meetingUrl).hostname.toLowerCase();
       platform = hostname === 'meet.google.com' ? 'GOOGLE_MEET' : 'ZOOM';
@@ -1769,11 +1752,10 @@ export class CalendarSyncService {
         await this.watchOperations[calendarProvider].stop(userId, undefined, syncState);
       }
 
-      await this.captureOutbox.cancelProviderEvents({
+      await this.calendarTombstones.tombstoneProviderEvents({
         userId,
         organizationId: syncState.organizationId,
         provider: calendarProvider,
-        reason: 'INTEGRATION_DISCONNECTED',
       });
     }
 

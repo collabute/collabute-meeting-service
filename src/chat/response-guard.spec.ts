@@ -1,4 +1,4 @@
-import type { ToolCallData } from '../context-graph';
+import type { ToolCallData } from './tool-call.types';
 import { buildFallbackResponse, buildToolSummary, isGenericResponse } from './response-guard';
 
 const meetingSummaryToolCall: ToolCallData = {

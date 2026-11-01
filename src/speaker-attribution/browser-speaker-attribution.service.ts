@@ -16,19 +16,17 @@ import {
   DrizzleService,
   meetingCaptureConsentReceipts,
   meetingCaptureDisclosures,
-  meetingCaptureSessions,
   meetingParticipants,
   meetings,
   transcriptionSegments,
   transcriptions,
 } from '../database';
-import { transcriptContentSha256 } from '../database/schema/meeting-capture-attribution.contracts';
 import { RedisService } from '../redis';
 import type {
   BrowserSpeakerObservationsInput,
   BrowserSpeakerSessionBindInput,
   BrowserSpeakerSessionResolveInput,
-} from '../capture/api/capture-api.schemas';
+} from './browser-speaker-attribution.schemas';
 import {
   browserSpeakerBindingWindow,
   filterEligibleRemoteParticipantNames,
@@ -130,15 +128,12 @@ export class BrowserSpeakerAttributionService {
       canonicalTargetSha256,
       now,
     });
-    const captureSession = input.captureId
-      ? await this.requireCaptureSession(user, input.captureId, canonicalTargetSha256)
-      : null;
-    const localMeeting =
-      !input.captureId && !captureSession
-        ? await this.findActiveLocalMeeting(user, input.meetingUrl, input.events[0]!.observedAt)
-        : null;
-    const meetingId =
-      captureSession?.meetingId ?? localMeeting?.id ?? observationSession.localMeetingId ?? null;
+    const localMeeting = await this.findActiveLocalMeeting(
+      user,
+      input.meetingUrl,
+      input.events[0]!.observedAt,
+    );
+    const meetingId = localMeeting?.id ?? observationSession.localMeetingId ?? null;
     const expiry = new Date(now + (meetingId ? BOUND_RETENTION_MS : UNBOUND_RETENTION_MS));
     const inserted = await this.drizzle.db
       .insert(browserSpeakerObservations)
@@ -148,7 +143,7 @@ export class BrowserSpeakerAttributionService {
           userId: user.id,
           installationId: installation.id,
           observationSessionId: input.observationSessionId,
-          captureSessionId: captureSession?.id ?? null,
+          captureSessionId: null,
           meetingId,
           canonicalTargetSha256,
           batchId: input.batchId,
@@ -179,13 +174,9 @@ export class BrowserSpeakerAttributionService {
         organizationId: user.organizationId,
         userId: user.id,
         installationId: installation.id,
-        captureSessionId: captureSession?.id ?? null,
         canonicalTargetSha256,
         now,
         window: browserSpeakerBindingWindow({
-          requestedAt: captureSession?.requestedAt,
-          startedAt: captureSession?.startedAt,
-          endedAt: captureSession?.endedAt,
           actualStart: localMeeting?.actualStart,
           actualEnd: localMeeting?.actualEnd,
           now: new Date(now),
@@ -533,7 +524,6 @@ export class BrowserSpeakerAttributionService {
       .select({
         id: transcriptions.id,
         source: transcriptions.source,
-        captureSessionId: transcriptions.captureSessionId,
       })
       .from(transcriptions)
       .where(
@@ -555,7 +545,6 @@ export class BrowserSpeakerAttributionService {
         providerEndAt: transcriptionSegments.providerEndAt,
         speakerLabel: transcriptionSegments.speakerLabel,
         speakerDisplayName: transcriptionSegments.speakerDisplayName,
-        providerAttributionSource: transcriptionSegments.providerAttributionSource,
       })
       .from(transcriptionSegments)
       .where(eq(transcriptionSegments.transcriptionId, transcription.id))
@@ -566,44 +555,16 @@ export class BrowserSpeakerAttributionService {
       );
     const candidates = segments.filter((segment) =>
       isBrowserReconciliationCandidate({
-        transcriptionSource: transcription.source,
         speakerLabel: segment.speakerLabel,
         speakerDisplayName: segment.speakerDisplayName,
-        providerAttributionSource: segment.providerAttributionSource,
       }),
     );
     if (candidates.length === 0) return 0;
 
-    let captureStartedAt: Date | null = null;
-    if (transcription.source === 'RECALL_CANONICAL') {
-      const [[session], [meeting]] = await Promise.all([
-        transcription.captureSessionId
-          ? this.drizzle.db
-              .select({ startedAt: meetingCaptureSessions.startedAt })
-              .from(meetingCaptureSessions)
-              .where(
-                and(
-                  eq(meetingCaptureSessions.id, transcription.captureSessionId),
-                  eq(meetingCaptureSessions.organizationId, context.organizationId),
-                ),
-              )
-              .limit(1)
-          : Promise.resolve([]),
-        this.drizzle.db
-          .select({ actualStart: meetings.actualStart })
-          .from(meetings)
-          .where(
-            and(eq(meetings.id, meetingId), eq(meetings.organizationId, context.organizationId)),
-          )
-          .limit(1),
-      ]);
-      captureStartedAt = session?.startedAt ?? meeting?.actualStart ?? null;
-    }
-
     const ranged = candidates
       .map((segment) => ({
         segment,
-        range: segmentEpochRange(segment, transcription.source, captureStartedAt),
+        range: segmentEpochRange(segment),
       }))
       .filter(
         (
@@ -658,14 +619,11 @@ export class BrowserSpeakerAttributionService {
         ...segment,
         speakerDisplayName: replacements.get(segment.id) ?? segment.speakerDisplayName,
       }));
-      const fullText = buildReconciledTranscript(transcription.source, reconciledSegments);
+      const fullText = buildReconciledTranscript(reconciledSegments);
       await tx
         .update(transcriptions)
         .set({
           fullText,
-          ...(transcription.source === 'RECALL_CANONICAL'
-            ? { captureContentSha256: transcriptContentSha256(fullText) }
-            : {}),
           updatedAt: new Date(),
         })
         .where(eq(transcriptions.id, transcription.id));
@@ -729,38 +687,6 @@ export class BrowserSpeakerAttributionService {
     );
   }
 
-  private async requireCaptureSession(
-    user: RequestUser,
-    captureId: string,
-    canonicalTargetSha256: string,
-  ) {
-    const [session] = await this.drizzle.db
-      .select({
-        id: meetingCaptureSessions.id,
-        meetingId: meetingCaptureSessions.meetingId,
-        requestedAt: meetingCaptureSessions.requestedAt,
-        startedAt: meetingCaptureSessions.startedAt,
-        endedAt: meetingCaptureSessions.endedAt,
-      })
-      .from(meetingCaptureSessions)
-      .where(
-        and(
-          eq(meetingCaptureSessions.id, captureId),
-          eq(meetingCaptureSessions.organizationId, user.organizationId),
-          eq(meetingCaptureSessions.createdBy, user.id),
-          eq(meetingCaptureSessions.meetingUrlSha256, canonicalTargetSha256),
-        ),
-      )
-      .limit(1);
-    if (!session) {
-      throw new ForbiddenException({
-        code: 'BROWSER_SPEAKER_CAPTURE_MISMATCH',
-        message: 'Speaker observations do not match this capture.',
-      });
-    }
-    return session;
-  }
-
   private async findActiveLocalMeeting(
     user: RequestUser,
     meetingUrl: string,
@@ -799,7 +725,6 @@ export class BrowserSpeakerAttributionService {
     organizationId: string;
     userId: string;
     installationId: string;
-    captureSessionId: string | null;
     canonicalTargetSha256: string;
     now: number;
     window: { from: Date; to: Date };
@@ -808,7 +733,6 @@ export class BrowserSpeakerAttributionService {
       .update(browserSpeakerObservations)
       .set({
         meetingId: input.meetingId,
-        ...(input.captureSessionId ? { captureSessionId: input.captureSessionId } : {}),
         boundAt: new Date(input.now),
         expiresAt: new Date(input.now + BOUND_RETENTION_MS),
       })
@@ -819,12 +743,7 @@ export class BrowserSpeakerAttributionService {
           eq(browserSpeakerObservations.installationId, input.installationId),
           eq(browserSpeakerObservations.canonicalTargetSha256, input.canonicalTargetSha256),
           isNull(browserSpeakerObservations.meetingId),
-          input.captureSessionId
-            ? or(
-                isNull(browserSpeakerObservations.captureSessionId),
-                eq(browserSpeakerObservations.captureSessionId, input.captureSessionId),
-              )
-            : isNull(browserSpeakerObservations.captureSessionId),
+          isNull(browserSpeakerObservations.captureSessionId),
           gte(browserSpeakerObservations.observedAt, input.window.from),
           lte(browserSpeakerObservations.observedAt, input.window.to),
         ),

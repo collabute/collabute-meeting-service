@@ -106,7 +106,7 @@ export class ParticipantContextClient {
     this.internalKey = this.config.get<string>('INTERNAL_SERVICE_KEY') ?? '';
   }
 
-  /** Idempotently upsert meeting participants as Person entities in the context graph. */
+  /** Idempotently upsert meeting participants as Person entities on the gateway. */
   async upsertParticipants(
     request: UpsertParticipantsRequest,
   ): Promise<UpsertParticipantsResponse | null> {

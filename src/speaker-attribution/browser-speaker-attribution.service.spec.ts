@@ -17,9 +17,9 @@ describe('BrowserSpeakerAttributionService boundaries', () => {
         startTime: 1,
         endTime: 2,
         source: 'system',
-        providerDisplayName: 'Recall Participant',
+        providerDisplayName: 'Provider Participant',
       }),
-    ).resolves.toBe('Recall Participant');
+    ).resolves.toBe('Provider Participant');
   });
 
   it('never labels the local microphone from browser evidence', async () => {

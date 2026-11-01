@@ -8,7 +8,7 @@ jest.mock('nanoid', () => ({ nanoid: () => 'mock-nanoid' }));
 
 import { ChatService } from './chat.service';
 import type { AutonomyDecision } from '../common';
-import type { PendingSendSlackMessage, PendingTaskAction } from './pending-action.types';
+import type { PendingSendSlackMessage } from './pending-action.types';
 
 const userContext = {
   userId: 'user-1',
@@ -40,43 +40,6 @@ const highTrustDecision: AutonomyDecision = {
   },
 };
 
-const lowTrustDecision: AutonomyDecision = {
-  allowed: false,
-  mode: 'ask_first',
-  reason: 'Current trust policy still requires confirmation.',
-  reasons: ['Dismissed suggestions reduce autonomy until acceptance improves.'],
-  trust: {
-    score: 41,
-    level: 'low',
-    policy: 'ask_first',
-    reasons: ['Dismissed suggestions reduce autonomy until acceptance improves.'],
-    outcomes: {
-      accepted: 1,
-      edited: 1,
-      dismissed: 6,
-      total: 8,
-      windowDays: 30,
-    },
-    requirements: {
-      minOutcomesRequired: 6,
-      minActiveDaysRequired: 2,
-    },
-  },
-};
-
-const pendingTask: PendingTaskAction = {
-  action: 'update',
-  userId: userContext.userId,
-  organizationId: userContext.organizationId,
-  providerType: 'LINEAR',
-  createdAt: '2026-05-16T12:00:00.000Z',
-  payload: {
-    taskId: 'task-1',
-    currentValues: { title: 'Private current title' },
-    proposedChanges: { title: 'Private proposed title' },
-  },
-};
-
 const pendingSlack: PendingSendSlackMessage = {
   action: 'send_slack_message',
   userId: userContext.userId,
@@ -95,58 +58,8 @@ describe('ChatService trust autonomy helpers', () => {
       evaluateTrust: jest.fn().mockResolvedValue(decision),
       recordTrustOutcome: jest.fn().mockResolvedValue({ recorded: 1 }),
     };
-    harness.redis = {
-      isAvailable: jest.fn(() => true),
-    };
-    harness.executeConfirmAction = jest.fn().mockResolvedValue({
-      type: 'task_executed',
-      action: 'update',
-    });
     return harness;
   }
-
-  it('returns a confirmation preview when trust is low', async () => {
-    const harness = createHarness(lowTrustDecision);
-    const preview = {
-      type: 'task_preview',
-      action: 'update',
-      pendingId: 'pending-1',
-      requiresConfirmation: true,
-    };
-
-    await expect(
-      harness.maybeAutoExecutePreparedTaskAction(userContext, 'pending-1', pendingTask, preview),
-    ).resolves.toMatchObject({
-      ...preview,
-      requiresConfirmation: true,
-      trustLevel: 'low',
-      autonomyDecision: lowTrustDecision,
-    });
-    expect(harness.executeConfirmAction).not.toHaveBeenCalled();
-  });
-
-  it('auto-executes only by routing high-trust task actions through confirmAction', async () => {
-    const harness = createHarness(highTrustDecision);
-
-    await expect(
-      harness.maybeAutoExecutePreparedTaskAction(userContext, 'pending-1', pendingTask, {
-        type: 'task_preview',
-        pendingId: 'pending-1',
-      }),
-    ).resolves.toMatchObject({
-      type: 'task_executed',
-      action: 'update',
-      requiresConfirmation: false,
-      trustLevel: 'high',
-    });
-    expect(harness.executeConfirmAction).toHaveBeenCalledWith(userContext, {
-      pendingId: 'pending-1',
-      confirmed: true,
-      modifications: {},
-      autoExecuted: true,
-      autonomyDecision: highTrustDecision,
-    });
-  });
 
   it('records external Slack outcomes without message content', async () => {
     const harness = createHarness(highTrustDecision);
@@ -177,21 +90,16 @@ describe('ChatService trust autonomy helpers', () => {
     });
   });
 
-  it('records unchanged full-field task confirmations as accepted', async () => {
+  it('records confirmations without edits as accepted', async () => {
     const harness = createHarness(highTrustDecision);
 
     await harness.finalizeConfirmedPendingAction(
       userContext,
-      pendingTask,
-      {
-        title: 'Private proposed title',
-        description: undefined,
-        priority: undefined,
-        dueDate: undefined,
-      },
+      pendingSlack,
+      { text: undefined },
       false,
       undefined,
-      { type: 'task_executed', action: 'update' },
+      { type: 'slack_message_sent', action: 'send' },
     );
 
     expect(harness.gatewayMemory.recordTrustOutcome).toHaveBeenCalledWith(
@@ -202,19 +110,16 @@ describe('ChatService trust autonomy helpers', () => {
     );
   });
 
-  it('records changed task confirmations as edited with meaningful modification count', async () => {
+  it('records edited confirmations with their modification count', async () => {
     const harness = createHarness(highTrustDecision);
 
     await harness.finalizeConfirmedPendingAction(
       userContext,
-      pendingTask,
-      {
-        title: 'Private edited title',
-        description: undefined,
-      },
+      pendingSlack,
+      { text: 'Edited private Slack text' },
       false,
       undefined,
-      { type: 'task_executed', action: 'update' },
+      { type: 'slack_message_sent', action: 'send' },
     );
 
     expect(harness.gatewayMemory.recordTrustOutcome).toHaveBeenCalledWith(

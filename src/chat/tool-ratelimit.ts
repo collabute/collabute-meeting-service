@@ -16,21 +16,20 @@ export const TOOL_RATE_LIMITS: Record<string, ToolRateLimitConfig> = {
   getVercelBillingCharges: { windowMs: 300_000, maxCalls: 10 },
   summarizeVercelBilling: { windowMs: 300_000, maxCalls: 5 },
   findVercelBillingOptimizationGaps: { windowMs: 300_000, maxCalls: 5 },
-  createTask: { windowMs: 60_000, maxCalls: 15 },
-  bulkCreateTasks: { windowMs: 60_000, maxCalls: 8 },
-  updateTask: { windowMs: 60_000, maxCalls: 20 },
-  assignTask: { windowMs: 60_000, maxCalls: 20 },
   sendSlackMessage: { windowMs: 60_000, maxCalls: 10 },
-  createLinearSubIssue: { windowMs: 60_000, maxCalls: 10 },
-  updateLinearIssue: { windowMs: 60_000, maxCalls: 15 },
-  createJiraSubTask: { windowMs: 60_000, maxCalls: 10 },
-  updateJiraIssue: { windowMs: 60_000, maxCalls: 15 },
+  // Confirmed writes on a remote MCP connector (Linear), shared across its tools.
+  connectorToolCall: { windowMs: 60_000, maxCalls: 15 },
   createNotionPage: { windowMs: 60_000, maxCalls: 10 },
   updateNotionPage: { windowMs: 60_000, maxCalls: 15 },
   webSearch: { windowMs: 60_000, maxCalls: 10 },
   fetchWebPage: { windowMs: 60_000, maxCalls: 10 },
   // Each call is a long generation on a larger model.
   createArtifact: { windowMs: 300_000, maxCalls: 10 },
+  // Unconfirmed writes to what Flow remembers about the user.
+  memory_write: { windowMs: 60_000, maxCalls: 5 },
+  memory_delete: { windowMs: 60_000, maxCalls: 3 },
+  // Unconfirmed messages to the user's inbox: a looping run can't flood it.
+  notifyUser: { windowMs: 3_600_000, maxCalls: 10 },
 };
 
 const buildRateLimitKey = (toolName: string, userId: string, now: number): string => {

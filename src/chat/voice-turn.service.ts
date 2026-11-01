@@ -22,6 +22,7 @@ import {
   type VoiceTurnEvent,
   type VoiceTurnInput,
   VoiceDecisionAnswerSchema,
+  voiceUntrustedInput,
 } from './voice-turn.helpers';
 
 export { VoiceTurnSchema, VoiceDecisionSchema, type VoiceTurnInput } from './voice-turn.helpers';
@@ -95,7 +96,8 @@ export class VoiceTurnService {
       userContext,
       // A spoken turn is a conversation: answer fast rather than think long,
       // in sentences that can be read out as they are.
-      { reasoningEffort: 'none', spoken: true },
+      // What was on screen is folded into the message: page data, not the user.
+      { reasoningEffort: 'none', spoken: true, untrustedInput: voiceUntrustedInput(input) },
       abortSignal,
     )) {
       if (event.type === 'conversation_id') {

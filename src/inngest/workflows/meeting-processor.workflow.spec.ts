@@ -6,15 +6,12 @@ import { SupersededMeetingProcessingError } from '../meeting-processing-generati
 import {
   boundedMeetingProcessingErrorCode,
   buildMeetingProcessingTimingMetadata,
-  createMeetingProactiveEvent,
   createMeetingProcessorWorkflow,
   MEETING_PROCESSING_EXPECTED_STATUS,
   markMeetingProcessingFailedAfterRetries,
   meetingProcessingDataFromFailureEvent,
   meetingProcessingTotalDurationMs,
   meetingProcessingWorkflowTraceId,
-  meetingProactiveEventId,
-  meetingProactiveStepId,
   notifyMeetingProcessingFailureTransition,
 } from './meeting-processor.workflow';
 
@@ -69,10 +66,6 @@ function createCompletionStepMocks(): MeetingProcessorStepMock[] {
     { id: 'detect-smart-actions', handler: () => ({ detected: 0 }) },
     { id: 'get-background-meeting-info', handler: () => meeting },
     { id: 'rebuild-meeting-search-index', handler: () => undefined },
-    { id: 'extract-decisions', handler: () => undefined },
-    { id: 'generate-suggestions', handler: () => undefined },
-    { id: 'publish-context-graph', handler: () => undefined },
-    { id: 'publish-topics', handler: () => undefined },
     { id: 'analyze-quality', handler: () => null },
     { id: 'generate-share-content', handler: () => [] },
     { id: 'update-status-completed', handler: () => meeting },
@@ -310,30 +303,5 @@ describe('meeting-processor workflow', () => {
   it('derives failure duration only from the original event timestamp', () => {
     expect(meetingProcessingTotalDurationMs(1_000, 2_500)).toBe(1_500);
     expect(meetingProcessingTotalDurationMs(null, 2_500)).toBeNull();
-  });
-
-  it('builds deterministic proactive event and step IDs', () => {
-    expect(meetingProactiveEventId('meeting-1', 4, 'post_meeting_auto_draft')).toBe(
-      'meeting-proactive:meeting-1:4:post_meeting_auto_draft',
-    );
-    expect(meetingProactiveStepId('meeting-1', 4, 'post_meeting_auto_draft')).toBe(
-      'send-meeting-proactive:meeting-1:4:post_meeting_auto_draft',
-    );
-    const inputWithPrivateText = {
-      organizationId: 'organization-1',
-      userId: 'user-1',
-      proactiveType: 'post_meeting_auto_draft' as const,
-      meetingId: 'meeting-1',
-      evidenceSnippet: 'private transcript-derived text',
-    };
-    const event = createMeetingProactiveEvent(inputWithPrivateText, 'meeting-1', 4);
-    expect(event).toMatchObject({
-      id: 'meeting-proactive:meeting-1:4:post_meeting_auto_draft',
-      name: 'slack/proactive.trigger',
-      data: {
-        proactiveType: 'post_meeting_auto_draft',
-      },
-    });
-    expect(event.data).not.toHaveProperty('evidenceSnippet');
   });
 });

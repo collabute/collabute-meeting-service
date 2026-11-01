@@ -1,3 +1,8 @@
+import {
+  isConnectorToolName,
+  isConnectorWriteToolName,
+} from '../common/clients/mcp-connector-tools';
+
 /**
  * Tool risk classification registry.
  *
@@ -23,21 +28,8 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   getRecentMeetings: 'read',
   getMeetingSummary: 'read',
   searchMeetings: 'read',
-  getTaskSuggestions: 'read',
 
-  // Task (read)
-  getTaskCreationContext: 'read',
-  getMyTasks: 'read',
-  getOverdueTasks: 'read',
-  searchTasks: 'read',
-  getProjectStatus: 'read',
-  getRecentActivity: 'read',
-
-  // Task (mutations — already gated by prepare+confirm)
-  prepareCreateTask: 'mutate_internal',
-  prepareBulkCreateTasks: 'mutate_internal',
-  prepareUpdateTask: 'mutate_internal',
-  prepareAssignTask: 'mutate_internal',
+  // Mutations — already gated by prepare+confirm
   prepareImplementTask: 'mutate_external',
   prepareCreateSchedule: 'mutate_internal',
   prepareCreateCalendarEvent: 'mutate_external',
@@ -53,31 +45,9 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   prepareRescheduleBooking: 'mutate_external',
   confirmAction: 'mutate_internal',
 
-  // Slack (read)
-  getSlackConversations: 'read',
-  searchSlackMessages: 'read',
-  listSlackChannels: 'read',
-  getSlackChannelInfo: 'read',
-  listSlackUsers: 'read',
-  getSlackUserInfo: 'read',
-  getSlackThreadReplies: 'read',
-
-  // Slack (mutation — now gated by prepare+confirm)
+  // Slack (mutation — gated by prepare+confirm)
   prepareSendSlackMessage: 'mutate_external',
   sendSlackMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
-
-  // Microsoft Teams (read)
-  getTeamsConversations: 'read',
-  searchTeamsMessages: 'read',
-  listTeamsChannels: 'read',
-  getTeamsChannelInfo: 'read',
-  listTeamsUsers: 'read',
-  getTeamsUserInfo: 'read',
-  getTeamsThreadReplies: 'read',
-
-  // Microsoft Teams (mutation — gated by prepare+confirm)
-  prepareSendTeamsMessage: 'mutate_external',
-  sendTeamsMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
 
   // Vercel (read-only)
   listVercelTeams: 'read',
@@ -111,20 +81,8 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   getPainPointDetails: 'read',
   getFeatureRequestDetails: 'read',
 
-  // Linear agent (mutations — gated by prepare+confirm)
-  prepareCreateLinearSubIssue: 'mutate_external',
-  prepareUpdateLinearIssue: 'mutate_external',
-
-  // Linear agent (read)
-  findRelatedMeetings: 'read',
-  getIssueContext: 'read',
-
-  // Jira agent (mutations — gated by prepare+confirm)
-  prepareCreateJiraSubTask: 'mutate_external',
-  prepareUpdateJiraIssue: 'mutate_external',
-
-  // Jira agent (read)
-  getJiraIssueContext: 'read',
+  // Remote MCP connector tools (`linear_*` reads, `prepare_linear_*` writes)
+  // are listed per user at request time; getToolRisk classifies them by name.
 
   // Disambiguation (system interaction)
   requestDisambiguation: 'read',
@@ -145,6 +103,17 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   // Web search (read-only, no integration required)
   webSearch: 'read',
   fetchWebPage: 'read',
+
+  // What Flow remembers about the user (gateway memory.* MCP tools). Writes run
+  // without prepare + confirm, behind the per-turn guard in memory-write-guard.ts.
+  memory_list: 'read',
+  memory_read: 'read',
+  memory_write: 'mutate_internal',
+  memory_delete: 'mutate_internal',
+
+  // A message in the user's own inbox. Runs without prepare + confirm, behind
+  // a per-user rate limit in tool-ratelimit.ts.
+  notifyUser: 'mutate_internal',
 };
 
 export const REQUIRES_CONFIRMATION: Set<ToolRisk> = new Set([
@@ -154,7 +123,13 @@ export const REQUIRES_CONFIRMATION: Set<ToolRisk> = new Set([
 ]);
 
 export function getToolRisk(toolName: string): ToolRisk {
-  return TOOL_RISK_REGISTRY[toolName] ?? 'read';
+  const registered = TOOL_RISK_REGISTRY[toolName];
+  if (registered) return registered;
+  // A connector tool the remote server did not mark read-only is a write.
+  if (isConnectorToolName(toolName)) {
+    return isConnectorWriteToolName(toolName) ? 'mutate_external' : 'read';
+  }
+  return 'read';
 }
 
 export function requiresConfirmation(toolName: string): boolean {
@@ -182,6 +157,6 @@ export function getMutationToolsInPlan(toolNames: string[]): Array<{
  */
 export function hasUngatedMutations(toolNames: string[]): boolean {
   return toolNames.some(
-    (name) => TOOL_RISK_REGISTRY[name] === 'mutate_external' && !name.startsWith('prepare'),
+    (name) => getToolRisk(name) === 'mutate_external' && !name.startsWith('prepare'),
   );
 }

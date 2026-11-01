@@ -31,9 +31,8 @@ const INTENT_KEYWORDS: Record<ChatIntent, RegExp[]> = {
   general: [],
   calendar: [/\bcalendar|schedule|availability|event\b/i],
   meeting: [/\bmeeting|meetings|recap|summary|decision|action item\b/i],
-  task: [/\btask|tasks|todo|issue|linear|jira|assignee|owner|status\b/i],
+  task: [/\btask|tasks|todo|issue|linear|assignee|owner|status\b/i],
   slack: [/\bslack|channel|thread|reply|message|dm\b/i],
-  teams: [/\bteams|microsoft teams|channel|thread|reply|message|chat\b/i],
   vercel: [/\bvercel|deploy(?:ment)?|runtime|build|billing|logs?\b/i],
   github: [/\bgithub|gh\b|pull request|repo(?:sitory|sitories)?|workflow run|github actions\b/i],
   posthog: [/\bposthog|analytics|funnel|dashboard|hogql|conversion|error tracking|llm cost\b/i],
@@ -46,8 +45,6 @@ const INTENT_KEYWORDS: Record<ChatIntent, RegExp[]> = {
   // Formatting and branding preferences shape the files the agent makes.
   artifact: [/\bformat|style|brand|colou?rs?|font|template|layout|pdf|docx|word|slides?\b/i],
   insights: [/\bfeedback|customer|user|insight|recommendation|pain point\b/i],
-  linearAgent: [/\blinear|issue|sub-issue|comment\b/i],
-  jiraAgent: [/\bjira|issue|sub-task|comment\b/i],
 };
 
 const QUERY_TOKEN_REGEX = /[a-z0-9][a-z0-9._:-]*/gi;

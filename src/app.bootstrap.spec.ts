@@ -11,9 +11,7 @@ type BootstrapEnvironmentKey =
   | 'NODE_ENV'
   | 'DATABASE_URL'
   | 'REDIS_URL'
-  | 'MEETING_CAPTURE_ENABLED'
-  | 'CAPTURE_OWNERSHIP_ENABLED'
-  | 'CAPTURE_BOT_EXECUTION_ENABLED';
+  | 'CAPTURE_OWNERSHIP_ENABLED';
 
 const bootstrapEnvironment: Record<BootstrapEnvironmentKey, string> = {
   NODE_ENV: 'test',
@@ -21,9 +19,7 @@ const bootstrapEnvironment: Record<BootstrapEnvironmentKey, string> = {
   // database. It also makes the regression independent of a developer .env.
   DATABASE_URL: 'postgresql://bootstrap:bootstrap@127.0.0.1:5432/bootstrap',
   REDIS_URL: '',
-  MEETING_CAPTURE_ENABLED: 'false',
   CAPTURE_OWNERSHIP_ENABLED: 'false',
-  CAPTURE_BOT_EXECUTION_ENABLED: 'false',
 };
 
 const previousEnvironment = new Map<BootstrapEnvironmentKey, string | undefined>();
@@ -69,6 +65,24 @@ describe('application bootstrap module graph', () => {
 
     try {
       expect(app).toBeDefined();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('gives ChatService the inbox client and desktop push that notifyUser needs', async () => {
+    const app = await NestFactory.createApplicationContext(await loadAppModule(), {
+      logger: false,
+    });
+
+    try {
+      const { ChatService } = await import('./chat/chat.service');
+      const chat = app.get(ChatService) as unknown as {
+        inboxClient?: unknown;
+        websocket?: unknown;
+      };
+      expect(chat.inboxClient).toBeDefined();
+      expect(chat.websocket).toBeDefined();
     } finally {
       await app.close();
     }

@@ -16,12 +16,10 @@ import {
 import {
   activateCaptureOwnership,
   assertCaptureOwnershipAuditReason,
-  assertCaptureOwnershipTransition,
   canonicalCaptureOccurrenceIdentity,
   claimCaptureOwnership,
   hashCaptureOwnershipLeaseToken,
   heartbeatCaptureOwnership,
-  recoverCaptureOwnership,
   releaseCaptureOwnership,
   type CaptureOwnershipLeaseContract,
 } from '../../database/schema/meeting-capture.contracts';
@@ -164,21 +162,6 @@ export class CaptureOwnershipRepository {
     return { preference: preference ?? null, controls: controls ?? null };
   }
 
-  async claim(input: {
-    organizationId: string;
-    occurrenceId: string;
-    canonicalTargetSha256: string;
-    expectedGeneration: number;
-    ownerMode: 'BOT' | 'LOCAL_SYSTEM_AUDIO';
-    leaseToken: string;
-    provenance: TrustedCaptureProvenance;
-    reason: OwnershipAuditReason;
-    decisionSource: 'SURFACE_DEFAULT' | 'USER_PREFERENCE' | 'ORGANIZATION_POLICY' | 'LEGACY';
-    now: Date;
-  }): Promise<OwnershipRow> {
-    return this.drizzle.db.transaction((tx) => this.claimInTransaction(tx, input));
-  }
-
   /** Keeps local meeting creation inside the same ownership transaction. */
   async claimAndActivateLocal<T>(input: {
     organizationId: string;
@@ -289,7 +272,6 @@ export class CaptureOwnershipRepository {
     });
   }
 
-  /** Shared only by the server-side BOT reservation transaction. */
   async claimInTransaction(
     tx: CaptureOwnershipTransaction,
     input: {
@@ -387,195 +369,6 @@ export class CaptureOwnershipRepository {
         now: input.now,
       }),
     );
-  }
-
-  async activate(
-    input: CaptureOwnershipFence & {
-      leaseToken: string;
-      provenance: TrustedCaptureProvenance;
-      now: Date;
-    },
-  ): Promise<OwnershipRow> {
-    return this.drizzle.db.transaction(async (tx) => {
-      const current = await this.lockOwnership(tx, input);
-      const next = activateCaptureOwnership(lease(current), {
-        expectedGeneration: input.generation,
-        leaseToken: input.leaseToken,
-        now: input.now,
-        botSessionId: input.botSessionId,
-        localMeetingId: input.localMeetingId,
-      });
-      const [row] = await tx
-        .update(meetingCaptureOwnerships)
-        .set({ ...next, updatedAt: input.now })
-        .where(this.exactFence(current, input))
-        .returning();
-      if (!row) throw new Error('Capture ownership activation CAS lost');
-      await tx.insert(meetingCaptureOwnershipEvents).values(
-        auditValues({
-          ...input,
-          ownershipId: row.id,
-          generation: row.generation,
-          action: 'ACTIVATED',
-          reason: 'SURFACE_DEFAULT',
-          ownerMode: row.ownerMode,
-        }),
-      );
-      return row;
-    });
-  }
-
-  async beginBotToLocalRelease(
-    input: CaptureOwnershipFence & {
-      leaseToken: string;
-      provenance: TrustedCaptureProvenance;
-      now: Date;
-    },
-  ): Promise<OwnershipRow> {
-    if (input.ownerMode !== 'BOT') throw new Error('Only BOT ownership can begin bot release');
-    return this.drizzle.db.transaction(async (tx) => {
-      const current = await this.lockOwnership(tx, input);
-      if (current.state !== 'ACTIVE' || current.botSessionId !== input.botSessionId) {
-        throw new Error('BOT ownership must be active before handoff release');
-      }
-      if (current.leaseTokenSha256 !== hashCaptureOwnershipLeaseToken(input.leaseToken)) {
-        throw new Error('Capture ownership release is stale');
-      }
-      assertCaptureOwnershipTransition(current.state, 'RELEASING');
-      const [row] = await tx
-        .update(meetingCaptureOwnerships)
-        .set({ state: 'RELEASING', updatedAt: input.now })
-        .where(this.exactFence(current, input))
-        .returning();
-      if (!row) throw new Error('Capture ownership release CAS lost');
-      await tx.insert(meetingCaptureOwnershipEvents).values(
-        auditValues({
-          ...input,
-          ownershipId: row.id,
-          generation: row.generation,
-          action: 'RELEASE_REQUESTED',
-          reason: 'USER_REQUESTED',
-          ownerMode: 'BOT',
-        }),
-      );
-      return row;
-    });
-  }
-
-  /**
-   * Called only from the provider-evidence transaction after a BOT authority
-   * has been unsealed. A cancellation 2xx never calls this path: only a
-   * terminal provider observation may move ACTIVE/RELEASING ownership onward.
-   */
-  async finishBotReleaseInTransaction(
-    tx: CaptureOwnershipTransaction,
-    input: {
-      organizationId: string;
-      occurrenceId: string;
-      ownershipId: string;
-      generation: number;
-      sessionId: string;
-      leaseToken: string;
-      terminalState: 'COMPLETED' | 'CANCELLED';
-      now: Date;
-    },
-  ): Promise<boolean> {
-    const [current] = await tx
-      .select()
-      .from(meetingCaptureOwnerships)
-      .where(
-        and(
-          eq(meetingCaptureOwnerships.id, input.ownershipId),
-          eq(meetingCaptureOwnerships.organizationId, input.organizationId),
-          eq(meetingCaptureOwnerships.occurrenceId, input.occurrenceId),
-          eq(meetingCaptureOwnerships.generation, input.generation),
-          eq(meetingCaptureOwnerships.ownerMode, 'BOT'),
-          eq(meetingCaptureOwnerships.botSessionId, input.sessionId),
-        ),
-      )
-      .limit(1)
-      .for('update');
-    if (!current || !['ACTIVE', 'RELEASING'].includes(current.state)) return false;
-    const next = releaseCaptureOwnership(lease(current), {
-      expectedGeneration: input.generation,
-      leaseToken: input.leaseToken,
-      terminalState: input.terminalState,
-      now: input.now,
-    });
-    const [released] = await tx
-      .update(meetingCaptureOwnerships)
-      .set({ ...next, updatedAt: input.now })
-      .where(
-        this.exactFence(current, {
-          organizationId: input.organizationId,
-          occurrenceId: input.occurrenceId,
-          ownerMode: 'BOT',
-          botSessionId: input.sessionId,
-          generation: input.generation,
-        }),
-      )
-      .returning({ id: meetingCaptureOwnerships.id });
-    return Boolean(released);
-  }
-
-  /**
-   * A trusted desktop user may request a BOT -> LOCAL handoff, but cannot
-   * complete it. Completion remains fenced by the bot's lease token after the
-   * provider confirms it has reached a terminal state.
-   */
-  async requestBotToLocalHandoff(input: {
-    organizationId: string;
-    occurrenceId: string;
-    expectedGeneration: number;
-    provenance: TrustedCaptureProvenance;
-    now: Date;
-  }): Promise<OwnershipRow> {
-    return this.drizzle.db.transaction(async (tx) => {
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`${input.organizationId}|${input.occurrenceId}`}, 0))`,
-      );
-      const [current] = await tx
-        .select()
-        .from(meetingCaptureOwnerships)
-        .where(
-          and(
-            eq(meetingCaptureOwnerships.organizationId, input.organizationId),
-            eq(meetingCaptureOwnerships.occurrenceId, input.occurrenceId),
-          ),
-        )
-        .limit(1)
-        .for('update');
-      if (!current) throw new Error('Capture ownership was not found');
-      if (current.ownerMode !== 'BOT' || current.generation !== input.expectedGeneration) {
-        throw new Error('BOT capture ownership is stale');
-      }
-      if (current.state === 'RELEASING') return current;
-      if (current.state !== 'ACTIVE') throw new Error('BOT capture ownership is not active');
-      assertCaptureOwnershipTransition(current.state, 'RELEASING');
-      const [row] = await tx
-        .update(meetingCaptureOwnerships)
-        .set({ state: 'RELEASING', updatedAt: input.now })
-        .where(
-          and(
-            eq(meetingCaptureOwnerships.id, current.id),
-            eq(meetingCaptureOwnerships.generation, input.expectedGeneration),
-            eq(meetingCaptureOwnerships.state, 'ACTIVE'),
-          ),
-        )
-        .returning();
-      if (!row) throw new Error('Capture ownership handoff CAS lost');
-      await tx.insert(meetingCaptureOwnershipEvents).values(
-        auditValues({
-          ...input,
-          ownershipId: row.id,
-          generation: row.generation,
-          action: 'RELEASE_REQUESTED',
-          reason: 'USER_REQUESTED',
-          ownerMode: 'BOT',
-        }),
-      );
-      return row;
-    });
   }
 
   async finishRelease(
@@ -754,74 +547,6 @@ export class CaptureOwnershipRepository {
     });
   }
 
-  async recoverSameMode(input: {
-    organizationId: string;
-    occurrenceId: string;
-    ownershipId: string;
-    observedGeneration: number;
-    ownerMode: 'BOT' | 'LOCAL_SYSTEM_AUDIO';
-    ownerSurface: 'WEB' | 'DESKTOP' | 'AUTOMATION';
-    allowSurfaceChange?: boolean;
-    replacementLeaseToken: string;
-    provenance: TrustedCaptureProvenance;
-    now: Date;
-  }): Promise<OwnershipRow> {
-    return this.drizzle.db.transaction(async (tx) => {
-      const [current] = await tx
-        .select()
-        .from(meetingCaptureOwnerships)
-        .where(
-          and(
-            eq(meetingCaptureOwnerships.id, input.ownershipId),
-            eq(meetingCaptureOwnerships.organizationId, input.organizationId),
-            eq(meetingCaptureOwnerships.occurrenceId, input.occurrenceId),
-          ),
-        )
-        .limit(1)
-        .for('update');
-      if (!current) throw new Error('Capture ownership recovery observation is stale');
-      const next = recoverCaptureOwnership(
-        {
-          ...lease(current),
-          ownershipId: current.id,
-          organizationId: current.organizationId,
-          occurrenceId: current.occurrenceId,
-        },
-        { ...input, ownershipId: input.ownershipId },
-      );
-      const {
-        ownershipId: _ownershipId,
-        organizationId: _organizationId,
-        occurrenceId: _occurrenceId,
-        ...leaseNext
-      } = next;
-      const [row] = await tx
-        .update(meetingCaptureOwnerships)
-        .set({ ...leaseNext, updatedAt: input.now })
-        .where(
-          and(
-            eq(meetingCaptureOwnerships.id, current.id),
-            eq(meetingCaptureOwnerships.generation, current.generation),
-            eq(meetingCaptureOwnerships.state, current.state),
-            eq(meetingCaptureOwnerships.leaseExpiresAt, current.leaseExpiresAt!),
-          ),
-        )
-        .returning();
-      if (!row) throw new Error('Capture ownership recovery CAS lost');
-      await tx.insert(meetingCaptureOwnershipEvents).values(
-        auditValues({
-          ...input,
-          ownershipId: row.id,
-          generation: row.generation,
-          action: 'TAKEOVER',
-          reason: 'LEASE_EXPIRED',
-          ownerMode: row.ownerMode,
-        }),
-      );
-      return row;
-    });
-  }
-
   async assertFence(fence: CaptureOwnershipFence, now: Date): Promise<OwnershipRow> {
     const [row] = await this.drizzle.db
       .select()
@@ -834,9 +559,6 @@ export class CaptureOwnershipRepository {
           eq(meetingCaptureOwnerships.generation, fence.generation),
           eq(meetingCaptureOwnerships.state, 'ACTIVE'),
           sql`${meetingCaptureOwnerships.leaseExpiresAt} > ${now}`,
-          ...(fence.botSessionId
-            ? [eq(meetingCaptureOwnerships.botSessionId, fence.botSessionId)]
-            : []),
           ...(fence.localMeetingId
             ? [eq(meetingCaptureOwnerships.localMeetingId, fence.localMeetingId)]
             : []),
@@ -952,28 +674,6 @@ export class CaptureOwnershipRepository {
       .limit(1)
       .for('update');
     if (!row) throw new Error('Trusted capture provenance is stale');
-    return row;
-  }
-
-  /** Locks the paired device identity inside the authority-issuing transaction. */
-  async assertActiveBrowserCompanionInstallationInTransaction(
-    tx: CaptureOwnershipTransaction,
-    input: {
-      id: string;
-      organizationId: string;
-      userId: string;
-      membershipId: string;
-      installationIdSha256: string;
-      version: number;
-    },
-  ) {
-    const [row] = await tx
-      .select({ id: browserCompanionInstallations.id })
-      .from(browserCompanionInstallations)
-      .where(this.activeBrowserCompanionInstallationWhere(input))
-      .limit(1)
-      .for('update');
-    if (!row) throw new Error('Trusted browser companion provenance is stale');
     return row;
   }
 

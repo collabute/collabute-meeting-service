@@ -85,10 +85,9 @@ describe('CalendarSyncService watch flow', () => {
       enrichProfiles: jest.fn().mockResolvedValue([]),
     };
 
-    const captureOutbox = {
-      cancelProviderEvent: jest.fn(),
-      cancelProviderEvents: jest.fn(),
-      reserveCalendarPlan: jest.fn(),
+    const calendarTombstones = {
+      tombstoneProviderEvent: jest.fn(),
+      tombstoneProviderEvents: jest.fn(),
     };
 
     const service = new CalendarSyncService(
@@ -96,7 +95,7 @@ describe('CalendarSyncService watch flow', () => {
       configService as never,
       wsService as never,
       calendarAvatarService as never,
-      captureOutbox as never,
+      calendarTombstones as never,
     );
 
     return {
@@ -104,7 +103,7 @@ describe('CalendarSyncService watch flow', () => {
       db,
       configService,
       wsService,
-      captureOutbox,
+      calendarTombstones,
     };
   };
 
@@ -618,11 +617,10 @@ describe('CalendarSyncService watch flow', () => {
     expect(where).toHaveBeenCalledWith(expect.objectContaining({ type: 'and' }));
   });
 
-  it('delegates Google provider cancellations to the atomic tombstone outbox boundary', async () => {
-    const { service, captureOutbox, db } = buildService();
-    captureOutbox.cancelProviderEvent.mockResolvedValue({
+  it('delegates Google provider cancellations to the calendar tombstone repository', async () => {
+    const { service, calendarTombstones, db } = buildService();
+    calendarTombstones.tombstoneProviderEvent.mockResolvedValue({
       calendarEventId: 'event-1',
-      commandId: 'command-1',
       materialChangeVersion: 2,
       tombstoned: true,
     });
@@ -648,18 +646,17 @@ describe('CalendarSyncService watch flow', () => {
     );
 
     expect(result).toBe('deleted');
-    expect(captureOutbox.cancelProviderEvent).toHaveBeenCalledWith({
+    expect(calendarTombstones.tombstoneProviderEvent).toHaveBeenCalledWith({
       userId: 'user-1',
       organizationId: 'org-1',
       provider: 'google',
       externalEventId: 'external-1',
-      reason: 'PROVIDER_CANCELLED',
     });
     expect(db.delete).not.toHaveBeenCalled();
   });
 
   it('fails closed when a Google cancellation arrives without organization identity', async () => {
-    const { service, captureOutbox } = buildService();
+    const { service, calendarTombstones } = buildService();
 
     await expect(
       (
@@ -678,11 +675,11 @@ describe('CalendarSyncService watch flow', () => {
         'access-token',
       ),
     ).rejects.toThrow('Google calendar cancellation requires organization identity');
-    expect(captureOutbox.cancelProviderEvent).not.toHaveBeenCalled();
+    expect(calendarTombstones.tombstoneProviderEvent).not.toHaveBeenCalled();
   });
 
   it('revives a retained Google tombstone monotonically when the provider event is live again', async () => {
-    const { service, captureOutbox } = buildService();
+    const { service } = buildService();
     const set = jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue({ rowCount: 1 }) });
     const tx = {
       select: jest.fn().mockReturnValue({
@@ -743,15 +740,10 @@ describe('CalendarSyncService watch flow', () => {
       }),
     );
     expect(set.mock.calls[0][0]).toHaveProperty('materialChangeVersion');
-    expect(captureOutbox.reserveCalendarPlan).toHaveBeenCalledWith(
-      tx,
-      { id: 'event-1', organizationId: 'org-1', materialChangeVersion: 5 },
-      expect.any(Date),
-    );
   });
 
-  it('atomically reserves PLAN when a supported Google meeting materially changes', async () => {
-    const { service, captureOutbox } = buildService();
+  it('bumps the material version when a supported Google meeting materially changes', async () => {
+    const { service } = buildService();
     const set = jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue({ rowCount: 1 }) });
     const tx = {
       select: jest.fn().mockReturnValue({
@@ -815,15 +807,10 @@ describe('CalendarSyncService watch flow', () => {
         materialChangedAt: expect.any(Date),
       }),
     );
-    expect(captureOutbox.reserveCalendarPlan).toHaveBeenCalledWith(
-      tx,
-      { id: 'event-1', organizationId: 'org-1', materialChangeVersion: 3 },
-      expect.any(Date),
-    );
   });
 
-  it('inserts a new supported event and reserves its first PLAN in the same transaction', async () => {
-    const { service, captureOutbox } = buildService();
+  it('inserts a new supported event with its first material version', async () => {
+    const { service } = buildService();
     const returning = jest.fn().mockResolvedValue([{ id: 'event-new' }]);
     const values = jest.fn().mockReturnValue({ returning });
     const tx = {
@@ -875,15 +862,10 @@ describe('CalendarSyncService watch flow', () => {
         materialFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
       }),
     );
-    expect(captureOutbox.reserveCalendarPlan).toHaveBeenCalledWith(
-      tx,
-      { id: 'event-new', organizationId: 'org-1', materialChangeVersion: 1 },
-      expect.any(Date),
-    );
   });
 
-  it('does not reserve PLAN for a materially unchanged supported meeting', async () => {
-    const { service, captureOutbox } = buildService();
+  it('does not bump the material version for a materially unchanged supported meeting', async () => {
+    const { service } = buildService();
     const startTime = new Date('2026-07-11T10:00:00.000Z');
     const endTime = new Date('2026-07-11T11:00:00.000Z');
     const material = (
@@ -953,11 +935,10 @@ describe('CalendarSyncService watch flow', () => {
 
     expect(set.mock.calls[0][0]).not.toHaveProperty('materialChangeVersion');
     expect(set.mock.calls[0][0]).not.toHaveProperty('materialChangedAt');
-    expect(captureOutbox.reserveCalendarPlan).not.toHaveBeenCalled();
   });
 
-  it('preserves a user-dismissed live event and does not reserve PLAN', async () => {
-    const { service, captureOutbox } = buildService();
+  it('preserves a user-dismissed live event without a material version bump', async () => {
+    const { service } = buildService();
     const set = jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue({ rowCount: 1 }) });
     const tx = {
       select: jest.fn().mockReturnValue({
@@ -1012,7 +993,6 @@ describe('CalendarSyncService watch flow', () => {
 
     expect(set).toHaveBeenCalledWith(expect.objectContaining({ isDismissed: true }));
     expect(set.mock.calls[0][0]).not.toHaveProperty('materialChangeVersion');
-    expect(captureOutbox.reserveCalendarPlan).not.toHaveBeenCalled();
   });
 
   it('fingerprints canonical Meet and Zoom material deterministically', () => {
@@ -1097,20 +1077,20 @@ describe('CalendarSyncService watch flow', () => {
   });
 
   it('fails closed when disconnect cleanup cannot establish the organization', async () => {
-    const { service, captureOutbox, db } = buildService();
+    const { service, calendarTombstones, db } = buildService();
     jest.spyOn(service as never, 'getSyncState').mockResolvedValue(null as never);
 
     await expect(service.cleanupUserCalendarData('user-1', 'google')).rejects.toThrow(
       'Calendar disconnect requires organization identity for google',
     );
 
-    expect(captureOutbox.cancelProviderEvents).not.toHaveBeenCalled();
+    expect(calendarTombstones.tombstoneProviderEvents).not.toHaveBeenCalled();
     expect(db.delete).not.toHaveBeenCalled();
     expect(db.update).not.toHaveBeenCalled();
   });
 
   it('tombstones provider events and retains disabled sync history on disconnect', async () => {
-    const { service, captureOutbox, db } = buildService();
+    const { service, calendarTombstones, db } = buildService();
     jest.spyOn(service as never, 'getSyncState').mockResolvedValue({
       userId: 'user-1',
       organizationId: 'org-1',
@@ -1120,18 +1100,17 @@ describe('CalendarSyncService watch flow', () => {
     const disableSpy = jest
       .spyOn(service as never, 'disableProviderConnection')
       .mockResolvedValue(undefined as never);
-    captureOutbox.cancelProviderEvents.mockResolvedValue([]);
+    calendarTombstones.tombstoneProviderEvents.mockResolvedValue([]);
     await service.cleanupUserCalendarData('user-1', 'outlook');
 
-    expect(captureOutbox.cancelProviderEvents).toHaveBeenCalledWith({
+    expect(calendarTombstones.tombstoneProviderEvents).toHaveBeenCalledWith({
       userId: 'user-1',
       organizationId: 'org-1',
       provider: 'outlook',
-      reason: 'INTEGRATION_DISCONNECTED',
     });
     expect(disableSpy).toHaveBeenCalledWith('user-1', 'org-1', 'outlook', expect.any(Date));
     expect(disableSpy.mock.invocationCallOrder[0]).toBeLessThan(
-      captureOutbox.cancelProviderEvents.mock.invocationCallOrder[0],
+      calendarTombstones.tombstoneProviderEvents.mock.invocationCallOrder[0],
     );
     expect(db.delete).not.toHaveBeenCalled();
   });

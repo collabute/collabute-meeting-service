@@ -77,7 +77,7 @@ const classifyIntent = (message: string): ChatIntent => {
     return 'general';
   }
 
-  if (detectTaskMutation(normalized) && /\b(task|tasks|todo|todos|issue|issues|linear|jira|sah-\d+)\b/.test(normalized)) {
+  if (detectTaskMutation(normalized) && /\b(task|tasks|todo|todos|issue|issues|linear|sah-\d+)\b/.test(normalized)) {
     return 'task';
   }
   if (

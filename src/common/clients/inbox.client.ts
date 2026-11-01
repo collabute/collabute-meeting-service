@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 export interface CreateNotificationInput {
   userId: string;
   organizationId: string;
-  category?: 'MEETING_SUMMARY' | 'TICKET_UPDATE' | 'BLOCKER_ALERT';
+  category?: 'MEETING_SUMMARY' | 'TICKET_UPDATE' | 'BLOCKER_ALERT' | 'AGENT_MESSAGES';
   type:
     | 'SUGGESTION_CREATED'
     | 'TASK_APPROVED'
@@ -14,10 +14,11 @@ export interface CreateNotificationInput {
     | 'MEETING_STARTING_SOON'
     | 'TRANSCRIPT_READY'
     | 'SYNC_COMPLETED'
-    | 'ACTION_ITEM_DETECTED';
+    | 'ACTION_ITEM_DETECTED'
+    | 'AGENT_MESSAGE';
   title: string;
   description?: string;
-  sourceType?: 'MEETING' | 'SUGGESTION' | 'EXTERNAL_TASK' | 'SYSTEM';
+  sourceType?: 'MEETING' | 'SUGGESTION' | 'EXTERNAL_TASK' | 'SYSTEM' | 'AGENT';
   sourceId?: string;
   actionUrl?: string;
   metadata?: Record<string, unknown>;
@@ -27,6 +28,32 @@ type CreateNotificationResponse =
   | { notification: InboxNotificationResponse }
   | { queued: true; deliveryMode: 'BATCHED' }
   | { skipped: true; reason: string };
+
+/** A message Flow leaves in the user's own inbox (Activity › Inbox). */
+export interface FlowMessageInput {
+  userId: string;
+  organizationId: string;
+  title: string;
+  description?: string;
+  actionUrl?: string;
+  priority: 'normal' | 'high';
+}
+
+/**
+ * What the gateway did with a Flow message; `failed` covers config, HTTP and
+ * timeout errors. `maybeSent`: a timeout, network or 5xx error, after which
+ * the item may exist anyway; false only when it clearly wasn't created
+ * (not configured, or a 4xx).
+ */
+export type FlowMessageOutcome =
+  | { status: 'created'; notification: InboxNotificationResponse }
+  | { status: 'queued' }
+  | { status: 'skipped'; reason: string }
+  | { status: 'failed'; maybeSent: boolean };
+
+type PostCreateResult =
+  | { ok: true; response: CreateNotificationResponse }
+  | { ok: false; maybeSent: boolean };
 
 export interface InboxNotificationResponse {
   id: string;
@@ -93,14 +120,48 @@ export class InboxClient {
     return { id: `${input.meetingId}:${Date.now()}` };
   }
 
+  /**
+   * Leave the user a message from Flow. The gateway files it under
+   * AGENT_MESSAGES and skips it when the user turned agent messages off.
+   */
+  async notifyUserAsFlow(input: FlowMessageInput): Promise<FlowMessageOutcome> {
+    const posted = await this.postCreate({
+      userId: input.userId,
+      organizationId: input.organizationId,
+      type: 'AGENT_MESSAGE',
+      title: input.title,
+      description: input.description,
+      sourceType: 'AGENT',
+      sourceId: 'flow',
+      actionUrl: input.actionUrl,
+      metadata: { agent: { id: 'flow', label: 'Flow' }, priority: input.priority },
+    });
+    if (!posted.ok) return { status: 'failed', maybeSent: posted.maybeSent };
+    const result = posted.response;
+    if ('notification' in result) return { status: 'created', notification: result.notification };
+    if ('queued' in result) return { status: 'queued' };
+    return { status: 'skipped', reason: result.reason };
+  }
+
   async createNotification(
     input: CreateNotificationInput,
   ): Promise<InboxNotificationResponse | null> {
+    const posted = await this.postCreate(input);
+    if (!posted.ok) return null;
+    const result = posted.response;
+    if ('notification' in result) {
+      return result.notification;
+    }
+    this.logger.debug(`Gateway inbox create did not emit immediately: ${JSON.stringify(result)}`);
+    return null;
+  }
+
+  private async postCreate(input: CreateNotificationInput): Promise<PostCreateResult> {
     if (!this.gatewayUrl || !this.internalKey) {
       this.logger.warn(
         'API_GATEWAY_URL or INTERNAL_SERVICE_KEY not configured, skipping inbox create',
       );
-      return null;
+      return { ok: false, maybeSent: false };
     }
 
     const url = `${this.gatewayUrl}/api/inbox/internal/create`;
@@ -138,15 +199,17 @@ export class InboxClient {
           requestId: response.headers.get('x-request-id') ?? null,
           route: '/api/inbox',
         });
-        return null;
+        // A 4xx was refused; after a 5xx the item may exist.
+        return { ok: false, maybeSent: response.status >= 500 };
       }
 
-      const result = (await response.json()) as CreateNotificationResponse;
-      if ('notification' in result) {
-        return result.notification;
+      try {
+        return { ok: true, response: (await response.json()) as CreateNotificationResponse };
+      } catch (error) {
+        // The gateway took it, but the reply was unreadable.
+        this.logger.warn('Gateway inbox create returned an unreadable body', error);
+        return { ok: false, maybeSent: true };
       }
-      this.logger.debug(`Gateway inbox create did not emit immediately: ${JSON.stringify(result)}`);
-      return null;
     } catch (error) {
       clearTimeout(timeoutId);
 
@@ -155,7 +218,8 @@ export class InboxClient {
       } else {
         this.logger.warn('Gateway inbox create failed', error);
       }
-      return null;
+      // A timeout or a dropped connection: the gateway may have created it.
+      return { ok: false, maybeSent: true };
     }
   }
 }

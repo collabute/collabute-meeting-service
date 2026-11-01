@@ -27,6 +27,33 @@ export interface MemoryInjectionRequest {
   embedding?: number[];
   meetingId?: string;
   channelId?: string;
+  /**
+   * `background` for reads no person is waiting on (briefings, prep facts,
+   * reminders, post-meeting processing): the gateway returns memories without
+   * marking them used, so stale ones still age out. Defaults to `interactive`.
+   */
+  purpose?: MemoryReadPurpose;
+}
+
+export type MemoryReadPurpose = 'interactive' | 'background';
+
+/** One line of the user's memory index. */
+export interface MemoryIndexEntry {
+  name: string;
+  description: string;
+  type: string;
+}
+
+/**
+ * Every memory the user has, one line each, so Flow can fetch full bodies by
+ * name. Only the gateway's Postgres memory store sets it (chat and qa intents).
+ */
+export interface MemoryIndex {
+  entries: MemoryIndexEntry[];
+  text: string;
+  /** Every active memory, including any left out of `entries`. */
+  total: number;
+  truncated: boolean;
 }
 
 export interface MemoryInjectionResponse {
@@ -36,6 +63,7 @@ export interface MemoryInjectionResponse {
   sources: string[];
   memories: AgentMemory[];
   userContext: AgentMemoryUserContext | null;
+  memoryIndex?: MemoryIndex;
 }
 
 /** Guidance the user wrote on a folder holding what a chat is about. */
@@ -166,6 +194,8 @@ const TIMEOUT = 5000;
 const COMPANY_BRAIN_READ_TIMEOUT = 12_000;
 /** Read before every meeting overview; a slow gateway falls back to the organization default. */
 const USER_LANGUAGE_TIMEOUT = 1500;
+/** The gateway may take up to 15s to confirm a forget. */
+const FORGET_CONVERSATION_TIMEOUT = 20_000;
 
 const TRUST_UNAVAILABLE_PROFILE: TrustProfile = {
   score: 54,
@@ -252,6 +282,7 @@ export class GatewayMemoryClient {
         sources: response.sources ?? [],
         memories: response.memories ?? [],
         userContext: response.userContext ?? null,
+        ...(response.memoryIndex ? { memoryIndex: response.memoryIndex } : {}),
       };
     } catch (error) {
       this.logger.warn(`Memory injection failed for intent=${request.intentType}`, error);
@@ -290,7 +321,11 @@ export class GatewayMemoryClient {
     conversationId: string;
   }): Promise<boolean> {
     try {
-      await this.post('/internal/context/memory/forget-conversation', request);
+      await this.post(
+        '/internal/context/memory/forget-conversation',
+        request,
+        FORGET_CONVERSATION_TIMEOUT,
+      );
       return true;
     } catch (error) {
       this.logger.warn(`Forgetting conversation failed for user ${request.userId}`, error);

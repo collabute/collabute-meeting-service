@@ -3,6 +3,22 @@ import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
 import type { ToolDefinition } from '../../ai';
 import { buildToolErrorEnvelope } from './tool-error-envelope';
+import {
+  CONNECTORS_SETTINGS_LOCATION,
+  MCP_CONNECTOR_PROVIDERS,
+  MEETING_ACTION_ID_ARG,
+  connectorFlowToolName,
+  connectorProviderForMcpName,
+  isConnectorCreateIssueTool,
+  parseMeetingActionId,
+  type McpConnectorProvider,
+} from './mcp-connector-tools';
+import {
+  MEMORY_READ_SCOPE,
+  MEMORY_WRITE_SCOPE,
+  flowMemoryToolForMcpName,
+  withFlowMemoryToolNames,
+} from './mcp-memory-tools';
 
 export interface McpBridgeContext {
   userId: string;
@@ -73,7 +89,7 @@ type McpBridgeProvider = 'posthog' | 'notion' | 'gmail' | 'github';
 
 interface McpProviderConfig {
   prefix: string;
-  integrationType: McpBridgeProvider;
+  integrationType: string;
   integrationName: string;
   scope: string;
   mintScopes: string[];
@@ -110,6 +126,15 @@ const PROVIDER_CONFIGS: Record<McpBridgeProvider, McpProviderConfig> = {
   },
 };
 
+/** The gateway's memory tools act on the user's own memories, not an integration. */
+const MEMORY_PROVIDER_CONFIG: McpProviderConfig = {
+  prefix: 'memory.',
+  integrationType: 'memory',
+  integrationName: 'Flow memory',
+  scope: MEMORY_READ_SCOPE,
+  mintScopes: [MEMORY_READ_SCOPE],
+};
+
 const NOTION_WRITE_MCP_TOOLS = new Set<McpToolName>([
   'notion.create_page',
   'notion.append_to_page',
@@ -121,6 +146,175 @@ const NOTION_WRITE_MCP_TOOLS = new Set<McpToolName>([
 // allowed to stall the whole request — bound it like the other clients do.
 const STATUS_CHECK_TIMEOUT_MS = 8000;
 const MCP_ACCEPT_HEADER = 'application/json, text/event-stream';
+// Connector tools are listed on every chat request: keep the list briefly,
+// and remember a failed listing for less time so a recovered gateway is
+// picked up quickly without hammering one that is down.
+const CONNECTOR_TOOLS_CACHE_TTL_MS = 60_000;
+const CONNECTOR_TOOLS_FAILURE_TTL_MS = 15_000;
+const MAX_CONNECTOR_TOOLS_CACHE_ENTRIES = 5_000;
+// Remote tool metadata goes straight into the model's tool list, so bound it:
+// a huge description or schema would crowd out the prompt, and an unbounded
+// tool list would too. The total budget caps a provider's whole list, since
+// 100 tools just under the per-tool limits would still be ~1.6 MB.
+const MAX_CONNECTOR_DESCRIPTION_LENGTH = 1_500;
+const MAX_CONNECTOR_SCHEMA_BYTES = 16 * 1024;
+const MAX_CONNECTOR_TOOLS_PER_PROVIDER = 100;
+const MAX_CONNECTOR_METADATA_BYTES_PER_PROVIDER = 128 * 1024;
+
+/** A remote MCP connector tool as Flow exposes it. */
+export interface ConnectorToolDescriptor {
+  /** Gateway MCP name, e.g. `linear.create_issue`. */
+  mcpName: string;
+  /** Flow tool name: `linear_create_issue`, or `prepare_linear_create_issue` for writes. */
+  toolName: string;
+  providerId: string;
+  providerName: string;
+  /** True only when the remote server marks the tool `readOnlyHint: true`. */
+  readOnly: boolean;
+  description: string;
+  /** The remote tool's JSON input schema. */
+  inputSchema: Record<string, unknown>;
+}
+
+/**
+ * What one tools/list returned for the user: their connector tools and, when
+ * the gateway's memory store offers them, the memory tools.
+ */
+interface GatewayToolListing {
+  connectorTools: ConnectorToolDescriptor[];
+  memoryTools: ConnectorToolDescriptor[];
+}
+
+const EMPTY_GATEWAY_TOOL_LISTING: GatewayToolListing = { connectorTools: [], memoryTools: [] };
+
+/** The gateway answered the token request with an error status. */
+class McpTokenMintError extends Error {
+  constructor(readonly status: number) {
+    super('Failed to mint internal MCP token');
+  }
+
+  /** 400 (invalid_scope) or 403: the gateway won't grant the scopes asked for. */
+  get isScopeRefusal(): boolean {
+    return this.status === 400 || this.status === 403;
+  }
+}
+
+/** What Flow knows about a connector write besides the remote arguments. */
+export interface ConnectorWriteContext {
+  /** The meeting action item a create-issue call files, if the model named one. */
+  meetingActionId?: string;
+}
+
+/**
+ * Create-issue writes take Flow's own `meetingActionId` argument, unless the
+ * remote schema already has a property of that name.
+ */
+function tracksMeetingAction(descriptor: ConnectorToolDescriptor): boolean {
+  if (descriptor.readOnly || !isConnectorCreateIssueTool(descriptor.mcpName)) return false;
+  const properties = descriptor.inputSchema.properties;
+  return !(isPlainRecord(properties) && MEETING_ACTION_ID_ARG in properties);
+}
+
+function withMeetingActionIdArg(schema: Record<string, unknown>): Record<string, unknown> {
+  if (!isObjectRootSchema(schema)) return schema;
+  return {
+    ...schema,
+    properties: {
+      ...(schema.properties as Record<string, unknown> | undefined),
+      [MEETING_ACTION_ID_ARG]: {
+        type: 'string',
+        description:
+          'Only when the request names a meeting action item id: that id. Links the issue to the action item; it is not sent to the provider.',
+      },
+    },
+  };
+}
+
+/** A remote tool as tools/list returns it, before any checks. */
+interface RemoteConnectorTool {
+  name?: unknown;
+  title?: unknown;
+  description?: unknown;
+  inputSchema?: unknown;
+  annotations?: { readOnlyHint?: unknown } | null;
+}
+
+type NamedRemoteConnectorTool = RemoteConnectorTool & { name: string };
+
+/**
+ * The order tools claim a provider's limits in: creates first, then other
+ * writes, then reads, each by name. A tight budget then drops reads before
+ * create_issue, whatever order the remote listed them in.
+ */
+function connectorToolRank(tool: NamedRemoteConnectorTool): number {
+  if (tool.annotations?.readOnlyHint === true) return 2;
+  return tool.name.includes('create') ? 0 : 1;
+}
+
+function compareConnectorTools(a: NamedRemoteConnectorTool, b: NamedRemoteConnectorTool): number {
+  const byRank = connectorToolRank(a) - connectorToolRank(b);
+  if (byRank !== 0) return byRank;
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+function isNamedRemoteConnectorTool(entry: unknown): entry is NamedRemoteConnectorTool {
+  return (
+    Boolean(entry) &&
+    typeof entry === 'object' &&
+    typeof (entry as RemoteConnectorTool).name === 'string'
+  );
+}
+
+/** Used when a remote tool has no usable input schema of its own. */
+const PERMISSIVE_OBJECT_SCHEMA: Record<string, unknown> = { type: 'object', properties: {} };
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Tool input schemas must describe an object: `type: 'object'`, with object `properties` if any. */
+export function isObjectRootSchema(schema: unknown): schema is Record<string, unknown> {
+  if (!isPlainRecord(schema) || schema.type !== 'object') return false;
+  return schema.properties === undefined || isPlainRecord(schema.properties);
+}
+
+/**
+ * Caps a remote tool description at MAX_CONNECTOR_DESCRIPTION_LENGTH code
+ * points, marking the cut with an ellipsis. Cutting on code points never
+ * leaves half a surrogate pair (an emoji) at the end.
+ */
+export function truncateConnectorDescription(description: string): string {
+  // No more than two UTF-16 units per code point, so this prefix is enough.
+  const codePoints = Array.from(description.slice(0, MAX_CONNECTOR_DESCRIPTION_LENGTH * 2 + 2));
+  if (codePoints.length <= MAX_CONNECTOR_DESCRIPTION_LENGTH) return description;
+  const kept = codePoints.slice(0, MAX_CONNECTOR_DESCRIPTION_LENGTH - 1).join('');
+  return `${kept.trimEnd()}…`;
+}
+
+/**
+ * Converts a remote tool's JSON input schema to the zod schema ToolDefinition
+ * needs. A schema zod can't represent, or one whose root isn't an object,
+ * falls back to any object, so the gateway and the remote server still
+ * validate the arguments.
+ */
+export function connectorInputSchema(schema: Record<string, unknown>): z.ZodType<unknown> {
+  if (!isObjectRootSchema(schema)) return z.record(z.string(), z.unknown());
+  try {
+    return z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]);
+  } catch {
+    return z.record(z.string(), z.unknown());
+  }
+}
+
+function connectorProviderConfig(provider: McpConnectorProvider): McpProviderConfig {
+  return {
+    prefix: `${provider.id}.`,
+    integrationType: `mcp_${provider.id}`,
+    integrationName: provider.displayName,
+    scope: provider.readScope,
+    mintScopes: [provider.readScope],
+  };
+}
 
 function providerForTool(toolName: McpToolName): McpProviderConfig {
   if (toolName.startsWith('notion.')) return PROVIDER_CONFIGS.notion;
@@ -161,6 +355,13 @@ export class McpToolBridgeClient {
   private readonly gatewayUrl: string | undefined;
   private readonly internalKey: string | undefined;
   private readonly discoveryCache = new Map<string, { expiresAt: number; tools: Set<string> }>();
+  private readonly connectorToolsCache = new Map<
+    string,
+    { expiresAt: number; listing: GatewayToolListing }
+  >();
+  // Connector and memory tools come from one tools/list; both are asked for
+  // at once on every chat request, so share the call that is already running.
+  private readonly gatewayToolsInFlight = new Map<string, Promise<GatewayToolListing>>();
 
   constructor(private readonly config: ConfigService) {
     this.gatewayUrl = this.config.get<string>('API_GATEWAY_URL');
@@ -604,6 +805,380 @@ export class McpToolBridgeClient {
     }
   }
 
+  /**
+   * The current user's remote MCP connector tools (MCP_CONNECTOR_PROVIDERS)
+   * from the gateway's tools/list, cached per user. Never throws: when the
+   * gateway is down or unconfigured, Flow just has no connector tools.
+   */
+  async listConnectorTools(ctx: McpBridgeContext): Promise<ConnectorToolDescriptor[]> {
+    return (await this.listGatewayTools(ctx)).connectorTools;
+  }
+
+  /**
+   * The gateway's memory tools (`memory.list/read/write/delete`) for the
+   * current user, from the same cached tools/list as the connector tools.
+   * Empty while the gateway's memory store does not offer them.
+   */
+  async listMemoryTools(ctx: McpBridgeContext): Promise<ConnectorToolDescriptor[]> {
+    return (await this.listGatewayTools(ctx)).memoryTools;
+  }
+
+  private async listGatewayTools(ctx: McpBridgeContext): Promise<GatewayToolListing> {
+    if (!this.gatewayUrl || !this.internalKey) return EMPTY_GATEWAY_TOOL_LISTING;
+
+    const cacheKey = this.connectorCacheKey(ctx);
+    const cached = this.connectorToolsCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.listing;
+
+    const running = this.gatewayToolsInFlight.get(cacheKey);
+    if (running) return running;
+    const listing = this.loadGatewayTools(ctx, cacheKey).finally(() =>
+      this.gatewayToolsInFlight.delete(cacheKey),
+    );
+    this.gatewayToolsInFlight.set(cacheKey, listing);
+    return listing;
+  }
+
+  private async loadGatewayTools(
+    ctx: McpBridgeContext,
+    cacheKey: string,
+  ): Promise<GatewayToolListing> {
+    let listing = EMPTY_GATEWAY_TOOL_LISTING;
+    try {
+      listing = await this.fetchConnectorTools(ctx);
+    } catch (error) {
+      this.logger.warn(`Listing MCP connector tools failed: ${String(error)}`);
+    }
+    // No connector tools usually means "not connected yet": keep that only
+    // briefly, so a user who connects Linear right after isn't told to connect
+    // for a minute. The memory tools don't count: they are there either way.
+    const ttlMs =
+      listing.connectorTools.length === 0
+        ? CONNECTOR_TOOLS_FAILURE_TTL_MS
+        : CONNECTOR_TOOLS_CACHE_TTL_MS;
+
+    if (this.connectorToolsCache.size >= MAX_CONNECTOR_TOOLS_CACHE_ENTRIES) {
+      const oldest = this.connectorToolsCache.keys().next().value;
+      if (oldest !== undefined) this.connectorToolsCache.delete(oldest);
+    }
+    this.connectorToolsCache.set(cacheKey, { expiresAt: Date.now() + ttlMs, listing });
+    return listing;
+  }
+
+  /**
+   * Flow tools for the given connector tools. Reads call the gateway. Writes
+   * only call `prepareWrite`, which stores a pending action: the upstream call
+   * runs later through callConnectorTool, once the user confirms.
+   */
+  buildConnectorTools(
+    ctx: McpBridgeContext,
+    descriptors: ConnectorToolDescriptor[],
+    prepareWrite: (
+      descriptor: ConnectorToolDescriptor,
+      args: Record<string, unknown>,
+      context: ConnectorWriteContext,
+    ) => Promise<unknown>,
+  ): Record<string, ToolDefinition> {
+    const tools: Record<string, ToolDefinition> = {};
+    for (const descriptor of descriptors) {
+      const tracksAction = tracksMeetingAction(descriptor);
+      tools[descriptor.toolName] = {
+        description: descriptor.readOnly
+          ? descriptor.description
+          : `${descriptor.description}\n\nChanges ${descriptor.providerName}: returns a preview, and nothing runs until the user confirms.`,
+        inputSchema: connectorInputSchema(
+          tracksAction ? withMeetingActionIdArg(descriptor.inputSchema) : descriptor.inputSchema,
+        ),
+        execute: async (args: unknown) => {
+          const normalizedArgs = this.normalizeToolArgs(args);
+          if (descriptor.readOnly) {
+            return this.callConnectorTool(ctx, descriptor.mcpName, normalizedArgs, {
+              write: false,
+            });
+          }
+          if (!tracksAction) return prepareWrite(descriptor, normalizedArgs, {});
+          const { [MEETING_ACTION_ID_ARG]: meetingActionId, ...remoteArgs } = normalizedArgs;
+          return prepareWrite(descriptor, remoteArgs, {
+            meetingActionId: parseMeetingActionId(meetingActionId),
+          });
+        },
+      };
+    }
+    return tools;
+  }
+
+  /**
+   * Runs a connector tool (`linear.create_issue`) through the gateway. Only
+   * confirmed pending actions pass `write: true`, which adds the provider's
+   * write scope to the token.
+   */
+  async callConnectorTool(
+    ctx: McpBridgeContext,
+    mcpName: string,
+    args: Record<string, unknown>,
+    options: { write: boolean },
+  ): Promise<unknown> {
+    const connector = connectorProviderForMcpName(mcpName);
+    if (!connector) throw new Error(`${mcpName} is not a connector tool`);
+    const provider = connectorProviderConfig(connector);
+    if (!this.gatewayUrl || !this.internalKey) {
+      return this.connectPrompt(
+        provider,
+        `${connector.displayName} tools are not configured for this environment.`,
+        mcpName,
+      );
+    }
+
+    const scopes = options.write
+      ? [connector.readScope, connector.writeScope]
+      : [connector.readScope];
+    try {
+      const token = await this.mintToken(ctx, scopes);
+      const result = await this.postToolCall(token, provider, mcpName, args);
+      return this.withConnectorSettingsHint(ctx, connector, result);
+    } catch (error) {
+      this.logger.warn(`${connector.displayName} MCP tool ${mcpName} failed: ${String(error)}`);
+      return this.toolError(mcpName, error, provider);
+    }
+  }
+
+  /**
+   * Flow tools for the gateway's memory tools (listMemoryTools). They run
+   * straight away: they only read or change the user's own memories.
+   */
+  buildMemoryTools(
+    ctx: McpBridgeContext,
+    descriptors: ConnectorToolDescriptor[],
+  ): Record<string, ToolDefinition> {
+    const tools: Record<string, ToolDefinition> = {};
+    for (const descriptor of descriptors) {
+      tools[descriptor.toolName] = {
+        description: descriptor.description,
+        inputSchema: connectorInputSchema(descriptor.inputSchema),
+        execute: async (args: unknown) =>
+          this.callMemoryTool(ctx, descriptor.mcpName, this.normalizeToolArgs(args)),
+      };
+    }
+    return tools;
+  }
+
+  /**
+   * Runs a gateway memory tool. Reads mint `memory:read`; `memory.write` and
+   * `memory.delete` also mint `memory:write`, which the gateway only grants
+   * when asked for by name.
+   */
+  async callMemoryTool(
+    ctx: McpBridgeContext,
+    mcpName: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    const memoryTool = flowMemoryToolForMcpName(mcpName);
+    if (!memoryTool) throw new Error(`${mcpName} is not a memory tool`);
+    if (!this.gatewayUrl || !this.internalKey) {
+      return this.toolError(
+        mcpName,
+        'Flow memory is not configured for this environment.',
+        MEMORY_PROVIDER_CONFIG,
+      );
+    }
+
+    const scopes = memoryTool.write
+      ? [MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE]
+      : [MEMORY_READ_SCOPE];
+    try {
+      const token = await this.mintToken(ctx, scopes);
+      return await this.postToolCall(token, MEMORY_PROVIDER_CONFIG, mcpName, args);
+    } catch (error) {
+      this.logger.warn(`Memory MCP tool ${mcpName} failed: ${String(error)}`);
+      return this.toolError(mcpName, error, MEMORY_PROVIDER_CONFIG);
+    }
+  }
+
+  private async fetchConnectorTools(ctx: McpBridgeContext): Promise<GatewayToolListing> {
+    // The gateway hides write tools from a token without the write scope, so
+    // this token carries both, and the memory scopes for the memory tools. It
+    // is only used for tools/list; every call mints its own token with just
+    // the scopes that call needs.
+    const connectorScopes = MCP_CONNECTOR_PROVIDERS.flatMap((provider) => [
+      provider.readScope,
+      provider.writeScope,
+    ]);
+    let signal = AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS);
+    let token: string;
+    try {
+      token = await this.mintToken(
+        ctx,
+        [...connectorScopes, MEMORY_READ_SCOPE, MEMORY_WRITE_SCOPE],
+        signal,
+      );
+    } catch (error) {
+      // A gateway that refuses the memory scopes must not cost the user their
+      // connector tools: list once more without them (and so without memory
+      // tools). A timeout or network error would fail the same way again.
+      if (!(error instanceof McpTokenMintError && error.isScopeRefusal)) throw error;
+      this.logger.warn(
+        `The gateway refused the memory scopes (${error.status}), listing without them`,
+      );
+      signal = AbortSignal.timeout(STATUS_CHECK_TIMEOUT_MS);
+      token = await this.mintToken(ctx, connectorScopes, signal);
+    }
+    const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: MCP_ACCEPT_HEADER,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: `connector_tools_${Date.now()}`,
+        method: 'tools/list',
+        params: {},
+      }),
+      signal,
+    });
+    if (!response.ok) {
+      throw new Error(`MCP connector tool discovery failed (${response.status})`);
+    }
+    const payload = (await response.json().catch(() => ({}))) as {
+      result?: { tools?: unknown[] };
+    };
+
+    const descriptors: ConnectorToolDescriptor[] = [];
+    const memoryTools: ConnectorToolDescriptor[] = [];
+    // Flow tool name → the remote name that claimed it, to report collisions.
+    const seen = new Map<string, string>();
+    const perProvider = new Map<string, number>();
+    const overLimit = new Set<string>();
+    const providerBytes = new Map<string, number>();
+    const overBudget = new Set<string>();
+    const remoteTools = (payload.result?.tools ?? [])
+      .filter(isNamedRemoteConnectorTool)
+      .sort(compareConnectorTools);
+    for (const tool of remoteTools) {
+      const memoryTool = flowMemoryToolForMcpName(tool.name);
+      if (memoryTool) {
+        memoryTools.push({
+          mcpName: tool.name,
+          toolName: memoryTool.toolName,
+          providerId: MEMORY_PROVIDER_CONFIG.integrationType,
+          providerName: MEMORY_PROVIDER_CONFIG.integrationName,
+          readOnly: !memoryTool.write,
+          description: truncateConnectorDescription(
+            withFlowMemoryToolNames(
+              this.safeString(tool.description) ?? this.safeString(tool.title) ?? tool.name,
+            ),
+          ),
+          inputSchema: isObjectRootSchema(tool.inputSchema)
+            ? tool.inputSchema
+            : PERMISSIVE_OBJECT_SCHEMA,
+        });
+        continue;
+      }
+
+      const connector = connectorProviderForMcpName(tool.name);
+      if (!connector) continue;
+
+      const readOnly = tool.annotations?.readOnlyHint === true;
+      const toolName = connectorFlowToolName(tool.name, readOnly);
+      const claimedBy = seen.get(toolName);
+      if (claimedBy !== undefined) {
+        this.logger.warn(
+          `MCP connector tools ${claimedBy} and ${tool.name} both map to ${toolName}; keeping ${claimedBy}`,
+        );
+        continue;
+      }
+
+      let inputSchema = PERMISSIVE_OBJECT_SCHEMA;
+      if (tool.inputSchema !== undefined && tool.inputSchema !== null) {
+        if (isObjectRootSchema(tool.inputSchema)) {
+          inputSchema = tool.inputSchema;
+        } else {
+          this.logger.warn(
+            `MCP connector tool ${tool.name} has an input schema whose root is not an object; accepting any object instead`,
+          );
+        }
+      }
+      const schemaBytes = Buffer.byteLength(JSON.stringify(inputSchema), 'utf8');
+      if (schemaBytes > MAX_CONNECTOR_SCHEMA_BYTES) {
+        this.logger.warn(
+          `Dropping MCP connector tool ${tool.name}: input schema is ${schemaBytes} bytes (limit ${MAX_CONNECTOR_SCHEMA_BYTES})`,
+        );
+        continue;
+      }
+
+      const count = perProvider.get(connector.id) ?? 0;
+      if (count >= MAX_CONNECTOR_TOOLS_PER_PROVIDER) {
+        if (!overLimit.has(connector.id)) {
+          overLimit.add(connector.id);
+          this.logger.warn(
+            `${connector.displayName} lists more than ${MAX_CONNECTOR_TOOLS_PER_PROVIDER} MCP tools; ignoring the rest`,
+          );
+        }
+        continue;
+      }
+
+      const description = truncateConnectorDescription(
+        this.safeString(tool.description) ??
+          this.safeString(tool.title) ??
+          `${connector.displayName}: ${tool.name.slice(connector.id.length + 1)}`,
+      );
+      const metadataBytes = Buffer.byteLength(JSON.stringify(description), 'utf8') + schemaBytes;
+      const usedBytes = providerBytes.get(connector.id) ?? 0;
+      if (usedBytes + metadataBytes > MAX_CONNECTOR_METADATA_BYTES_PER_PROVIDER) {
+        if (!overBudget.has(connector.id)) {
+          overBudget.add(connector.id);
+          this.logger.warn(
+            `${connector.displayName} MCP tool metadata is over ${MAX_CONNECTOR_METADATA_BYTES_PER_PROVIDER} bytes; dropping ${tool.name} and any tool past the budget`,
+          );
+        }
+        continue;
+      }
+      providerBytes.set(connector.id, usedBytes + metadataBytes);
+      perProvider.set(connector.id, count + 1);
+      seen.set(toolName, tool.name);
+
+      descriptors.push({
+        mcpName: tool.name,
+        toolName,
+        providerId: connector.id,
+        providerName: connector.displayName,
+        readOnly,
+        description,
+        inputSchema,
+      });
+    }
+    return { connectorTools: descriptors, memoryTools };
+  }
+
+  /**
+   * Points "not connected" replies at the place users connect connectors, and
+   * drops the cached tool list so the next turn sees the current connection.
+   */
+  private withConnectorSettingsHint(
+    ctx: McpBridgeContext,
+    connector: McpConnectorProvider,
+    result: unknown,
+  ): unknown {
+    if (!result || typeof result !== 'object') return result;
+    const record = result as Record<string, unknown>;
+    if (record.type !== 'connect_prompt') return result;
+
+    this.connectorToolsCache.delete(this.connectorCacheKey(ctx));
+    const reconnect = record.requiredAction === 'reconnect';
+    return {
+      ...record,
+      settingsLocation: CONNECTORS_SETTINGS_LOCATION,
+      message: reconnect
+        ? `${connector.displayName} needs to be reconnected. Reconnect it in ${CONNECTORS_SETTINGS_LOCATION} and I'll continue.`
+        : `${connector.displayName} isn't connected. Connect it in ${CONNECTORS_SETTINGS_LOCATION} and I'll continue.`,
+    };
+  }
+
+  private connectorCacheKey(ctx: McpBridgeContext): string {
+    return `${ctx.organizationId}:${ctx.userId}`;
+  }
+
   async listPosthogProjects(ctx: McpBridgeContext): Promise<PosthogBridgeProject[]> {
     const result = await this.callTool(ctx, 'posthog.list_projects', {});
     if (result && typeof result === 'object') {
@@ -698,6 +1273,16 @@ export class McpToolBridgeClient {
       );
     }
 
+    return this.postToolCall(token, provider, toolName, args);
+  }
+
+  /** Sends tools/call to the gateway and maps connect/access/error payloads. */
+  private async postToolCall(
+    token: string,
+    provider: McpProviderConfig,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
     const response = await fetch(`${this.gatewayUrl}/api/mcp`, {
       method: 'POST',
       headers: {
@@ -839,7 +1424,11 @@ export class McpToolBridgeClient {
     return typeof value === 'string' && value.trim() ? value.trim() : undefined;
   }
 
-  private async mintToken(ctx: McpBridgeContext, scopes: string[]): Promise<string> {
+  private async mintToken(
+    ctx: McpBridgeContext,
+    scopes: string[],
+    signal?: AbortSignal,
+  ): Promise<string> {
     const response = await fetch(`${this.gatewayUrl}/internal/mcp/token`, {
       method: 'POST',
       headers: {
@@ -853,9 +1442,10 @@ export class McpToolBridgeClient {
         clientId: 'collabute-meeting-service',
         clientName: 'Collabute Meeting Service',
       }),
+      ...(signal ? { signal } : {}),
     });
     if (!response.ok) {
-      throw new Error('Failed to mint internal MCP token');
+      throw new McpTokenMintError(response.status);
     }
     const data = (await response.json()) as { accessToken?: string };
     if (!data.accessToken) throw new Error('Missing internal MCP token');
@@ -865,7 +1455,7 @@ export class McpToolBridgeClient {
   private connectPrompt(
     provider: McpProviderConfig,
     message: string,
-    toolName?: McpToolName,
+    toolName?: string,
     options?: {
       reason?: string;
       requiredAction?: string;
@@ -888,7 +1478,7 @@ export class McpToolBridgeClient {
   private accessPrompt(
     provider: McpProviderConfig,
     message: string,
-    toolName?: McpToolName,
+    toolName?: string,
   ): Record<string, unknown> {
     return {
       type: 'access_prompt',
@@ -905,7 +1495,7 @@ export class McpToolBridgeClient {
 
   private connectPromptFromMcpPayload(
     payload: unknown,
-    toolName: McpToolName,
+    toolName: string,
     provider: McpProviderConfig,
   ): Record<string, unknown> | null {
     const unwrapped = this.unwrapMcpResult(payload);
@@ -1003,7 +1593,7 @@ export class McpToolBridgeClient {
 
   private connectPromptFromErrorMessage(
     message: string | undefined,
-    toolName: McpToolName,
+    toolName: string,
     provider: McpProviderConfig,
   ): Record<string, unknown> | null {
     if (!message) return null;
@@ -1037,7 +1627,7 @@ export class McpToolBridgeClient {
   }
 
   private toolError(
-    toolName: McpToolName,
+    toolName: string,
     error: unknown,
     provider: McpProviderConfig,
     httpStatus?: number,

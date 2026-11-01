@@ -36,7 +36,7 @@ describe('CommunicationServiceClient DM delivery', () => {
     jest.restoreAllMocks();
   });
 
-  it('prefers connected user-enabled iMessage before Slack or Teams', async () => {
+  it('prefers connected user-enabled iMessage before Slack', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ connected: true, enabled: true }));
 
     const platform = await client.pickDeliveryPlatform({
@@ -69,6 +69,21 @@ describe('CommunicationServiceClient DM delivery', () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/internal/slack/status');
   });
 
+  it('picks no platform when neither iMessage nor Slack is connected (Teams is not a choice)', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ connected: false, enabled: true }))
+      .mockResolvedValueOnce(jsonResponse({ isConnected: false }));
+
+    const platform = await client.pickDeliveryPlatform({
+      organizationId: 'org-1',
+      userId: 'user-1',
+    });
+
+    expect(platform).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).join(' ')).not.toContain('teams');
+  });
+
   it('sends iMessage DMs through the internal iMessage endpoint', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({ delivered: true, conversationId: 'imessage-conv-1' }),
@@ -90,5 +105,21 @@ describe('CommunicationServiceClient DM delivery', () => {
       text: 'Meeting prep is ready.',
       reason: 'manual',
     });
+  });
+
+  it('turns every platform off without COMMUNICATION_SERVICE_URL', async () => {
+    const unconfigured = new CommunicationServiceClient({
+      get: jest.fn(() => undefined),
+    } as unknown as ConfigService);
+    const ctx = { organizationId: 'org-1', userId: 'user-1' };
+
+    await expect(unconfigured.pickDeliveryPlatform(ctx)).resolves.toBeNull();
+    await expect(
+      unconfigured.sendDirectMessageToUser(ctx, { userId: 'user-1', text: 'Hi' }, 'imessage'),
+    ).resolves.toEqual({ delivered: false, reason: 'not_configured' });
+    await expect(unconfigured.sendMessage(ctx, 'C0123456789', 'Hi')).resolves.toMatchObject({
+      error: 'Communication service is not configured',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

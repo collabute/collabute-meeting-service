@@ -4,8 +4,7 @@ import type { CalendarSyncService } from '../calendar/calendar-sync.service';
 import type { CalendarNotificationService } from '../calendar/calendar-notification.service';
 import type { MeetingAiService, PosthogAnalyticsService } from '../ai';
 import type { WebSocketService } from '../websocket/websocket.service';
-import type { ContextGraphPublisherService, DecisionExtractorService } from '../context-graph';
-import type { ActionDetectorService } from '../context-graph/action-detector.service';
+import type { ActionDetectorService } from '../action-detection/action-detector.service';
 import type { QualityAnalyzerService } from '../meetings/services/quality-analyzer.service';
 import type { ShareGeneratorService } from '../meetings/services/share-generator.service';
 import type { MeetingSearchService } from '../meetings/services/meeting-search.service';
@@ -20,7 +19,6 @@ import type { AgentJobRunner } from '../agent-jobs/agent-job-runner.service';
 import type { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import { createMeetingProcessorWorkflow } from './workflows/meeting-processor.workflow';
 import { createCalendarSyncWorkflow } from './workflows/calendar.workflow';
-import { createSuggestionNotificationWorkflow } from './workflows/suggestion-notification.workflow';
 import { createScheduleRunWorkflow } from './workflows/schedule.workflow';
 import { createAgentJobWorkflow } from './workflows/agent-job.workflow';
 import { createCloudBrowserSweepWorkflow } from './workflows/cloud-browser-sweep.workflow';
@@ -33,8 +31,6 @@ export interface InngestDependencies {
   calendarSync?: CalendarSyncService;
   calendarNotification?: CalendarNotificationService;
   websocket?: WebSocketService;
-  contextGraphPublisher?: ContextGraphPublisherService;
-  decisionExtractor?: DecisionExtractorService;
   qualityAnalyzer?: QualityAnalyzerService;
   shareGenerator?: ShareGeneratorService;
   meetingSearch?: MeetingSearchService;
@@ -56,7 +52,6 @@ export function createInngestFunctions(deps: InngestDependencies) {
   const functions: ReturnType<
     | typeof createMeetingProcessorWorkflow
     | typeof createCalendarSyncWorkflow
-    | typeof createSuggestionNotificationWorkflow
     | typeof createScheduleRunWorkflow
     | typeof createAgentJobWorkflow
     | typeof createCloudBrowserSweepWorkflow
@@ -68,15 +63,6 @@ export function createInngestFunctions(deps: InngestDependencies) {
       createCalendarSyncWorkflow({
         calendarSync: deps.calendarSync,
         calendarNotification: deps.calendarNotification,
-      }),
-    );
-  }
-
-  // Add suggestion notification workflow if WebSocket is available
-  if (deps.websocket) {
-    functions.push(
-      createSuggestionNotificationWorkflow({
-        websocket: deps.websocket,
       }),
     );
   }

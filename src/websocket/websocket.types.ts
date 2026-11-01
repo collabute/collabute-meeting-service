@@ -21,7 +21,6 @@ export const ServerEvents = {
   CALENDAR_EVENT_REMINDER: 'calendar:event-reminder',
   CALENDAR_WATCH_SYNC_STARTED: 'calendar:watch-sync-started',
   CALENDAR_WATCH_SYNC_COMPLETED: 'calendar:watch-sync-completed',
-  SUGGESTION_READY: 'suggestion:ready',
   MEETING_OVERVIEW_STARTED: 'meeting:overview-started',
   MEETING_OVERVIEW_DELTA: 'meeting:overview-delta',
   MEETING_OVERVIEW_COMPLETED: 'meeting:overview-completed',
@@ -297,14 +296,6 @@ export interface MeetingOverviewCompletedPayload {
 export interface MeetingOverviewFailedPayload {
   meetingId: string;
   message: string;
-}
-
-// Slack suggestion ready notification (from communication-service)
-export interface SuggestionReadyPayload {
-  id: string;
-  contextType: string;
-  contextId: string;
-  preview: string;
 }
 
 // Inbox notification (from gateway user_notifications)

@@ -1,7 +1,6 @@
 import type {
   CaptureModeControlsContract,
   CaptureOwnerMode,
-  CaptureOwnershipState,
   CapturePreferredMode,
   CaptureSurface,
 } from '../../database/schema/meeting-capture.contracts';
@@ -38,25 +37,11 @@ export interface CaptureOccurrenceRequest {
   createdByUserId?: string | null;
 }
 
-export interface CaptureOwnershipClaim {
-  ownershipId: string;
-  organizationId: string;
-  occurrenceId: string;
-  canonicalTargetSha256: string;
-  state: CaptureOwnershipState;
-  ownerMode: CaptureOwnerMode;
-  ownerSurface: CaptureSurface;
-  generation: number;
-  leaseExpiresAt: Date;
-  leaseToken: string;
-}
-
 export interface CaptureOwnershipFence {
   organizationId: string;
   occurrenceId: string;
   ownerMode: CaptureOwnerMode;
   generation: number;
-  botSessionId?: string;
   localMeetingId?: string;
 }
 
@@ -64,7 +49,6 @@ export interface CaptureOwnershipDecision {
   occurrenceId: string;
   mode: CapturePreferredMode;
   enforced: boolean;
-  providerAllowed: boolean;
   decisionSource: 'SURFACE_DEFAULT' | 'USER_PREFERENCE' | 'ORGANIZATION_POLICY' | 'LEGACY';
   controls: CaptureModeControlsContract;
 }
@@ -93,9 +77,3 @@ export type OwnershipAuditReason =
   | 'OWNER_CONFLICT'
   | 'MEETING_ENDED'
   | 'ROLLOUT_DISABLED';
-
-export interface BotOwnershipMetadata {
-  ownershipOccurrenceId: string;
-  ownershipGeneration: string;
-  ownershipMode: 'BOT';
-}

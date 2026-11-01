@@ -7,6 +7,8 @@ export interface HeadlessAgentRunInput {
   message: string;
   conversationId?: string;
   meetingId?: string | null;
+  /** The schedule delivers to the inbox (delivery.inbox); off means Flow can't message it either. */
+  inboxDelivery?: boolean;
 }
 
 export interface HeadlessAgentRunResult {
@@ -45,6 +47,9 @@ export class ScheduleAgentRunner {
         meetingId: input.meetingId ?? undefined,
       },
       input.userContext,
+      // Nobody is watching a scheduled run: it only reads what Flow remembers.
+      // Its answer is the delivered result.
+      { unattended: true, scheduledRun: { inboxDelivery: input.inboxDelivery !== false } },
     )) {
       if (event.type === 'chunk' && event.content) {
         fullMessage += event.content;

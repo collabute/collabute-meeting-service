@@ -49,18 +49,27 @@ const IntegrationMentionProviderSchema = z.enum([
   'google_calendar',
   'outlook_calendar',
   'linear',
-  'jira',
   'slack',
-  'microsoft_teams',
   'vercel',
   'github',
   'posthog',
   'notion',
 ]);
 
+/**
+ * Older clients still offer mentions for retired integrations (Jira, Teams).
+ * Drop any mention this service doesn't know instead of rejecting the message.
+ */
+const MentionedIntegrationsSchema = z.array(z.unknown()).transform((values) =>
+  values.flatMap((value) => {
+    const parsed = IntegrationMentionProviderSchema.safeParse(value);
+    return parsed.success ? [parsed.data] : [];
+  }),
+);
+
 export const ProviderContextSchema = z
   .object({
-    mentionedIntegrations: z.array(IntegrationMentionProviderSchema).optional(),
+    mentionedIntegrations: MentionedIntegrationsSchema.optional(),
     posthog: z
       .object({
         projectId: z.string().min(1).optional(),
@@ -135,37 +144,7 @@ export const ChatMessageSchema = z
 
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
 
-// Linear context for agent requests (when triggered from Linear)
-export const LinearContextSchema = z.object({
-  issueId: z.string(),
-  issueIdentifier: z.string(), // e.g., "ENG-123"
-  issueTitle: z.string(),
-  issueDescription: z.string().optional(),
-  teamId: z.string().optional(),
-});
-
-export type LinearContext = z.infer<typeof LinearContextSchema>;
-
-// Jira context for agent requests (when triggered from Jira)
-export const JiraContextSchema = z.object({
-  issueId: z.string(),
-  issueKey: z.string(), // e.g., "PROJ-123"
-  issueSummary: z.string(),
-  issueDescription: z.string().optional(),
-  projectKey: z.string().optional(),
-  siteUrl: z.string().optional(), // e.g., "https://myorg.atlassian.net"
-});
-
-export type JiraContext = z.infer<typeof JiraContextSchema>;
-
-export const AgentChannelSourceSchema = z.enum([
-  'agent',
-  'slack',
-  'teams',
-  'imessage',
-  'linear-agent',
-  'jira-agent',
-]);
+export const AgentChannelSourceSchema = z.enum(['agent', 'slack', 'imessage']);
 
 export type AgentChannelSource = z.infer<typeof AgentChannelSourceSchema>;
 
@@ -189,7 +168,7 @@ export const AgentChannelContextSchema = z
 
 export type AgentChannelContext = z.infer<typeof AgentChannelContextSchema>;
 
-// Request validation schema for agent clients (Slack, Teams, iMessage, API, Linear, Jira)
+// Request validation schema for agent clients (Slack, iMessage, API)
 export const AgentStreamRequestSchema = z.object({
   message: z
     .string()
@@ -200,10 +179,6 @@ export const AgentStreamRequestSchema = z.object({
   selection: DisambiguationSelectionSchema.optional(),
   source: AgentChannelSourceSchema.optional(),
   channelContext: AgentChannelContextSchema.optional(),
-  // Linear-specific context (when request comes from Linear Agent)
-  linearContext: LinearContextSchema.optional(),
-  // Jira-specific context (when request comes from Jira Agent)
-  jiraContext: JiraContextSchema.optional(),
 });
 
 export type AgentStreamRequest = z.infer<typeof AgentStreamRequestSchema>;
@@ -282,9 +257,8 @@ export interface UserContext {
 export type ChatIntent =
   | 'calendar' // Calendar/schedule queries
   | 'meeting' // Meeting transcripts, summaries
-  | 'task' // Linear tasks, project status
+  | 'task' // Project status and the user's Linear connector tools
   | 'slack' // Slack messages, channels
-  | 'teams' // Microsoft Teams messages, channels
   | 'vercel' // Vercel deployments and runtime logs
   | 'github' // GitHub repos, issues, PRs, files, and Actions
   | 'posthog' // PostHog analytics, dashboards, errors, and LLM costs
@@ -293,8 +267,6 @@ export type ChatIntent =
   | 'browser' // The user's Chrome (Flow in Chrome) or the built-in browser: read and act on pages
   | 'artifact' // Create a file: HTML page, PDF, Word doc, or image
   | 'insights' // Product feedback, insights
-  | 'linearAgent' // Linear Agent context (issue management + meeting context)
-  | 'jiraAgent' // Jira Agent context (issue management + meeting context)
   | 'general'; // Unknown - use all tools
 
 // Tool groups mapped by intent - only relevant tools are passed to LLM
@@ -319,7 +291,6 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getMeetingSummary',
     'getMeetingTranscript',
     'searchMeetings',
-    'getTaskSuggestions',
     'searchCompanyBrain',
     'getCompanyBrainSource',
     'listCompanyBrainImports',
@@ -329,45 +300,8 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareCompanyBrainRemoval',
     'confirmAction',
   ],
-  task: [
-    'getTaskCreationContext',
-    'getMyTasks',
-    'getOverdueTasks',
-    'getBacklogRiskTasks',
-    'searchTasks',
-    'getProjectStatus',
-    'getRecentActivity',
-    'prepareCreateTask',
-    'prepareBulkCreateTasks',
-    'prepareUpdateTask',
-    'prepareBulkUpdateTasks',
-    'prepareAssignTask',
-    'prepareImplementTask',
-    'prepareCreateSchedule',
-    'confirmAction',
-  ],
-  slack: [
-    'getSlackConversations',
-    'searchSlackMessages',
-    'listSlackChannels',
-    'getSlackChannelInfo',
-    'listSlackUsers',
-    'getSlackUserInfo',
-    'getSlackThreadReplies',
-    'prepareSendSlackMessage',
-    'confirmAction',
-  ],
-  teams: [
-    'getTeamsConversations',
-    'searchTeamsMessages',
-    'listTeamsChannels',
-    'getTeamsChannelInfo',
-    'listTeamsUsers',
-    'getTeamsUserInfo',
-    'getTeamsThreadReplies',
-    'prepareSendTeamsMessage',
-    'confirmAction',
-  ],
+  task: ['prepareImplementTask', 'prepareCreateSchedule', 'confirmAction'],
+  slack: ['prepareSendSlackMessage', 'confirmAction'],
   vercel: [
     'listVercelTeams',
     'listVercelProjects',
@@ -450,26 +384,6 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getFeedbackItem',
     'getPainPointDetails',
     'getFeatureRequestDetails',
-  ],
-  // Linear Agent tools - for use when agent is triggered from Linear
-  linearAgent: [
-    'prepareCreateLinearSubIssue',
-    'prepareUpdateLinearIssue',
-    'confirmAction',
-    'findRelatedMeetings',
-    'getIssueContext',
-    'getMeetingSummary',
-    'searchMeetings',
-  ],
-  // Jira Agent tools - for use when agent is triggered from Jira
-  jiraAgent: [
-    'prepareCreateJiraSubTask',
-    'prepareUpdateJiraIssue',
-    'confirmAction',
-    'findRelatedMeetings',
-    'getJiraIssueContext',
-    'getMeetingSummary',
-    'searchMeetings',
   ],
   general: [], // Empty means all tools
 };

@@ -64,7 +64,6 @@ export function mergeConversationScope(
     posthog: compactSection({ ...current.posthog, ...patch.posthog }),
     slack: compactSection({ ...current.slack, ...patch.slack }),
     linear: compactSection({ ...current.linear, ...patch.linear }),
-    jira: compactSection({ ...current.jira, ...patch.jira }),
     task: compactSection({ ...current.task, ...patch.task }),
     meeting: compactSection({ ...current.meeting, ...patch.meeting }),
     calendar: compactSection({ ...current.calendar, ...patch.calendar }),
@@ -100,7 +99,6 @@ export function extractScopeTopics(message: string, intent?: ChatIntent): string
     ['meeting', /\bmeeting|meetings|transcript|standup|recap\b/],
     ['task', /\btask|tasks|todo|issue|issues\b/],
     ['linear', /\blinear\b/],
-    ['jira', /\bjira\b/],
     ['feedback', /\bfeedback|customers?|users?\b/],
     ['insights', /\binsights?|recommendations?\b/],
   ];

@@ -1,28 +1,19 @@
-import type {
-  SlackChannel,
-  SlackUser,
-  TeamsChannel,
-  TeamsUser,
-} from '../../common/clients/communication-service.client';
+import type { SlackChannel, SlackUser } from '../../common/clients/communication-service.client';
 
 /**
  * Turns the free-text destination a detected SEND_MESSAGE action carries
- * ("#launch", "Maya") into a concrete Slack or Teams destination.
+ * ("#launch", "Maya") into a concrete Slack destination.
  */
 
 export type MessageTarget =
   | { platform: 'slack'; kind: 'channel'; id: string; label: string }
-  | { platform: 'slack'; kind: 'user'; id: string; label: string }
-  | { platform: 'teams'; kind: 'channel'; id: string; label: string }
-  | { platform: 'teams'; kind: 'user'; id: string; label: string };
+  | { platform: 'slack'; kind: 'user'; id: string; label: string };
 
 export type MessageTargetResolution = { target: MessageTarget } | { error: string };
 
 export interface MessageDirectory {
   slackChannels: SlackChannel[];
   slackUsers: SlackUser[];
-  teamsChannels: TeamsChannel[];
-  teamsUsers: TeamsUser[];
 }
 
 const SLACK_CONVERSATION_ID = /^[CGD][A-Z0-9]{8,}$/;
@@ -77,30 +68,13 @@ function resolveChannel(channel: string, directory: MessageDirectory): MessageTa
     };
   }
 
-  const teams = directory.teamsChannels.filter(
-    (candidate) => candidate.appInstalled && normalizeName(candidate.name) === wanted,
-  );
-  if (teams.length === 1) {
-    return {
-      target: { platform: 'teams', kind: 'channel', id: teams[0].id, label: teams[0].name },
-    };
-  }
-  if (teams.length > 1) {
-    const where = teams.map((candidate) => candidate.teamName ?? candidate.teamId).join(', ');
-    return { error: `More than one Teams channel is called "${channel}" (${where})` };
-  }
-
   if (slack.length > 0) {
     return { error: `Collabute isn't a member of #${slack[0].name} in Slack` };
   }
-  return { error: `No Slack or Teams channel called "${channel}"` };
+  return { error: `No Slack channel called "${channel}"` };
 }
 
-/**
- * A person can be in Slack, Teams or both. One clear match wins; when both
- * platforms have exactly one match it is almost always the same person, and
- * Slack is used because its messages can be linked to.
- */
+/** One clear match in Slack wins. */
 function resolvePerson(person: string, directory: MessageDirectory): MessageTargetResolution {
   const slack = matchPeople(
     person,
@@ -108,14 +82,7 @@ function resolvePerson(person: string, directory: MessageDirectory): MessageTarg
     slackFullNames,
     (user) => user.name,
   );
-  const teams = matchPeople(
-    person,
-    directory.teamsUsers,
-    (user) => [user.displayName].filter(Boolean),
-    () => null,
-  );
-
-  if (slack.length > 1 || (slack.length === 0 && teams.length > 1)) {
+  if (slack.length > 1) {
     return { error: `More than one person matches "${person}"` };
   }
   if (slack.length === 1) {
@@ -129,11 +96,7 @@ function resolvePerson(person: string, directory: MessageDirectory): MessageTarg
       },
     };
   }
-  if (teams.length === 1) {
-    const [user] = teams;
-    return { target: { platform: 'teams', kind: 'user', id: user.id, label: user.displayName } };
-  }
-  return { error: `No one called "${person}" in Slack or Teams` };
+  return { error: `No one called "${person}" in Slack` };
 }
 
 /**

@@ -123,13 +123,6 @@ export interface PendingCreateEmail {
   };
 }
 
-export type PendingTaskAction =
-  | PendingCreateTask
-  | PendingBulkCreateTasks
-  | PendingUpdateTask
-  | PendingBulkUpdateTasks
-  | PendingAssignTask;
-
 /** Cloud coding agents that can implement a task. Order matches the gateway. */
 export const CODING_AGENT_PROVIDERS = ['cursor', 'tembo', 'devin'] as const;
 export type CodingAgentProvider = (typeof CODING_AGENT_PROVIDERS)[number];
@@ -158,7 +151,6 @@ export interface PendingImplementTask {
 }
 
 export type PendingAction =
-  | PendingTaskAction
   | PendingImplementTask
   | PendingIngestCompanyBrain
   | PendingCorrectCompanyBrain
@@ -170,11 +162,7 @@ export type PendingAction =
   | PendingBookingAction
   | PendingCreateEmail
   | PendingSendSlackMessage
-  | PendingSendTeamsMessage
-  | PendingCreateLinearSubIssue
-  | PendingUpdateLinearIssue
-  | PendingCreateJiraSubTask
-  | PendingUpdateJiraIssue
+  | PendingConnectorToolCall
   | PendingCreateNotionPage
   | PendingUpdateNotionPage
   | PendingCloudBrowserClick
@@ -271,20 +259,6 @@ export interface PendingSendSlackMessage {
   };
 }
 
-// --- Microsoft Teams message pending action ---
-
-export interface PendingSendTeamsMessage {
-  action: 'send_teams_message';
-  userId: string;
-  organizationId: string;
-  createdAt: string;
-  payload: {
-    channelId: string;
-    text: string;
-    replyToId?: string;
-  };
-}
-
 // --- Notion pending actions ---
 
 export interface PendingCreateNotionPage {
@@ -320,147 +294,45 @@ export interface PendingUpdateNotionPage {
   };
 }
 
-// --- Linear pending actions ---
+// --- Remote MCP connector pending action ---
 
-export interface PendingCreateLinearSubIssue {
-  action: 'create_linear_sub_issue';
+/**
+ * A write tool on one of the user's remote MCP connectors (e.g.
+ * `linear.create_issue`). It runs through the gateway only after the user
+ * confirms, with a token that carries the provider's write scope.
+ */
+export interface PendingConnectorToolCall {
+  action: 'connector_tool_call';
   userId: string;
   organizationId: string;
   createdAt: string;
   payload: {
-    parentIssueId: string;
-    title: string;
-    description?: string;
-    priority?: number;
+    /** Gateway MCP tool name, e.g. `linear.create_issue`. */
+    mcpName: string;
+    /** Flow tool name the model called, e.g. `prepare_linear_create_issue`. */
+    toolName: string;
+    providerId: string;
+    providerName: string;
+    arguments: Record<string, unknown>;
+    /** The meeting action item this create files; marked EXECUTED once it succeeds. */
+    meetingActionId?: string;
   };
 }
 
-export interface PendingUpdateLinearIssue {
-  action: 'update_linear_issue';
-  userId: string;
-  organizationId: string;
-  createdAt: string;
-  payload: {
-    issueId: string;
-    title?: string;
-    description?: string;
-    priority?: number;
-    addComment?: string;
-  };
-}
-
-// --- Jira pending actions ---
-
-export interface PendingCreateJiraSubTask {
-  action: 'create_jira_sub_task';
-  userId: string;
-  organizationId: string;
-  createdAt: string;
-  payload: {
-    parentIssueId: string;
-    summary: string;
-    description?: string;
-    priorityName?: string;
-  };
-}
-
-export interface PendingUpdateJiraIssue {
-  action: 'update_jira_issue';
-  userId: string;
-  organizationId: string;
-  createdAt: string;
-  payload: {
-    issueId: string;
-    summary?: string;
-    description?: string;
-    priorityName?: string;
-    addComment?: string;
-  };
-}
-
-export type TaskProviderType = 'LINEAR' | 'JIRA' | 'COLLABUTE';
-
-export interface PendingCreateTask {
-  action: 'create';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    title: string;
-    description?: string;
-    priority?: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
-    assigneeEmail?: string;
-    assigneeExternalId?: string;
-    assigneeName?: string;
-    dueDate?: string;
-    projectId?: string;
-  };
-}
-
-export interface PendingBulkCreateTasks {
-  action: 'bulk_create';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    tasks: Array<{
-      title: string;
-      description?: string;
-      priority?: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
-      assigneeEmail?: string;
-      assigneeExternalId?: string;
-      assigneeName?: string;
-      dueDate?: string;
-      projectId?: string;
-    }>;
-  };
-}
-
-export interface PendingUpdateTask {
-  action: 'update';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    taskId: string;
-    taskKey?: string;
-    currentValues: Record<string, unknown>;
-    proposedChanges: Record<string, unknown>;
-  };
-}
-
-/** One change (status, priority, due date) applied to many tasks at once. */
-export interface PendingBulkUpdateTasks {
-  action: 'bulk_update';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    tasks: Array<{ taskId: string; taskKey?: string; title?: string }>;
-    proposedChanges: Record<string, unknown>;
-  };
-}
-
-export interface PendingAssignTask {
-  action: 'assign';
-  userId: string;
-  organizationId: string;
-  providerType: TaskProviderType;
-  createdAt: string;
-  payload: {
-    taskId: string;
-    taskKey?: string;
-    currentAssigneeId?: string;
-    currentAssigneeName?: string;
-    newAssigneeEmail: string;
-    newAssigneeExternalId?: string;
-    newAssigneeName?: string;
-  };
-}
+/**
+ * Collabute task actions removed with the task service. Pending actions saved
+ * before the deploy (agent jobs can extend them for days) are cancelled with
+ * this message instead of running.
+ */
+export const RETIRED_PENDING_ACTIONS: ReadonlySet<string> = new Set([
+  'create',
+  'bulk_create',
+  'update',
+  'bulk_update',
+  'assign',
+]);
+export const RETIRED_PENDING_ACTION_MESSAGE =
+  "Collabute tasks are no longer supported, so this wasn't done. Ask Flow again to do it in Linear.";
 
 export const PENDING_ACTION_TTL_SECONDS = 300; // 5 minutes
 export const PENDING_ACTION_KEY_PREFIX = 'pending:action:';

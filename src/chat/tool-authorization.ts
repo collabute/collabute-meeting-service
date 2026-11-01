@@ -1,4 +1,7 @@
 import { Permission } from '../common/guards/permissions.guard';
+import type { ConnectorToolDescriptor } from '../common/clients/mcp-tool-bridge.client';
+import { connectorProviderForToolName } from '../common/clients/mcp-connector-tools';
+import { isFlowMemoryToolName } from '../common/clients/mcp-memory-tools';
 
 export interface ToolAuthorizationUserContext {
   organizationId: string;
@@ -7,9 +10,7 @@ export interface ToolAuthorizationUserContext {
 }
 
 export interface OrganizationToolSettings {
-  activeTaskProvider: 'LINEAR' | 'JIRA' | 'COLLABUTE' | null;
   hasSlackConnected: boolean;
-  hasTeamsConnected: boolean;
   hasVercelConnected: boolean;
   hasPosthogConnected: boolean;
   posthogOrganizationId?: string | null;
@@ -21,6 +22,16 @@ export interface OrganizationToolSettings {
   hasVercelBillingAccess: boolean;
   /** Booking tools the user has connected (Calendly / Cal.com). */
   bookingProviders?: Array<'calendly' | 'calcom'>;
+  /**
+   * Tools from the user's own remote MCP connectors (Linear), listed by the
+   * gateway for this request. Empty when none is connected or the gateway is down.
+   */
+  connectorTools?: ConnectorToolDescriptor[];
+  /**
+   * The gateway's memory tools (memory_list/read/write/delete) listed for the
+   * user. Empty until the gateway's memory store offers them.
+   */
+  memoryTools?: ConnectorToolDescriptor[];
 }
 
 export interface ToolAuthorizationResult {
@@ -30,54 +41,10 @@ export interface ToolAuthorizationResult {
 
 const ROLE_ORDER = ['member', 'admin', 'owner'] as const;
 
-const TASK_READ_TOOLS = new Set([
-  'getTaskCreationContext',
-  'getMyTasks',
-  'getOverdueTasks',
-  'searchTasks',
-  'getProjectStatus',
-  'getRecentActivity',
-  'getTaskSuggestions',
-]);
-
-const TASK_WRITE_TOOLS = new Set([
-  'prepareCreateTask',
-  'prepareBulkCreateTasks',
-  'prepareUpdateTask',
-  'prepareBulkUpdateTasks',
-  'prepareAssignTask',
-  'prepareImplementTask',
-]);
-
-const SLACK_READ_TOOLS = new Set([
-  'getSlackConversations',
-  'searchSlackMessages',
-  'listSlackChannels',
-  'getSlackChannelInfo',
-  'listSlackUsers',
-  'getSlackUserInfo',
-  'getSlackThreadReplies',
-]);
+/** Hands work to a coding agent; gated like the task writes it used to start from. */
+const IMPLEMENT_TOOLS = new Set(['prepareImplementTask']);
 
 const SLACK_WRITE_TOOLS = new Set(['prepareSendSlackMessage']);
-
-const TEAMS_READ_TOOLS = new Set([
-  'getTeamsConversations',
-  'searchTeamsMessages',
-  'listTeamsChannels',
-  'getTeamsChannelInfo',
-  'listTeamsUsers',
-  'getTeamsUserInfo',
-  'getTeamsThreadReplies',
-]);
-
-const TEAMS_WRITE_TOOLS = new Set(['prepareSendTeamsMessage']);
-
-const LINEAR_READ_TOOLS = new Set(['findRelatedMeetings', 'getIssueContext']);
-const LINEAR_WRITE_TOOLS = new Set(['prepareCreateLinearSubIssue', 'prepareUpdateLinearIssue']);
-
-const JIRA_READ_TOOLS = new Set(['findRelatedMeetings', 'getJiraIssueContext']);
-const JIRA_WRITE_TOOLS = new Set(['prepareCreateJiraSubTask', 'prepareUpdateJiraIssue']);
 
 const VERCEL_READ_TOOLS = new Set([
   'listVercelTeams',
@@ -191,6 +158,9 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
   // tools that already passed authorization, so they are always safe to expose.
   'search_tools',
   'load_tools',
+  // Only ever messages the current user's own inbox; the recipient comes from
+  // the run's user context, never from tool input.
+  'notifyUser',
 ]);
 
 /**
@@ -199,23 +169,14 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
  * (gating already happened via authorizeToolAccess / filterAuthorizedTools).
  */
 export function getToolIntegrationMeta(toolName: string): {
-  requiredIntegration?:
-    | 'slack'
-    | 'teams'
-    | 'vercel'
-    | 'github'
-    | 'linear'
-    | 'jira'
-    | 'posthog'
-    | 'notion'
-    | 'gmail';
+  requiredIntegration?: 'slack' | 'vercel' | 'github' | 'linear' | 'posthog' | 'notion' | 'gmail';
   requiredFeature?: 'insights' | 'vercelBilling';
 } {
-  if (SLACK_READ_TOOLS.has(toolName) || SLACK_WRITE_TOOLS.has(toolName)) {
+  if (SLACK_WRITE_TOOLS.has(toolName)) {
     return { requiredIntegration: 'slack' };
   }
-  if (TEAMS_READ_TOOLS.has(toolName) || TEAMS_WRITE_TOOLS.has(toolName)) {
-    return { requiredIntegration: 'teams' };
+  if (connectorProviderForToolName(toolName)?.id === 'linear') {
+    return { requiredIntegration: 'linear' };
   }
   if (VERCEL_BILLING_TOOLS.has(toolName)) {
     return { requiredIntegration: 'vercel', requiredFeature: 'vercelBilling' };
@@ -234,12 +195,6 @@ export function getToolIntegrationMeta(toolName: string): {
   }
   if (GMAIL_READ_TOOLS.has(toolName)) {
     return { requiredIntegration: 'gmail' };
-  }
-  if (LINEAR_READ_TOOLS.has(toolName) || LINEAR_WRITE_TOOLS.has(toolName)) {
-    return { requiredIntegration: 'linear' };
-  }
-  if (JIRA_READ_TOOLS.has(toolName) || JIRA_WRITE_TOOLS.has(toolName)) {
-    return { requiredIntegration: 'jira' };
   }
   if (INSIGHTS_TOOLS.has(toolName)) {
     return { requiredFeature: 'insights' };
@@ -297,22 +252,6 @@ const canWriteIntegrations = (userContext: ToolAuthorizationUserContext): boolea
       Permission.INTEGRATION_CONFIGURE,
       Permission.INTEGRATION_CONNECT,
       Permission.INTEGRATION_DISCONNECT,
-    ])
-  );
-};
-
-const canReadTasks = (userContext: ToolAuthorizationUserContext): boolean => {
-  const permissions = userContext.permissions ?? [];
-  if (permissions.length === 0) {
-    return true;
-  }
-
-  return (
-    hasRoleAtLeast(userContext.role, 'admin') ||
-    hasAnyPermission(userContext, [
-      Permission.TASK_VIEW,
-      Permission.TASK_SYNC,
-      Permission.TASK_CREATE,
     ])
   );
 };
@@ -387,23 +326,9 @@ export function authorizeToolAccess(
         };
   }
 
-  if (TASK_READ_TOOLS.has(toolName)) {
-    if (!canReadTasks(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to view tasks.' };
-    }
-    return { allowed: true };
-  }
-
-  if (TASK_WRITE_TOOLS.has(toolName)) {
+  if (IMPLEMENT_TOOLS.has(toolName)) {
     if (!canWriteTasks(userContext)) {
       return { allowed: false, reason: 'You do not have permission to modify tasks.' };
-    }
-    return { allowed: true };
-  }
-
-  if (SLACK_READ_TOOLS.has(toolName)) {
-    if (!canReadIntegrations(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to access Slack tools.' };
     }
     return { allowed: true };
   }
@@ -415,64 +340,24 @@ export function authorizeToolAccess(
     return { allowed: true };
   }
 
-  if (TEAMS_READ_TOOLS.has(toolName)) {
-    if (!canReadIntegrations(userContext)) {
-      return {
-        allowed: false,
-        reason: 'You do not have permission to access Microsoft Teams tools.',
-      };
-    }
-    return { allowed: true };
+  const connector = connectorProviderForToolName(toolName);
+  if (connector) {
+    // No canRead/WriteIntegrations role check here: those gate org-level
+    // integrations shared by the workspace. Connector tools act on the user's
+    // own per-user OAuth connection, so they can only see and change what that
+    // user already can. The gateway listed this tool for the user's token, and
+    // its writes are gated by prepare + confirm.
+    return orgSettings.connectorTools?.some((tool) => tool.toolName === toolName)
+      ? { allowed: true }
+      : { allowed: false, reason: `${connector.displayName} is not connected.` };
   }
 
-  if (TEAMS_WRITE_TOOLS.has(toolName)) {
-    if (!canWriteIntegrations(userContext)) {
-      return {
-        allowed: false,
-        reason: 'You do not have permission to send Microsoft Teams messages.',
-      };
-    }
-    return { allowed: true };
-  }
-
-  if (LINEAR_READ_TOOLS.has(toolName)) {
-    if (orgSettings.activeTaskProvider !== 'LINEAR') {
-      return { allowed: false, reason: 'Linear is not connected for this organization.' };
-    }
-    if (!canReadTasks(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to access Linear issue data.' };
-    }
-    return { allowed: true };
-  }
-
-  if (LINEAR_WRITE_TOOLS.has(toolName)) {
-    if (orgSettings.activeTaskProvider !== 'LINEAR') {
-      return { allowed: false, reason: 'Linear is not connected for this organization.' };
-    }
-    if (!canWriteTasks(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to modify Linear issues.' };
-    }
-    return { allowed: true };
-  }
-
-  if (JIRA_READ_TOOLS.has(toolName)) {
-    if (orgSettings.activeTaskProvider !== 'JIRA') {
-      return { allowed: false, reason: 'Jira is not connected for this organization.' };
-    }
-    if (!canReadTasks(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to access Jira issue data.' };
-    }
-    return { allowed: true };
-  }
-
-  if (JIRA_WRITE_TOOLS.has(toolName)) {
-    if (orgSettings.activeTaskProvider !== 'JIRA') {
-      return { allowed: false, reason: 'Jira is not connected for this organization.' };
-    }
-    if (!canWriteTasks(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to modify Jira issues.' };
-    }
-    return { allowed: true };
+  if (isFlowMemoryToolName(toolName)) {
+    // The user's own memories: no role check, since the gateway only lets the
+    // token read and change memories of the user it was minted for.
+    return orgSettings.memoryTools?.some((tool) => tool.toolName === toolName)
+      ? { allowed: true }
+      : { allowed: false, reason: 'Flow memory is not available yet.' };
   }
 
   if (VERCEL_READ_TOOLS.has(toolName)) {
@@ -545,16 +430,17 @@ export function authorizeToolAccess(
 
   if (toolName === 'confirmAction') {
     // Mirrors the per-provider gates above: any connected integration whose
-    // write tools (Slack/Teams/Notion) this user could authorize, or an
-    // active task provider (Linear/Jira) they can write to.
+    // write tools (Slack/Notion) this user could authorize, a write tool on
+    // one of the user's own connectors, or coding-agent work they can start.
     const hasIntegrationWriteAccess =
-      (orgSettings.hasSlackConnected ||
-        orgSettings.hasTeamsConnected ||
-        orgSettings.hasNotionConnected) &&
+      (orgSettings.hasSlackConnected || orgSettings.hasNotionConnected) &&
       canWriteIntegrations(userContext);
+    const hasConnectorWriteTool =
+      orgSettings.connectorTools?.some((tool) => !tool.readOnly) ?? false;
     const allowed =
       hasIntegrationWriteAccess ||
-      (orgSettings.activeTaskProvider !== null && canWriteTasks(userContext)) ||
+      hasConnectorWriteTool ||
+      canWriteTasks(userContext) ||
       canWriteCompanyBrain(userContext);
 
     return allowed

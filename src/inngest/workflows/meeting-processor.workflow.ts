@@ -1,4 +1,3 @@
-import { createHmac } from 'crypto';
 import { inngest } from '../inngest.client';
 import {
   meetings,
@@ -8,17 +7,13 @@ import {
 import { and, eq, or } from 'drizzle-orm';
 import type { MeetingProcessingResult } from '../inngest.types';
 import type { InngestDependencies } from '../inngest.functions';
-import { meetingProcessingStarted, slackProactiveTrigger } from '../inngest.events';
-import type {
-  MeetingProcessingStartedData,
-  SlackProactiveTriggerData,
-} from '../inngest.events';
+import { meetingProcessingStarted } from '../inngest.events';
+import type { MeetingProcessingStartedData } from '../inngest.events';
 import { meetingProcessingCheckpointingFromEnv } from '../meeting-processing-config';
 import { MEETING_ANALYTICS_EVENTS, trackMeetingEvent } from '../../analytics/collabute-analytics';
 import type { MeetingQualityResult } from '../../meetings/services/quality-analyzer.service';
 import type { BriefResult, EnrichmentResult } from '../../ai';
-import { buildSpeakerUserMapping } from '../../transcription/speaker-attribution.util';
-import { detectBlockerSignal, detectDecisionRequest } from './meeting-signal-detection';
+import { detectBlockerSignal } from './meeting-signal-detection';
 import { buildActionItemNotification } from './action-item-notification';
 import {
   assertActiveMeetingProcessingGeneration,
@@ -32,8 +27,6 @@ import {
   persistMeetingBriefForGeneration,
   persistMeetingEnrichmentForGeneration,
 } from '../meeting-processing-persistence';
-
-const INTERNAL_CONTEXT_TTL_MS = 60_000;
 
 type MeetingProcessingPhase = 'transcript' | 'overview' | 'enrichment' | 'total';
 
@@ -74,45 +67,6 @@ export function meetingProcessingWorkflowTraceId(
   processingGeneration: number,
 ): string {
   return `meeting_workflow_${meetingId}_${processingGeneration}`;
-}
-
-export function meetingProactiveEventId(
-  meetingId: string,
-  processingGeneration: number,
-  proactiveType: SlackProactiveTriggerData['proactiveType'],
-): string {
-  return `meeting-proactive:${meetingId}:${processingGeneration}:${proactiveType}`;
-}
-
-export function meetingProactiveStepId(
-  meetingId: string,
-  processingGeneration: number,
-  proactiveType: SlackProactiveTriggerData['proactiveType'],
-): string {
-  return `send-${meetingProactiveEventId(meetingId, processingGeneration, proactiveType)}`;
-}
-
-export function createMeetingProactiveEvent(
-  data: SlackProactiveTriggerData,
-  meetingId: string,
-  processingGeneration: number,
-) {
-  const eventData: SlackProactiveTriggerData = {
-    organizationId: data.organizationId,
-    userId: data.userId,
-    proactiveType: data.proactiveType,
-    ...(data.meetingId ? { meetingId: data.meetingId } : {}),
-    ...(data.taskId ? { taskId: data.taskId } : {}),
-    ...(data.contextId ? { contextId: data.contextId } : {}),
-    ...(data.recipientId ? { recipientId: data.recipientId } : {}),
-    ...(data.recipientType ? { recipientType: data.recipientType } : {}),
-    ...(data.severity ? { severity: data.severity } : {}),
-    ...(data.dryRun !== undefined ? { dryRun: data.dryRun } : {}),
-  };
-  return {
-    ...slackProactiveTrigger.create(eventData),
-    id: meetingProactiveEventId(meetingId, processingGeneration, data.proactiveType),
-  };
 }
 
 export function meetingProcessingTotalDurationMs(
@@ -315,12 +269,6 @@ function meetingProcessingErrorMetadata(input: {
 function meetingDashboardUrl(meetingId: string): string {
   const baseUrl = process.env.FRONTEND_URL ?? 'https://collabute.ai';
   return new URL(`/app/meetings/${encodeURIComponent(meetingId)}`, baseUrl).toString();
-}
-
-function signInternalContext(payload: Record<string, unknown>, secret: string): string {
-  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const signature = createHmac('sha256', secret).update(encodedPayload).digest('base64url');
-  return `${encodedPayload}.${signature}`;
 }
 
 export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
@@ -934,329 +882,9 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
           }
         });
 
-        // Step 8: Extract decisions from transcript
-        await step.run('extract-decisions', async () => {
-          await assertActiveMeetingProcessingGeneration(deps.drizzle, processingFence);
-          if (!deps.decisionExtractor?.isAvailable()) {
-            console.log('Decision extractor not available, skipping');
-            return;
-          }
-
-          if (!transcription.fullText?.trim()) {
-            console.log('Empty transcript, skipping decision extraction');
-            return;
-          }
-
-          try {
-            const segments = await deps.drizzle.db
-              .select({
-                id: transcriptionSegments.id,
-                text: transcriptionSegments.text,
-                startTime: transcriptionSegments.startTime,
-                endTime: transcriptionSegments.endTime,
-                speakerLabel: transcriptionSegments.speakerLabel,
-                speakerId: transcriptionSegments.speakerId,
-              })
-              .from(transcriptionSegments)
-              .where(eq(transcriptionSegments.transcriptionId, transcription.id));
-            const participantMapping = buildSpeakerUserMapping(
-              segments.map((segment) => ({
-                speakerLabel: segment.speakerLabel,
-                speakerId: segment.speakerId,
-              })),
-            );
-
-            const result = await deps.decisionExtractor.extractDecisions(
-              meetingId,
-              organizationId,
-              segments.map((s) => ({
-                id: s.id,
-                text: s.text,
-                startTime: s.startTime,
-                endTime: s.endTime,
-                speakerLabel: s.speakerLabel || undefined,
-              })),
-              participantMapping,
-              currentMeeting?.createdBy || undefined,
-              () =>
-                assertActiveMeetingProcessingGeneration(deps.drizzle, {
-                  ...processingFence,
-                  expectedStatus: 'TRANSCRIPT_READY',
-                }),
-            );
-
-            console.log(
-              `Extracted ${result.decisions.length} decisions in ${result.processingTime}ms`,
-            );
-          } catch (error) {
-            if (isSupersededMeetingProcessingError(error)) throw error;
-            logger.warn(
-              'meeting_processing_optional_phase_failed',
-              meetingProcessingErrorMetadata({
-                eventId: event.id ?? 'unknown',
-                runId,
-                processingGeneration,
-                phase: 'decision_extraction',
-                error,
-              }),
-            );
-          }
-        });
-
-        // Step 9: Generate task suggestions via Task Service
-        await step.run('generate-suggestions', async () => {
-          await assertActiveMeetingProcessingGeneration(deps.drizzle, processingFence);
-          const taskServiceUrl = process.env.TASK_SERVICE_URL;
-          const internalServiceKey = process.env.INTERNAL_SERVICE_KEY;
-          const userId = backgroundMeetingInfo?.createdBy;
-          if (!taskServiceUrl || !transcription.fullText || !internalServiceKey || !userId) {
-            console.log('Task suggestion generation prerequisites missing, skipping suggestions');
-            return;
-          }
-
-          try {
-            const participants = await deps.drizzle.db
-              .select({
-                displayName: meetingParticipants.displayName,
-                email: meetingParticipants.email,
-                platformUserId: meetingParticipants.matchedUserId,
-              })
-              .from(meetingParticipants)
-              .where(eq(meetingParticipants.meetingId, meetingId));
-
-            const segments = await deps.drizzle.db
-              .select({
-                id: transcriptionSegments.id,
-                text: transcriptionSegments.text,
-                startTime: transcriptionSegments.startTime,
-                endTime: transcriptionSegments.endTime,
-                speakerLabel: transcriptionSegments.speakerLabel,
-                speakerId: transcriptionSegments.speakerId,
-              })
-              .from(transcriptionSegments)
-              .where(eq(transcriptionSegments.transcriptionId, transcription.id))
-              .limit(100);
-
-            const [meetingDetails] = await deps.drizzle.db
-              .select({
-                actualStart: meetings.actualStart,
-                scheduledStart: meetings.scheduledStart,
-              })
-              .from(meetings)
-              .where(
-                and(
-                  eq(meetings.id, meetingId),
-                  eq(meetings.organizationId, organizationId),
-                  eq(meetings.activeProcessingGeneration, processingGeneration),
-                  eq(meetings.status, 'TRANSCRIPT_READY'),
-                ),
-              );
-
-            const meetingStartTime =
-              meetingDetails?.actualStart || meetingDetails?.scheduledStart || new Date();
-            const now = Date.now();
-            const internalContext = signInternalContext(
-              {
-                userId,
-                organizationId,
-                userRole: 'member',
-                iat: now,
-                exp: now + INTERNAL_CONTEXT_TTL_MS,
-              },
-              internalServiceKey,
-            );
-
-            await assertActiveMeetingProcessingGeneration(deps.drizzle, {
-              ...processingFence,
-              expectedStatus: 'TRANSCRIPT_READY',
-            });
-            const response = await fetch(`${taskServiceUrl}/suggestions/generate`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-collabute-internal-context': internalContext,
-              },
-              body: JSON.stringify({
-                meetingId,
-                organizationId,
-                userId,
-                transcriptSummary: briefResult?.summary || transcription.fullText,
-                participants: participants.map((p) => ({
-                  displayName: p.displayName,
-                  email: p.email,
-                  platformUserId: p.platformUserId,
-                })),
-                transcriptSegments: segments.map((s) => ({
-                  id: s.id,
-                  text: s.text,
-                  startTime: s.startTime,
-                  endTime: s.endTime,
-                  speakerLabel: s.speakerLabel,
-                  speakerId: s.speakerId,
-                })),
-                meetingStartTime: meetingStartTime.toISOString(),
-              }),
-            });
-
-            if (!response.ok) {
-              console.error('Suggestion generation upstream failure', {
-                code: 'SUGGESTION_GENERATION_UPSTREAM_ERROR',
-                status: response.status,
-                requestId: response.headers.get('x-request-id') ?? null,
-                route: '/api/suggestions/generate',
-              });
-            } else {
-              const result = await response.json();
-              console.log(
-                `Generated ${result.generatedCount} suggestions for meeting ${meetingId}`,
-              );
-            }
-          } catch (error) {
-            if (isSupersededMeetingProcessingError(error)) throw error;
-            logger.warn(
-              'meeting_processing_optional_phase_failed',
-              meetingProcessingErrorMetadata({
-                eventId: event.id ?? 'unknown',
-                runId,
-                processingGeneration,
-                phase: 'suggestions',
-                error,
-              }),
-            );
-          }
-        });
-
-        // Step 10: Publish meeting.completed event to context graph
-        await step.run('publish-context-graph', async () => {
-          await assertActiveMeetingProcessingGeneration(deps.drizzle, processingFence);
-          if (!deps.contextGraphPublisher) {
-            console.log('Context graph publisher not available, skipping');
-            return;
-          }
-
-          try {
-            const [meeting] = await deps.drizzle.db
-              .select({
-                id: meetings.id,
-                title: meetings.title,
-                actualStart: meetings.actualStart,
-                actualEnd: meetings.actualEnd,
-                scheduledStart: meetings.scheduledStart,
-                scheduledEnd: meetings.scheduledEnd,
-              })
-              .from(meetings)
-              .where(
-                and(
-                  eq(meetings.id, meetingId),
-                  eq(meetings.organizationId, organizationId),
-                  eq(meetings.activeProcessingGeneration, processingGeneration),
-                ),
-              );
-
-            const participants = await deps.drizzle.db
-              .select({ matchedUserId: meetingParticipants.matchedUserId })
-              .from(meetingParticipants)
-              .where(eq(meetingParticipants.meetingId, meetingId));
-
-            const segments = await deps.drizzle.db
-              .select({
-                id: transcriptionSegments.id,
-                text: transcriptionSegments.text,
-                startTime: transcriptionSegments.startTime,
-                endTime: transcriptionSegments.endTime,
-                speakerLabel: transcriptionSegments.speakerLabel,
-                speakerId: transcriptionSegments.speakerId,
-              })
-              .from(transcriptionSegments)
-              .where(eq(transcriptionSegments.transcriptionId, transcription.id))
-              .limit(20);
-
-            await assertActiveMeetingProcessingGeneration(deps.drizzle, {
-              ...processingFence,
-              expectedStatus: 'TRANSCRIPT_READY',
-            });
-            await deps.contextGraphPublisher.publishMeetingCompleted({
-              meetingId,
-              organizationId,
-              title: meeting?.title || 'Untitled Meeting',
-              summary: briefResult?.summary,
-              embedding: enrichmentResult?.embedding,
-              startTime: (
-                meeting?.actualStart ||
-                meeting?.scheduledStart ||
-                new Date()
-              ).toISOString(),
-              endTime: (meeting?.actualEnd || meeting?.scheduledEnd || new Date()).toISOString(),
-              participantIds: participants
-                .map((p) => p.matchedUserId)
-                .filter((id): id is string => id !== null),
-              transcriptSegments: segments.map((s) => ({
-                id: s.id,
-                text: s.text,
-                startTime: s.startTime,
-                endTime: s.endTime,
-                speakerLabel: s.speakerLabel || undefined,
-                speakerId: s.speakerId || undefined,
-              })),
-            });
-
-            console.log(`Published context graph event for meeting ${meetingId}`);
-          } catch (error) {
-            if (isSupersededMeetingProcessingError(error)) throw error;
-            logger.warn(
-              'meeting_processing_optional_phase_failed',
-              meetingProcessingErrorMetadata({
-                eventId: event.id ?? 'unknown',
-                runId,
-                processingGeneration,
-                phase: 'context_graph',
-                error,
-              }),
-            );
-          }
-        });
-
-        // Step 11: Publish extracted topics to context graph
-        await step.run('publish-topics', async () => {
-          await assertActiveMeetingProcessingGeneration(deps.drizzle, processingFence);
-          if (!deps.contextGraphPublisher || !enrichmentResult?.topics?.length) {
-            console.log('No topics to publish or publisher not available');
-            return;
-          }
-
-          try {
-            await assertActiveMeetingProcessingGeneration(deps.drizzle, {
-              ...processingFence,
-              expectedStatus: 'TRANSCRIPT_READY',
-            });
-            await deps.contextGraphPublisher.publishTopicExtracted({
-              topics: enrichmentResult.topics.map((t) => ({
-                id: t.id,
-                name: t.name,
-                description: t.description,
-                embedding: t.embedding,
-              })),
-              meetingId,
-              organizationId,
-            });
-
-            console.log(
-              `Published ${enrichmentResult.topics.length} topics for meeting ${meetingId}`,
-            );
-          } catch (error) {
-            if (isSupersededMeetingProcessingError(error)) throw error;
-            logger.warn(
-              'meeting_processing_optional_phase_failed',
-              meetingProcessingErrorMetadata({
-                eventId: event.id ?? 'unknown',
-                runId,
-                processingGeneration,
-                phase: 'topics',
-                error,
-              }),
-            );
-          }
-        });
+        // Action items stay suggestions on the meeting (brief and detected
+        // actions). Flow files them in Linear through the user's Linear
+        // connector when the user asks; nothing is pushed from here.
 
         // Step 12: Analyze meeting quality signals
         const qualityResult = await step.run('analyze-quality', async () => {
@@ -1339,12 +967,11 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
         });
 
         // Step 13: Generate post-meeting share content
-        const proactiveEvents = await step.run('generate-share-content', async () => {
-          const events: SlackProactiveTriggerData[] = [];
+        await step.run('generate-share-content', async () => {
           await assertActiveMeetingProcessingGeneration(deps.drizzle, processingFence);
           if (!deps.shareGenerator || !briefResult?.summary) {
             console.log('Share generator not available or no summary, skipping');
-            return events;
+            return;
           }
 
           try {
@@ -1381,31 +1008,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 qualitySignals: qualityResult?.signals ?? [],
               });
 
-              const shouldCreatePostMeetingDraft = qualityResult?.score !== 'needs-attention';
-              if (shouldCreatePostMeetingDraft) {
-                events.push({
-                  organizationId,
-                  userId,
-                  proactiveType: 'post_meeting_auto_draft',
-                  meetingId,
-                  contextId: meetingId,
-                });
-              }
-
-              if (
-                shouldCreatePostMeetingDraft &&
-                Array.isArray(shareContent.decisions) &&
-                shareContent.decisions.length > 0
-              ) {
-                events.push({
-                  organizationId,
-                  userId,
-                  proactiveType: 'decision_broadcast_suggestion',
-                  meetingId,
-                  contextId: meetingId,
-                });
-              }
-
               const blockerSignal = detectBlockerSignal({
                 summary: briefResult.summary,
                 decisions: Array.isArray(shareContent.decisions) ? shareContent.decisions : [],
@@ -1425,20 +1027,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                   ...processingFence,
                   expectedStatus: 'TRANSCRIPT_READY',
                 });
-                await deps.contextGraphPublisher?.publishBlockerSignal({
-                  id: `blocker_${meetingId}`,
-                  organizationId,
-                  title: 'Meeting blocker detected',
-                  description: 'A blocker was detected during meeting processing.',
-                  severity: blockerSignal.severity === 'med' ? 'medium' : blockerSignal.severity,
-                  sourceType: 'meeting',
-                  sourceId: meetingId,
-                  detectedBy: userId,
-                });
-                await assertActiveMeetingProcessingGeneration(deps.drizzle, {
-                  ...processingFence,
-                  expectedStatus: 'TRANSCRIPT_READY',
-                });
                 trackMeetingEvent(deps.analytics, {
                   event: MEETING_ANALYTICS_EVENTS.PATTERN_DETECTED_BLOCKER,
                   distinctId: userId,
@@ -1449,14 +1037,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                     meetingId,
                     severity: blockerSignal.severity,
                   },
-                });
-                events.push({
-                  organizationId,
-                  userId,
-                  proactiveType: 'blocker_escalation_alert',
-                  meetingId,
-                  contextId: meetingId,
-                  severity: blockerSignal.severity,
                 });
                 if (deps.inboxClient?.isAvailable()) {
                   await assertActiveMeetingProcessingGeneration(deps.drizzle, {
@@ -1487,35 +1067,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 }
               }
 
-              const decisionRequest = detectDecisionRequest({
-                summary: briefResult.summary,
-                decisions: Array.isArray(shareContent.decisions) ? shareContent.decisions : [],
-                actionItems: Array.isArray(shareContent.actionItems)
-                  ? shareContent.actionItems.map((item) =>
-                      typeof item === 'string'
-                        ? item
-                        : item && typeof item === 'object' && 'text' in item
-                          ? String((item as { text?: unknown }).text ?? '')
-                          : '',
-                    )
-                  : [],
-              });
-
-              if (decisionRequest) {
-                await assertActiveMeetingProcessingGeneration(deps.drizzle, {
-                  ...processingFence,
-                  expectedStatus: 'TRANSCRIPT_READY',
-                });
-                await deps.contextGraphPublisher?.publishDecisionRequest({
-                  id: `decision_request_${meetingId}`,
-                  organizationId,
-                  title: decisionRequest.title,
-                  question: decisionRequest.question,
-                  sourceMeetingId: meetingId,
-                  requestedByUserId: userId,
-                });
-              }
-
               console.log(`Share content ready for meeting ${meetingId}`);
             }
           } catch (error) {
@@ -1531,23 +1082,7 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               }),
             );
           }
-          return events;
         });
-
-        for (const proactiveEvent of proactiveEvents ?? []) {
-          await assertActiveMeetingProcessingGeneration(deps.drizzle, {
-            ...processingFence,
-            expectedStatus: 'TRANSCRIPT_READY',
-          });
-          await step.sendEvent(
-            meetingProactiveStepId(
-              meetingId,
-              processingGeneration,
-              proactiveEvent.proactiveType,
-            ),
-            createMeetingProactiveEvent(proactiveEvent, meetingId, processingGeneration),
-          );
-        }
 
         const finalMeetingInfo = await step.run('update-status-completed', async () => {
           const [updated] = await deps.drizzle.db

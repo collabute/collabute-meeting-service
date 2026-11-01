@@ -78,8 +78,6 @@ const ChatIntentSchema = z.enum([
   'browser',
   'artifact',
   'insights',
-  'linearAgent',
-  'jiraAgent',
   'general',
 ]);
 
@@ -555,12 +553,12 @@ export class ChatController {
   }
 
   /**
-   * Stream chat for agent clients (Slack, Teams, iMessage, API)
+   * Stream chat for agent clients (Slack, iMessage, API)
    * POST /api/chat/agent-stream
    *
    * Differences from /stream:
    * - Accepts conversation history in request body (client manages history)
-   * - Generates/returns conversation ID for future context graph integration
+   * - Generates/returns a conversation ID
    * - Stores conversation in Redis for tracing
    */
   @Post('agent-stream')
@@ -613,8 +611,6 @@ export class ChatController {
         validated.history,
         userContext,
         validated.conversationId,
-        validated.linearContext,
-        validated.jiraContext,
         validated.source,
         validated.channelContext,
         abortController.signal,

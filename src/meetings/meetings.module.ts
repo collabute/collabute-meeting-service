@@ -14,7 +14,6 @@ import { InngestModule } from '../inngest/inngest.module';
 import { TranscriptionModule } from '../transcription/transcription.module';
 import { AiModule } from '../ai';
 import { WebSocketModule } from '../websocket/websocket.module';
-import { TaskServiceClient } from '../common/clients/task-service.client';
 import { CommunicationServiceClient } from '../common/clients/communication-service.client';
 import { InboxClient } from '../common/clients/inbox.client';
 import { GatewayScheduleClient } from '../common/clients/gateway-schedule.client';
@@ -23,6 +22,7 @@ import { MeetingAccessModule } from './meeting-access.module';
 import { CaptureModule } from '../capture/capture.module';
 import { CalendarModule } from '../calendar';
 import { BriefingModule } from '../briefing';
+import { ActionDetectionModule } from '../action-detection/action-detection.module';
 
 @Module({
   imports: [
@@ -35,6 +35,7 @@ import { BriefingModule } from '../briefing';
     forwardRef(() => CaptureModule),
     CalendarModule,
     BriefingModule,
+    ActionDetectionModule,
   ],
   controllers: [MeetingsController, ShareLinkController],
   providers: [
@@ -47,13 +48,13 @@ import { BriefingModule } from '../briefing';
     QualityAnalyzerService,
     ShareGeneratorService,
     ShareLinkService,
-    TaskServiceClient,
     CommunicationServiceClient,
     InboxClient,
     GatewayScheduleClient,
   ],
   exports: [
     MeetingsService,
+    ActionDispatcherService,
     MeetingAccessModule,
     MeetingInternalSharesService,
     MeetingSearchService,

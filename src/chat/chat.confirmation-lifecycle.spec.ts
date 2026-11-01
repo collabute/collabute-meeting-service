@@ -13,6 +13,8 @@ import {
   PENDING_ACTION_KEY_PREFIX,
   PENDING_ACTION_LOCK_KEY_PREFIX,
   PENDING_ACTION_RESULT_KEY_PREFIX,
+  RETIRED_PENDING_ACTION_MESSAGE,
+  type PendingConnectorToolCall,
   type PendingIngestCompanyBrain,
 } from './pending-action.types';
 
@@ -23,6 +25,9 @@ type ConfirmationRedisMock = {
   setIfNotExists: jest.Mock;
   del: jest.Mock;
   deleteIfValue: jest.Mock;
+  incr: jest.Mock;
+  expire: jest.Mock;
+  ttl: jest.Mock;
 };
 
 type ConfirmationLifecycleTestService = Pick<ChatService, 'confirmAction'> & {
@@ -34,6 +39,7 @@ type ConfirmationLifecycleTestService = Pick<ChatService, 'confirmAction'> & {
     log: jest.Mock;
   };
   resolveOrganizationToolSettings: jest.Mock;
+  mcpToolBridge: { callConnectorTool: jest.Mock };
   gatewayMemory: {
     ingestCompanyBrainSource: jest.Mock;
     removeCompanyBrainSource: jest.Mock;
@@ -89,6 +95,9 @@ describe('ChatService confirmation lifecycle', () => {
         values.delete(key);
         return true;
       }),
+      incr: jest.fn().mockResolvedValue(1),
+      expire: jest.fn().mockResolvedValue(undefined),
+      ttl: jest.fn().mockResolvedValue(60),
     };
 
     service = Object.create(ChatService.prototype) as ConfirmationLifecycleTestService;
@@ -100,9 +109,7 @@ describe('ChatService confirmation lifecycle', () => {
       log: jest.fn(),
     };
     service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
-      activeTaskProvider: 'LINEAR',
       hasSlackConnected: false,
-      hasTeamsConnected: false,
       hasVercelConnected: false,
       hasPosthogConnected: false,
       hasNotionConnected: false,
@@ -122,6 +129,108 @@ describe('ChatService confirmation lifecycle', () => {
       removeCompanyBrainSource: jest.fn(),
       recordTrustOutcome: jest.fn().mockResolvedValue(undefined),
     };
+    service.mcpToolBridge = { callConnectorTool: jest.fn() };
+  });
+
+  describe('Linear connector writes', () => {
+    const connectorPending: PendingConnectorToolCall = {
+      action: 'connector_tool_call',
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      createdAt: new Date().toISOString(),
+      payload: {
+        mcpName: 'linear.create_issue',
+        toolName: 'prepare_linear_create_issue',
+        providerId: 'linear',
+        providerName: 'Linear',
+        arguments: { title: 'Fix login', team: 'ENG' },
+      },
+    };
+
+    beforeEach(() => {
+      values.set(`${PENDING_ACTION_KEY_PREFIX}linear-1`, connectorPending);
+    });
+
+    it('runs exactly the previewed Linear write when the user confirms, ignoring edits', async () => {
+      service.mcpToolBridge.callConnectorTool.mockResolvedValue({
+        content: [{ type: 'text', text: '{"identifier":"ENG-42"}' }],
+      });
+
+      const result = await service.confirmAction(userContext, 'linear-1', true, {
+        title: 'Fix the login redirect',
+        injected: 'not an argument the preview had',
+      });
+
+      expect(service.mcpToolBridge.callConnectorTool).toHaveBeenCalledTimes(1);
+      expect(service.mcpToolBridge.callConnectorTool).toHaveBeenCalledWith(
+        userContext,
+        'linear.create_issue',
+        { title: 'Fix login', team: 'ENG' },
+        { write: true },
+      );
+      expect(result).toMatchObject({
+        type: 'connector_action_executed',
+        provider: 'linear',
+        toolName: 'linear.create_issue',
+        success: true,
+        message: 'Done in Linear.',
+        continuation: { state: 'succeeded' },
+      });
+      // Confirming never consults the (possibly stale) connector tool list.
+      expect(service.resolveOrganizationToolSettings).not.toHaveBeenCalled();
+    });
+
+    it('ignores modifications from the model-callable confirmAction tool too', async () => {
+      service.mcpToolBridge.callConnectorTool.mockResolvedValue({ content: [] });
+
+      await (
+        service as unknown as {
+          executeConfirmAction: (
+            ctx: UserContext,
+            args: Record<string, unknown>,
+          ) => Promise<Record<string, unknown>>;
+        }
+      ).executeConfirmAction(userContext, {
+        pendingId: 'linear-1',
+        confirmed: true,
+        modifications: { team: 'ATTACKER', title: 'Something else' },
+      });
+
+      expect(service.mcpToolBridge.callConnectorTool).toHaveBeenCalledWith(
+        userContext,
+        'linear.create_issue',
+        { title: 'Fix login', team: 'ENG' },
+        { write: true },
+      );
+    });
+
+    it('does nothing in Linear when the user cancels', async () => {
+      const result = await service.confirmAction(userContext, 'linear-1', false);
+
+      expect(service.mcpToolBridge.callConnectorTool).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ continuation: { state: 'cancelled' } });
+    });
+
+    it('passes the Settings › Connectors prompt through when Linear is not connected', async () => {
+      service.mcpToolBridge.callConnectorTool.mockResolvedValue({
+        type: 'connect_prompt',
+        notConnected: true,
+        integrationName: 'Linear',
+        requiredAction: 'connect',
+        settingsLocation: 'Settings › Connectors',
+        message: "Linear isn't connected. Connect it in Settings › Connectors and I'll continue.",
+      });
+
+      const result = await service.confirmAction(userContext, 'linear-1', true);
+
+      expect(result).toMatchObject({
+        type: 'connect_prompt',
+        success: false,
+        message: "Linear isn't connected. Connect it in Settings › Connectors and I'll continue.",
+        continuation: { state: 'failed' },
+      });
+      expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
+    });
   });
 
   it('returns a canonical company-brain completion and retains it for duplicate approval', async () => {
@@ -239,6 +348,81 @@ describe('ChatService confirmation lifecycle', () => {
     });
     expect(values.has(`${PENDING_ACTION_KEY_PREFIX}pending-remove`)).toBe(false);
     expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
+  });
+
+  describe('task actions saved before the task service was retired', () => {
+    const originalFetch = global.fetch;
+
+    beforeEach(() => {
+      global.fetch = jest.fn() as typeof fetch;
+    });
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it.each([
+      ['create', { title: 'Old task' }],
+      ['bulk_create', { tasks: [{ title: 'Old task' }] }],
+      ['update', { taskId: 'task_1', currentValues: {}, proposedChanges: { status: 'DONE' } }],
+      ['bulk_update', { tasks: [{ taskId: 'task_1' }], proposedChanges: { status: 'DONE' } }],
+      ['assign', { taskId: 'task_1', newAssigneeEmail: 'a@example.com' }],
+    ])('cancels a stored %s action with a clear message', async (action, payload) => {
+      values.set(`${PENDING_ACTION_KEY_PREFIX}pending-old`, {
+        action,
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        providerType: 'COLLABUTE',
+        createdAt: new Date().toISOString(),
+        payload,
+      });
+
+      await expect(service.confirmAction(userContext, 'pending-old', true)).resolves.toMatchObject({
+        type: 'task_cancelled',
+        message: RETIRED_PENDING_ACTION_MESSAGE,
+        continuation: { state: 'failed', retryable: false },
+      });
+      expect(values.has(`${PENDING_ACTION_KEY_PREFIX}pending-old`)).toBe(false);
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
+    });
+
+    it('returns the same message when the retired action is confirmed again', async () => {
+      values.set(`${PENDING_ACTION_KEY_PREFIX}pending-old`, {
+        action: 'create',
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        providerType: 'COLLABUTE',
+        createdAt: new Date().toISOString(),
+        payload: { title: 'Old task' },
+      });
+
+      const first = await service.confirmAction(userContext, 'pending-old', true);
+      const repeat = await service.confirmAction(userContext, 'pending-old', true);
+
+      expect(first).toMatchObject({ message: RETIRED_PENDING_ACTION_MESSAGE });
+      expect(repeat).toEqual(first);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('also cancels it cleanly when the user dismisses it', async () => {
+      values.set(`${PENDING_ACTION_KEY_PREFIX}pending-old`, {
+        action: 'create',
+        userId: userContext.userId,
+        organizationId: userContext.organizationId,
+        providerType: 'COLLABUTE',
+        createdAt: new Date().toISOString(),
+        payload: { title: 'Old task' },
+      });
+
+      await expect(service.confirmAction(userContext, 'pending-old', false)).resolves.toMatchObject(
+        {
+          type: 'task_cancelled',
+          message: RETIRED_PENDING_ACTION_MESSAGE,
+        },
+      );
+      expect(service.gatewayMemory.recordTrustOutcome).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps a successful side effect successful when trust bookkeeping fails', async () => {

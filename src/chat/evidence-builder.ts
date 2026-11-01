@@ -247,26 +247,6 @@ export class EvidenceBuilder {
       });
     }
 
-    if (scope.jira?.issueId || scope.jira?.issueKey || scope.jira?.projectKey || scope.jira?.projectId) {
-      this.items.push({
-        id: createId(),
-        type: 'scope_memory',
-        source: { kind: 'scope', key: 'jira' },
-        content: buildScopeContent('Resolved Jira scope', {
-          issueId: scope.jira.issueId,
-          issueKey: scope.jira.issueKey,
-          issueSummary: scope.jira.issueSummary,
-          projectId: scope.jira.projectId,
-          projectKey: scope.jira.projectKey,
-        }),
-        confidence: 1,
-        timestamp: Date.now(),
-        metadata: {
-          scope: 'jira',
-        },
-      });
-    }
-
     if (scope.task?.taskId || scope.task?.taskKey || scope.task?.taskTitle) {
       this.items.push({
         id: createId(),
