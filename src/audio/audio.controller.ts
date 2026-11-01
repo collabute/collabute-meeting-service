@@ -15,11 +15,9 @@ import {
   AudioChunkUploadSchema,
   LocalCaptureFenceSchema,
   LocalCaptureReleaseSchema,
-  BotToLocalHandoffSchema,
   type AudioChunkUpload,
   type LocalCaptureFence,
   type LocalCaptureRelease,
-  type BotToLocalHandoff,
 } from './audio.types';
 import {
   REALTIME_TRANSCRIPTION_ACTIVE,
@@ -144,29 +142,6 @@ export class AudioController {
       terminalState: input.terminalState,
     });
     return { ownershipId: ownership.id, generation: ownership.generation, state: ownership.state };
-  }
-
-  @Post('ownership/handoff-to-local')
-  @RequirePermissions(Permission.MEETING_CREATE)
-  async requestBotToLocalHandoff(
-    @CurrentUser() user: RequestUser,
-    @Param('meetingId') meetingId: string,
-    @Body(new ZodValidationPipe(BotToLocalHandoffSchema)) input: BotToLocalHandoff,
-  ) {
-    await this.assertMeetingWriteAccess(user, meetingId, 'request a capture handoff for');
-    const context = await this.audioService.getCaptureContext(meetingId, user.organizationId);
-    if (
-      !context.captureOccurrenceId ||
-      !user.captureProvenance ||
-      user.captureProvenance.surface !== 'DESKTOP'
-    ) {
-      throw new ForbiddenException('BOT to local handoff requires trusted DESKTOP provenance');
-    }
-    return this.ownership.requestBotToLocalHandoff({
-      provenance: user.captureProvenance,
-      occurrenceId: context.captureOccurrenceId,
-      expectedGeneration: input.expectedGeneration,
-    });
   }
 
   @Delete('chunks')

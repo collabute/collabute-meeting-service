@@ -9,7 +9,7 @@ import {
   type CaldavAccount,
   type CaldavCalendar,
 } from '../../../database';
-import { CalendarCaptureOutboxRepository } from '../../../capture/persistence/calendar-capture-outbox.repository';
+import { CalendarEventTombstoneRepository } from '../../calendar-event-tombstone.repository';
 import { CalendarSyncService } from '../../calendar-sync.service';
 import type { SyncResult } from '../../calendar.types';
 import type {
@@ -91,7 +91,7 @@ export class CaldavSyncService implements CalendarSourceDelegate, OnModuleInit {
     private readonly drizzle: DrizzleService,
     private readonly calendarSync: CalendarSyncService,
     private readonly credentials: CaldavCredentialsClient,
-    private readonly captureOutbox: CalendarCaptureOutboxRepository,
+    private readonly calendarTombstones: CalendarEventTombstoneRepository,
   ) {}
 
   onModuleInit(): void {
@@ -663,11 +663,10 @@ export class CaldavSyncService implements CalendarSourceDelegate, OnModuleInit {
       byOrganization.set(row.organizationId, ids);
     }
     for (const [organizationId, externalEventIds] of byOrganization) {
-      await this.captureOutbox.cancelProviderEventsByExternalIds({
+      await this.calendarTombstones.tombstoneProviderEventsByExternalIds({
         userId,
         organizationId,
         provider: this.provider,
-        reason: 'INTEGRATION_DISCONNECTED',
         externalEventIds,
       });
     }
