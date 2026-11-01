@@ -1,3 +1,4 @@
+import { isAllowedExtensionOrigin } from './extension-origin';
 import {
   WebSocketGateway,
   WebSocketServer,
@@ -173,6 +174,14 @@ function getAllowedOrigins(): string[] {
 
       // Allow custom app schemes
       if (origin.startsWith('collabute://')) {
+        callback(null, true);
+        return;
+      }
+
+      // Flow in Chrome connects from its extension origin. The gateway already
+      // authenticated it with a one-time ticket and signed who it is, so the
+      // origin is only allowed to reach that check.
+      if (isAllowedExtensionOrigin(origin)) {
         callback(null, true);
         return;
       }
