@@ -1,3 +1,4 @@
+import { requestTimeZone, userTimeZoneOrUtc, utcOffsetLabel } from '../common/time-zone/request-time-zone';
 import {
   Injectable,
   Logger,
@@ -3814,7 +3815,7 @@ export class ChatService {
             .min(1)
             .max(8000)
             .describe('Instructions the agent should execute when the schedule fires'),
-          timezone: z.string().optional().describe('IANA timezone, defaults to UTC'),
+          timezone: z.string().optional().describe("IANA timezone, defaults to the user's time zone"),
           scheduleId: z
             .string()
             .min(1)
@@ -5402,7 +5403,9 @@ export class ChatService {
       : undefined;
 
     const timeZone =
-      typeof args.timeZone === 'string' && args.timeZone.trim() ? args.timeZone.trim() : undefined;
+      typeof args.timeZone === 'string' && args.timeZone.trim()
+        ? args.timeZone.trim()
+        : requestTimeZone();
     const pendingId = createId();
     const payload: PendingCreateCalendarEvent['payload'] = {
       provider: selection.provider,
@@ -5531,7 +5534,7 @@ export class ChatService {
       };
     }
 
-    const timezone = String(args.timezone ?? 'UTC').trim() || 'UTC';
+    const timezone = String(args.timezone ?? '').trim() || userTimeZoneOrUtc();
     const trustMode =
       args.trustMode === 'ask_first' ||
       args.trustMode === 'confirm_preview' ||
@@ -5992,7 +5995,7 @@ export class ChatService {
     if (!startTime || Number.isNaN(start.getTime())) {
       return { type: 'booking_action_preview', error: 'A start time in ISO 8601 is required.' };
     }
-    const timeZone = String(args.timeZone ?? '').trim() || 'UTC';
+    const timeZone = String(args.timeZone ?? '').trim() || userTimeZoneOrUtc();
     const availability = await this.bookingActions.getAvailableTimes(userContext.userId, {
       provider: resolved.provider,
       eventTypeId: eventType.eventTypeId,
@@ -9305,15 +9308,16 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     evidenceSection?: string | null,
   ): string {
     const now = new Date();
-    const dateTimeStr = now.toLocaleString('en-US', {
+    const timeZone = userTimeZoneOrUtc();
+    const dateTimeStr = `${now.toLocaleString('en-US', {
+      timeZone,
       weekday: 'long',
       year: 'numeric',
       month: 'long',
       day: 'numeric',
       hour: 'numeric',
       minute: '2-digit',
-      timeZoneName: 'short',
-    });
+    })} (${timeZone}, ${utcOffsetLabel(timeZone, now)}). The user's time zone is ${timeZone}: read every time they say as local to ${timeZone} unless they name another zone, and pass timeZone "${timeZone}" to calendar and scheduling tools`;
 
     const sections = this.buildSystemPromptSections(tools);
     let basePrompt = CHAT_SYSTEM_PROMPT.replaceAll('{{userName}}', userContext.userName || 'User')
