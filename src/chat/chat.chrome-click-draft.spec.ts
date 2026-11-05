@@ -16,7 +16,10 @@ import {
 
 type ChromeClick = PendingChromeClick['payload'];
 
-type TestService = Pick<ChatService, 'storedChromeClickDraft' | 'confirmAction'> & {
+type TestService = Pick<
+  ChatService,
+  'storedChromeClickDraft' | 'storedChromeClickDraftSkipped' | 'confirmAction'
+> & {
   redis: Record<string, jest.Mock>;
   logger: Record<string, jest.Mock>;
   resolveOrganizationToolSettings: jest.Mock;
@@ -38,6 +41,7 @@ const userContext: UserContext = {
 
 const draft: ChromeClickDraft = {
   site: 'gmail',
+  from: '',
   to: ['Ali Rezaei <ali@northwind.co>'],
   cc: [],
   bcc: [],
@@ -134,6 +138,20 @@ describe('ChatService Flow in Chrome Send clicks with a draft', () => {
       expect(JSON.stringify(result)).not.toContain('sha256:abc');
     });
 
+    it('stores a draftSkipped code for the voice log and keeps it from the model', async () => {
+      const result = await service.prepareChromeClick(userContext, {
+        ...click,
+        draftHash: 'sha256:abc',
+        draftSkipped: 'compose-not-found',
+      });
+      expect(values.get(`${PENDING_ACTION_KEY_PREFIX}mock-id`)).toMatchObject({
+        payload: { draftSkipped: 'compose-not-found', draftHash: 'sha256:abc' },
+      });
+      expect(result).toMatchObject({ type: 'chrome_click', hasDraft: false });
+      expect(JSON.stringify(result)).not.toContain('compose-not-found');
+      expect(result).not.toHaveProperty('draftSkipped');
+    });
+
     it('says hasDraft: false for clicks from older extensions', async () => {
       const result = await service.prepareChromeClick(userContext, click);
       expect(result).toMatchObject({ type: 'chrome_click', hasDraft: false });
@@ -165,6 +183,36 @@ describe('ChatService Flow in Chrome Send clicks with a draft', () => {
       service.redis.isAvailable.mockReturnValue(false);
       await expect(service.storedChromeClickDraft('pa_1', userContext)).resolves.toBeNull();
       expect(service.redis.getJSON).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('storedChromeClickDraftSkipped', () => {
+    it('returns the stored code', async () => {
+      values.set(
+        `${PENDING_ACTION_KEY_PREFIX}pa_1`,
+        stored({ payload: { ...click, draftSkipped: 'too-large' } }),
+      );
+      await expect(service.storedChromeClickDraftSkipped('pa_1', userContext)).resolves.toBe(
+        'too-large',
+      );
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['another user’s', stored({ userId: 'user-2', payload: { ...click, draftSkipped: 'x' } })],
+      [
+        'another organization’s',
+        stored({ organizationId: 'org-2', payload: { ...click, draftSkipped: 'x' } }),
+      ],
+      ['a click without one', stored({ payload: click })],
+      ['a stored code that is not a code', stored({ payload: { ...click, draftSkipped: 'A b' } })],
+      [
+        'not a Chrome click',
+        { ...stored(), action: 'create_email', payload: { draftSkipped: 'x' } },
+      ],
+    ])('returns null when the pending action is %s', async (_case, value) => {
+      if (value) values.set(`${PENDING_ACTION_KEY_PREFIX}pa_1`, value);
+      await expect(service.storedChromeClickDraftSkipped('pa_1', userContext)).resolves.toBeNull();
     });
   });
 

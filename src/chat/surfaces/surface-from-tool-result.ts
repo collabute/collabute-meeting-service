@@ -148,11 +148,28 @@ function letterSurface(
   const cc = parseRecipients(stringList(draft.cc));
   const bcc = parseRecipients(stringList(draft.bcc));
   const subject = typeof draft.subject === 'string' ? draft.subject : '';
-  // Hidden characters in who or what: no letter, the plain confirmation instead.
-  if (!to || !cc || !bcc || DIRECTION_CONTROLS.test(subject) || /\p{Cc}/u.test(subject)) {
-    logger.warn('Letter surface refused: hidden characters in a recipient or the subject');
+  // A draft without `from` came from an extension that didn't read it (or
+  // was stored before it did): its text isn't shown, the hash still guards
+  // the click.
+  if (typeof draft.from !== 'string') {
+    logger.warn('Letter surface refused: the draft has no From field');
     return null;
   }
+  // "" means the compose had no From field to read.
+  const from = draft.from.trim() ? parseRecipient(draft.from) : undefined;
+  // Hidden characters in who or what: no letter, the plain confirmation instead.
+  if (
+    !to ||
+    !cc ||
+    !bcc ||
+    from === null ||
+    DIRECTION_CONTROLS.test(subject) ||
+    /\p{Cc}/u.test(subject)
+  ) {
+    logger.warn('Letter surface refused: hidden characters in a sender, recipient or the subject');
+    return null;
+  }
+  const host = DRAFT_SITE_HOSTS[draft.site] ?? 'the page';
   const data: LetterData = {
     to,
     ...(cc.length ? { cc } : {}),
@@ -176,7 +193,11 @@ function letterSurface(
       { id: 'cancel', label: 'Cancel', style: 'secondary', kind: 'cancel', pendingId },
       { id: 'confirm', label: 'Send', style: 'primary', kind: 'confirm', pendingId },
     ],
-    source: { label: `Read from ${DRAFT_SITE_HOSTS[draft.site] ?? 'the page'}` },
+    // The alias the email goes out as, shown by its address. Too long to fit
+    // the label means no letter rather than a cut-off sender.
+    source: {
+      label: from ? `From ${from.address} · read from ${host}` : `Read from ${host}`,
+    },
     fallback: { title: `Send to ${first}?`, detail: data.subject },
     expiresAt: new Date(now + PENDING_ACTION_TTL_SECONDS * 1000).toISOString(),
     done: { title: `Sent to ${first}`, detail: data.subject },

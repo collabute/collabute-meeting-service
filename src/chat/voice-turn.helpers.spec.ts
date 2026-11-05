@@ -244,6 +244,7 @@ describe('voice turn helpers', () => {
       },
       {
         site: 'gmail',
+        from: '',
         to: ['Ali Rezaei <ali@northwind.co>'],
         cc: [],
         bcc: [],

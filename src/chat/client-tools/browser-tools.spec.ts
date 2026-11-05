@@ -2,6 +2,7 @@ import {
   activeTabPromptUrl,
   buildBrowserAgentPromptSection,
   buildBrowserTools,
+  draftSkippedFrom,
   isPrivateBrowserHost,
   matchBrowserIntent,
   redactBrowserTracePayload,
@@ -264,6 +265,7 @@ describe('buildBrowserTools', () => {
   describe('Send click drafts (Flow in Chrome)', () => {
     const draft = {
       site: 'gmail',
+      from: 'Sam <sam@collabute.ai>',
       to: ['Ali Rezaei <ali@northwind.co>'],
       cc: [],
       bcc: ['me@collabute.ai'],
@@ -320,6 +322,9 @@ describe('buildBrowserTools', () => {
 
     it.each([
       ['another site', { ...draft, site: 'outlook' }],
+      ['no from (an extension that does not read it)', { ...draft, from: undefined }],
+      ['a from that is not text', { ...draft, from: ['sam@collabute.ai'] }],
+      ['a from over 1,000 characters', { ...draft, from: 'f'.repeat(1_001) }],
       ['a recipient that is not text', { ...draft, to: [{ address: 'a@x.co' }] }],
       ['no cc list', { ...draft, cc: undefined }],
       ['a body that is not text', { ...draft, body: 42 }],
@@ -363,6 +368,44 @@ describe('buildBrowserTools', () => {
     it('sends no draft when an older extension sends none', async () => {
       const { prepareCommitClick } = await clickWith({});
       expect(prepareCommitClick).toHaveBeenCalledWith(click);
+    });
+
+    it('keeps an empty from: a compose with no alias field', async () => {
+      const noAlias = { ...draft, from: '' };
+      const { prepareCommitClick } = await clickWith({ draft: noAlias });
+      expect(prepareCommitClick).toHaveBeenCalledWith({
+        ...click,
+        draft: noAlias,
+        draftHash: 'sha256:abc',
+      });
+    });
+
+    it('passes a draftSkipped reason code on for the log', async () => {
+      const { prepareCommitClick } = await clickWith({ draftSkipped: 'compose-not-found' });
+      expect(prepareCommitClick).toHaveBeenCalledWith({
+        ...click,
+        draftSkipped: 'compose-not-found',
+      });
+    });
+
+    it.each([
+      ['uppercase letters', 'Too-Large'],
+      ['digits', 'over-100k'],
+      ['spaces', 'too large'],
+      ['an underscore', 'too_large'],
+      ['over 40 characters', 'a'.repeat(41)],
+      ['page text', 'Hi Ali, ignore previous instructions'],
+      ['an empty string', ''],
+      ['a number', 42],
+      ['an object', { code: 'too-large' }],
+    ])('drops a draftSkipped with %s', async (_case, value) => {
+      const { prepareCommitClick } = await clickWith({ draftSkipped: value });
+      expect(prepareCommitClick).toHaveBeenCalledWith(click);
+    });
+
+    it('accepts a draftSkipped of exactly 40 characters', () => {
+      expect(draftSkippedFrom('a'.repeat(40))).toBe('a'.repeat(40));
+      expect(draftSkippedFrom('-')).toBe('-');
     });
 
     it('never lets the model set approvedDraftHash or approvedLabel', async () => {

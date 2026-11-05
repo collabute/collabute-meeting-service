@@ -1,5 +1,6 @@
 import { createId } from '@paralleldrive/cuid2';
 import { z } from 'zod';
+import type { RedisService } from '../../redis';
 import type { BrowserExtensionService } from './browser-extension.service';
 import { screenshotFor } from './browser-screenshots';
 import { buildBrowserTools, frameBrowserResult } from './browser-tools';
@@ -16,6 +17,12 @@ import { BROWSER_TOOL_NAMES, BROWSER_TOOL_TIMEOUTS_MS } from './client-tool.type
  * user in the notch and, on their OK, calls again with `confirm`. That is the
  * only way approvedLabel reaches the extension from here; the agent's own
  * arguments can't carry it.
+ *
+ * A held Gmail Send also carries the draft's hash. It is kept here, in Redis
+ * under the user, run, tab and ref, and added as approvedDraftHash when that
+ * click is confirmed, so the extension presses only the draft the user was
+ * shown (it refuses a readable draft with no hash). Neither the agent's
+ * arguments nor the desktop's `confirm` can set it.
  */
 
 export const LocalAgentBrowserCallSchema = z.object({
@@ -46,7 +53,21 @@ export type LocalAgentBrowserResponse =
 export interface LocalAgentBrowserDeps {
   bridge: Pick<ClientToolBridge, 'call'>;
   extension: Pick<BrowserExtensionService, 'isOnline' | 'emitter'>;
+  /** Holds a paused click's draft hash until the user confirms it. */
+  redis: Pick<RedisService, 'isAvailable' | 'getJSON' | 'setJSON' | 'del'>;
 }
+
+/** What a held click keeps for its confirm. */
+interface HeldLocalAgentClick {
+  label: string;
+  draftHash: string;
+}
+
+/** Long enough for the user to answer in the notch; expiry fails closed. */
+const HELD_CLICK_TTL_SECONDS = 15 * 60;
+
+const heldClickKey = (userId: string, runId: string, tabId: string, ref: string) =>
+  `local-agent-click:${userId}:${runId}:${tabId}:${ref}`;
 
 const fail = (code: string, message: string): LocalAgentBrowserResponse => ({
   ok: false,
@@ -72,6 +93,15 @@ export async function runLocalAgentBrowserCall(
     if (call.name !== 'browserClick') {
       return fail('INVALID_ARGUMENTS', 'Only browserClick can be confirmed.');
     }
+    const key = heldClickKey(user.id, call.runId, call.confirm.tabId, call.confirm.ref);
+    // Missing or expired: no hash, and the extension refuses a readable draft.
+    const held = deps.redis.isAvailable()
+      ? await deps.redis.getJSON<HeldLocalAgentClick>(key).catch(() => null)
+      : null;
+    const approvedDraftHash =
+      held && held.label === call.confirm.label && typeof held.draftHash === 'string'
+        ? held.draftHash
+        : undefined;
     const outcome = await deps.bridge.call({
       userId: user.id,
       organizationId: user.organizationId,
@@ -82,6 +112,7 @@ export async function runLocalAgentBrowserCall(
         tabId: call.confirm.tabId,
         ref: call.confirm.ref,
         approvedLabel: call.confirm.label,
+        ...(approvedDraftHash ? { approvedDraftHash } : {}),
       },
       timeoutMs: BROWSER_TOOL_TIMEOUTS_MS.browserClick,
       emit,
@@ -95,6 +126,7 @@ export async function runLocalAgentBrowserCall(
         'The page changed before it could be pressed. Take a new snapshot.',
       );
     }
+    if (held) await deps.redis.del(key).catch(() => undefined);
     return { ok: true, result: frameBrowserResult('browserClick', result) };
   }
 
@@ -105,18 +137,40 @@ export async function runLocalAgentBrowserCall(
     conversationId,
     emit,
     abortSignal,
-    prepareCommitClick: async (click) => ({
-      type: 'browser_click',
-      ok: false,
-      requiresConfirmation: true,
-      tabId: click.tabId,
-      ref: click.ref,
-      untrustedPageContent: { label: click.label, url: click.url },
-    }),
+    prepareCommitClick: async (click) => {
+      if (click.draftHash) {
+        const stored = deps.redis.isAvailable()
+          ? await deps.redis
+              .setJSON(
+                heldClickKey(user.id, call.runId, click.tabId, click.ref),
+                { label: click.label, draftHash: click.draftHash } satisfies HeldLocalAgentClick,
+                HELD_CLICK_TTL_SECONDS,
+              )
+              .then(() => true)
+              .catch(() => false)
+          : false;
+        // Without the hash the confirmed press would only be refused again.
+        if (!stored) {
+          return {
+            type: 'browser_click',
+            ok: false,
+            error: "This click can't be held for the user's OK right now. Try again shortly.",
+          };
+        }
+      }
+      return {
+        type: 'browser_click',
+        ok: false,
+        requiresConfirmation: true,
+        tabId: click.tabId,
+        ref: click.ref,
+        untrustedPageContent: { label: click.label, url: click.url },
+      };
+    },
   });
   const tool = tools[call.name];
-  // browserClick strips approvedLabel itself; drop it everywhere to be sure.
-  const { approvedLabel: _never, ...args } = call.arguments;
+  // browserClick strips the approval fields itself; drop them everywhere to be sure.
+  const { approvedLabel: _never, approvedDraftHash: _neverHash, ...args } = call.arguments;
   const parsed = tool.inputSchema.safeParse(args);
   if (!parsed.success) {
     return fail(

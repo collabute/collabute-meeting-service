@@ -27,6 +27,7 @@ import {
 } from './voice-turn.service';
 import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
+import { RedisService } from '../redis';
 import { ChatService } from './chat.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { ClientToolBridge } from './client-tools/client-tool-bridge.service';
@@ -255,6 +256,7 @@ export class ChatController {
     private readonly clientToolBridge: ClientToolBridge,
     private readonly chatArtifacts: ChatArtifactsService,
     private readonly voiceTurns: VoiceTurnService,
+    private readonly redis: RedisService,
     @Optional() private readonly browserExtension?: BrowserExtensionService,
   ) {}
 
@@ -296,7 +298,11 @@ export class ChatController {
     try {
       body = this.browserExtension
         ? await runLocalAgentBrowserCall(
-            { bridge: this.clientToolBridge, extension: this.browserExtension },
+            {
+              bridge: this.clientToolBridge,
+              extension: this.browserExtension,
+              redis: this.redis,
+            },
             { id: user.id, organizationId: user.organizationId },
             input,
             aborter.signal,

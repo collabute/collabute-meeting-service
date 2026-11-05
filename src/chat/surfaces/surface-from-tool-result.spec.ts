@@ -21,6 +21,7 @@ const clickResult = (extra: Record<string, unknown> = {}) => ({
 /** The draft stored with the pending action. */
 const draft = (overrides: Partial<ChromeClickDraft> = {}): ChromeClickDraft => ({
   site: 'gmail',
+  from: '',
   to: ['a@x.co'],
   cc: [],
   bcc: [],
@@ -167,6 +168,50 @@ describe('surfaceFromToolResult', () => {
     expect(surface?.done).toEqual({ title: 'Sent to ali@northwind.co', detail: 'Hi' });
     expect(surface?.data).not.toHaveProperty('cc');
     expect(surface?.data).not.toHaveProperty('bcc');
+  });
+
+  describe('the From alias', () => {
+    it('shows a non-empty from in the source line, by its address', () => {
+      expect(
+        surfaceFromToolResult(clickResult(), draft({ from: 'sales@northwind.co' }), ctx)?.source,
+      ).toEqual({ label: 'From sales@northwind.co · read from mail.google.com' });
+      const named = surfaceFromToolResult(
+        clickResult(),
+        draft({ from: 'Northwind Sales <sales@northwind.co>' }),
+        ctx,
+      );
+      expect(named?.source).toEqual({
+        label: 'From sales@northwind.co · read from mail.google.com',
+      });
+      expect(FlowSurfaceSchema.safeParse(named).success).toBe(true);
+    });
+
+    it('keeps the plain source line when the compose has no alias field', () => {
+      expect(surfaceFromToolResult(clickResult(), draft({ from: '' }), ctx)?.source).toEqual({
+        label: 'Read from mail.google.com',
+      });
+    });
+
+    it.each([
+      ['a zero-width space in the address', 'sales\u200b@northwind.co'],
+      ['a direction override in the address', 'Sales <sales@\u202Eoc.dniwhtron>'],
+      ['a soft hyphen in the address', 'sales@north\u00ADwind.co'],
+      ['a Cyrillic letter in the domain', 'sales@n\u043erthwind.co'],
+      ['a direction override in the name', '\u202Eselas <sales@northwind.co>'],
+      ['a control character in the name', 'Sales\u0000 <sales@northwind.co>'],
+    ])('builds no letter for a from with %s', (_case, from) => {
+      expect(surfaceFromToolResult(clickResult(), draft({ from }), ctx)).toBeNull();
+    });
+
+    it('builds no letter for a stored draft with no from', () => {
+      const { from: _from, ...old } = draft();
+      expect(surfaceFromToolResult(clickResult(), old as ChromeClickDraft, ctx)).toBeNull();
+    });
+
+    it('builds no letter when the alias is too long for the source line', () => {
+      const from = `${'s'.repeat(60)}@northwind.co`;
+      expect(surfaceFromToolResult(clickResult(), draft({ from }), ctx)).toBeNull();
+    });
   });
 
   it('returns null with no stored draft, whatever the result says', () => {

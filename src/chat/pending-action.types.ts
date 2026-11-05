@@ -176,6 +176,8 @@ export type PendingAction =
  */
 export interface ChromeClickDraft {
   site: 'gmail';
+  /** The send-as alias in the From field; "" when the compose has none. */
+  from: string;
   /** "Name <addr@x.co>" or "addr@x.co". */
   to: string[];
   cc: string[];
@@ -210,6 +212,11 @@ export interface PendingChromeClick {
      * text, not Gmail) so confirm still sends `approvedDraftHash`.
      */
     draftHash?: string;
+    /**
+     * Why the extension read no draft (e.g. "too-large"): a code matching
+     * [a-z-]{1,40}, logged by the voice turn and never shown to the model.
+     */
+    draftSkipped?: string;
   };
 }
 

@@ -81,6 +81,7 @@ describe('ChatController home chat history', () => {
       {} as never,
       chatArtifacts as never,
       {} as never,
+      {} as never,
     );
   });
 

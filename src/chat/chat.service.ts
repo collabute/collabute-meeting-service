@@ -172,6 +172,7 @@ import {
   buildBrowserAgentPromptSection,
   buildBrowserTools,
   buildConnectChromeTool,
+  draftSkippedFrom,
   getSupportedBrowserCapability,
   isBrowserToolName,
   matchBrowserIntent,
@@ -6207,6 +6208,31 @@ export class ChatService {
       return null;
     }
     return pending.payload.draft ?? null;
+  }
+
+  /**
+   * The extension's reason for reading no draft on a paused Chrome click
+   * ("too-large", …), for the voice turn's log. Re-checked against the
+   * [a-z-]{1,40} code shape on the way out. Null when there is none, or the
+   * action is missing, expired, another user's or not a Chrome click.
+   */
+  async storedChromeClickDraftSkipped(
+    pendingId: string,
+    userContext: UserContext,
+  ): Promise<string | null> {
+    if (!pendingId || !this.redis.isAvailable()) return null;
+    const pending = await this.redis.getJSON<PendingAction>(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+    );
+    if (
+      !pending ||
+      pending.action !== 'chrome_click' ||
+      pending.userId !== userContext.userId ||
+      pending.organizationId !== userContext.organizationId
+    ) {
+      return null;
+    }
+    return draftSkippedFrom(pending.payload.draftSkipped) ?? null;
   }
 
   /** Holds a job's committing click in the cloud browser for the user's OK. */

@@ -4,6 +4,7 @@ import type { z } from 'zod';
 import { VercelAiService } from '../ai/vercel-ai.service';
 import { FAST_REASONING_OPTIONS, OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
 import { ChatService } from './chat.service';
+import { draftSkippedFrom } from './client-tools/browser-tools';
 import type { UserContext } from './chat.types';
 import type { FlowSurface } from './surfaces/surface.schema';
 import { surfaceFromToolResult } from './surfaces/surface-from-tool-result';
@@ -95,6 +96,8 @@ export class VoiceTurnService {
     let surfacePendingId: string | null = null;
     let surfaceRevision: number | undefined;
     const surfacedPendingIds = new Set<string>();
+    // Pending clicks whose draftSkipped reason is already in the timeline.
+    const skipLoggedPendingIds = new Set<string>();
     let progressSpoken = 0;
     let lastProgressAt = 0;
     // Where the time goes, logged once per turn: step keys and offsets only.
@@ -169,6 +172,10 @@ export class VoiceTurnService {
           mark('surface');
           yield { type: 'ui', surface: built.surface };
         }
+        const skipped = surfacesEnabled
+          ? await this.draftSkippedFor(event.toolResult, userContext, skipLoggedPendingIds)
+          : null;
+        if (skipped) mark(`draft_skipped:${skipped}`);
       } else if (event.type === 'done' && event.content) {
         mark('done');
         conversationId = event.content;
@@ -238,6 +245,37 @@ export class VoiceTurnService {
       return { surface: built, pendingId };
     } catch (error) {
       this.logger.warn(`Surface build failed, using the text card: ${String(error)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Why the extension read no draft for a paused Chrome click, once per
+   * pending action, for the timeline only. The code is stored with the
+   * action and never put in the tool result, so the model doesn't see it.
+   * Only clicks without a draft are looked up; any failure means no entry.
+   */
+  private async draftSkippedFor(
+    toolResult: { name?: string; result: unknown } | undefined,
+    userContext: UserContext,
+    loggedPendingIds: Set<string>,
+  ): Promise<string | null> {
+    const result = toolResult?.result as Record<string, unknown> | null | undefined;
+    if (!result || typeof result !== 'object') return null;
+    if (
+      result.type !== 'chrome_click' ||
+      result.requiresConfirmation !== true ||
+      result.hasDraft !== false
+    ) {
+      return null;
+    }
+    const pendingId = typeof result.pendingId === 'string' ? result.pendingId : '';
+    if (!pendingId || loggedPendingIds.has(pendingId)) return null;
+    loggedPendingIds.add(pendingId);
+    try {
+      const code = await this.chatService.storedChromeClickDraftSkipped(pendingId, userContext);
+      return draftSkippedFrom(code) ?? null;
+    } catch {
       return null;
     }
   }

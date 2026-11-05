@@ -115,6 +115,8 @@ export interface BrowserToolContext {
     url: string;
     draft?: ChromeClickDraft;
     draftHash?: string;
+    /** Why the extension read no draft: a sanitized code, never page text. */
+    draftSkipped?: string;
   }) => Promise<Record<string, unknown>>;
 }
 
@@ -127,6 +129,8 @@ const draftHash = z.string().min(1).max(256);
  */
 export const ChromeClickDraftSchema = z.object({
   site: z.literal('gmail'),
+  /** The send-as alias; "" when the compose has no From field. */
+  from: z.string().max(1_000),
   to: draftAddresses,
   cc: draftAddresses,
   bcc: draftAddresses,
@@ -155,6 +159,18 @@ function isGmailUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** A `draftSkipped` code: lowercase letters and hyphens, 1 to 40 characters. */
+const DRAFT_SKIPPED_CODE = /^[a-z-]{1,40}$/;
+
+/**
+ * The extension's reason for reading no draft on a pause, or undefined. It
+ * is meant to be a short content-free code; anything else is dropped, so no
+ * page text can ride along in it. It is only logged, never shown to the model.
+ */
+export function draftSkippedFrom(value: unknown): string | undefined {
+  return typeof value === 'string' && DRAFT_SKIPPED_CODE.test(value) ? value : undefined;
 }
 
 /** The draft and hash from a click result; either may be missing or dropped. */
@@ -480,6 +496,7 @@ export function buildBrowserTools(
       // still waits for the OK either way.
       const url = String(result.url ?? '');
       const { draft, draftHash } = chromeClickDraftFrom(result.draft, url);
+      const draftSkipped = draftSkippedFrom(result.draftSkipped);
       return context.prepareCommitClick({
         tabId: String(result.tabId ?? ''),
         ref: String(result.ref ?? ''),
@@ -487,6 +504,7 @@ export function buildBrowserTools(
         url,
         ...(draft ? { draft } : {}),
         ...(draftHash ? { draftHash } : {}),
+        ...(draftSkipped ? { draftSkipped } : {}),
       });
     }
     return FRAMERS[name](result);
