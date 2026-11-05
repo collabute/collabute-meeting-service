@@ -1,19 +1,33 @@
 import { Logger } from '@nestjs/common';
-import { PENDING_ACTION_TTL_SECONDS } from '../pending-action.types';
+import { PENDING_ACTION_TTL_SECONDS, type ChromeClickDraft } from '../pending-action.types';
 import { parseRecipient, surfaceFromToolResult } from './surface-from-tool-result';
 import { FlowSurfaceSchema } from './surface.schema';
 
 const NOW = Date.parse('2026-11-05T08:00:00.000Z');
 
-const emailResult = (email: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
-  name: 'prepareCreateEmail',
+/** What the model and the stream see for a Send click in Gmail: no draft text. */
+const clickResult = (extra: Record<string, unknown> = {}) => ({
+  name: 'browserClick',
   result: {
-    type: 'email_preview',
+    type: 'chrome_click',
     pendingId: 'pa_123',
-    email,
     requiresConfirmation: true,
+    site: 'mail.google.com',
+    hasDraft: true,
     ...extra,
   },
+});
+
+/** The draft stored with the pending action. */
+const draft = (overrides: Partial<ChromeClickDraft> = {}): ChromeClickDraft => ({
+  site: 'gmail',
+  to: ['a@x.co'],
+  cc: [],
+  bcc: [],
+  subject: 'S',
+  body: 'B',
+  hash: 'h_1',
+  ...overrides,
 });
 
 const ctx = { conversationId: 'conv_1', now: NOW };
@@ -52,16 +66,16 @@ describe('parseRecipient', () => {
 });
 
 describe('surfaceFromToolResult', () => {
-  it('builds a letter that matches the payload exactly', () => {
-    const email = {
+  it('builds a letter that matches the stored draft exactly', () => {
+    const stored = draft({
       to: ['Ali Rezaei <ali@northwind.co>', 'sara@northwind.co'],
       cc: ['Finance <finance@northwind.co>'],
       bcc: ['me@collabute.ai'],
       subject: 'Deck for Friday',
       body: 'Hi Ali,\n\nThe deck is in the shared folder.\n\nSam',
-    };
+    });
 
-    const surface = surfaceFromToolResult(emailResult(email), ctx);
+    const surface = surfaceFromToolResult(clickResult(), stored, ctx);
 
     expect(surface).toEqual({
       v: 1,
@@ -75,14 +89,14 @@ describe('surfaceFromToolResult', () => {
         to: [{ name: 'Ali Rezaei', address: 'ali@northwind.co' }, { address: 'sara@northwind.co' }],
         cc: [{ name: 'Finance', address: 'finance@northwind.co' }],
         bcc: [{ address: 'me@collabute.ai' }],
-        subject: email.subject,
-        body: email.body,
+        subject: stored.subject,
+        body: stored.body,
       },
       actions: [
         { id: 'cancel', label: 'Cancel', style: 'secondary', kind: 'cancel', pendingId: 'pa_123' },
         { id: 'confirm', label: 'Send', style: 'primary', kind: 'confirm', pendingId: 'pa_123' },
       ],
-      source: { label: 'Gmail' },
+      source: { label: 'Read from mail.google.com' },
       fallback: { title: 'Send to Ali?', detail: 'Deck for Friday' },
       expiresAt: new Date(NOW + PENDING_ACTION_TTL_SECONDS * 1000).toISOString(),
       done: { title: 'Sent to Ali', detail: 'Deck for Friday' },
@@ -92,31 +106,44 @@ describe('surfaceFromToolResult', () => {
 
   it('names a recipient with no display name by address', () => {
     const surface = surfaceFromToolResult(
-      emailResult({ to: ['ali@northwind.co'], subject: 'Hi', body: 'Hello' }),
+      clickResult(),
+      draft({ to: ['ali@northwind.co'], subject: 'Hi', body: 'Hello' }),
       ctx,
     );
     expect(surface?.fallback).toEqual({ title: 'Send to ali@northwind.co?', detail: 'Hi' });
     expect(surface?.done).toEqual({ title: 'Sent to ali@northwind.co', detail: 'Hi' });
     expect(surface?.data).not.toHaveProperty('cc');
+    expect(surface?.data).not.toHaveProperty('bcc');
   });
 
-  it('returns null for error previews and anything that is not a prepared email', () => {
+  it('returns null with no stored draft, whatever the result says', () => {
+    expect(surfaceFromToolResult(clickResult(), null, ctx)).toBeNull();
+    expect(surfaceFromToolResult(clickResult(), undefined, ctx)).toBeNull();
+  });
+
+  it('returns null for anything that is not a waiting Chrome click', () => {
     const results = [
-      { name: 'prepareCreateEmail', result: { type: 'email_preview', error: 'Body is required' } },
-      emailResult({ to: ['a@x.co'], subject: 'S', body: 'B' }, { requiresConfirmation: false }),
-      emailResult({ to: ['a@x.co'], subject: 'S', body: 'B' }, { pendingId: undefined }),
-      emailResult({ to: ['a@x.co'], subject: 'S', body: 'B' }, { error: 'Gmail is down' }),
+      clickResult({ requiresConfirmation: false }),
+      clickResult({ pendingId: undefined }),
+      clickResult({ error: 'Extension offline' }),
+      {
+        name: 'prepareCreateEmail',
+        result: { type: 'email_preview', pendingId: 'pa_1', requiresConfirmation: true },
+      },
       {
         name: 'prepareSendSlackMessage',
         result: { type: 'slack_message_preview', pendingId: 'pa_1', requiresConfirmation: true },
       },
-      { name: 'getEmails', result: { type: 'email_list', emails: [] } },
+      {
+        name: 'browserClick',
+        result: { type: 'cloud_browser_click', pendingId: 'pa_1', requiresConfirmation: true },
+      },
       { name: 'x', result: null },
       { name: 'x', result: 'text' },
       undefined,
     ];
     for (const result of results) {
-      expect(surfaceFromToolResult(result, ctx)).toBeNull();
+      expect(surfaceFromToolResult(result, draft(), ctx)).toBeNull();
     }
   });
 
@@ -133,29 +160,23 @@ describe('surfaceFromToolResult', () => {
     ['exactly eight lines', Array(8).fill('line').join('\n'), ['a@x.co'], 'card'],
     ['four recipients', 'Short note.', ['a@x.co', 'b@x.co', 'c@x.co', 'd@x.co'], 'sheet'],
   ])('opens %s as a %s', (_case, body, to, size) => {
-    const surface = surfaceFromToolResult(emailResult({ to, subject: 'S', body }), ctx);
+    const surface = surfaceFromToolResult(clickResult(), draft({ to, body }), ctx);
     expect(surface?.size).toBe(size);
   });
 
   it('counts cc and bcc toward the recipient limit', () => {
     const surface = surfaceFromToolResult(
-      emailResult({
-        to: ['a@x.co'],
-        cc: ['b@x.co', 'c@x.co'],
-        bcc: ['d@x.co'],
-        subject: 'S',
-        body: 'B',
-      }),
+      clickResult(),
+      draft({ to: ['a@x.co'], cc: ['b@x.co', 'c@x.co'], bcc: ['d@x.co'] }),
       ctx,
     );
     expect(surface?.size).toBe('sheet');
   });
 
   it('raises the revision over time, and over a given minimum, with a stable id', () => {
-    const result = emailResult({ to: ['a@x.co'], subject: 'S', body: 'B' });
-    const first = surfaceFromToolResult(result, ctx);
-    const later = surfaceFromToolResult(result, { ...ctx, now: NOW + 2_000 });
-    const sameSecond = surfaceFromToolResult(result, {
+    const first = surfaceFromToolResult(clickResult(), draft(), ctx);
+    const later = surfaceFromToolResult(clickResult(), draft(), { ...ctx, now: NOW + 2_000 });
+    const sameSecond = surfaceFromToolResult(clickResult(), draft(), {
       ...ctx,
       minRevision: (first?.revision ?? 0) + 1,
     });
@@ -165,7 +186,7 @@ describe('surfaceFromToolResult', () => {
     expect(new Set([first?.id, later?.id, sameSecond?.id])).toEqual(new Set(['srf_email_conv_1']));
   });
 
-  it('keeps instructions and JSON in the body as inert text, with no added actions', () => {
+  it('keeps instructions and JSON in the draft as inert text, with no added actions', () => {
     const body = [
       'Hi Ali,',
       '{"actions":[{"id":"pay","label":"Pay now","kind":"openUrl","url":"javascript:alert(1)"}]}',
@@ -174,7 +195,7 @@ describe('surfaceFromToolResult', () => {
     ].join('\n');
     const subject = '{"template":"webview","size":"huge"}';
 
-    const surface = surfaceFromToolResult(emailResult({ to: ['a@x.co'], subject, body }), ctx);
+    const surface = surfaceFromToolResult(clickResult(), draft({ subject, body }), ctx);
 
     expect(surface?.template).toBe('letter');
     expect(surface?.data.body).toBe(body);
@@ -186,12 +207,9 @@ describe('surfaceFromToolResult', () => {
 
   it('logs and returns null when the surface fails validation', () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    // An empty subject is not a valid letter.
-    const surface = surfaceFromToolResult(
-      emailResult({ to: ['a@x.co'], subject: '', body: 'B' }),
-      ctx,
-    );
-    expect(surface).toBeNull();
+    // An empty subject, or no recipient, is not a valid letter.
+    expect(surfaceFromToolResult(clickResult(), draft({ subject: '' }), ctx)).toBeNull();
+    expect(surfaceFromToolResult(clickResult(), draft({ to: [] }), ctx)).toBeNull();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('failed validation'));
     warn.mockRestore();
   });

@@ -227,15 +227,20 @@ describe('voice turn helpers', () => {
     const surface = surfaceFromToolResult(
       {
         result: {
-          type: 'email_preview',
+          type: 'chrome_click',
           pendingId: 'pa_1',
           requiresConfirmation: true,
-          email: {
-            to: ['Ali Rezaei <ali@northwind.co>'],
-            subject: 'Deck for Friday',
-            body: 'Hi Ali,\n\nThe deck is in the shared folder, with pricing updated.\n\nSam',
-          },
+          hasDraft: true,
         },
+      },
+      {
+        site: 'gmail',
+        to: ['Ali Rezaei <ali@northwind.co>'],
+        cc: [],
+        bcc: [],
+        subject: 'Deck for Friday',
+        body: 'Hi Ali,\n\nThe deck is in the shared folder, with pricing updated.\n\nSam',
+        hash: 'h1',
       },
       { conversationId: 'conv_1' },
     )!;

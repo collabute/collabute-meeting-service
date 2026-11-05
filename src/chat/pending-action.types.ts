@@ -169,6 +169,24 @@ export type PendingAction =
   | PendingChromeClick;
 
 /**
+ * The message a Send click in the user's Chrome would send, as the extension
+ * read it from the page (Gmail only for now). It is page content: it goes to
+ * the notch as a surface, never to the model. `hash` lets the extension
+ * refuse the click if the draft changed after the user saw it.
+ */
+export interface ChromeClickDraft {
+  site: 'gmail';
+  /** "Name <addr@x.co>" or "addr@x.co". */
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  /** The whole body, plain text. */
+  body: string;
+  hash: string;
+}
+
+/**
  * A click in the user's own Chrome (Flow in Chrome) that sends, submits or
  * buys: the extension refused it until the user OKs it.
  */
@@ -182,6 +200,8 @@ export interface PendingChromeClick {
     ref: string;
     label: string;
     url: string;
+    /** Set by extensions that read the draft; older ones send none. */
+    draft?: ChromeClickDraft;
   };
 }
 

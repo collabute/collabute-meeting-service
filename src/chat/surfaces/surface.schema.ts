@@ -33,8 +33,15 @@ const httpUrl = z
 
 const isoDateTime = z.iso.datetime({ offset: true });
 
+/**
+ * Ids the desktop keeps for itself: `dismiss` is the notch's close button
+ * and `flow` is Flow's mark. It refuses a surface that uses them, so this
+ * does too. The `dismiss` kind is fine under any other id.
+ */
+export const RESERVED_ACTION_IDS: ReadonlySet<string> = new Set(['dismiss', 'flow']);
+
 const actionBase = {
-  id: text(64),
+  id: text(64).refine((id) => !RESERVED_ACTION_IDS.has(id), 'Reserved action id'),
   label: text(MAX_LABEL),
   style: z.enum(['primary', 'secondary']).optional(),
 };

@@ -230,6 +230,7 @@ import {
   type PendingConnectorToolCall,
   type PendingCloudBrowserClick,
   type PendingChromeClick,
+  type ChromeClickDraft,
   type PendingCreateNotionPage,
   type PendingUpdateNotionPage,
   type PendingIngestCompanyBrain,
@@ -6183,29 +6184,29 @@ export class ChatService {
   }
 
   /**
-   * The email a pending create_email will send, exactly as stored. The
-   * tool_result a stream yields is sanitized for the prompt and for display
-   * (redactions, internal-name rewrites), so a surface with a Send button is
-   * built from this instead: what it shows is what confirm runs. Null when
-   * it's missing, expired, another user's, or not an email.
+   * The draft a pending Flow in Chrome Send click will send, exactly as the
+   * extension read it and stored for confirm. The tool_result a stream yields
+   * never carries it (it's page content, kept from the model), so a surface
+   * with a Send button is built from this. Null when it's missing, expired,
+   * another user's or organization's, not a Chrome click, or has no draft.
    */
-  async storedEmailPreview(
+  async storedChromeClickDraft(
     pendingId: string,
     userContext: UserContext,
-  ): Promise<PendingCreateEmail['payload'] | null> {
+  ): Promise<ChromeClickDraft | null> {
     if (!pendingId || !this.redis.isAvailable()) return null;
     const pending = await this.redis.getJSON<PendingAction>(
       `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
     );
     if (
       !pending ||
-      pending.action !== 'create_email' ||
+      pending.action !== 'chrome_click' ||
       pending.userId !== userContext.userId ||
       pending.organizationId !== userContext.organizationId
     ) {
       return null;
     }
-    return pending.payload;
+    return pending.payload.draft ?? null;
   }
 
   /** Holds a job's committing click in the cloud browser for the user's OK. */
@@ -6215,7 +6216,7 @@ export class ChatService {
    */
   private async prepareChromeClick(
     userContext: UserContext,
-    click: { tabId: string; ref: string; label: string; url: string },
+    click: PendingChromeClick['payload'],
   ): Promise<Record<string, unknown>> {
     const pendingId = createId();
     const pending: PendingChromeClick = {
@@ -6243,6 +6244,9 @@ export class ChatService {
       site,
       // The label comes from the page.
       untrustedPageContent: { label: click.label, url: click.url },
+      // The draft's text stays out: it's page content. The voice turn reads
+      // it from the stored action to show it.
+      hasDraft: click.draft !== undefined,
       message: `Pressing "${click.label.slice(0, 80)}" on ${site} needs the user's OK. It has NOT happened yet. Stop and ask in one short sentence what it will do (e.g. "Send it to Boardy?"). Never say it's sent, done or prepared elsewhere.`,
     };
   }
@@ -6265,8 +6269,15 @@ export class ChatService {
       conversationId: `confirm:${click.tabId}`,
       toolCallId: createId(),
       name: 'browserClick',
-      // Only this path sets approvedLabel; the model's browserClick can't.
-      arguments: { tabId: click.tabId, ref: click.ref, approvedLabel: click.label },
+      // Only this path sets approvedLabel and approvedDraftHash; the model's
+      // browserClick can't. With the hash, the extension refuses the click if
+      // the draft changed after the user saw it.
+      arguments: {
+        tabId: click.tabId,
+        ref: click.ref,
+        approvedLabel: click.label,
+        ...(click.draft ? { approvedDraftHash: click.draft.hash } : {}),
+      },
       timeoutMs: 30_000,
       emit: this.browserExtension.emitter(userContext.userId),
     });

@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { PENDING_ACTION_TTL_SECONDS } from '../pending-action.types';
+import { PENDING_ACTION_TTL_SECONDS, type ChromeClickDraft } from '../pending-action.types';
 import {
   FlowSurfaceSchema,
   type FlowSurface,
@@ -74,41 +74,52 @@ function letterSize(data: LetterData): 'card' | 'sheet' {
     : 'card';
 }
 
+/** Where each draft site's text was read, for the surface's source line. */
+const DRAFT_SITE_HOSTS: Record<ChromeClickDraft['site'], string> = {
+  gmail: 'mail.google.com',
+};
+
 /**
  * The surface for a prepared action's tool result, or null when there's
  * nothing to show (or it doesn't validate, in which case the turn keeps
- * today's text card). No model call: the data comes straight from the
- * result, which for an email is the stored pending payload, never the
- * model's prose. Text is copied as plain data; nothing in it can add
- * actions or change the template.
+ * today's text card). No model call. A Flow in Chrome Send click becomes a
+ * letter built from `storedDraft`, the draft stored with its pending action
+ * for confirm; the tool result never carries the draft's text, and nothing
+ * in the result or the model's prose goes into the letter. Text is copied
+ * as plain data; nothing in it can add actions or change the template.
  */
 export function surfaceFromToolResult(
   toolResult: { name?: string; result: unknown } | undefined,
+  storedDraft: ChromeClickDraft | null | undefined,
   ctx: SurfaceContext,
 ): FlowSurface | null {
   const result = toolResult?.result;
   if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
   const record = result as Record<string, unknown>;
-  if (record.type === 'email_preview') return emailSurface(record, ctx);
+  if (record.type === 'chrome_click' && storedDraft) {
+    return letterSurface(record, storedDraft, ctx);
+  }
   return null;
 }
 
-function emailSurface(record: Record<string, unknown>, ctx: SurfaceContext): FlowSurface | null {
+function letterSurface(
+  record: Record<string, unknown>,
+  draft: ChromeClickDraft,
+  ctx: SurfaceContext,
+): FlowSurface | null {
   if (record.requiresConfirmation !== true || record.error) return null;
   const pendingId = typeof record.pendingId === 'string' ? record.pendingId : '';
-  const email = record.email;
-  if (!pendingId || !email || typeof email !== 'object') return null;
-  const fields = email as Record<string, unknown>;
+  if (!pendingId) return null;
 
-  const to = stringList(fields.to).map(parseRecipient);
-  const cc = stringList(fields.cc).map(parseRecipient);
-  const bcc = stringList(fields.bcc).map(parseRecipient);
+  const to = stringList(draft.to).map(parseRecipient);
+  const cc = stringList(draft.cc).map(parseRecipient);
+  const bcc = stringList(draft.bcc).map(parseRecipient);
   const data: LetterData = {
     to,
     ...(cc.length ? { cc } : {}),
     ...(bcc.length ? { bcc } : {}),
-    subject: typeof fields.subject === 'string' ? fields.subject : '',
-    body: typeof fields.body === 'string' ? fields.body : '',
+    subject: typeof draft.subject === 'string' ? draft.subject : '',
+    body: typeof draft.body === 'string' ? draft.body : '',
   };
 
   const now = ctx.now ?? Date.now();
@@ -126,7 +137,7 @@ function emailSurface(record: Record<string, unknown>, ctx: SurfaceContext): Flo
       { id: 'cancel', label: 'Cancel', style: 'secondary', kind: 'cancel', pendingId },
       { id: 'confirm', label: 'Send', style: 'primary', kind: 'confirm', pendingId },
     ],
-    source: { label: 'Gmail' },
+    source: { label: `Read from ${DRAFT_SITE_HOSTS[draft.site] ?? 'the page'}` },
     fallback: { title: `Send to ${first}?`, detail: data.subject },
     expiresAt: new Date(now + PENDING_ACTION_TTL_SECONDS * 1000).toISOString(),
     done: { title: `Sent to ${first}`, detail: data.subject },
@@ -137,7 +148,7 @@ function emailSurface(record: Record<string, unknown>, ctx: SurfaceContext): Flo
     const issues = parsed.error.issues
       .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
       .join('; ');
-    logger.warn(`Email surface failed validation, using the text card: ${issues}`);
+    logger.warn(`Letter surface failed validation, using the text card: ${issues}`);
     return null;
   }
   return parsed.data;

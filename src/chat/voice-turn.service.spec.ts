@@ -53,28 +53,35 @@ describe('VoiceTurnService', () => {
 
 describe('VoiceTurnService surfaces', () => {
   const stored = {
+    site: 'gmail' as const,
     to: ['Ali Rezaei <ali@northwind.co>'],
+    cc: [],
+    bcc: [],
     subject: 'Deck for Friday',
     body: 'Hi Ali,\n\nThe deck is in the shared folder, with the pricing page updated.\n\nSam',
+    hash: 'h_1',
   };
-  // What the stream carries: sanitized for the prompt and display.
-  const sanitizedPreview = (pendingId: string) => ({
+  // What the stream carries for a Send click in Gmail: no draft text, just hasDraft.
+  const sendClick = (pendingId: string, extra: Record<string, unknown> = {}) => ({
     type: 'tool_result',
     toolResult: {
       id: `call-${pendingId}`,
-      name: 'prepareCreateEmail',
+      name: 'browserClick',
       result: {
-        type: 'email_preview',
+        type: 'chrome_click',
         pendingId,
-        email: { ...stored, body: 'Hi Ali, [redacted]' },
         requiresConfirmation: true,
+        site: 'mail.google.com',
+        untrustedPageContent: { label: 'Send', url: 'https://mail.google.com/mail/u/0/' },
+        hasDraft: true,
+        ...extra,
       },
     },
   });
 
   const runTurn = async (
     streamEvents: unknown[],
-    storedEmailPreview: jest.Mock = jest.fn(async () => stored),
+    storedChromeClickDraft: jest.Mock = jest.fn(async () => stored),
   ) => {
     const streamChat = jest.fn(async function* () {
       yield { type: 'conversation_id', conversationId: 'conv_1' };
@@ -82,62 +89,87 @@ describe('VoiceTurnService surfaces', () => {
       yield { type: 'done', content: 'conv_1' };
     });
     const service = new VoiceTurnService(
-      { streamChat, storedEmailPreview } as unknown as ChatService,
+      { streamChat, storedChromeClickDraft } as unknown as ChatService,
       { getLanguageModel: jest.fn() } as unknown as VercelAiService,
     );
     const events: VoiceTurnEvent[] = [];
     for await (const event of service.run({ transcript: 'email Ali the deck' }, userContext)) {
       events.push(event);
     }
-    return { events, storedEmailPreview };
+    return { events, storedChromeClickDraft };
   };
 
   const generateTextMock = generateText as unknown as jest.Mock;
   beforeEach(() => generateTextMock.mockReset());
 
-  it('yields the surface once per prepared email, before the reply, from the stored payload', async () => {
-    const { events, storedEmailPreview } = await runTurn([
-      sanitizedPreview('pa_1'),
-      sanitizedPreview('pa_1'),
+  it('yields the letter once per pending click, before the reply, from the stored draft', async () => {
+    const { events, storedChromeClickDraft } = await runTurn([
+      sendClick('pa_1'),
+      sendClick('pa_1'),
       { type: 'chunk', content: "Here's the draft to Ali. Send it?" },
     ]);
 
     const types = events.map((event) => event.type);
     expect(types.filter((type) => type === 'ui')).toHaveLength(1);
     expect(types.indexOf('ui')).toBeLessThan(types.indexOf('reply'));
-    expect(storedEmailPreview).toHaveBeenCalledWith('pa_1', userContext);
+    expect(storedChromeClickDraft).toHaveBeenCalledTimes(1);
+    expect(storedChromeClickDraft).toHaveBeenCalledWith('pa_1', userContext);
     const ui = events.find((event) => event.type === 'ui');
     expect(ui).toMatchObject({
       surface: {
         id: 'srf_email_conv_1',
         template: 'letter',
-        data: { to: [{ name: 'Ali Rezaei', address: 'ali@northwind.co' }], body: stored.body },
+        state: 'waiting',
+        source: { label: 'Read from mail.google.com' },
+        data: {
+          to: [{ name: 'Ali Rezaei', address: 'ali@northwind.co' }],
+          subject: stored.subject,
+          body: stored.body,
+        },
+        actions: [
+          { id: 'cancel', kind: 'cancel', pendingId: 'pa_1' },
+          { id: 'confirm', kind: 'confirm', pendingId: 'pa_1' },
+        ],
       },
     });
     // The reply keeps today's fields for desktops that ignore `ui`.
     expect(events.at(-1)).toMatchObject({
       type: 'reply',
-      confirmation: { pendingId: 'pa_1', kind: 'email_preview' },
+      confirmation: { pendingId: 'pa_1', kind: 'chrome_click' },
       spoken: "Here's the draft to Ali. Send it?",
     });
   });
 
-  it('sends a revised email as a higher revision of the same surface', async () => {
-    const { events } = await runTurn([sanitizedPreview('pa_1'), sanitizedPreview('pa_2')]);
+  it('sends a second click as a higher revision of the same surface', async () => {
+    const { events } = await runTurn([sendClick('pa_1'), sendClick('pa_2')]);
     const surfaces = events.flatMap((event) => (event.type === 'ui' ? [event.surface] : []));
     expect(surfaces).toHaveLength(2);
     expect(surfaces[1].id).toBe(surfaces[0].id);
     expect(surfaces[1].revision).toBeGreaterThan(surfaces[0].revision);
   });
 
+  it('does not look up clicks that carry no draft (older extensions)', async () => {
+    const { events, storedChromeClickDraft } = await runTurn([
+      sendClick('pa_1', { hasDraft: undefined }),
+      { type: 'chunk', content: 'Should I press Send?' },
+    ]);
+    expect(storedChromeClickDraft).not.toHaveBeenCalled();
+    expect(events.some((event) => event.type === 'ui')).toBe(false);
+    expect(events.at(-1)).toMatchObject({
+      type: 'reply',
+      spoken: 'Should I press Send?',
+      confirmation: { pendingId: 'pa_1', kind: 'chrome_click' },
+    });
+  });
+
   it.each([
-    ['the stored action is gone', jest.fn(async () => null)],
+    ['the stored draft is gone or another user’s', jest.fn(async () => null)],
     ['reading it fails', jest.fn(async () => Promise.reject(new Error('redis down')))],
-    ['the stored email does not validate', jest.fn(async () => ({ ...stored, subject: '' }))],
-  ])('still replies normally when %s', async (_case, storedEmailPreview) => {
+    ['the stored draft does not validate', jest.fn(async () => ({ ...stored, subject: '' }))],
+  ])('still replies normally when %s', async (_case, storedChromeClickDraft) => {
     const { events } = await runTurn(
-      [sanitizedPreview('pa_1'), { type: 'chunk', content: 'I drafted it. Should I send it?' }],
-      storedEmailPreview,
+      [sendClick('pa_1'), { type: 'chunk', content: 'I drafted it. Should I send it?' }],
+      storedChromeClickDraft,
     );
     expect(events.some((event) => event.type === 'ui')).toBe(false);
     expect(events.at(-1)).toMatchObject({
@@ -154,7 +186,7 @@ describe('VoiceTurnService surfaces', () => {
       output: { spoken: `I wrote: ${stored.body} Send it?`, title: 'Draft ready', detail: '' },
     });
     const { events } = await runTurn([
-      sanitizedPreview('pa_1'),
+      sendClick('pa_1'),
       { type: 'chunk', content: 'I wrote: The deck is in the shared folder. Send it?' },
     ]);
     const reply = events.at(-1);
@@ -173,7 +205,7 @@ describe('VoiceTurnService surfaces', () => {
       output: { spoken: "Here's your note to Ali. Send it?", title: 'Draft for Ali', detail: '' },
     });
     const { events } = await runTurn([
-      sanitizedPreview('pa_1'),
+      sendClick('pa_1'),
       { type: 'chunk', content: `Draft:\n\n- To: ali@northwind.co\n- ${stored.body}` },
     ]);
     expect(events.at(-1)).toMatchObject({

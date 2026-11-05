@@ -5,6 +5,7 @@ import type {
   ToolExecuteOptions,
   ToolModelContentPart,
 } from '../../ai/vercel-ai.service';
+import type { ChromeClickDraft } from '../pending-action.types';
 import { screenshotFor, stashScreenshot } from './browser-screenshots';
 import type { ClientToolBridge } from './client-tool-bridge.service';
 import {
@@ -112,7 +113,31 @@ export interface BrowserToolContext {
     ref: string;
     label: string;
     url: string;
+    draft?: ChromeClickDraft;
   }) => Promise<Record<string, unknown>>;
+}
+
+const draftAddresses = z.array(z.string().max(1_000)).max(100);
+
+/**
+ * The draft a needsApproval browserClick may carry (Flow in Chrome, Gmail).
+ * It is page content, so it is checked here and kept out of the model's view.
+ */
+export const ChromeClickDraftSchema = z.object({
+  site: z.literal('gmail'),
+  to: draftAddresses,
+  cc: draftAddresses,
+  bcc: draftAddresses,
+  subject: z.string().max(1_000),
+  body: z.string().max(100_000),
+  hash: z.string().min(1).max(256),
+}) satisfies z.ZodType<ChromeClickDraft>;
+
+/** The draft from a click result, or undefined when there is none or it's malformed. */
+export function chromeClickDraftFrom(value: unknown): ChromeClickDraft | undefined {
+  if (value === undefined || value === null) return undefined;
+  const parsed = ChromeClickDraftSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }
 
 /**
@@ -424,11 +449,14 @@ export function buildBrowserTools(
     }
     const result = asRecord(outcome.result);
     if (name === 'browserClick' && result.needsApproval === true && context.prepareCommitClick) {
+      // A malformed draft is dropped; the click still waits for the OK.
+      const draft = chromeClickDraftFrom(result.draft);
       return context.prepareCommitClick({
         tabId: String(result.tabId ?? ''),
         ref: String(result.ref ?? ''),
         label: String(result.label ?? '').slice(0, 200),
         url: String(result.url ?? ''),
+        ...(draft ? { draft } : {}),
       });
     }
     return FRAMERS[name](result);
@@ -537,7 +565,11 @@ export function buildBrowserTools(
       }),
       execute: (args: unknown, options?: ToolExecuteOptions) => {
         // Only the user's approval may press a send/submit control.
-        const { approvedLabel: _never, ...input } = stripUndefined(args) as Record<string, unknown>;
+        const {
+          approvedLabel: _never,
+          approvedDraftHash: _neverHash,
+          ...input
+        } = stripUndefined(args) as Record<string, unknown>;
         return run('browserClick', input, options);
       },
     },

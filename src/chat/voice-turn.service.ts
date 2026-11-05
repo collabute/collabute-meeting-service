@@ -183,11 +183,11 @@ export class VoiceTurnService {
   }
 
   /**
-   * The surface for a tool result, once per pending action, or null. An
-   * email is built from the payload stored for confirm, not from the
-   * tool_result, whose text was sanitized for the prompt and display and
-   * could differ from what Send would send. Any failure means no surface:
-   * the reply still carries today's text card.
+   * The surface for a tool result, once per pending action, or null. A Flow
+   * in Chrome Send click with a draft becomes a letter built from the draft
+   * stored for confirm: the tool_result only says `hasDraft`, since the
+   * draft is page content kept from the model. Any failure means no
+   * surface: the reply still carries today's text card.
    */
   private async surfaceFor(
     toolResult: { name?: string; result: unknown } | undefined,
@@ -198,16 +198,22 @@ export class VoiceTurnService {
   ): Promise<FlowSurface | null> {
     const result = toolResult?.result as Record<string, unknown> | null | undefined;
     if (!toolResult || !result || typeof result !== 'object') return null;
-    if (result.type !== 'email_preview' || result.requiresConfirmation !== true) return null;
+    if (
+      result.type !== 'chrome_click' ||
+      result.requiresConfirmation !== true ||
+      result.hasDraft !== true
+    ) {
+      return null;
+    }
     const pendingId = typeof result.pendingId === 'string' ? result.pendingId : '';
     if (!pendingId || surfacedPendingIds.has(pendingId)) return null;
     try {
-      const email = await this.chatService.storedEmailPreview(pendingId, userContext);
-      if (!email) return null;
-      const built = surfaceFromToolResult(
-        { ...toolResult, result: { ...result, email } },
-        { conversationId, minRevision: lastRevision === undefined ? undefined : lastRevision + 1 },
-      );
+      const draft = await this.chatService.storedChromeClickDraft(pendingId, userContext);
+      if (!draft) return null;
+      const built = surfaceFromToolResult(toolResult, draft, {
+        conversationId,
+        minRevision: lastRevision === undefined ? undefined : lastRevision + 1,
+      });
       if (built) surfacedPendingIds.add(pendingId);
       return built;
     } catch (error) {

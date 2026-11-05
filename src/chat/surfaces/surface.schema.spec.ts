@@ -102,6 +102,26 @@ describe('FlowSurfaceSchema', () => {
     expect(FlowSurfaceSchema.safeParse(duplicate).success).toBe(false);
   });
 
+  it.each(['dismiss', 'flow'])('rejects the reserved action id %s on any kind', (id) => {
+    for (const action of [
+      { id, label: 'Close', kind: 'dismiss' },
+      { id, label: 'Send', kind: 'confirm', pendingId: 'pa_demo' },
+      { id, label: 'Open', kind: 'openUrl', url: 'https://northwind.co' },
+    ]) {
+      const surface = withChange((s) => {
+        s.actions = [action] as never;
+      });
+      expect(FlowSurfaceSchema.safeParse(surface).success).toBe(false);
+    }
+  });
+
+  it('allows the dismiss kind under any other id', () => {
+    const surface = withChange((s) => {
+      s.actions = [{ id: 'close', label: 'Close', kind: 'dismiss' }] as never;
+    });
+    expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+  });
+
   it('rejects an unknown action kind, template, or a letter with no recipient', () => {
     const kind = withChange((s) => Object.assign(s.actions[0], { kind: 'runScript' }));
     const template = withChange((s) => (s.template = 'webview'));
