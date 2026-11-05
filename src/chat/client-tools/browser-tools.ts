@@ -114,10 +114,12 @@ export interface BrowserToolContext {
     label: string;
     url: string;
     draft?: ChromeClickDraft;
+    draftHash?: string;
   }) => Promise<Record<string, unknown>>;
 }
 
 const draftAddresses = z.array(z.string().max(1_000)).max(100);
+const draftHash = z.string().min(1).max(256);
 
 /**
  * The draft a needsApproval browserClick may carry (Flow in Chrome, Gmail).
@@ -130,14 +132,39 @@ export const ChromeClickDraftSchema = z.object({
   bcc: draftAddresses,
   subject: z.string().max(1_000),
   body: z.string().max(100_000),
-  hash: z.string().min(1).max(256),
+  hash: draftHash,
 }) satisfies z.ZodType<ChromeClickDraft>;
 
-/** The draft from a click result, or undefined when there is none or it's malformed. */
-export function chromeClickDraftFrom(value: unknown): ChromeClickDraft | undefined {
-  if (value === undefined || value === null) return undefined;
+/**
+ * What a click result's draft leaves for the pending action. `draftHash` is
+ * kept whenever the extension sent a well-formed hash, so confirm still
+ * sends `approvedDraftHash` and the extension refuses a changed draft.
+ * `draft`, the text the user is shown, is kept only when it validates and
+ * the click's own URL is https://mail.google.com; the extension's `site`
+ * alone isn't trusted. Without `draft` there is no letter (`hasDraft` false).
+ */
+export interface ChromeClickDraftResult {
+  draft?: ChromeClickDraft;
+  draftHash?: string;
+}
+
+function isGmailUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname === 'mail.google.com';
+  } catch {
+    return false;
+  }
+}
+
+/** The draft and hash from a click result; either may be missing or dropped. */
+export function chromeClickDraftFrom(value: unknown, clickUrl: string): ChromeClickDraftResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const hash = draftHash.safeParse((value as Record<string, unknown>).hash);
+  if (!hash.success) return {};
   const parsed = ChromeClickDraftSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  if (!parsed.success || !isGmailUrl(clickUrl)) return { draftHash: hash.data };
+  return { draft: parsed.data, draftHash: hash.data };
 }
 
 /**
@@ -449,14 +476,17 @@ export function buildBrowserTools(
     }
     const result = asRecord(outcome.result);
     if (name === 'browserClick' && result.needsApproval === true && context.prepareCommitClick) {
-      // A malformed draft is dropped; the click still waits for the OK.
-      const draft = chromeClickDraftFrom(result.draft);
+      // A malformed draft's text is dropped but its hash is kept; the click
+      // still waits for the OK either way.
+      const url = String(result.url ?? '');
+      const { draft, draftHash } = chromeClickDraftFrom(result.draft, url);
       return context.prepareCommitClick({
         tabId: String(result.tabId ?? ''),
         ref: String(result.ref ?? ''),
         label: String(result.label ?? '').slice(0, 200),
-        url: String(result.url ?? ''),
+        url,
         ...(draft ? { draft } : {}),
+        ...(draftHash ? { draftHash } : {}),
       });
     }
     return FRAMERS[name](result);

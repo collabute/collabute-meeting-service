@@ -14,6 +14,11 @@ export const VoiceTurnSchema = z.object({
       selectedText: z.string().max(4_000).optional(),
     })
     .optional(),
+  /**
+   * The desktop draws surfaces (`ui` events). Only then may a turn send
+   * them or shape its spoken reply around one; older clients omit it.
+   */
+  surfaces: z.boolean().optional(),
 });
 
 export type VoiceTurnInput = z.infer<typeof VoiceTurnSchema>;

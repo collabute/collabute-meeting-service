@@ -115,6 +115,18 @@ describe('FlowSurfaceSchema', () => {
     }
   });
 
+  it.each(['a:b', ':confirm', 'confirm:'])('rejects an action id with a colon (%s)', (id) => {
+    for (const action of [
+      { id, label: 'Close', kind: 'dismiss' },
+      { id, label: 'Send', kind: 'confirm', pendingId: 'pa_demo' },
+    ]) {
+      const surface = withChange((s) => {
+        s.actions = [action] as never;
+      });
+      expect(FlowSurfaceSchema.safeParse(surface).success).toBe(false);
+    }
+  });
+
   it('allows the dismiss kind under any other id', () => {
     const surface = withChange((s) => {
       s.actions = [{ id: 'close', label: 'Close', kind: 'dismiss' }] as never;

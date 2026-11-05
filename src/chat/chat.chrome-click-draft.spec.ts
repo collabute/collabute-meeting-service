@@ -122,6 +122,18 @@ describe('ChatService Flow in Chrome Send clicks with a draft', () => {
       expect(result).not.toHaveProperty('draft');
     });
 
+    it('keeps only the hash of a draft whose text was dropped, with hasDraft: false', async () => {
+      const result = await service.prepareChromeClick(userContext, {
+        ...click,
+        draftHash: 'sha256:abc',
+      });
+      expect(values.get(`${PENDING_ACTION_KEY_PREFIX}mock-id`)).toMatchObject({
+        payload: { ...click, draftHash: 'sha256:abc' },
+      });
+      expect(result).toMatchObject({ type: 'chrome_click', hasDraft: false });
+      expect(JSON.stringify(result)).not.toContain('sha256:abc');
+    });
+
     it('says hasDraft: false for clicks from older extensions', async () => {
       const result = await service.prepareChromeClick(userContext, click);
       expect(result).toMatchObject({ type: 'chrome_click', hasDraft: false });
@@ -141,6 +153,7 @@ describe('ChatService Flow in Chrome Send clicks with a draft', () => {
       ['another user’s', stored({ userId: 'user-2' })],
       ['another organization’s', stored({ organizationId: 'org-2' })],
       ['a click with no draft', stored({ payload: click })],
+      ['a click with only a hash', stored({ payload: { ...click, draftHash: 'sha256:abc' } })],
       ['not a Chrome click', { ...stored(), action: 'create_email' }],
     ])('returns null when the pending action is %s', async (_case, value) => {
       if (value) values.set(`${PENDING_ACTION_KEY_PREFIX}pa_1`, value);
@@ -189,6 +202,21 @@ describe('ChatService Flow in Chrome Send clicks with a draft', () => {
           retryable: false,
           completedAt: expect.any(String),
         },
+      });
+    });
+
+    it('sends approvedDraftHash for a draft whose text was dropped (too big, not Gmail)', async () => {
+      values.set(
+        `${PENDING_ACTION_KEY_PREFIX}pa_1`,
+        stored({ payload: { ...click, draftHash: 'sha256:big' } }),
+      );
+      service.clientToolBridge.call.mockResolvedValue({ ok: true, result: {} });
+      await confirm();
+      expect(service.clientToolBridge.call.mock.calls[0][0].arguments).toEqual({
+        tabId: 't9',
+        ref: 'f4.e2',
+        approvedLabel: 'Send',
+        approvedDraftHash: 'sha256:big',
       });
     });
 

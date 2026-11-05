@@ -65,7 +65,60 @@ describe('parseRecipient', () => {
   });
 });
 
+describe('parseRecipient with hidden characters', () => {
+  it.each([
+    ['a zero-width space in the address', 'Ali <ali\u200b@northwind.co>'],
+    ['a right-to-left override in the address', 'Ali <ali@\u202Eoc.dniwhtron>'],
+    ['a zero-width space in a bare address', 'ali@north\u200bwind.co'],
+    ['a soft hyphen in a bare address', 'ali@north\u00ADwind.co'],
+    ['a control character in the address', 'Ali <ali\u0007@northwind.co>'],
+    ['a Cyrillic letter in the domain', 'Ali <ali@n\u043erthwind.co>'],
+    ['a non-ASCII domain on a bare address', 'ali@\u0634\u0631\u06A9\u062A.ir'],
+    ['a right-to-left override in the name', '\u202EilA <ali@northwind.co>'],
+    ['a control character in the name', 'Ali\u0000 <ali@northwind.co>'],
+  ])('refuses %s', (_case, raw) => {
+    expect(parseRecipient(raw)).toBeNull();
+  });
+
+  it('keeps a Persian name, with its zero-width non-joiner, and its ASCII address', () => {
+    const name = '\u0645\u0647\u200C\u0633\u0627 \u0631\u0636\u0627\u06CC\u06CC';
+    expect(parseRecipient(`"${name}" <mahsa@northwind.co>`)).toEqual({
+      name,
+      address: 'mahsa@northwind.co',
+    });
+  });
+});
+
 describe('surfaceFromToolResult', () => {
+  it.each([
+    ['a hidden character in a to address', { to: ['Ali <ali\u200b@northwind.co>'] }],
+    ['a direction override in a cc address', { cc: ['Fin <fin@\u202Eoc.dniwhtron>'] }],
+    ['a non-ASCII domain in bcc', { bcc: ['x@g\u043e\u043egle.com'] }],
+    ['a direction override in the subject', { subject: 'Invoice \u202Efdp.exe' }],
+    ['a direction isolate in the subject', { subject: 'Invoice \u2067paid\u2069' }],
+  ])('builds no letter for %s, so the plain confirmation shows', (_case, overrides) => {
+    expect(surfaceFromToolResult(clickResult(), draft(overrides), ctx)).toBeNull();
+  });
+
+  it('builds a letter in Persian, keeping names, subject and body as written', () => {
+    const name = '\u0639\u0644\u06CC \u0631\u0636\u0627\u06CC\u06CC';
+    const subject = '\u062C\u0644\u0633\u0647\u0654 \u062C\u0645\u0639\u0647';
+    // "I want to send the file", with the zero-width non-joiner Persian uses.
+    const body =
+      '\u0633\u0644\u0627\u0645\u060C\n\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645 \u0641\u0627\u06CC\u0644 \u0631\u0627 \u0628\u0641\u0631\u0633\u062A\u0645.';
+    const surface = surfaceFromToolResult(
+      clickResult(),
+      draft({ to: [`${name} <ali@northwind.co>`], subject, body }),
+      ctx,
+    );
+    expect(surface?.data).toEqual({
+      to: [{ name, address: 'ali@northwind.co' }],
+      subject,
+      body,
+    });
+    expect(surface?.fallback.title).toBe(`Send to ${name.split(' ')[0]}?`);
+  });
+
   it('builds a letter that matches the stored draft exactly', () => {
     const stored = draft({
       to: ['Ali Rezaei <ali@northwind.co>', 'sara@northwind.co'],

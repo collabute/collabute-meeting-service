@@ -200,8 +200,16 @@ export interface PendingChromeClick {
     ref: string;
     label: string;
     url: string;
-    /** Set by extensions that read the draft; older ones send none. */
+    /**
+     * The draft as the extension read it, when it validated on a Gmail page.
+     * Set by extensions that read the draft; older ones send none.
+     */
     draft?: ChromeClickDraft;
+    /**
+     * The draft's hash, kept even when `draft` was dropped (too big, bad
+     * text, not Gmail) so confirm still sends `approvedDraftHash`.
+     */
+    draftHash?: string;
   };
 }
 

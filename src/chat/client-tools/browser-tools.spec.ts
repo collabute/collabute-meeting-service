@@ -308,23 +308,51 @@ describe('buildBrowserTools', () => {
       url: 'https://mail.google.com/mail/u/0/',
     };
 
-    it('passes a well-formed draft through unchanged', async () => {
+    it('passes a well-formed draft through unchanged, with its hash', async () => {
       const { prepareCommitClick } = await clickWith({ draft });
-      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draft });
+      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draft, draftHash: 'sha256:abc' });
     });
 
     it('drops extra keys from the draft', async () => {
       const { prepareCommitClick } = await clickWith({ draft: { ...draft, html: '<b>x</b>' } });
-      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draft });
+      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draft, draftHash: 'sha256:abc' });
     });
 
     it.each([
       ['another site', { ...draft, site: 'outlook' }],
-      ['a missing hash', { ...draft, hash: undefined }],
-      ['an empty hash', { ...draft, hash: '' }],
       ['a recipient that is not text', { ...draft, to: [{ address: 'a@x.co' }] }],
       ['no cc list', { ...draft, cc: undefined }],
       ['a body that is not text', { ...draft, body: 42 }],
+      ['a body over 100,000 characters', { ...draft, body: 'x'.repeat(100_001) }],
+      ['a subject over 1,000 characters', { ...draft, subject: 's'.repeat(1_001) }],
+      [
+        'over 100 recipients',
+        { ...draft, to: Array.from({ length: 101 }, (_, i) => `u${i}@x.co`) },
+      ],
+    ])('drops the text of a draft with %s but keeps its hash for confirm', async (_case, bad) => {
+      const { prepareCommitClick } = await clickWith({ draft: bad });
+      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draftHash: 'sha256:abc' });
+    });
+
+    it.each([
+      ['plain http', 'http://mail.google.com/mail/u/0/'],
+      ['a lookalike host', 'https://mail.google.com.evil.co/mail/u/0/'],
+      ['another mail site', 'https://outlook.live.com/mail/0/'],
+      ['a userinfo trick', 'https://mail.google.com@evil.co/'],
+      ['a URL that does not parse', 'mail.google.com'],
+    ])(
+      'drops the text but keeps the hash when the click is on %s, whatever site says',
+      async (_case, url) => {
+        const { prepareCommitClick } = await clickWith({ draft, url });
+        expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, url, draftHash: 'sha256:abc' });
+      },
+    );
+
+    it.each([
+      ['a missing hash', { ...draft, hash: undefined }],
+      ['an empty hash', { ...draft, hash: '' }],
+      ['a hash that is not text', { ...draft, hash: 42 }],
+      ['a hash over 256 characters', { ...draft, hash: 'h'.repeat(257) }],
       ['a string', 'draft'],
       ['an array', [draft]],
     ])('drops a draft with %s and keeps the click', async (_case, bad) => {

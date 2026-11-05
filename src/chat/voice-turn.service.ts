@@ -39,8 +39,11 @@ Rules:
 - If the answer asks the user to choose, keep the choices in a few words each (at most three), e.g. "Just your two, or all 50?". Never say "which option" without naming them; this may take you past 30 words.
 - "title": the result in at most 6 words, e.g. "Sent to Ali" or "3 meetings tomorrow".
 - "detail": one short line with the key detail, at most 12 words, may be empty.
-- If the content is showing on the user's screen (the input says so), don't read any of it out: no recipients, subject, body text or figures. Refer to it instead, e.g. "Here's the draft. Send it?". The yes/no question still applies.
 - Write in the same language the user spoke.`;
+
+/** Added to the rules only when a surface is on screen, so older clients get today's prompt. */
+const SURFACE_RULE = `
+- The content is showing on the user's screen: don't read any of it out: no recipients, subject, body text or figures. Refer to it instead, e.g. "Here's the draft. Send it?". The yes/no question still applies.`;
 
 const DECISION_PROMPT = `A voice assistant asked the user to approve something and they answered out loud. Classify the answer.
 - "yes": they clearly want it done, even with extra words ("yeah go ahead, they're all old anyway", "sure, cancel them all").
@@ -83,8 +86,14 @@ export class VoiceTurnService {
     let answer = '';
     let confirmation: VoicePendingConfirmation | null = null;
     let connect: VoiceConnectPrompt | null = null;
-    // The last surface sent this turn, and the pending actions already shown.
+    // Only desktops that draw surfaces ask for them; for any other client the
+    // turn runs exactly as before: no Redis read, no `ui`, today's speech.
+    const surfacesEnabled = input.surfaces === true;
+    // The last surface sent this turn, the pending action it was built for,
+    // and the pending actions already shown.
     let surface: FlowSurface | null = null;
+    let surfacePendingId: string | null = null;
+    let surfaceRevision: number | undefined;
     const surfacedPendingIds = new Set<string>();
     let progressSpoken = 0;
     let lastProgressAt = 0;
@@ -144,17 +153,21 @@ export class VoiceTurnService {
       } else if (event.type === 'tool_result') {
         confirmation = pendingConfirmationFrom(event.toolResult) ?? confirmation;
         connect = connectPromptFrom(event.toolResult) ?? connect;
-        const built = await this.surfaceFor(
-          event.toolResult,
-          conversationId,
-          userContext,
-          surfacedPendingIds,
-          surface?.revision,
-        );
+        const built = surfacesEnabled
+          ? await this.surfaceFor(
+              event.toolResult,
+              conversationId,
+              userContext,
+              surfacedPendingIds,
+              surfaceRevision,
+            )
+          : null;
         if (built) {
-          surface = built;
+          surface = built.surface;
+          surfacePendingId = built.pendingId;
+          surfaceRevision = built.surface.revision;
           mark('surface');
-          yield { type: 'ui', surface: built };
+          yield { type: 'ui', surface: built.surface };
         }
       } else if (event.type === 'done' && event.content) {
         mark('done');
@@ -167,6 +180,12 @@ export class VoiceTurnService {
       }
     }
 
+    // The spoken "yes" confirms `confirmation`. A surface built for another
+    // pending action (a later action in the turn had no letter) must not
+    // shape the reply, or "Send it?" would sit over the wrong action. The
+    // desktop drops a letter whose pendingId isn't the confirmation's.
+    const replySurface =
+      surface && confirmation && confirmation.pendingId === surfacePendingId ? surface : null;
     // A missing integration decides what to say: the written answer would
     // just repeat "X isn't connected yet".
     const reply = connect
@@ -175,7 +194,7 @@ export class VoiceTurnService {
           input.transcript,
           answer.trim() || text,
           confirmation !== null,
-          surface,
+          replySurface,
         );
     mark('reply');
     this.logTimeline(timeline, startedAt);
@@ -195,7 +214,7 @@ export class VoiceTurnService {
     userContext: UserContext,
     surfacedPendingIds: Set<string>,
     lastRevision: number | undefined,
-  ): Promise<FlowSurface | null> {
+  ): Promise<{ surface: FlowSurface; pendingId: string } | null> {
     const result = toolResult?.result as Record<string, unknown> | null | undefined;
     if (!toolResult || !result || typeof result !== 'object') return null;
     if (
@@ -214,8 +233,9 @@ export class VoiceTurnService {
         conversationId,
         minRevision: lastRevision === undefined ? undefined : lastRevision + 1,
       });
-      if (built) surfacedPendingIds.add(pendingId);
-      return built;
+      if (!built) return null;
+      surfacedPendingIds.add(pendingId);
+      return { surface: built, pendingId };
     } catch (error) {
       this.logger.warn(`Surface build failed, using the text card: ${String(error)}`);
       return null;
@@ -308,7 +328,7 @@ export class VoiceTurnService {
     try {
       const { output } = await generateText({
         model: this.aiService.getLanguageModel(OPENROUTER_CHAT_MODEL),
-        system: SPOKEN_REPLY_PROMPT,
+        system: surface ? `${SPOKEN_REPLY_PROMPT}${SURFACE_RULE}` : SPOKEN_REPLY_PROMPT,
         messages: [
           {
             role: 'user',
@@ -327,7 +347,9 @@ export class VoiceTurnService {
         providerOptions: FAST_REASONING_OPTIONS,
       });
       if (!output?.spoken?.trim()) return fallback;
-      // The summarizer saw the body; it still mustn't read the screen aloud.
+      // The summarizer only gets the transcript and the model's answer, but
+      // that answer can still repeat the subject or a recipient: if it does,
+      // the line on screen is spoken instead.
       if (surface && readsSurfaceAloud(output.spoken, surface)) return fallback;
       return {
         spoken: output.spoken.trim(),

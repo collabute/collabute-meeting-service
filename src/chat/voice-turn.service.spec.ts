@@ -82,6 +82,8 @@ describe('VoiceTurnService surfaces', () => {
   const runTurn = async (
     streamEvents: unknown[],
     storedChromeClickDraft: jest.Mock = jest.fn(async () => stored),
+    // Desktops that draw surfaces say so; see the older-client tests below.
+    input: VoiceTurnInput = { transcript: 'email Ali the deck', surfaces: true },
   ) => {
     const streamChat = jest.fn(async function* () {
       yield { type: 'conversation_id', conversationId: 'conv_1' };
@@ -93,7 +95,7 @@ describe('VoiceTurnService surfaces', () => {
       { getLanguageModel: jest.fn() } as unknown as VercelAiService,
     );
     const events: VoiceTurnEvent[] = [];
-    for await (const event of service.run({ transcript: 'email Ali the deck' }, userContext)) {
+    for await (const event of service.run(input, userContext)) {
       events.push(event);
     }
     return { events, storedChromeClickDraft };
@@ -196,8 +198,136 @@ describe('VoiceTurnService surfaces', () => {
     expect(reply.spoken).not.toContain('shared folder');
     expect(reply.title).toBe('Send to Ali?');
     // The summarizer was told the draft is on screen.
-    const content = generateTextMock.mock.calls[0][0].messages[0].content as string;
-    expect(content).toContain("showing on the user's screen");
+    const { system, messages } = generateTextMock.mock.calls[0][0];
+    expect(messages[0].content as string).toContain("showing on the user's screen");
+    expect(system as string).toContain("The content is showing on the user's screen");
+  });
+
+  describe('when a later pending action in the turn has no letter', () => {
+    // The summarizer fails, so the reply comes from the fallback: with the
+    // letter's surface that would be "Here's the draft. Send it?" over Ali's
+    // title, while the spoken yes confirms the second action.
+    // A list, so it goes to the summarizer rather than being spoken as is.
+    const listAnswer =
+      'Ready to post on LinkedIn:\n\n- Big news from the team\n- Launch is Monday\n\nShould I post it?';
+
+    it.each([
+      [
+        'a LinkedIn Post click from an older extension',
+        {
+          type: 'tool_result',
+          toolResult: {
+            id: 'call-pa_2',
+            name: 'browserClick',
+            result: {
+              type: 'chrome_click',
+              pendingId: 'pa_2',
+              requiresConfirmation: true,
+              site: 'linkedin.com',
+              untrustedPageContent: { label: 'Post', url: 'https://www.linkedin.com/feed/' },
+              hasDraft: false,
+            },
+          },
+        },
+      ],
+      [
+        'a calendar prepare',
+        {
+          type: 'tool_result',
+          toolResult: {
+            id: 'call-pa_2',
+            name: 'prepareCalendarEvent',
+            result: { type: 'calendar_event', pendingId: 'pa_2', requiresConfirmation: true },
+          },
+        },
+      ],
+    ])('does not speak or title the letter after %s', async (_case, second) => {
+      generateTextMock.mockRejectedValue(new Error('no model here'));
+      const { events } = await runTurn([
+        sendClick('pa_1'),
+        second,
+        { type: 'chunk', content: listAnswer },
+      ]);
+      expect(events.filter((event) => event.type === 'ui')).toHaveLength(1);
+      const reply = events.at(-1);
+      expect(reply?.type).toBe('reply');
+      if (reply?.type !== 'reply') return;
+      expect(reply.confirmation).toMatchObject({ pendingId: 'pa_2' });
+      // Today's fallback for a prepared action, not the letter's line.
+      expect(reply.spoken).toMatch(/^Ready to post on LinkedIn.* Should I go ahead\?$/);
+      expect(reply.title).toBe('Needs your OK');
+      expect(reply.detail).toBe('');
+      // The summarizer got today's prompt, with nothing about a screen.
+      const { system, messages } = generateTextMock.mock.calls[0][0];
+      expect(system as string).not.toContain('screen');
+      expect(messages[0].content as string).not.toContain('screen');
+    });
+
+    it('does not speak the letter after a second Gmail click with an empty subject', async () => {
+      const storedFor = jest.fn(async (pendingId: string) =>
+        pendingId === 'pa_2' ? { ...stored, subject: '', to: ['Bo <bo@x.co>'] } : stored,
+      );
+      const { events } = await runTurn(
+        [
+          sendClick('pa_1'),
+          sendClick('pa_2'),
+          // Names Ali's subject: with Ali's letter this would be swapped for
+          // "Here's the draft. Send it?".
+          { type: 'chunk', content: 'Deck for Friday is ready for Bo. Send it?' },
+        ],
+        storedFor,
+      );
+      expect(events.filter((event) => event.type === 'ui')).toHaveLength(1);
+      expect(events.at(-1)).toMatchObject({
+        type: 'reply',
+        confirmation: { pendingId: 'pa_2' },
+        spoken: 'Deck for Friday is ready for Bo. Send it?',
+      });
+      const reply = events.at(-1);
+      if (reply?.type === 'reply') expect(reply.title).not.toBe('Send to Ali?');
+    });
+  });
+
+  describe('for clients that did not ask for surfaces', () => {
+    const olderInput: VoiceTurnInput = { transcript: 'email Ali the deck' };
+
+    it('reads no draft, sends no ui, and speaks a short answer as is', async () => {
+      const answer = 'I wrote: The deck is in the shared folder. Send it?';
+      const { events, storedChromeClickDraft } = await runTurn(
+        [sendClick('pa_1'), { type: 'chunk', content: answer }],
+        jest.fn(async () => stored),
+        olderInput,
+      );
+      expect(storedChromeClickDraft).not.toHaveBeenCalled();
+      expect(events.some((event) => event.type === 'ui')).toBe(false);
+      // Exactly as develop: the direct reply, no summarizer call.
+      expect(generateTextMock).not.toHaveBeenCalled();
+      expect(events.at(-1)).toMatchObject({
+        type: 'reply',
+        spoken: answer,
+        confirmation: { pendingId: 'pa_1', kind: 'chrome_click' },
+      });
+    });
+
+    it('treats surfaces: false the same and gives the summarizer today’s prompt', async () => {
+      generateTextMock.mockResolvedValue({
+        output: { spoken: 'Draft ready. Send it?', title: 'Draft for Ali', detail: '' },
+      });
+      const { events, storedChromeClickDraft } = await runTurn(
+        [
+          sendClick('pa_1'),
+          { type: 'chunk', content: `Draft:\n\n- To: ali@northwind.co\n- ${stored.body}` },
+        ],
+        jest.fn(async () => stored),
+        { ...olderInput, surfaces: false },
+      );
+      expect(storedChromeClickDraft).not.toHaveBeenCalled();
+      expect(events.some((event) => event.type === 'ui')).toBe(false);
+      expect(events.at(-1)).toMatchObject({ type: 'reply', spoken: 'Draft ready. Send it?' });
+      const { system, messages } = generateTextMock.mock.calls[0][0];
+      expect(system as string).not.toContain('screen');
+      expect(messages[0].content as string).not.toContain('screen');
+    });
   });
 
   it('keeps a summarized line that refers to the screen', async () => {

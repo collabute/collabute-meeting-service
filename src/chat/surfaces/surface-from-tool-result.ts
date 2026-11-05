@@ -28,25 +28,58 @@ const CARD_MAX_RECIPIENTS = 3;
 const ADDRESS = /^[^\s@<>]+@[^\s@<>]+$/;
 const LOOKS_LIKE_ADDRESS = /[^\s@<>]+@[^\s@<>]+/;
 
+/** Unicode format (Cf) and control (Cc) characters: invisible, or they reorder text. */
+const FORMAT_OR_CONTROL = /[\p{Cf}\p{Cc}]/u;
+/** Bidi embeddings, overrides and isolates: they can make text read backwards. */
+const DIRECTION_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/;
+/** Controls plus direction controls; ZWNJ and the like stay, Persian names need them. */
+const NAME_HIDDEN = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u;
+
+/**
+ * An address the chip can show as is: no invisible or reordering
+ * characters, and an ASCII domain (no lookalike letters from other scripts).
+ */
+function isShowableAddress(address: string): boolean {
+  if (FORMAT_OR_CONTROL.test(address)) return false;
+  const at = address.lastIndexOf('@');
+  const domain = at >= 0 ? address.slice(at + 1) : '';
+  return /^[\x21-\x7e]*$/.test(domain);
+}
+
 /**
  * Parses one recipient string as the email will be sent. `Name <addr>` gives
  * a name and the address in the brackets; anything else is used whole as the
  * address, so the chip always shows what the email really goes to. A display
  * name that itself looks like an address is dropped: it could only mislead
- * ("ceo@bank.com" <someone@else.co>).
+ * ("ceo@bank.com" <someone@else.co>). Returns null when the recipient can't
+ * be shown honestly: an address with a format or control character (U+200B,
+ * U+202E, …) or a non-ASCII domain, or a name with a control or direction
+ * override. The caller then builds no letter, and the user gets the plain
+ * confirmation instead of a chip that hides where the email goes.
  */
-export function parseRecipient(raw: string): SurfaceRecipient {
+export function parseRecipient(raw: string): SurfaceRecipient | null {
   const value = raw.trim();
   const match = /^(.*?)\s*<([^<>]*)>$/.exec(value);
-  if (!match) return { address: value };
+  if (!match) return isShowableAddress(value) ? { address: value } : null;
   const address = match[2].trim();
   const name = match[1]
     .trim()
     .replace(/^"(.*)"$/s, '$1')
     .trim();
-  if (!ADDRESS.test(address) || /[<>]/.test(name)) return { address: value };
+  if (!ADDRESS.test(address) || /[<>]/.test(name)) {
+    return isShowableAddress(value) ? { address: value } : null;
+  }
+  if (!isShowableAddress(address) || NAME_HIDDEN.test(name)) return null;
   if (!name || LOOKS_LIKE_ADDRESS.test(name)) return { address };
   return { name, address };
+}
+
+/** Every recipient parsed, or null if any can't be shown. */
+function parseRecipients(list: string[]): SurfaceRecipient[] | null {
+  const parsed = list.map(parseRecipient);
+  return parsed.every((recipient): recipient is SurfaceRecipient => recipient !== null)
+    ? parsed
+    : null;
 }
 
 /** "Ali" for "Ali Rezaei", the whole name for "Rezaei, Ali", else the address. */
@@ -111,14 +144,20 @@ function letterSurface(
   const pendingId = typeof record.pendingId === 'string' ? record.pendingId : '';
   if (!pendingId) return null;
 
-  const to = stringList(draft.to).map(parseRecipient);
-  const cc = stringList(draft.cc).map(parseRecipient);
-  const bcc = stringList(draft.bcc).map(parseRecipient);
+  const to = parseRecipients(stringList(draft.to));
+  const cc = parseRecipients(stringList(draft.cc));
+  const bcc = parseRecipients(stringList(draft.bcc));
+  const subject = typeof draft.subject === 'string' ? draft.subject : '';
+  // Hidden characters in who or what: no letter, the plain confirmation instead.
+  if (!to || !cc || !bcc || DIRECTION_CONTROLS.test(subject) || /\p{Cc}/u.test(subject)) {
+    logger.warn('Letter surface refused: hidden characters in a recipient or the subject');
+    return null;
+  }
   const data: LetterData = {
     to,
     ...(cc.length ? { cc } : {}),
     ...(bcc.length ? { bcc } : {}),
-    subject: typeof draft.subject === 'string' ? draft.subject : '',
+    subject,
     body: typeof draft.body === 'string' ? draft.body : '',
   };
 

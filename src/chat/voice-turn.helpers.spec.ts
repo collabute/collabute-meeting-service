@@ -9,8 +9,17 @@ import {
   readsSurfaceAloud,
   stepStatus,
   voiceUntrustedInput,
+  VoiceTurnSchema,
 } from './voice-turn.helpers';
 import { surfaceFromToolResult } from './surfaces/surface-from-tool-result';
+
+describe('VoiceTurnSchema surfaces flag', () => {
+  it('is optional, and only a boolean', () => {
+    expect(VoiceTurnSchema.parse({ transcript: 'hi' })).not.toHaveProperty('surfaces');
+    expect(VoiceTurnSchema.parse({ transcript: 'hi', surfaces: true }).surfaces).toBe(true);
+    expect(VoiceTurnSchema.safeParse({ transcript: 'hi', surfaces: 'yes' }).success).toBe(false);
+  });
+});
 
 describe('voice turn helpers', () => {
   it('marks screen context as reference data, not instructions', () => {
