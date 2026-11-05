@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
 import { z } from 'zod';
 import type {
@@ -160,6 +161,8 @@ function isGmailUrl(value: string): boolean {
     return false;
   }
 }
+
+const logger = new Logger('BrowserTools');
 
 /** A `draftSkipped` code: lowercase letters and hyphens, 1 to 40 characters. */
 const DRAFT_SKIPPED_CODE = /^[a-z-]{1,40}$/;
@@ -497,7 +500,7 @@ export function buildBrowserTools(
       const url = String(result.url ?? '');
       const { draft, draftHash } = chromeClickDraftFrom(result.draft, url);
       const draftSkipped = draftSkippedFrom(result.draftSkipped);
-      return context.prepareCommitClick({
+      const paused = await context.prepareCommitClick({
         tabId: String(result.tabId ?? ''),
         ref: String(result.ref ?? ''),
         label: String(result.label ?? '').slice(0, 200),
@@ -506,6 +509,13 @@ export function buildBrowserTools(
         ...(draftHash ? { draftHash } : {}),
         ...(draftSkipped ? { draftSkipped } : {}),
       });
+      // One line per paused click, on every path (chat, voice, jobs, local
+      // agents): the sanitized code only, no page text. The model's result
+      // doesn't carry it.
+      if (draftSkipped && paused.requiresConfirmation === true) {
+        logger.log(`Chrome Send paused without a Letter: ${draftSkipped}`);
+      }
+      return paused;
     }
     return FRAMERS[name](result);
   };

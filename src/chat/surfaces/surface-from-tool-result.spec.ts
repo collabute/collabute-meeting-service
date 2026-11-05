@@ -117,7 +117,7 @@ describe('surfaceFromToolResult', () => {
       subject,
       body,
     });
-    expect(surface?.fallback.title).toBe(`Send to ${name.split(' ')[0]}?`);
+    expect(surface?.fallback.title).toBe('Send to ali@northwind.co?');
   });
 
   it('builds a letter that matches the stored draft exactly', () => {
@@ -151,9 +151,9 @@ describe('surfaceFromToolResult', () => {
         { id: 'confirm', label: 'Send', style: 'primary', kind: 'confirm', pendingId: 'pa_123' },
       ],
       source: { label: 'Read from mail.google.com' },
-      fallback: { title: 'Send to Ali?', detail: 'Deck for Friday' },
+      fallback: { title: 'Send to ali@northwind.co and 3 others?', detail: 'Deck for Friday' },
       expiresAt: new Date(NOW + PENDING_ACTION_TTL_SECONDS * 1000).toISOString(),
-      done: { title: 'Sent to Ali', detail: 'Deck for Friday' },
+      done: { title: 'Sent to ali@northwind.co and 3 others', detail: 'Deck for Friday' },
     });
     expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
   });
@@ -168,6 +168,57 @@ describe('surfaceFromToolResult', () => {
     expect(surface?.done).toEqual({ title: 'Sent to ali@northwind.co', detail: 'Hi' });
     expect(surface?.data).not.toHaveProperty('cc');
     expect(surface?.data).not.toHaveProperty('bcc');
+  });
+
+  describe('the title', () => {
+    it('names the address, not a display name that could be anyone', () => {
+      const surface = surfaceFromToolResult(
+        clickResult(),
+        draft({ to: ['Mom <x@evil.co>'], cc: [], bcc: [], subject: 'Hi' }),
+        ctx,
+      );
+      expect(surface?.fallback).toEqual({ title: 'Send to x@evil.co?', detail: 'Hi' });
+      expect(surface?.done).toEqual({ title: 'Sent to x@evil.co', detail: 'Hi' });
+      expect(surface?.fallback.title).not.toContain('Mom');
+      expect(surface?.done?.title).not.toContain('Mom');
+    });
+
+    it('counts every other recipient across to, cc and bcc', () => {
+      const surface = surfaceFromToolResult(
+        clickResult(),
+        draft({
+          to: ['Mom <x@evil.co>'],
+          cc: ['Dad <dad@family.co>'],
+          bcc: ['me@collabute.ai'],
+          subject: 'Hi',
+        }),
+        ctx,
+      );
+      expect(surface?.fallback.title).toBe('Send to x@evil.co and 2 others?');
+      expect(surface?.done?.title).toBe('Sent to x@evil.co and 2 others');
+    });
+
+    it('says "1 other" for a single extra recipient', () => {
+      const surface = surfaceFromToolResult(
+        clickResult(),
+        draft({ to: ['x@evil.co', 'Dad <dad@family.co>'], cc: [], bcc: [], subject: 'Hi' }),
+        ctx,
+      );
+      expect(surface?.fallback.title).toBe('Send to x@evil.co and 1 other?');
+      expect(surface?.done?.title).toBe('Sent to x@evil.co and 1 other');
+    });
+
+    it('fits the schema with the longest address and the most recipients', () => {
+      const longest = `${'a'.repeat(480)}@northwind.co`;
+      const many = (prefix: string) => Array.from({ length: 100 }, (_, i) => `${prefix}${i}@x.co`);
+      const surface = surfaceFromToolResult(
+        clickResult(),
+        draft({ to: [longest, ...many('t').slice(1)], cc: many('c'), bcc: many('b') }),
+        ctx,
+      );
+      expect(surface?.fallback.title).toBe(`Send to ${longest} and 299 others?`);
+      expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+    });
   });
 
   describe('the From alias', () => {

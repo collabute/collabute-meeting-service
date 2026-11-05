@@ -82,13 +82,17 @@ function parseRecipients(list: string[]): SurfaceRecipient[] | null {
     : null;
 }
 
-/** "Ali" for "Ali Rezaei", the whole name for "Rezaei, Ali", else the address. */
-function shortName(recipient: SurfaceRecipient): string {
-  const name = recipient.name;
-  if (!name) return recipient.address;
-  if (name.includes(',')) return name;
-  const first = name.split(/\s+/)[0];
-  return first.replace(/[.]+$/, '').length >= 2 ? first : name;
+/**
+ * Who the title names: the first recipient by address, never by display
+ * name (a draft can say "Mom <x@evil.co>"), plus how many others there are
+ * across to, cc and bcc. Addresses are at most 500 characters and drafts
+ * at most 300 recipients, so the title stays within the schema's line.
+ */
+function recipientSummary(recipients: SurfaceRecipient[]): string {
+  const [first, ...rest] = recipients;
+  if (!first) return '';
+  if (!rest.length) return first.address;
+  return `${first.address} and ${rest.length} ${rest.length === 1 ? 'other' : 'others'}`;
 }
 
 function stringList(value: unknown): string[] {
@@ -179,7 +183,7 @@ function letterSurface(
   };
 
   const now = ctx.now ?? Date.now();
-  const first = to[0] ? shortName(to[0]) : '';
+  const who = recipientSummary([...to, ...cc, ...bcc]);
   const candidate = {
     v: 1,
     id: `srf_email_${ctx.conversationId || pendingId}`,
@@ -198,9 +202,9 @@ function letterSurface(
     source: {
       label: from ? `From ${from.address} · read from ${host}` : `Read from ${host}`,
     },
-    fallback: { title: `Send to ${first}?`, detail: data.subject },
+    fallback: { title: `Send to ${who}?`, detail: data.subject },
     expiresAt: new Date(now + PENDING_ACTION_TTL_SECONDS * 1000).toISOString(),
-    done: { title: `Sent to ${first}`, detail: data.subject },
+    done: { title: `Sent to ${who}`, detail: data.subject },
   };
 
   const parsed = FlowSurfaceSchema.safeParse(candidate);

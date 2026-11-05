@@ -274,7 +274,7 @@ describe('voice turn helpers', () => {
       ).toBeNull();
       expect(fallbackSpokenReply('A long answer quoting the whole email.', true, surface)).toEqual({
         spoken: "Here's the draft. Send it?",
-        title: 'Send to Ali?',
+        title: 'Send to ali@northwind.co?',
         detail: 'Deck for Friday',
       });
     });

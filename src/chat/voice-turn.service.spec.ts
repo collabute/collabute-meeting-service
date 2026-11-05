@@ -203,7 +203,7 @@ describe('VoiceTurnService surfaces', () => {
     if (reply?.type !== 'reply') return;
     expect(reply.spoken).toBe("Here's the draft. Send it?");
     expect(reply.spoken).not.toContain('shared folder');
-    expect(reply.title).toBe('Send to Ali?');
+    expect(reply.title).toBe('Send to ali@northwind.co?');
     // The summarizer was told the draft is on screen.
     const { system, messages } = generateTextMock.mock.calls[0][0];
     expect(messages[0].content as string).toContain("showing on the user's screen");
@@ -291,7 +291,7 @@ describe('VoiceTurnService surfaces', () => {
         spoken: 'Deck for Friday is ready for Bo. Send it?',
       });
       const reply = events.at(-1);
-      if (reply?.type === 'reply') expect(reply.title).not.toBe('Send to Ali?');
+      if (reply?.type === 'reply') expect(reply.title).not.toBe('Send to ali@northwind.co?');
     });
   });
 
