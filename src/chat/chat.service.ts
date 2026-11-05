@@ -6182,6 +6182,32 @@ export class ChatService {
     };
   }
 
+  /**
+   * The email a pending create_email will send, exactly as stored. The
+   * tool_result a stream yields is sanitized for the prompt and for display
+   * (redactions, internal-name rewrites), so a surface with a Send button is
+   * built from this instead: what it shows is what confirm runs. Null when
+   * it's missing, expired, another user's, or not an email.
+   */
+  async storedEmailPreview(
+    pendingId: string,
+    userContext: UserContext,
+  ): Promise<PendingCreateEmail['payload'] | null> {
+    if (!pendingId || !this.redis.isAvailable()) return null;
+    const pending = await this.redis.getJSON<PendingAction>(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+    );
+    if (
+      !pending ||
+      pending.action !== 'create_email' ||
+      pending.userId !== userContext.userId ||
+      pending.organizationId !== userContext.organizationId
+    ) {
+      return null;
+    }
+    return pending.payload;
+  }
+
   /** Holds a job's committing click in the cloud browser for the user's OK. */
   /**
    * Flow in Chrome: a send/submit click waits for the user's OK. The notch,

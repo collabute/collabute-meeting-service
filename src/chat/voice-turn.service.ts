@@ -5,6 +5,8 @@ import { VercelAiService } from '../ai/vercel-ai.service';
 import { FAST_REASONING_OPTIONS, OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
 import { ChatService } from './chat.service';
 import type { UserContext } from './chat.types';
+import type { FlowSurface } from './surfaces/surface.schema';
+import { surfaceFromToolResult } from './surfaces/surface-from-tool-result';
 import {
   buildVoiceMessage,
   connectPromptFrom,
@@ -14,6 +16,7 @@ import {
   MAX_PROGRESS_LINES,
   pendingConfirmationFrom,
   progressLine,
+  readsSurfaceAloud,
   PROGRESS_GAP_MS,
   SpokenReplySchema,
   stepStatus,
@@ -36,6 +39,7 @@ Rules:
 - If the answer asks the user to choose, keep the choices in a few words each (at most three), e.g. "Just your two, or all 50?". Never say "which option" without naming them; this may take you past 30 words.
 - "title": the result in at most 6 words, e.g. "Sent to Ali" or "3 meetings tomorrow".
 - "detail": one short line with the key detail, at most 12 words, may be empty.
+- If the content is showing on the user's screen (the input says so), don't read any of it out: no recipients, subject, body text or figures. Refer to it instead, e.g. "Here's the draft. Send it?". The yes/no question still applies.
 - Write in the same language the user spoke.`;
 
 const DECISION_PROMPT = `A voice assistant asked the user to approve something and they answered out loud. Classify the answer.
@@ -79,6 +83,9 @@ export class VoiceTurnService {
     let answer = '';
     let confirmation: VoicePendingConfirmation | null = null;
     let connect: VoiceConnectPrompt | null = null;
+    // The last surface sent this turn, and the pending actions already shown.
+    let surface: FlowSurface | null = null;
+    const surfacedPendingIds = new Set<string>();
     let progressSpoken = 0;
     let lastProgressAt = 0;
     // Where the time goes, logged once per turn: step keys and offsets only.
@@ -137,6 +144,18 @@ export class VoiceTurnService {
       } else if (event.type === 'tool_result') {
         confirmation = pendingConfirmationFrom(event.toolResult) ?? confirmation;
         connect = connectPromptFrom(event.toolResult) ?? connect;
+        const built = await this.surfaceFor(
+          event.toolResult,
+          conversationId,
+          userContext,
+          surfacedPendingIds,
+          surface?.revision,
+        );
+        if (built) {
+          surface = built;
+          mark('surface');
+          yield { type: 'ui', surface: built };
+        }
       } else if (event.type === 'done' && event.content) {
         mark('done');
         conversationId = event.content;
@@ -152,10 +171,49 @@ export class VoiceTurnService {
     // just repeat "X isn't connected yet".
     const reply = connect
       ? connectSpokenReply(connect)
-      : await this.spokenReply(input.transcript, answer.trim() || text, confirmation !== null);
+      : await this.spokenReply(
+          input.transcript,
+          answer.trim() || text,
+          confirmation !== null,
+          surface,
+        );
     mark('reply');
     this.logTimeline(timeline, startedAt);
     yield { type: 'reply', conversationId, text, confirmation, connect, ...reply };
+  }
+
+  /**
+   * The surface for a tool result, once per pending action, or null. An
+   * email is built from the payload stored for confirm, not from the
+   * tool_result, whose text was sanitized for the prompt and display and
+   * could differ from what Send would send. Any failure means no surface:
+   * the reply still carries today's text card.
+   */
+  private async surfaceFor(
+    toolResult: { name?: string; result: unknown } | undefined,
+    conversationId: string,
+    userContext: UserContext,
+    surfacedPendingIds: Set<string>,
+    lastRevision: number | undefined,
+  ): Promise<FlowSurface | null> {
+    const result = toolResult?.result as Record<string, unknown> | null | undefined;
+    if (!toolResult || !result || typeof result !== 'object') return null;
+    if (result.type !== 'email_preview' || result.requiresConfirmation !== true) return null;
+    const pendingId = typeof result.pendingId === 'string' ? result.pendingId : '';
+    if (!pendingId || surfacedPendingIds.has(pendingId)) return null;
+    try {
+      const email = await this.chatService.storedEmailPreview(pendingId, userContext);
+      if (!email) return null;
+      const built = surfaceFromToolResult(
+        { ...toolResult, result: { ...result, email } },
+        { conversationId, minRevision: lastRevision === undefined ? undefined : lastRevision + 1 },
+      );
+      if (built) surfacedPendingIds.add(pendingId);
+      return built;
+    } catch (error) {
+      this.logger.warn(`Surface build failed, using the text card: ${String(error)}`);
+      return null;
+    }
   }
 
   private logTimeline(timeline: string[], startedAt: number): void {
@@ -234,11 +292,12 @@ export class VoiceTurnService {
     transcript: string,
     answer: string,
     needsConfirmation: boolean,
+    surface: FlowSurface | null = null,
   ): Promise<z.infer<typeof SpokenReplySchema>> {
-    const fallback = fallbackSpokenReply(answer, needsConfirmation);
+    const fallback = fallbackSpokenReply(answer, needsConfirmation, surface);
     if (!answer.trim()) return fallback;
     // A short plain answer can be spoken as is; skip the extra model call.
-    const direct = directSpokenReply(answer, needsConfirmation);
+    const direct = directSpokenReply(answer, needsConfirmation, surface);
     if (direct) return direct;
     try {
       const { output } = await generateText({
@@ -251,6 +310,10 @@ export class VoiceTurnService {
               needsConfirmation
                 ? '\n\n(The action is prepared and waits for the user to confirm.)'
                 : ''
+            }${
+              surface
+                ? "\n\n(It is showing on the user's screen now. Refer to it; don't read it out.)"
+                : ''
             }`,
           },
         ],
@@ -258,6 +321,8 @@ export class VoiceTurnService {
         providerOptions: FAST_REASONING_OPTIONS,
       });
       if (!output?.spoken?.trim()) return fallback;
+      // The summarizer saw the body; it still mustn't read the screen aloud.
+      if (surface && readsSurfaceAloud(output.spoken, surface)) return fallback;
       return {
         spoken: output.spoken.trim(),
         title: output.title.trim() || fallback.title,
