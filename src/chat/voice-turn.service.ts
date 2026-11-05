@@ -4,7 +4,10 @@ import type { z } from 'zod';
 import { VercelAiService } from '../ai/vercel-ai.service';
 import { FAST_REASONING_OPTIONS, OPENROUTER_CHAT_MODEL } from '../ai/openrouter-provider';
 import { ChatService } from './chat.service';
+import { draftSkippedFrom } from './client-tools/browser-tools';
 import type { UserContext } from './chat.types';
+import type { FlowSurface } from './surfaces/surface.schema';
+import { surfaceFromToolResult } from './surfaces/surface-from-tool-result';
 import {
   buildVoiceMessage,
   connectPromptFrom,
@@ -14,6 +17,7 @@ import {
   MAX_PROGRESS_LINES,
   pendingConfirmationFrom,
   progressLine,
+  readsSurfaceAloud,
   PROGRESS_GAP_MS,
   SpokenReplySchema,
   stepStatus,
@@ -37,6 +41,10 @@ Rules:
 - "title": the result in at most 6 words, e.g. "Sent to Ali" or "3 meetings tomorrow".
 - "detail": one short line with the key detail, at most 12 words, may be empty.
 - Write in the same language the user spoke.`;
+
+/** Added to the rules only when a surface is on screen, so older clients get today's prompt. */
+const SURFACE_RULE = `
+- The content is showing on the user's screen: don't read any of it out: no recipients, subject, body text or figures. Refer to it instead, e.g. "Here's the draft. Send it?". The yes/no question still applies.`;
 
 const DECISION_PROMPT = `A voice assistant asked the user to approve something and they answered out loud. Classify the answer.
 - "yes": they clearly want it done, even with extra words ("yeah go ahead, they're all old anyway", "sure, cancel them all").
@@ -79,6 +87,17 @@ export class VoiceTurnService {
     let answer = '';
     let confirmation: VoicePendingConfirmation | null = null;
     let connect: VoiceConnectPrompt | null = null;
+    // Only desktops that draw surfaces ask for them; for any other client the
+    // turn runs exactly as before: no Redis read, no `ui`, today's speech.
+    const surfacesEnabled = input.surfaces === true;
+    // The last surface sent this turn, the pending action it was built for,
+    // and the pending actions already shown.
+    let surface: FlowSurface | null = null;
+    let surfacePendingId: string | null = null;
+    let surfaceRevision: number | undefined;
+    const surfacedPendingIds = new Set<string>();
+    // Pending clicks whose draftSkipped reason is already in the timeline.
+    const skipLoggedPendingIds = new Set<string>();
     let progressSpoken = 0;
     let lastProgressAt = 0;
     // Where the time goes, logged once per turn: step keys and offsets only.
@@ -137,6 +156,26 @@ export class VoiceTurnService {
       } else if (event.type === 'tool_result') {
         confirmation = pendingConfirmationFrom(event.toolResult) ?? confirmation;
         connect = connectPromptFrom(event.toolResult) ?? connect;
+        const built = surfacesEnabled
+          ? await this.surfaceFor(
+              event.toolResult,
+              conversationId,
+              userContext,
+              surfacedPendingIds,
+              surfaceRevision,
+            )
+          : null;
+        if (built) {
+          surface = built.surface;
+          surfacePendingId = built.pendingId;
+          surfaceRevision = built.surface.revision;
+          mark('surface');
+          yield { type: 'ui', surface: built.surface };
+        }
+        const skipped = surfacesEnabled
+          ? await this.draftSkippedFor(event.toolResult, userContext, skipLoggedPendingIds)
+          : null;
+        if (skipped) mark(`draft_skipped:${skipped}`);
       } else if (event.type === 'done' && event.content) {
         mark('done');
         conversationId = event.content;
@@ -148,14 +187,97 @@ export class VoiceTurnService {
       }
     }
 
+    // The spoken "yes" confirms `confirmation`. A surface built for another
+    // pending action (a later action in the turn had no letter) must not
+    // shape the reply, or "Send it?" would sit over the wrong action. The
+    // desktop drops a letter whose pendingId isn't the confirmation's.
+    const replySurface =
+      surface && confirmation && confirmation.pendingId === surfacePendingId ? surface : null;
     // A missing integration decides what to say: the written answer would
     // just repeat "X isn't connected yet".
     const reply = connect
       ? connectSpokenReply(connect)
-      : await this.spokenReply(input.transcript, answer.trim() || text, confirmation !== null);
+      : await this.spokenReply(
+          input.transcript,
+          answer.trim() || text,
+          confirmation !== null,
+          replySurface,
+        );
     mark('reply');
     this.logTimeline(timeline, startedAt);
     yield { type: 'reply', conversationId, text, confirmation, connect, ...reply };
+  }
+
+  /**
+   * The surface for a tool result, once per pending action, or null. A Flow
+   * in Chrome Send click with a draft becomes a letter built from the draft
+   * stored for confirm: the tool_result only says `hasDraft`, since the
+   * draft is page content kept from the model. Any failure means no
+   * surface: the reply still carries today's text card.
+   */
+  private async surfaceFor(
+    toolResult: { name?: string; result: unknown } | undefined,
+    conversationId: string,
+    userContext: UserContext,
+    surfacedPendingIds: Set<string>,
+    lastRevision: number | undefined,
+  ): Promise<{ surface: FlowSurface; pendingId: string } | null> {
+    const result = toolResult?.result as Record<string, unknown> | null | undefined;
+    if (!toolResult || !result || typeof result !== 'object') return null;
+    if (
+      result.type !== 'chrome_click' ||
+      result.requiresConfirmation !== true ||
+      result.hasDraft !== true
+    ) {
+      return null;
+    }
+    const pendingId = typeof result.pendingId === 'string' ? result.pendingId : '';
+    if (!pendingId || surfacedPendingIds.has(pendingId)) return null;
+    try {
+      const draft = await this.chatService.storedChromeClickDraft(pendingId, userContext);
+      if (!draft) return null;
+      const built = surfaceFromToolResult(toolResult, draft, {
+        conversationId,
+        minRevision: lastRevision === undefined ? undefined : lastRevision + 1,
+      });
+      if (!built) return null;
+      surfacedPendingIds.add(pendingId);
+      return { surface: built, pendingId };
+    } catch (error) {
+      this.logger.warn(`Surface build failed, using the text card: ${String(error)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Why the extension read no draft for a paused Chrome click, once per
+   * pending action, for the timeline only. The code is stored with the
+   * action and never put in the tool result, so the model doesn't see it.
+   * Only clicks without a draft are looked up; any failure means no entry.
+   */
+  private async draftSkippedFor(
+    toolResult: { name?: string; result: unknown } | undefined,
+    userContext: UserContext,
+    loggedPendingIds: Set<string>,
+  ): Promise<string | null> {
+    const result = toolResult?.result as Record<string, unknown> | null | undefined;
+    if (!result || typeof result !== 'object') return null;
+    if (
+      result.type !== 'chrome_click' ||
+      result.requiresConfirmation !== true ||
+      result.hasDraft !== false
+    ) {
+      return null;
+    }
+    const pendingId = typeof result.pendingId === 'string' ? result.pendingId : '';
+    if (!pendingId || loggedPendingIds.has(pendingId)) return null;
+    loggedPendingIds.add(pendingId);
+    try {
+      const code = await this.chatService.storedChromeClickDraftSkipped(pendingId, userContext);
+      return draftSkippedFrom(code) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private logTimeline(timeline: string[], startedAt: number): void {
@@ -234,22 +356,27 @@ export class VoiceTurnService {
     transcript: string,
     answer: string,
     needsConfirmation: boolean,
+    surface: FlowSurface | null = null,
   ): Promise<z.infer<typeof SpokenReplySchema>> {
-    const fallback = fallbackSpokenReply(answer, needsConfirmation);
+    const fallback = fallbackSpokenReply(answer, needsConfirmation, surface);
     if (!answer.trim()) return fallback;
     // A short plain answer can be spoken as is; skip the extra model call.
-    const direct = directSpokenReply(answer, needsConfirmation);
+    const direct = directSpokenReply(answer, needsConfirmation, surface);
     if (direct) return direct;
     try {
       const { output } = await generateText({
         model: this.aiService.getLanguageModel(OPENROUTER_CHAT_MODEL),
-        system: SPOKEN_REPLY_PROMPT,
+        system: surface ? `${SPOKEN_REPLY_PROMPT}${SURFACE_RULE}` : SPOKEN_REPLY_PROMPT,
         messages: [
           {
             role: 'user',
             content: `The user said: ${JSON.stringify(transcript)}\n\nThe assistant answered:\n${answer.slice(0, 6_000)}${
               needsConfirmation
                 ? '\n\n(The action is prepared and waits for the user to confirm.)'
+                : ''
+            }${
+              surface
+                ? "\n\n(It is showing on the user's screen now. Refer to it; don't read it out.)"
                 : ''
             }`,
           },
@@ -258,6 +385,10 @@ export class VoiceTurnService {
         providerOptions: FAST_REASONING_OPTIONS,
       });
       if (!output?.spoken?.trim()) return fallback;
+      // The summarizer only gets the transcript and the model's answer, but
+      // that answer can still repeat the subject or a recipient: if it does,
+      // the line on screen is spoken instead.
+      if (surface && readsSurfaceAloud(output.spoken, surface)) return fallback;
       return {
         spoken: output.spoken.trim(),
         title: output.title.trim() || fallback.title,

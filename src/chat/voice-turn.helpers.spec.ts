@@ -6,9 +6,20 @@ import {
   fallbackSpokenReply,
   pendingConfirmationFrom,
   progressLine,
+  readsSurfaceAloud,
   stepStatus,
   voiceUntrustedInput,
+  VoiceTurnSchema,
 } from './voice-turn.helpers';
+import { surfaceFromToolResult } from './surfaces/surface-from-tool-result';
+
+describe('VoiceTurnSchema surfaces flag', () => {
+  it('is optional, and only a boolean', () => {
+    expect(VoiceTurnSchema.parse({ transcript: 'hi' })).not.toHaveProperty('surfaces');
+    expect(VoiceTurnSchema.parse({ transcript: 'hi', surfaces: true }).surfaces).toBe(true);
+    expect(VoiceTurnSchema.safeParse({ transcript: 'hi', surfaces: 'yes' }).success).toBe(false);
+  });
+});
 
 describe('voice turn helpers', () => {
   it('marks screen context as reference data, not instructions', () => {
@@ -219,5 +230,59 @@ describe('voice turn helpers', () => {
     );
     expect(progressLine('Checking your calendar', 'فردا چه جلساتی دارم')).toBeNull();
     expect(progressLine('Waiting for your review', 'book it')).toBeNull();
+  });
+
+  describe('with a surface on screen', () => {
+    const surface = surfaceFromToolResult(
+      {
+        result: {
+          type: 'chrome_click',
+          pendingId: 'pa_1',
+          requiresConfirmation: true,
+          hasDraft: true,
+        },
+      },
+      {
+        site: 'gmail',
+        from: '',
+        to: ['Ali Rezaei <ali@northwind.co>'],
+        cc: [],
+        bcc: [],
+        subject: 'Deck for Friday',
+        body: 'Hi Ali,\n\nThe deck is in the shared folder, with pricing updated.\n\nSam',
+        hash: 'h1',
+      },
+      { conversationId: 'conv_1' },
+    )!;
+
+    it('spots a line that reads the email out', () => {
+      expect(readsSurfaceAloud('It says the deck is in the shared folder. Send it?', surface)).toBe(
+        true,
+      );
+      expect(readsSurfaceAloud('I drafted "Deck for Friday". Send it?', surface)).toBe(true);
+      expect(readsSurfaceAloud('Sending to ali@northwind.co. OK?', surface)).toBe(true);
+      expect(readsSurfaceAloud("Here's the draft to Ali. Send it?", surface)).toBe(false);
+      expect(readsSurfaceAloud('این پیش‌نویس است. بفرستم؟', surface)).toBe(false);
+    });
+
+    it('refers to the screen in the direct and fallback lines', () => {
+      expect(directSpokenReply("Here's the draft to Ali. Send it?", true, surface)?.spoken).toBe(
+        "Here's the draft to Ali. Send it?",
+      );
+      expect(
+        directSpokenReply('I wrote: the deck is in the shared folder. Send it?', true, surface),
+      ).toBeNull();
+      expect(fallbackSpokenReply('A long answer quoting the whole email.', true, surface)).toEqual({
+        spoken: "Here's the draft. Send it?",
+        title: 'Send to ali@northwind.co?',
+        detail: 'Deck for Friday',
+      });
+    });
+
+    it('keeps the old lines when there is no surface', () => {
+      expect(fallbackSpokenReply('I drafted it.', true, null).spoken).toBe(
+        'I drafted it. Should I go ahead?',
+      );
+    });
   });
 });

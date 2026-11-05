@@ -169,6 +169,26 @@ export type PendingAction =
   | PendingChromeClick;
 
 /**
+ * The message a Send click in the user's Chrome would send, as the extension
+ * read it from the page (Gmail only for now). It is page content: it goes to
+ * the notch as a surface, never to the model. `hash` lets the extension
+ * refuse the click if the draft changed after the user saw it.
+ */
+export interface ChromeClickDraft {
+  site: 'gmail';
+  /** The send-as alias in the From field; "" when the compose has none. */
+  from: string;
+  /** "Name <addr@x.co>" or "addr@x.co". */
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  /** The whole body, plain text. */
+  body: string;
+  hash: string;
+}
+
+/**
  * A click in the user's own Chrome (Flow in Chrome) that sends, submits or
  * buys: the extension refused it until the user OKs it.
  */
@@ -182,6 +202,21 @@ export interface PendingChromeClick {
     ref: string;
     label: string;
     url: string;
+    /**
+     * The draft as the extension read it, when it validated on a Gmail page.
+     * Set by extensions that read the draft; older ones send none.
+     */
+    draft?: ChromeClickDraft;
+    /**
+     * The draft's hash, kept even when `draft` was dropped (too big, bad
+     * text, not Gmail) so confirm still sends `approvedDraftHash`.
+     */
+    draftHash?: string;
+    /**
+     * Why the extension read no draft (e.g. "too-large"): a code matching
+     * [a-z-]{1,40}, logged by the voice turn and never shown to the model.
+     */
+    draftSkipped?: string;
   };
 }
 
