@@ -265,6 +265,30 @@ describe('voice turn helpers', () => {
       expect(readsSurfaceAloud('این پیش‌نویس است. بفرستم؟', surface)).toBe(false);
     });
 
+    it('ignores recipients that are not real addresses', () => {
+      const withRecipients = (to: string[]) => ({
+        ...surface,
+        data: {
+          ...surface.data,
+          to: to.map((address) => ({ address })),
+          subject: 'Deck for Friday',
+        },
+      });
+      // No @, or too short: either would match almost any line.
+      for (const to of [['a'], ['e'], ['Ali'], ['a@b'], ['@'], ['undisclosed recipients']]) {
+        expect(readsSurfaceAloud("Here's the draft to Ali. Send it?", withRecipients(to))).toBe(
+          false,
+        );
+      }
+      // A real address alongside them still counts.
+      expect(
+        readsSurfaceAloud(
+          'Sending to ali@northwind.co. OK?',
+          withRecipients(['a', 'ali@northwind.co']),
+        ),
+      ).toBe(true);
+    });
+
     it('refers to the screen in the direct and fallback lines', () => {
       expect(directSpokenReply("Here's the draft to Ali. Send it?", true, surface)?.spoken).toBe(
         "Here's the draft to Ali. Send it?",

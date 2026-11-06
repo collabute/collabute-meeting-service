@@ -18,11 +18,15 @@ import { BROWSER_TOOL_NAMES, BROWSER_TOOL_TIMEOUTS_MS } from './client-tool.type
  * only way approvedLabel reaches the extension from here; the agent's own
  * arguments can't carry it.
  *
- * A held Gmail Send also carries the draft's hash. It is kept here, in Redis
- * under the user, run, tab and ref, and added as approvedDraftHash when that
- * click is confirmed, so the extension presses only the draft the user was
- * shown (it refuses a readable draft with no hash). Neither the agent's
- * arguments nor the desktop's `confirm` can set it.
+ * A held Gmail Send also carries the hash of the draft read at that pause.
+ * It is kept here, in Redis under the user, run, tab, ref and a fresh pauseId
+ * that the paused result returns. The confirm must echo that pauseId; only
+ * then is the hash added as approvedDraftHash, so the extension presses only
+ * if the draft is still the one read when that pause was made (it refuses a
+ * readable draft with no hash or a different one). A later pause on the same
+ * ref gets its own pauseId, so approving an older prompt can't release a draft
+ * that changed since. Neither the agent's arguments nor the desktop's
+ * `confirm` can set the hash.
  */
 
 export const LocalAgentBrowserCallSchema = z.object({
@@ -40,6 +44,14 @@ export const LocalAgentBrowserCallSchema = z.object({
       tabId: z.string().trim().min(1).max(64),
       ref: z.string().trim().min(1).max(32),
       label: z.string().min(1).max(200),
+      /** From the paused result; required to release a held draft's hash. */
+      pauseId: z
+        .string()
+        .trim()
+        .min(1)
+        .max(64)
+        .regex(/^[A-Za-z0-9_-]+$/)
+        .optional(),
     })
     .optional(),
 });
@@ -66,8 +78,8 @@ interface HeldLocalAgentClick {
 /** Long enough for the user to answer in the notch; expiry fails closed. */
 const HELD_CLICK_TTL_SECONDS = 15 * 60;
 
-const heldClickKey = (userId: string, runId: string, tabId: string, ref: string) =>
-  `local-agent-click:${userId}:${runId}:${tabId}:${ref}`;
+const heldClickKey = (userId: string, runId: string, tabId: string, ref: string, pauseId: string) =>
+  `local-agent-click:${userId}:${runId}:${tabId}:${ref}:${pauseId}`;
 
 const fail = (code: string, message: string): LocalAgentBrowserResponse => ({
   ok: false,
@@ -93,11 +105,16 @@ export async function runLocalAgentBrowserCall(
     if (call.name !== 'browserClick') {
       return fail('INVALID_ARGUMENTS', 'Only browserClick can be confirmed.');
     }
-    const key = heldClickKey(user.id, call.runId, call.confirm.tabId, call.confirm.ref);
-    // Missing or expired: no hash, and the extension refuses a readable draft.
-    const held = deps.redis.isAvailable()
-      ? await deps.redis.getJSON<HeldLocalAgentClick>(key).catch(() => null)
+    const { pauseId } = call.confirm;
+    const key = pauseId
+      ? heldClickKey(user.id, call.runId, call.confirm.tabId, call.confirm.ref, pauseId)
       : null;
+    // No pauseId, an unknown one, or expired: no hash, and the extension
+    // refuses a readable draft. Another pause's hash never applies here.
+    const held =
+      key && deps.redis.isAvailable()
+        ? await deps.redis.getJSON<HeldLocalAgentClick>(key).catch(() => null)
+        : null;
     const approvedDraftHash =
       held && held.label === call.confirm.label && typeof held.draftHash === 'string'
         ? held.draftHash
@@ -126,7 +143,7 @@ export async function runLocalAgentBrowserCall(
         'The page changed before it could be pressed. Take a new snapshot.',
       );
     }
-    if (held) await deps.redis.del(key).catch(() => undefined);
+    if (held && key) await deps.redis.del(key).catch(() => undefined);
     return { ok: true, result: frameBrowserResult('browserClick', result) };
   }
 
@@ -138,11 +155,14 @@ export async function runLocalAgentBrowserCall(
     emit,
     abortSignal,
     prepareCommitClick: async (click) => {
-      if (click.draftHash) {
+      // Each pause holds its own hash, so an OK given for one pause can't
+      // release the draft read at a later one.
+      const pauseId = click.draftHash ? createId() : undefined;
+      if (click.draftHash && pauseId) {
         const stored = deps.redis.isAvailable()
           ? await deps.redis
               .setJSON(
-                heldClickKey(user.id, call.runId, click.tabId, click.ref),
+                heldClickKey(user.id, call.runId, click.tabId, click.ref, pauseId),
                 { label: click.label, draftHash: click.draftHash } satisfies HeldLocalAgentClick,
                 HELD_CLICK_TTL_SECONDS,
               )
@@ -164,6 +184,7 @@ export async function runLocalAgentBrowserCall(
         requiresConfirmation: true,
         tabId: click.tabId,
         ref: click.ref,
+        ...(pauseId ? { pauseId } : {}),
         untrustedPageContent: { label: click.label, url: click.url },
       };
     },
