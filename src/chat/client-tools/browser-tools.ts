@@ -118,6 +118,12 @@ export interface BrowserToolContext {
     draftHash?: string;
     /** Why the extension read no draft: a sanitized code, never page text. */
     draftSkipped?: string;
+    /**
+     * The extension sent a draft and the server dropped it (too large, the
+     * wrong shape, not on Gmail): a Gmail Send nobody can be shown. A
+     * `draftSkipped` code from the extension alone doesn't set it.
+     */
+    draftDropped?: boolean;
   }) => Promise<Record<string, unknown>>;
 }
 
@@ -151,13 +157,16 @@ export const ChromeClickDraftSchema = z.object({
  * refuses to press a Send whose draft it can read, so every other confirm
  * (text chat, a refused Letter, a plain card, a local agent) leaves Send to
  * the user. A dropped draft leaves `draftSkipped` instead, a content-free
- * code for the log.
+ * code for the log, and `draftDropped`, which keeps the click a Send that
+ * is the user's to press.
  */
 export interface ChromeClickDraftResult {
   draft?: ChromeClickDraft;
   draftHash?: string;
   /** Why a draft the extension sent was dropped. */
   draftSkipped?: 'too-large' | 'not-gmail' | 'bad-shape';
+  /** Set with `draftSkipped`: the server, not the extension, dropped the draft. */
+  draftDropped?: true;
 }
 
 function isGmailUrl(value: string): boolean {
@@ -195,9 +204,9 @@ export function chromeClickDraftFrom(value: unknown, clickUrl: string): ChromeCl
     const tooLarge = parsed.error.issues.some(
       (issue) => issue.code === 'too_big' && issue.path[0] !== 'hash',
     );
-    return { draftSkipped: tooLarge ? 'too-large' : 'bad-shape' };
+    return { draftSkipped: tooLarge ? 'too-large' : 'bad-shape', draftDropped: true };
   }
-  if (!isGmailUrl(clickUrl)) return { draftSkipped: 'not-gmail' };
+  if (!isGmailUrl(clickUrl)) return { draftSkipped: 'not-gmail', draftDropped: true };
   return { draft: parsed.data, draftHash: parsed.data.hash };
 }
 
@@ -511,10 +520,17 @@ export function buildBrowserTools(
     const result = asRecord(outcome.result);
     if (name === 'browserClick' && result.needsApproval === true && context.prepareCommitClick) {
       // A draft that doesn't validate is dropped with its hash, so the OK
-      // can't approve an email the user wasn't shown; the click still waits
-      // for the OK either way. Our reason wins over the extension's.
+      // can't approve an email the user wasn't shown. Our reason wins over
+      // the extension's. The extension skips the draft on its own only for
+      // clicks that aren't a Gmail Send (e.g. "not-send" for a Settings
+      // save), so only a draft we dropped marks the click `draftDropped`.
       const url = String(result.url ?? '');
-      const { draft, draftHash, draftSkipped: dropped } = chromeClickDraftFrom(result.draft, url);
+      const {
+        draft,
+        draftHash,
+        draftSkipped: dropped,
+        draftDropped,
+      } = chromeClickDraftFrom(result.draft, url);
       const draftSkipped = dropped ?? draftSkippedFrom(result.draftSkipped);
       const paused = await context.prepareCommitClick({
         tabId: String(result.tabId ?? ''),
@@ -524,6 +540,7 @@ export function buildBrowserTools(
         ...(draft ? { draft } : {}),
         ...(draftHash ? { draftHash } : {}),
         ...(draftSkipped ? { draftSkipped } : {}),
+        ...(draftDropped ? { draftDropped } : {}),
       });
       // One line per paused click, on every path (chat, voice, jobs, local
       // agents): the sanitized code only, no page text. The model's result

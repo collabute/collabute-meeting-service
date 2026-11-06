@@ -227,8 +227,16 @@ export interface PendingChromeClick {
      * Why there's no draft (e.g. "too-large"), from the extension or from
      * the server dropping the one it sent: a code matching
      * [a-z-]{1,40}, logged by the voice turn and never shown to the model.
+     * On its own it doesn't make the click a Gmail Send: the extension
+     * skips the draft by itself only for clicks that aren't one ("not-send").
      */
     draftSkipped?: string;
+    /**
+     * The extension sent a draft and the server dropped it (too large, the
+     * wrong shape, not on Gmail): a Send nobody can be shown, so confirm
+     * leaves it to the user like a kept draft that wasn't shown.
+     */
+    draftDropped?: boolean;
   };
 }
 
@@ -387,6 +395,14 @@ export const RETIRED_PENDING_ACTION_MESSAGE =
  */
 export const CHROME_SEND_LEFT_TO_USER_MESSAGE =
   "I can't show you that email here, so I won't press Send. Press Send in Gmail yourself.";
+
+/**
+ * For the model, when a paused Gmail Send can never be shown in a Letter on
+ * this path (text chat, a background job, a dropped draft): nothing is
+ * offered for an OK.
+ */
+export const CHROME_SEND_LEFT_TO_USER_FOR_MODEL =
+  "This Send is for an email in Gmail, and the user can't be shown that email here, so Flow in Chrome won't press it. Do not retry or ask for an OK. Tell the user the email is ready in Gmail and they need to press Send themselves.";
 
 export const PENDING_ACTION_TTL_SECONDS = 300; // 5 minutes
 export const PENDING_ACTION_KEY_PREFIX = 'pending:action:';

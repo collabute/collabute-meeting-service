@@ -50,6 +50,13 @@ describe('VoiceTurnService', () => {
 
     expect(options).toMatchObject({ spoken: true, untrustedInput: null });
   });
+
+  it('tells chat a Letter can be shown only when the desktop draws surfaces', async () => {
+    const [, , withSurfaces] = await runTurn({ transcript: 'email Ali', surfaces: true });
+    expect(withSurfaces).toMatchObject({ letterSurfaces: true });
+    const [, , older] = await runTurn({ transcript: 'email Ali' });
+    expect(older).toMatchObject({ letterSurfaces: false });
+  });
 });
 
 describe('VoiceTurnService surfaces', () => {
@@ -126,7 +133,8 @@ describe('VoiceTurnService surfaces', () => {
     ]);
     // Recorded on the action, so confirm can forward the draft's hash.
     expect(markChromeClickLetterBuilt).toHaveBeenCalledTimes(1);
-    expect(markChromeClickLetterBuilt).toHaveBeenCalledWith('pa_1', userContext);
+    // With the Letter's own draft hash: an action holding another draft isn't marked.
+    expect(markChromeClickLetterBuilt).toHaveBeenCalledWith('pa_1', userContext, 'h_1');
 
     const types = events.map((event) => event.type);
     expect(types.filter((type) => type === 'ui')).toHaveLength(1);
@@ -226,7 +234,7 @@ describe('VoiceTurnService surfaces', () => {
       undefined,
       mark,
     );
-    expect(mark).toHaveBeenCalledWith('pa_1', userContext);
+    expect(mark).toHaveBeenCalledWith('pa_1', userContext, 'h_1');
     expect(events.some((event) => event.type === 'ui')).toBe(false);
     expect(events.at(-1)).toMatchObject({
       type: 'reply',

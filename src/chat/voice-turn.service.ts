@@ -117,7 +117,14 @@ export class VoiceTurnService {
       // A spoken turn is a conversation: answer fast rather than think long,
       // in sentences that can be read out as they are.
       // What was on screen is folded into the message: page data, not the user.
-      { reasoningEffort: 'none', spoken: true, untrustedInput: voiceUntrustedInput(input) },
+      // Only a desktop that draws surfaces can show a Letter for a Gmail
+      // Send; without one such a Send is left to the user up front.
+      {
+        reasoningEffort: 'none',
+        spoken: true,
+        untrustedInput: voiceUntrustedInput(input),
+        letterSurfaces: surfacesEnabled,
+      },
       abortSignal,
     )) {
       if (event.type === 'conversation_id') {
@@ -247,9 +254,12 @@ export class VoiceTurnService {
       });
       if (!built) return null;
       // Recorded before the Letter goes out: confirm forwards the draft's
-      // hash only for an action marked here. Unmarked, the reply keeps the
+      // hash only for an action marked here, and only if the action still
+      // holds the draft this Letter shows. Unmarked, the reply keeps the
       // text card and a yes leaves Send to the user.
-      if (!(await this.chatService.markChromeClickLetterBuilt(pendingId, userContext))) {
+      if (
+        !(await this.chatService.markChromeClickLetterBuilt(pendingId, userContext, draft.hash))
+      ) {
         return null;
       }
       surfacedPendingIds.add(pendingId);

@@ -174,7 +174,7 @@ describe('runLocalAgentBrowserCall', () => {
       ['a readable draft', {}],
       ['a draft too large to keep', { draft: { ...draft, body: 'x'.repeat(100_001) } }],
       ['a malformed draft', { draft: { ...draft, from: undefined } }],
-      ['no draft and a skip code', { draft: undefined, draftSkipped: 'compose-not-found' }],
+      ['a draft on a page that is not Gmail', { url: 'https://mail.google.com.evil.co/' }],
     ])('leaves Send to the user for %s, without asking for an OK', async (_case, extra) => {
       const { deps: d, calls } = deps([held(extra)]);
       const out = await runLocalAgentBrowserCall(d, user, click());
@@ -220,6 +220,36 @@ describe('runLocalAgentBrowserCall', () => {
         confirm({ approvedDraftHash: 'sha256:desktop', draftHash: 'sha256:desktop' }),
       );
       expect(calls[1]?.arguments).toEqual({ tabId: 't1', ref: 'e4', approvedLabel: 'Send' });
+    });
+
+    // The extension skips the draft by itself only for clicks that aren't a
+    // Gmail Send (Settings "Save Changes", "Create filter").
+    it("asks for an OK and presses a click the extension says isn't a Send", async () => {
+      const { deps: d, calls } = deps([
+        held({ draft: undefined, label: 'Save Changes', draftSkipped: 'not-send' }),
+        { tabId: 't1', url: gmail, title: 'Settings', navigated: false },
+      ]);
+      const out = await runLocalAgentBrowserCall(d, user, click());
+      expect(out).toMatchObject({ ok: true, result: { requiresConfirmation: true } });
+      expect(out.ok && out.result).not.toHaveProperty('sendLeftToUser');
+
+      const pressedOut = await runLocalAgentBrowserCall(
+        d,
+        user,
+        confirm({ label: 'Save Changes' }),
+      );
+      expect(calls[1]?.arguments).toEqual({
+        tabId: 't1',
+        ref: 'e4',
+        approvedLabel: 'Save Changes',
+      });
+      expect(pressedOut).toMatchObject({ ok: true, result: { type: 'browser_click', ok: true } });
+    });
+
+    it('reports a skip code alone on a refused confirm as a changed page', async () => {
+      const { deps: d } = deps([{ needsApproval: true, draftSkipped: 'not-send' }]);
+      const out = await runLocalAgentBrowserCall(d, user, confirm({ label: 'Save Changes' }));
+      expect(out).toEqual({ ok: false, error: expect.objectContaining({ code: 'PAGE_CHANGED' }) });
     });
 
     it('still asks for an OK, with no pauseId, for a click with no draft', async () => {

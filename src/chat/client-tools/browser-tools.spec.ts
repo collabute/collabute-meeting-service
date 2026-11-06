@@ -336,7 +336,11 @@ describe('buildBrowserTools', () => {
       ],
     ])('drops a draft with %s and its hash, as too-large', async (_case, bad) => {
       const { prepareCommitClick } = await clickWith({ draft: bad });
-      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draftSkipped: 'too-large' });
+      expect(prepareCommitClick).toHaveBeenCalledWith({
+        ...click,
+        draftSkipped: 'too-large',
+        draftDropped: true,
+      });
     });
 
     it.each([
@@ -354,7 +358,11 @@ describe('buildBrowserTools', () => {
       ['an array', [draft]],
     ])('drops a draft with %s and its hash, as bad-shape', async (_case, bad) => {
       const { prepareCommitClick } = await clickWith({ draft: bad });
-      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draftSkipped: 'bad-shape' });
+      expect(prepareCommitClick).toHaveBeenCalledWith({
+        ...click,
+        draftSkipped: 'bad-shape',
+        draftDropped: true,
+      });
     });
 
     it.each([
@@ -371,6 +379,7 @@ describe('buildBrowserTools', () => {
           ...click,
           url,
           draftSkipped: 'not-gmail',
+          draftDropped: true,
         });
       },
     );
@@ -380,7 +389,11 @@ describe('buildBrowserTools', () => {
         draft: { ...draft, body: 'x'.repeat(100_001) },
         draftSkipped: 'compose-not-found',
       });
-      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draftSkipped: 'too-large' });
+      expect(prepareCommitClick).toHaveBeenCalledWith({
+        ...click,
+        draftSkipped: 'too-large',
+        draftDropped: true,
+      });
     });
 
     it.each([
@@ -419,6 +432,13 @@ describe('buildBrowserTools', () => {
         ...click,
         draftSkipped: 'compose-not-found',
       });
+    });
+
+    // The extension's own skip ("not-send" for a Settings save) isn't a
+    // dropped draft: the click isn't a Gmail Send.
+    it('does not mark an extension-reported skip as a dropped draft', async () => {
+      const { prepareCommitClick } = await clickWith({ draftSkipped: 'not-send' });
+      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draftSkipped: 'not-send' });
     });
 
     it.each([

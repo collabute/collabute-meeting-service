@@ -71,9 +71,13 @@ export interface LocalAgentBrowserDeps {
 export const LOCAL_AGENT_SEND_LEFT_TO_USER =
   "This Send is for an email in Gmail, and the user can't be shown that email here, so Flow in Chrome won't press it. Do not retry. Tell the user the email is ready in Gmail and they need to press Send themselves.";
 
-/** A click result that is about a draft: the extension read one, or tried. */
-const hasDraftInfo = (result: Record<string, unknown>): boolean =>
-  (result.draft !== undefined && result.draft !== null) || result.draftSkipped !== undefined;
+/**
+ * A refused confirm that carries a draft: a Gmail Send. A `draftSkipped`
+ * code alone isn't one; the extension skips the draft on its own only for
+ * clicks that aren't a Gmail Send (e.g. "not-send" for a Settings save).
+ */
+const hasDraft = (result: Record<string, unknown>): boolean =>
+  result.draft !== undefined && result.draft !== null;
 
 const fail = (code: string, message: string): LocalAgentBrowserResponse => ({
   ok: false,
@@ -119,7 +123,7 @@ export async function runLocalAgentBrowserCall(
     if (!outcome.ok) return { ok: false, error: outcome.error };
     const result = (outcome.result ?? {}) as Record<string, unknown>;
     if (result.needsApproval === true) {
-      if (hasDraftInfo(result)) return fail('SEND_LEFT_TO_USER', LOCAL_AGENT_SEND_LEFT_TO_USER);
+      if (hasDraft(result)) return fail('SEND_LEFT_TO_USER', LOCAL_AGENT_SEND_LEFT_TO_USER);
       return fail(
         'PAGE_CHANGED',
         'The page changed before it could be pressed. Take a new snapshot.',
@@ -136,9 +140,11 @@ export async function runLocalAgentBrowserCall(
     emit,
     abortSignal,
     prepareCommitClick: async (click) => {
-      // A Gmail Send paused on its draft (read or not): the OK in the notch
-      // couldn't press it, so it isn't asked for.
-      if (click.draft || click.draftSkipped !== undefined) {
+      // A Gmail Send paused on its draft (kept, or sent and dropped by the
+      // server): the OK in the notch couldn't press it, so it isn't asked
+      // for. A draftSkipped code from the extension alone ("not-send") is a
+      // click that isn't a Gmail Send, and is asked for as before.
+      if (click.draft || click.draftDropped === true) {
         return {
           type: 'browser_click',
           ok: false,
