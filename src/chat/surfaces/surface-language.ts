@@ -72,12 +72,24 @@ const PERSIAN: LetterCopy = {
   },
 };
 
+/**
+ * "Others" after an Arabic count, by its last two digits: 3 to 10 take the
+ * plural (٣ أشخاص آخرين), 11 to 99 the singular accusative (٢٤٩ شخصًا آخر),
+ * and a round hundred, 101 or 102 the singular genitive (١٠٠ شخص آخر).
+ */
+function arabicOthers(count: number): string {
+  const lastTwo = count % 100;
+  if (lastTwo >= 3 && lastTwo <= 10) return 'أشخاص آخرين';
+  if (lastTwo >= 11) return 'شخصًا آخر';
+  return 'شخص آخر';
+}
+
 const ARABIC: LetterCopy = {
   recipients: (first, others) => {
     if (!others) return isolate(first);
     if (others === 1) return `${isolate(first)} وشخص آخر`;
     if (others === 2) return `${isolate(first)} وشخصين آخرين`;
-    return `${isolate(first)} و${localDigits(others, ARABIC_DIGITS)} آخرين`;
+    return `${isolate(first)} و${localDigits(others, ARABIC_DIGITS)} ${arabicOthers(others)}`;
   },
   sendTo: (who) => `إرسال إلى ${who}؟`,
   sentTo: (who) => `تم الإرسال إلى ${who}`,

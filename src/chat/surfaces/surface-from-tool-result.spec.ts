@@ -6,7 +6,7 @@ import {
   parseRecipient,
   surfaceFromToolResult,
 } from './surface-from-tool-result';
-import type { SurfaceLanguage } from './surface-language';
+import { LETTER_COPY, type SurfaceLanguage } from './surface-language';
 import { FlowSurfaceSchema, MAX_LABEL } from './surface.schema';
 
 const NOW = Date.parse('2026-11-05T08:00:00.000Z');
@@ -559,7 +559,21 @@ describe('surfaceFromToolResult', () => {
       expect(title(four, fa)).toBe(`ارسال به ${iso('a@x.co')} و ۳ نفر دیگر؟`);
       expect(title(two, ar)).toBe(`إرسال إلى ${iso('a@x.co')} وشخص آخر؟`);
       expect(title(three, ar)).toBe(`إرسال إلى ${iso('a@x.co')} وشخصين آخرين؟`);
-      expect(title(four, ar)).toBe(`إرسال إلى ${iso('a@x.co')} و٣ آخرين؟`);
+      expect(title(four, ar)).toBe(`إرسال إلى ${iso('a@x.co')} و٣ أشخاص آخرين؟`);
+    });
+
+    it.each([
+      [1, 'وشخص آخر'],
+      [2, 'وشخصين آخرين'],
+      [3, 'و٣ أشخاص آخرين'],
+      [10, 'و١٠ أشخاص آخرين'],
+      [11, 'و١١ شخصًا آخر'],
+      [99, 'و٩٩ شخصًا آخر'],
+      [100, 'و١٠٠ شخص آخر'],
+      [103, 'و١٠٣ أشخاص آخرين'],
+      [249, 'و٢٤٩ شخصًا آخر'],
+    ])('counts %i other recipients in Arabic with the right noun', (others, words) => {
+      expect(LETTER_COPY.ar.recipients('a@x.co', others)).toBe(`${iso('a@x.co')} ${words}`);
     });
 
     it('fits the schema with the longest address and the most recipients', () => {
