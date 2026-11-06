@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { activeTabPromptTitle, activeTabPromptUrl } from './client-tools/browser-tools';
 import type { FlowSurface } from './surfaces/surface.schema';
+import { SURFACE_SPOKEN, surfaceLanguage, type SurfaceLanguage } from './surfaces/surface-language';
 
 export const VoiceTurnSchema = z.object({
   transcript: z.string().trim().min(1).max(4_000),
@@ -19,9 +20,18 @@ export const VoiceTurnSchema = z.object({
    * them or shape its spoken reply around one; older clients omit it.
    */
   surfaces: z.boolean().optional(),
+  /**
+   * The desktop's UI language, for the words the server writes on a surface
+   * and the fixed line spoken with it: "en", "fa" or "ar". Anything else,
+   * or nothing, is English; an unknown value never fails the request.
+   */
+  language: z.unknown().optional().transform(surfaceLanguage),
 });
 
-export type VoiceTurnInput = z.infer<typeof VoiceTurnSchema>;
+/** A parsed voice turn; `language` may be left out when built directly (English). */
+export type VoiceTurnInput = Omit<z.infer<typeof VoiceTurnSchema>, 'language'> & {
+  language?: SurfaceLanguage;
+};
 
 /** A prepared action waiting for the user's yes (POST /chat/confirm-action). */
 export interface VoicePendingConfirmation {
@@ -131,8 +141,9 @@ export function fallbackSpokenReply(
   answer: string,
   needsConfirmation: boolean,
   surface?: FlowSurface | null,
+  language: SurfaceLanguage = 'en',
 ): z.infer<typeof SpokenReplySchema> {
-  if (surface) return surfaceSpokenReply(surface, needsConfirmation);
+  if (surface) return surfaceSpokenReply(surface, needsConfirmation, language);
   const plain = answer
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
@@ -182,19 +193,18 @@ export function directSpokenReply(
 
 /**
  * What Sarah says when the content is on screen: refer to it rather than
- * read it. Used when the line can't come from the answer or the summarizer.
+ * read it, in the desktop's language. Used when the line can't come from
+ * the answer or the summarizer.
  */
 export function surfaceSpokenReply(
   surface: FlowSurface,
   needsConfirmation: boolean,
+  language: SurfaceLanguage = 'en',
 ): z.infer<typeof SpokenReplySchema> {
   const draft = surface.template === 'letter';
+  const lines = SURFACE_SPOKEN[language];
   return {
-    spoken: needsConfirmation
-      ? draft
-        ? "Here's the draft. Send it?"
-        : "It's on your screen. Should I go ahead?"
-      : "It's on your screen.",
+    spoken: needsConfirmation ? (draft ? lines.draftConfirm : lines.confirm) : lines.showing,
     title: surface.fallback.title.slice(0, 60),
     detail: surface.fallback.detail?.slice(0, 120) ?? '',
   };

@@ -77,14 +77,23 @@ export const SurfaceRecipientSchema = z.strictObject({
 
 export type SurfaceRecipient = z.infer<typeof SurfaceRecipientSchema>;
 
-export const LetterDataSchema = z.strictObject({
-  to: z.array(SurfaceRecipientSchema).min(1).max(100),
-  cc: z.array(SurfaceRecipientSchema).max(100).optional(),
-  bcc: z.array(SurfaceRecipientSchema).max(100).optional(),
-  subject: text(1_000),
-  /** Plain text, shown as written: never markdown or HTML. */
-  body: text(100_000),
-});
+/**
+ * A draft as it will be sent. Subject and body may be empty, and a draft
+ * may go only to Cc or Bcc, but it needs at least one recipient somewhere.
+ */
+export const LetterDataSchema = z
+  .strictObject({
+    to: z.array(SurfaceRecipientSchema).max(100),
+    cc: z.array(SurfaceRecipientSchema).max(100).optional(),
+    bcc: z.array(SurfaceRecipientSchema).max(100).optional(),
+    subject: z.string().max(1_000),
+    /** Plain text, shown as written: never markdown or HTML. */
+    body: z.string().max(100_000),
+  })
+  .refine((letter) => letter.to.length + (letter.cc?.length ?? 0) + (letter.bcc?.length ?? 0) > 0, {
+    message: 'A letter needs at least one recipient in to, cc or bcc',
+    path: ['to'],
+  });
 
 export type LetterData = z.infer<typeof LetterDataSchema>;
 

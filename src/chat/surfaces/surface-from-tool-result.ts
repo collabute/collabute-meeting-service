@@ -7,6 +7,7 @@ import {
   type LetterData,
   type SurfaceRecipient,
 } from './surface.schema';
+import { LETTER_COPY, type SurfaceLanguage } from './surface-language';
 
 const logger = new Logger('SurfaceFromToolResult');
 
@@ -19,6 +20,8 @@ export interface SurfaceContext {
    * still morphs over the first.
    */
   minRevision?: number;
+  /** The language of the Letter's own words (title, source line). Defaults to English. */
+  language?: SurfaceLanguage;
 }
 
 /** Over any of these, a letter opens as a scrolling sheet instead of a card. */
@@ -86,14 +89,14 @@ function parseRecipients(list: string[]): SurfaceRecipient[] | null {
 /**
  * Who the title names: the first recipient by address, never by display
  * name (a draft can say "Mom <x@evil.co>"), plus how many others there are
- * across to, cc and bcc. Addresses are at most 500 characters and drafts
- * at most 300 recipients, so the title stays within the schema's line.
+ * across to, cc and bcc. With no To, that's the first Cc, else the first
+ * Bcc. Addresses are at most 500 characters and drafts at most 300
+ * recipients, so the title stays within the schema's line.
  */
-function recipientSummary(recipients: SurfaceRecipient[]): string {
+function recipientSummary(recipients: SurfaceRecipient[], language: SurfaceLanguage): string {
   const [first, ...rest] = recipients;
   if (!first) return '';
-  if (!rest.length) return first.address;
-  return `${first.address} and ${rest.length} ${rest.length === 1 ? 'other' : 'others'}`;
+  return LETTER_COPY[language].recipients(first.address, rest.length);
 }
 
 function stringList(value: unknown): string[] {
@@ -120,15 +123,18 @@ const DRAFT_SITE_HOSTS: Record<ChromeClickDraft['site'], string> = {
 /**
  * The letter's source line, within the label limit. A long sender address
  * drops the "read from" part, and one too long even alone drops the sender,
- * rather than failing the whole letter or cutting the address.
+ * rather than failing the whole letter or cutting the address. In Persian
+ * and Arabic the address and host are isolated, which counts toward the
+ * limit too.
  */
-export function letterSourceLabel(address: string | undefined, host: string): string {
-  const readFrom = `Read from ${host}`;
-  if (!address) return readFrom;
-  const full = `From ${address} · read from ${host}`;
-  if (full.length <= MAX_LABEL) return full;
-  const sender = `From ${address}`;
-  return sender.length <= MAX_LABEL ? sender : readFrom;
+export function letterSourceLabel(
+  address: string | undefined,
+  host: string | undefined,
+  language: SurfaceLanguage = 'en',
+): string {
+  const labels = LETTER_COPY[language].sourceLabels(address, host);
+  // The last label is "read from <host>" alone, short for any host we know.
+  return labels.find((label) => label.length <= MAX_LABEL) ?? labels[labels.length - 1];
 }
 
 /**
@@ -188,7 +194,9 @@ function letterSurface(
     logger.warn('Letter surface refused: hidden characters in a sender, recipient or the subject');
     return null;
   }
-  const host = DRAFT_SITE_HOSTS[draft.site] ?? 'the page';
+  const host: string | undefined = DRAFT_SITE_HOSTS[draft.site];
+  const language = ctx.language ?? 'en';
+  const copy = LETTER_COPY[language];
   const data: LetterData = {
     to,
     ...(cc.length ? { cc } : {}),
@@ -198,7 +206,9 @@ function letterSurface(
   };
 
   const now = ctx.now ?? Date.now();
-  const who = recipientSummary([...to, ...cc, ...bcc]);
+  const who = recipientSummary([...to, ...cc, ...bcc], language);
+  // An empty subject leaves the second line out rather than showing a blank.
+  const detail = data.subject.trim() ? { detail: data.subject } : {};
   const candidate = {
     v: 1,
     id: `srf_email_${ctx.conversationId || pendingId}`,
@@ -213,10 +223,10 @@ function letterSurface(
       { id: 'confirm', label: 'Send', style: 'primary', kind: 'confirm', pendingId },
     ],
     // The alias the email goes out as, shown by its address.
-    source: { label: letterSourceLabel(from?.address, host) },
-    fallback: { title: `Send to ${who}?`, detail: data.subject },
+    source: { label: letterSourceLabel(from?.address, host, language) },
+    fallback: { title: copy.sendTo(who), ...detail },
     expiresAt: new Date(now + PENDING_ACTION_TTL_SECONDS * 1000).toISOString(),
-    done: { title: `Sent to ${who}`, detail: data.subject },
+    done: { title: copy.sentTo(who), ...detail },
   };
 
   const parsed = FlowSurfaceSchema.safeParse(candidate);

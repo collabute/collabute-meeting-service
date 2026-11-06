@@ -174,7 +174,10 @@ describe('VoiceTurnService surfaces', () => {
   it.each([
     ['the stored draft is gone or another user’s', jest.fn(async () => null)],
     ['reading it fails', jest.fn(async () => Promise.reject(new Error('redis down')))],
-    ['the stored draft does not validate', jest.fn(async () => ({ ...stored, subject: '' }))],
+    [
+      'the stored draft has no recipient',
+      jest.fn(async () => ({ ...stored, to: [], cc: [], bcc: [] })),
+    ],
   ])('still replies normally when %s', async (_case, storedChromeClickDraft) => {
     const { events } = await runTurn(
       [sendClick('pa_1'), { type: 'chunk', content: 'I drafted it. Should I send it?' }],
@@ -208,6 +211,28 @@ describe('VoiceTurnService surfaces', () => {
     const { system, messages } = generateTextMock.mock.calls[0][0];
     expect(messages[0].content as string).toContain("showing on the user's screen");
     expect(system as string).toContain("The content is showing on the user's screen");
+  });
+
+  it('writes the letter and its spoken line in the desktop language', async () => {
+    generateTextMock.mockRejectedValue(new Error('no model here'));
+    const { events } = await runTurn(
+      [sendClick('pa_1'), { type: 'chunk', content: 'I drafted the email:\n\n- one\n- two' }],
+      undefined,
+      { transcript: 'email Ali the deck', surfaces: true, language: 'fa' },
+    );
+    const ui = events.find((event) => event.type === 'ui');
+    expect(ui?.type === 'ui' && ui.surface.fallback.title).toBe(
+      'ارسال به \u2068ali@northwind.co\u2069؟',
+    );
+    expect(ui?.type === 'ui' && ui.surface.actions.map((action) => action.label)).toEqual([
+      'Cancel',
+      'Send',
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      type: 'reply',
+      spoken: 'این پیش‌نویس است. بفرستم؟',
+      title: 'ارسال به \u2068ali@northwind.co\u2069؟',
+    });
   });
 
   describe('when a later pending action in the turn has no letter', () => {
@@ -270,9 +295,10 @@ describe('VoiceTurnService surfaces', () => {
       expect(messages[0].content as string).not.toContain('screen');
     });
 
-    it('does not speak the letter after a second Gmail click with an empty subject', async () => {
+    it('does not speak the letter after a second Gmail click that gets no letter', async () => {
+      // A hidden character in the address: refused, so no second letter.
       const storedFor = jest.fn(async (pendingId: string) =>
-        pendingId === 'pa_2' ? { ...stored, subject: '', to: ['Bo <bo@x.co>'] } : stored,
+        pendingId === 'pa_2' ? { ...stored, to: ['Bo <bo\u200b@x.co>'] } : stored,
       );
       const { events } = await runTurn(
         [

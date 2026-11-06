@@ -393,10 +393,203 @@ describe('surfaceFromToolResult', () => {
 
   it('logs and returns null when the surface fails validation', () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    // An empty subject, or no recipient, is not a valid letter.
-    expect(surfaceFromToolResult(clickResult(), draft({ subject: '' }), ctx)).toBeNull();
-    expect(surfaceFromToolResult(clickResult(), draft({ to: [] }), ctx)).toBeNull();
+    // No recipient in to, cc or bcc is not a valid letter.
+    expect(
+      surfaceFromToolResult(clickResult(), draft({ to: [], cc: [], bcc: [] }), ctx),
+    ).toBeNull();
+    expect(
+      surfaceFromToolResult(clickResult(), draft({ to: ['  '], subject: '', body: '' }), ctx),
+    ).toBeNull();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('failed validation'));
     warn.mockRestore();
+  });
+
+  describe('an empty subject or body, and drafts with no To', () => {
+    it('builds a letter with an empty subject, leaving out the detail line', () => {
+      for (const subject of ['', '   ']) {
+        const surface = surfaceFromToolResult(clickResult(), draft({ subject }), ctx);
+        expect(surface?.data.subject).toBe(subject);
+        expect(surface?.fallback).toEqual({ title: 'Send to a@x.co?' });
+        expect(surface?.done).toEqual({ title: 'Sent to a@x.co' });
+        expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+      }
+    });
+
+    it('builds a letter with an empty body, and with both empty', () => {
+      const noBody = surfaceFromToolResult(clickResult(), draft({ body: '' }), ctx);
+      expect(noBody?.data.body).toBe('');
+      expect(noBody?.size).toBe('card');
+      expect(noBody?.fallback).toEqual({ title: 'Send to a@x.co?', detail: 'S' });
+      const empty = surfaceFromToolResult(clickResult(), draft({ subject: '', body: '' }), ctx);
+      expect(empty?.data).toEqual({ to: [{ address: 'a@x.co' }], subject: '', body: '' });
+      expect(FlowSurfaceSchema.safeParse(empty).success).toBe(true);
+    });
+
+    it('names the first Cc when there is no To', () => {
+      const surface = surfaceFromToolResult(
+        clickResult(),
+        draft({ to: [], cc: ['Fin <fin@x.co>', 'ops@x.co'], bcc: ['me@x.co'] }),
+        ctx,
+      );
+      expect(surface?.data.to).toEqual([]);
+      expect(surface?.data.cc).toEqual([
+        { name: 'Fin', address: 'fin@x.co' },
+        { address: 'ops@x.co' },
+      ]);
+      expect(surface?.fallback.title).toBe('Send to fin@x.co and 2 others?');
+      expect(surface?.done?.title).toBe('Sent to fin@x.co and 2 others');
+      expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+    });
+
+    it('names the first Bcc when there is no To or Cc', () => {
+      const surface = surfaceFromToolResult(
+        clickResult(),
+        draft({ to: [], cc: [], bcc: ['me@x.co'], subject: '' }),
+        ctx,
+      );
+      expect(surface?.data).toEqual({
+        to: [],
+        bcc: [{ address: 'me@x.co' }],
+        subject: '',
+        body: 'B',
+      });
+      expect(surface?.fallback).toEqual({ title: 'Send to me@x.co?' });
+      expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+    });
+
+    it.each([
+      ['a hidden character in the only cc', { to: [], cc: ['fin\u200b@x.co'] }],
+      ['a lookalike domain in the only bcc', { to: [], bcc: ['me@g\u043e\u043egle.com'] }],
+      ['a direction override in an empty-body draft', { body: '', subject: '\u202Efdp.exe' }],
+    ])('still refuses %s', (_case, overrides) => {
+      expect(surfaceFromToolResult(clickResult(), draft(overrides), ctx)).toBeNull();
+    });
+  });
+
+  describe('in Persian and Arabic', () => {
+    const FSI = '\u2068';
+    const PDI = '\u2069';
+    const iso = (text: string) => `${FSI}${text}${PDI}`;
+    const fa = { ...ctx, language: 'fa' as const };
+    const ar = { ...ctx, language: 'ar' as const };
+
+    it('writes the titles with the address isolated, and keeps the buttons in English', () => {
+      const faSurface = surfaceFromToolResult(clickResult(), draft(), fa);
+      expect(faSurface?.fallback).toEqual({ title: `ارسال به ${iso('a@x.co')}؟`, detail: 'S' });
+      expect(faSurface?.done).toEqual({ title: `به ${iso('a@x.co')} ارسال شد`, detail: 'S' });
+      expect(faSurface?.source).toEqual({ label: `خوانده‌شده از ${iso('mail.google.com')}` });
+      expect(faSurface?.actions.map((action) => action.label)).toEqual(['Cancel', 'Send']);
+
+      const arSurface = surfaceFromToolResult(clickResult(), draft({ subject: '' }), ar);
+      expect(arSurface?.fallback).toEqual({ title: `إرسال إلى ${iso('a@x.co')}؟` });
+      expect(arSurface?.done).toEqual({ title: `أُرسلت إلى ${iso('a@x.co')}` });
+      expect(arSurface?.source).toEqual({ label: `قُرئت من ${iso('mail.google.com')}` });
+      expect(arSurface?.actions.map((action) => action.label)).toEqual(['Cancel', 'Send']);
+      expect(FlowSurfaceSchema.safeParse(faSurface).success).toBe(true);
+      expect(FlowSurfaceSchema.safeParse(arSurface).success).toBe(true);
+    });
+
+    it('counts the other recipients in local words and digits', () => {
+      const title = (to: string[], language: typeof fa | typeof ar) =>
+        surfaceFromToolResult(clickResult(), draft({ to }), language)?.fallback.title;
+      const two = ['a@x.co', 'b@x.co'];
+      const three = [...two, 'c@x.co'];
+      const four = [...three, 'd@x.co'];
+      expect(title(two, fa)).toBe(`ارسال به ${iso('a@x.co')} و یک نفر دیگر؟`);
+      expect(title(four, fa)).toBe(`ارسال به ${iso('a@x.co')} و ۳ نفر دیگر؟`);
+      expect(title(two, ar)).toBe(`إرسال إلى ${iso('a@x.co')} وشخص آخر؟`);
+      expect(title(three, ar)).toBe(`إرسال إلى ${iso('a@x.co')} وشخصين آخرين؟`);
+      expect(title(four, ar)).toBe(`إرسال إلى ${iso('a@x.co')} و٣ آخرين؟`);
+    });
+
+    it('fits the schema with the longest address and the most recipients', () => {
+      const longest = `${'a'.repeat(480)}@northwind.co`;
+      const many = (prefix: string) => Array.from({ length: 100 }, (_, i) => `${prefix}${i}@x.co`);
+      for (const language of [fa, ar]) {
+        const surface = surfaceFromToolResult(
+          clickResult(),
+          draft({
+            from: `${'s'.repeat(480)}@northwind.co`,
+            to: [longest, ...many('t').slice(1)],
+            cc: many('c'),
+            bcc: many('b'),
+          }),
+          language,
+        );
+        expect(surface?.fallback.title).toContain(iso(longest));
+        expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+      }
+    });
+
+    it('shows the sender with its address and the host isolated', () => {
+      expect(
+        surfaceFromToolResult(clickResult(), draft({ from: 'Sales <sales@northwind.co>' }), fa)
+          ?.source,
+      ).toEqual({
+        label: `از ${iso('sales@northwind.co')} · خوانده‌شده از ${iso('mail.google.com')}`,
+      });
+      expect(
+        surfaceFromToolResult(clickResult(), draft({ from: 'sales@northwind.co' }), ar)?.source,
+      ).toEqual({ label: `من ${iso('sales@northwind.co')} · قُرئت من ${iso('mail.google.com')}` });
+    });
+
+    describe.each([
+      ['fa' as const, 'از ', ' · خوانده‌شده از ', 'خوانده‌شده از '],
+      ['ar' as const, 'من ', ' · قُرئت من ', 'قُرئت من '],
+    ])('the %s source line', (language, from, readFromAfter, readFromAlone) => {
+      const host = 'mail.google.com';
+      const full = (address: string) => `${from}${iso(address)}${readFromAfter}${iso(host)}`;
+      const sender = (address: string) => `${from}${iso(address)}`;
+      const readFrom = `${readFromAlone}${iso(host)}`;
+      // The longest address each form fits, isolates included.
+      const fullMax = MAX_LABEL - full('').length;
+      const senderMax = MAX_LABEL - sender('').length;
+      const addressOf = (length: number) => `${'s'.repeat(length - '@x.co'.length)}@x.co`;
+
+      it('keeps the full line for an address that just fits', () => {
+        const address = addressOf(fullMax);
+        expect(letterSourceLabel(address, host, language)).toBe(full(address));
+        expect(letterSourceLabel(address, host, language)).toHaveLength(MAX_LABEL);
+      });
+
+      it('drops "read from" one character past that', () => {
+        const address = addressOf(fullMax + 1);
+        expect(letterSourceLabel(address, host, language)).toBe(sender(address));
+      });
+
+      it('keeps the sender alone for an address that just fits it', () => {
+        const address = addressOf(senderMax);
+        expect(letterSourceLabel(address, host, language)).toBe(sender(address));
+        expect(letterSourceLabel(address, host, language)).toHaveLength(MAX_LABEL);
+      });
+
+      it('drops the sender one character past that', () => {
+        const address = addressOf(senderMax + 1);
+        expect(letterSourceLabel(address, host, language)).toBe(readFrom);
+        const surface = surfaceFromToolResult(clickResult(), draft({ from: address }), {
+          ...ctx,
+          language,
+        });
+        expect(surface?.source).toEqual({ label: readFrom });
+        expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+      });
+
+      it('never goes over the label limit', () => {
+        for (let length = 1; length <= 200; length += 1) {
+          const label = letterSourceLabel('a'.repeat(length), host, language);
+          expect(label.length).toBeLessThanOrEqual(MAX_LABEL);
+        }
+        expect(letterSourceLabel(undefined, host, language)).toBe(readFrom);
+      });
+    });
+
+    it('reads an unknown language as English', () => {
+      expect(letterSourceLabel(undefined, 'mail.google.com', 'en')).toBe(
+        'Read from mail.google.com',
+      );
+      expect(surfaceFromToolResult(clickResult(), draft(), ctx)?.fallback.title).toBe(
+        'Send to a@x.co?',
+      );
+    });
   });
 });

@@ -8,6 +8,7 @@ import { draftSkippedFrom } from './client-tools/browser-tools';
 import type { UserContext } from './chat.types';
 import type { FlowSurface } from './surfaces/surface.schema';
 import { surfaceFromToolResult } from './surfaces/surface-from-tool-result';
+import type { SurfaceLanguage } from './surfaces/surface-language';
 import {
   buildVoiceMessage,
   connectPromptFrom,
@@ -163,6 +164,7 @@ export class VoiceTurnService {
               userContext,
               surfacedPendingIds,
               surfaceRevision,
+              input.language,
             )
           : null;
         if (built) {
@@ -202,6 +204,7 @@ export class VoiceTurnService {
           answer.trim() || text,
           confirmation !== null,
           replySurface,
+          input.language,
         );
     mark('reply');
     this.logTimeline(timeline, startedAt);
@@ -221,6 +224,7 @@ export class VoiceTurnService {
     userContext: UserContext,
     surfacedPendingIds: Set<string>,
     lastRevision: number | undefined,
+    language: SurfaceLanguage | undefined,
   ): Promise<{ surface: FlowSurface; pendingId: string } | null> {
     const result = toolResult?.result as Record<string, unknown> | null | undefined;
     if (!toolResult || !result || typeof result !== 'object') return null;
@@ -239,6 +243,7 @@ export class VoiceTurnService {
       const built = surfaceFromToolResult(toolResult, draft, {
         conversationId,
         minRevision: lastRevision === undefined ? undefined : lastRevision + 1,
+        language,
       });
       if (!built) return null;
       surfacedPendingIds.add(pendingId);
@@ -357,8 +362,9 @@ export class VoiceTurnService {
     answer: string,
     needsConfirmation: boolean,
     surface: FlowSurface | null = null,
+    language?: SurfaceLanguage,
   ): Promise<z.infer<typeof SpokenReplySchema>> {
-    const fallback = fallbackSpokenReply(answer, needsConfirmation, surface);
+    const fallback = fallbackSpokenReply(answer, needsConfirmation, surface, language);
     if (!answer.trim()) return fallback;
     // A short plain answer can be spoken as is; skip the extra model call.
     const direct = directSpokenReply(answer, needsConfirmation, surface);

@@ -8,6 +8,7 @@ import {
   progressLine,
   readsSurfaceAloud,
   stepStatus,
+  surfaceSpokenReply,
   voiceUntrustedInput,
   VoiceTurnSchema,
 } from './voice-turn.helpers';
@@ -18,6 +19,20 @@ describe('VoiceTurnSchema surfaces flag', () => {
     expect(VoiceTurnSchema.parse({ transcript: 'hi' })).not.toHaveProperty('surfaces');
     expect(VoiceTurnSchema.parse({ transcript: 'hi', surfaces: true }).surfaces).toBe(true);
     expect(VoiceTurnSchema.safeParse({ transcript: 'hi', surfaces: 'yes' }).success).toBe(false);
+  });
+});
+
+describe('VoiceTurnSchema language', () => {
+  it('takes en, fa or ar, and reads anything else or nothing as English', () => {
+    for (const language of ['en', 'fa', 'ar'] as const) {
+      expect(VoiceTurnSchema.parse({ transcript: 'hi', language }).language).toBe(language);
+    }
+    expect(VoiceTurnSchema.parse({ transcript: 'hi' }).language).toBe('en');
+    for (const language of ['de', 'FA', 'fa-IR', '', 5, null, { code: 'fa' }, ['fa']]) {
+      const parsed = VoiceTurnSchema.safeParse({ transcript: 'hi', language });
+      expect(parsed.success).toBe(true);
+      expect(parsed.data?.language).toBe('en');
+    }
   });
 });
 
@@ -301,6 +316,23 @@ describe('voice turn helpers', () => {
         title: 'Send to ali@northwind.co?',
         detail: 'Deck for Friday',
       });
+    });
+
+    it('says the on-screen line in Persian and Arabic', () => {
+      expect(fallbackSpokenReply('A long answer.', true, surface, 'fa').spoken).toBe(
+        'این پیش‌نویس است. بفرستم؟',
+      );
+      expect(fallbackSpokenReply('A long answer.', true, surface, 'ar').spoken).toBe(
+        'هذه هي المسودة. هل أرسلها؟',
+      );
+      expect(surfaceSpokenReply(surface, false, 'fa').spoken).toBe('روی صفحه‌تان است.');
+      expect(surfaceSpokenReply(surface, false, 'ar').spoken).toBe('إنها على شاشتك.');
+      expect(surfaceSpokenReply(surface, false).spoken).toBe("It's on your screen.");
+    });
+
+    it('gives no detail for a letter with an empty subject', () => {
+      const untitled = { ...surface, fallback: { title: surface.fallback.title } };
+      expect(surfaceSpokenReply(untitled, true).detail).toBe('');
     });
 
     it('keeps the old lines when there is no surface', () => {
