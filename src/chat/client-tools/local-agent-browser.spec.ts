@@ -2,25 +2,15 @@ import { stashScreenshot } from './browser-screenshots';
 import type { ClientToolCallInput } from './client-tool-bridge.service';
 import {
   type LocalAgentBrowserDeps,
+  LOCAL_AGENT_SEND_LEFT_TO_USER,
   LocalAgentBrowserCallSchema,
   runLocalAgentBrowserCall,
 } from './local-agent-browser';
 
 const user = { id: 'user-1', organizationId: 'org-1' };
 
-function deps(results: Array<Record<string, unknown>>, online = true, redisAvailable = true) {
+function deps(results: Array<Record<string, unknown>>, online = true) {
   const calls: ClientToolCallInput[] = [];
-  const values = new Map<string, unknown>();
-  const redis = {
-    isAvailable: jest.fn(() => redisAvailable),
-    getJSON: jest.fn(async (key: string) => values.get(key) ?? null),
-    setJSON: jest.fn(async (key: string, value: unknown) => {
-      values.set(key, value);
-    }),
-    del: jest.fn(async (key: string) => {
-      values.delete(key);
-    }),
-  } as unknown as LocalAgentBrowserDeps['redis'];
   const bridge: LocalAgentBrowserDeps['bridge'] = {
     call: async (input) => {
       calls.push(input);
@@ -31,7 +21,7 @@ function deps(results: Array<Record<string, unknown>>, online = true, redisAvail
     isOnline: async () => online,
     emitter: () => () => undefined,
   };
-  return { calls, values, deps: { bridge, extension, redis } };
+  return { calls, deps: { bridge, extension } };
 }
 
 const parse = (body: unknown) => LocalAgentBrowserCallSchema.parse(body);
@@ -149,7 +139,7 @@ describe('runLocalAgentBrowserCall', () => {
     expect(out).toEqual({ ok: false, error: expect.objectContaining({ code: 'PAGE_CHANGED' }) });
   });
 
-  describe('a held Gmail Send with a draft hash', () => {
+  describe('a Gmail Send paused on its draft', () => {
     const gmail = 'https://mail.google.com/mail/u/0/';
     const draft = {
       site: 'gmail',
@@ -173,48 +163,46 @@ describe('runLocalAgentBrowserCall', () => {
     const pressed = { tabId: 't1', url: gmail, title: 'Inbox', navigated: false };
     const click = (args: Record<string, unknown> = {}) =>
       parse({ runId: 'r', name: 'browserClick', arguments: { tabId: 't1', ref: 'e4', ...args } });
-    const confirm = (extra: Record<string, unknown> = {}, runId = 'r') =>
+    const confirm = (extra: Record<string, unknown> = {}) =>
       parse({
-        runId,
+        runId: 'r',
         name: 'browserClick',
         confirm: { tabId: 't1', ref: 'e4', label: 'Send', ...extra },
       });
-    const pauseIdOf = (out: unknown): string => {
-      const id = (out as { result?: { pauseId?: unknown } }).result?.pauseId;
-      if (typeof id !== 'string') throw new Error('no pauseId in the paused result');
-      return id;
-    };
-
-    it('presses the confirmed click with the hash from the pause', async () => {
-      const { deps: d, calls } = deps([held(), pressed]);
-      const paused = await runLocalAgentBrowserCall(d, user, click());
-      expect(paused).toMatchObject({ ok: true, result: { requiresConfirmation: true } });
-      // The agent sees neither the hash nor the draft.
-      expect(JSON.stringify(paused)).not.toContain('sha256:seen');
-      expect(JSON.stringify(paused)).not.toContain('ali@northwind.co');
-
-      const out = await runLocalAgentBrowserCall(d, user, confirm({ pauseId: pauseIdOf(paused) }));
-      expect(calls[1]?.arguments).toEqual({
-        tabId: 't1',
-        ref: 'e4',
-        approvedLabel: 'Send',
-        approvedDraftHash: 'sha256:seen',
-      });
-      expect(out).toMatchObject({ ok: true, result: { type: 'browser_click', ok: true } });
-    });
 
     it.each([
-      ['too large', { ...draft, body: 'x'.repeat(100_001) }],
-      ['malformed (no from)', (({ from: _from, ...noFrom }) => noFrom)(draft)],
-    ])('holds no hash for a draft whose text is %s', async (_case, dropped) => {
-      const { deps: d, calls, values } = deps([held({ draft: dropped }), pressed]);
-      const paused = await runLocalAgentBrowserCall(d, user, click());
-      expect(paused).toMatchObject({ ok: true, result: { requiresConfirmation: true } });
-      expect(paused).not.toHaveProperty('result.pauseId');
-      expect(d.redis.setJSON).not.toHaveBeenCalled();
-      expect(values.size).toBe(0);
-      await runLocalAgentBrowserCall(d, user, confirm());
-      expect(calls[1]?.arguments).toEqual({ tabId: 't1', ref: 'e4', approvedLabel: 'Send' });
+      ['a readable draft', {}],
+      ['a draft too large to keep', { draft: { ...draft, body: 'x'.repeat(100_001) } }],
+      ['a malformed draft', { draft: { ...draft, from: undefined } }],
+      ['no draft and a skip code', { draft: undefined, draftSkipped: 'compose-not-found' }],
+    ])('leaves Send to the user for %s, without asking for an OK', async (_case, extra) => {
+      const { deps: d, calls } = deps([held(extra)]);
+      const out = await runLocalAgentBrowserCall(d, user, click());
+      expect(out).toEqual({
+        ok: true,
+        result: expect.objectContaining({
+          type: 'browser_click',
+          ok: false,
+          sendLeftToUser: true,
+          error: LOCAL_AGENT_SEND_LEFT_TO_USER,
+        }),
+      });
+      expect(out.ok && out.result).not.toHaveProperty('requiresConfirmation');
+      expect(out.ok && out.result).not.toHaveProperty('pauseId');
+      // The agent sees neither the hash nor the draft.
+      expect(JSON.stringify(out)).not.toContain('sha256:seen');
+      expect(JSON.stringify(out)).not.toContain('ali@northwind.co');
+      expect(calls).toHaveLength(1);
+    });
+
+    it('says plainly when a confirmed press is refused for its draft', async () => {
+      const { deps: d, calls } = deps([held()]);
+      const out = await runLocalAgentBrowserCall(d, user, confirm({ pauseId: 'oldpause' }));
+      expect(calls[0]?.arguments).toEqual({ tabId: 't1', ref: 'e4', approvedLabel: 'Send' });
+      expect(out).toEqual({
+        ok: false,
+        error: { code: 'SEND_LEFT_TO_USER', message: LOCAL_AGENT_SEND_LEFT_TO_USER },
+      });
     });
 
     it('never forwards a hash the agent or the desktop sent', async () => {
@@ -234,79 +222,20 @@ describe('runLocalAgentBrowserCall', () => {
       expect(calls[1]?.arguments).toEqual({ tabId: 't1', ref: 'e4', approvedLabel: 'Send' });
     });
 
-    it('uses the hash only for the same run, tab, ref, label and pause', async () => {
-      const { deps: d, calls } = deps([held(), pressed, pressed, pressed, pressed, pressed]);
-      const pauseId = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
-      await runLocalAgentBrowserCall(d, user, confirm({ pauseId }, 'other-run'));
-      await runLocalAgentBrowserCall(d, user, confirm({ pauseId, ref: 'e5' }));
-      await runLocalAgentBrowserCall(d, user, confirm({ pauseId, label: 'Send now' }));
-      await runLocalAgentBrowserCall(d, user, confirm({ pauseId: 'someotherpause' }));
-      await runLocalAgentBrowserCall(d, user, confirm());
-      expect(calls).toHaveLength(6);
-      for (const call of calls.slice(1)) {
-        expect(call.arguments).not.toHaveProperty('approvedDraftHash');
-      }
-    });
-
-    it('releases only the hash of the pause that was approved', async () => {
-      // Pause on H1, the agent edits the draft, pause again on H2.
-      const {
-        deps: d,
-        calls,
-        values,
-      } = deps([
-        held(),
-        held({ draft: { ...draft, body: 'Edited', hash: 'sha256:edited' } }),
-        pressed,
-        pressed,
+    it('still asks for an OK, with no pauseId, for a click with no draft', async () => {
+      const { deps: d, calls } = deps([
+        held({ draft: undefined, url: 'https://x.com/' }),
+        { tabId: 't1', url: 'https://x.com/', title: 'X', navigated: false },
       ]);
-      const first = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
-      const second = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
-      expect(second).not.toBe(first);
-      expect(values.size).toBe(2);
-
-      // The stale first prompt carries H1, never H2; the extension refuses it
-      // because the draft on the page is now H2.
-      await runLocalAgentBrowserCall(d, user, confirm({ pauseId: first }));
-      expect(calls[2]?.arguments).toMatchObject({ approvedDraftHash: 'sha256:seen' });
-      await runLocalAgentBrowserCall(d, user, confirm({ pauseId: second }));
-      expect(calls[3]?.arguments).toMatchObject({ approvedDraftHash: 'sha256:edited' });
-    });
-
-    it('keys the held hash by user and keeps it for 15 minutes', async () => {
-      const { deps: d } = deps([held()]);
-      const pauseId = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
-      expect(d.redis.setJSON).toHaveBeenCalledWith(
-        `local-agent-click:user-1:r:t1:e4:${pauseId}`,
-        { label: 'Send', draftHash: 'sha256:seen' },
-        15 * 60,
-      );
-    });
-
-    it('drops the hash after the press, and keeps it when the page changed', async () => {
-      const { deps: d, values } = deps([held(), { needsApproval: true }, pressed]);
-      const pauseId = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
-      expect(values.size).toBe(1);
-      const changed = await runLocalAgentBrowserCall(d, user, confirm({ pauseId }));
-      expect(changed).toMatchObject({ ok: false, error: { code: 'PAGE_CHANGED' } });
-      expect(values.size).toBe(1);
-      await runLocalAgentBrowserCall(d, user, confirm({ pauseId }));
-      expect(values.size).toBe(0);
-    });
-
-    it('does not ask for an OK it could not carry to the press', async () => {
-      const { deps: d } = deps([held()], true, false);
-      const out = await runLocalAgentBrowserCall(d, user, click());
-      expect(out).toMatchObject({ ok: true, result: { type: 'browser_click', ok: false } });
-      expect(out.ok && out.result).not.toHaveProperty('requiresConfirmation');
-    });
-
-    it('holds nothing for a click with no draft', async () => {
-      const { deps: d, values } = deps([held({ draft: undefined, url: 'https://x.com/' })]);
       const out = await runLocalAgentBrowserCall(d, user, click());
       expect(out).toMatchObject({ ok: true, result: { requiresConfirmation: true } });
       expect(out.ok && out.result).not.toHaveProperty('pauseId');
-      expect(values.size).toBe(0);
+      expect(out.ok && out.result).not.toHaveProperty('sendLeftToUser');
+
+      // A pauseId from an older desktop is accepted and changes nothing.
+      const pressedOut = await runLocalAgentBrowserCall(d, user, confirm({ pauseId: 'p1' }));
+      expect(calls[1]?.arguments).toEqual({ tabId: 't1', ref: 'e4', approvedLabel: 'Send' });
+      expect(pressedOut).toMatchObject({ ok: true, result: { type: 'browser_click', ok: true } });
     });
   });
 

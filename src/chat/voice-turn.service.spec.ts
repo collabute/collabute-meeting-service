@@ -87,6 +87,7 @@ describe('VoiceTurnService surfaces', () => {
     // Desktops that draw surfaces say so; see the older-client tests below.
     input: VoiceTurnInput = { transcript: 'email Ali the deck', surfaces: true },
     storedChromeClickDraftSkipped: jest.Mock = jest.fn(async () => null),
+    markChromeClickLetterBuilt: jest.Mock = jest.fn(async () => true),
   ) => {
     const streamChat = jest.fn(async function* () {
       yield { type: 'conversation_id', conversationId: 'conv_1' };
@@ -98,6 +99,7 @@ describe('VoiceTurnService surfaces', () => {
         streamChat,
         storedChromeClickDraft,
         storedChromeClickDraftSkipped,
+        markChromeClickLetterBuilt,
       } as unknown as ChatService,
       { getLanguageModel: jest.fn() } as unknown as VercelAiService,
     );
@@ -105,18 +107,26 @@ describe('VoiceTurnService surfaces', () => {
     for await (const event of service.run(input, userContext)) {
       events.push(event);
     }
-    return { events, storedChromeClickDraft, storedChromeClickDraftSkipped };
+    return {
+      events,
+      storedChromeClickDraft,
+      storedChromeClickDraftSkipped,
+      markChromeClickLetterBuilt,
+    };
   };
 
   const generateTextMock = generateText as unknown as jest.Mock;
   beforeEach(() => generateTextMock.mockReset());
 
   it('yields the letter once per pending click, before the reply, from the stored draft', async () => {
-    const { events, storedChromeClickDraft } = await runTurn([
+    const { events, storedChromeClickDraft, markChromeClickLetterBuilt } = await runTurn([
       sendClick('pa_1'),
       sendClick('pa_1'),
       { type: 'chunk', content: "Here's the draft to Ali. Send it?" },
     ]);
+    // Recorded on the action, so confirm can forward the draft's hash.
+    expect(markChromeClickLetterBuilt).toHaveBeenCalledTimes(1);
+    expect(markChromeClickLetterBuilt).toHaveBeenCalledWith('pa_1', userContext);
 
     const types = events.map((event) => event.type);
     expect(types.filter((type) => type === 'ui')).toHaveLength(1);
@@ -183,6 +193,40 @@ describe('VoiceTurnService surfaces', () => {
       [sendClick('pa_1'), { type: 'chunk', content: 'I drafted it. Should I send it?' }],
       storedChromeClickDraft,
     );
+    expect(events.some((event) => event.type === 'ui')).toBe(false);
+    expect(events.at(-1)).toMatchObject({
+      type: 'reply',
+      spoken: 'I drafted it. Should I send it?',
+      confirmation: { pendingId: 'pa_1' },
+    });
+  });
+
+  it('marks no Letter for a draft whose Letter was refused', async () => {
+    const markChromeClickLetterBuilt = jest.fn(async () => true);
+    const { events } = await runTurn(
+      [sendClick('pa_1'), { type: 'chunk', content: 'I drafted it. Should I send it?' }],
+      // A blank recipient beside a valid one: kept by the schema, refused by the Letter.
+      jest.fn(async () => ({ ...stored, to: ['ali@northwind.co', ''] })),
+      undefined,
+      undefined,
+      markChromeClickLetterBuilt,
+    );
+    expect(events.some((event) => event.type === 'ui')).toBe(false);
+    expect(markChromeClickLetterBuilt).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the action changed or expired', jest.fn(async () => false)],
+    ['the write fails', jest.fn(async () => Promise.reject(new Error('redis down')))],
+  ])('sends no Letter when marking it fails because %s', async (_case, mark) => {
+    const { events } = await runTurn(
+      [sendClick('pa_1'), { type: 'chunk', content: 'I drafted it. Should I send it?' }],
+      undefined,
+      undefined,
+      undefined,
+      mark,
+    );
+    expect(mark).toHaveBeenCalledWith('pa_1', userContext);
     expect(events.some((event) => event.type === 'ui')).toBe(false);
     expect(events.at(-1)).toMatchObject({
       type: 'reply',

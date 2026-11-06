@@ -1,6 +1,5 @@
 import { createId } from '@paralleldrive/cuid2';
 import { z } from 'zod';
-import type { RedisService } from '../../redis';
 import type { BrowserExtensionService } from './browser-extension.service';
 import { screenshotFor } from './browser-screenshots';
 import { buildBrowserTools, frameBrowserResult } from './browser-tools';
@@ -18,15 +17,13 @@ import { BROWSER_TOOL_NAMES, BROWSER_TOOL_TIMEOUTS_MS } from './client-tool.type
  * only way approvedLabel reaches the extension from here; the agent's own
  * arguments can't carry it.
  *
- * A held Gmail Send also carries the hash of the draft read at that pause.
- * It is kept here, in Redis under the user, run, tab, ref and a fresh pauseId
- * that the paused result returns. The confirm must echo that pauseId; only
- * then is the hash added as approvedDraftHash, so the extension presses only
- * if the draft is still the one read when that pause was made (it refuses a
- * readable draft with no hash or a different one). A later pause on the same
- * ref gets its own pauseId, so approving an older prompt can't release a draft
- * that changed since. Neither the agent's arguments nor the desktop's
- * `confirm` can set the hash.
+ * A Gmail Send the extension paused on its draft is the exception: the notch
+ * shows only the label and URL, never the email, so the user can't approve
+ * what it says. No draft hash is held or forwarded from here, and without
+ * approvedDraftHash the extension won't press a Send whose draft it can read.
+ * So that click isn't offered for an OK at all: the result tells the agent
+ * the email is ready and the user presses Send in Gmail themselves. A confirm
+ * the extension still refuses for its draft says the same.
  */
 
 export const LocalAgentBrowserCallSchema = z.object({
@@ -44,7 +41,10 @@ export const LocalAgentBrowserCallSchema = z.object({
       tabId: z.string().trim().min(1).max(64),
       ref: z.string().trim().min(1).max(32),
       label: z.string().min(1).max(200),
-      /** From the paused result; required to release a held draft's hash. */
+      /**
+       * From an older paused result, which held a draft's hash under it.
+       * Still accepted, and ignored: no hash is held or forwarded now.
+       */
       pauseId: z
         .string()
         .trim()
@@ -65,21 +65,15 @@ export type LocalAgentBrowserResponse =
 export interface LocalAgentBrowserDeps {
   bridge: Pick<ClientToolBridge, 'call'>;
   extension: Pick<BrowserExtensionService, 'isOnline' | 'emitter'>;
-  /** Holds a paused click's draft hash until the user confirms it. */
-  redis: Pick<RedisService, 'isAvailable' | 'getJSON' | 'setJSON' | 'del'>;
 }
 
-/** What a held click keeps for its confirm. */
-interface HeldLocalAgentClick {
-  label: string;
-  draftHash: string;
-}
+/** Why a local agent's Gmail Send is the user's to press, for the agent. */
+export const LOCAL_AGENT_SEND_LEFT_TO_USER =
+  "This Send is for an email in Gmail, and the user can't be shown that email here, so Flow in Chrome won't press it. Do not retry. Tell the user the email is ready in Gmail and they need to press Send themselves.";
 
-/** Long enough for the user to answer in the notch; expiry fails closed. */
-const HELD_CLICK_TTL_SECONDS = 15 * 60;
-
-const heldClickKey = (userId: string, runId: string, tabId: string, ref: string, pauseId: string) =>
-  `local-agent-click:${userId}:${runId}:${tabId}:${ref}:${pauseId}`;
+/** A click result that is about a draft: the extension read one, or tried. */
+const hasDraftInfo = (result: Record<string, unknown>): boolean =>
+  (result.draft !== undefined && result.draft !== null) || result.draftSkipped !== undefined;
 
 const fail = (code: string, message: string): LocalAgentBrowserResponse => ({
   ok: false,
@@ -105,20 +99,8 @@ export async function runLocalAgentBrowserCall(
     if (call.name !== 'browserClick') {
       return fail('INVALID_ARGUMENTS', 'Only browserClick can be confirmed.');
     }
-    const { pauseId } = call.confirm;
-    const key = pauseId
-      ? heldClickKey(user.id, call.runId, call.confirm.tabId, call.confirm.ref, pauseId)
-      : null;
-    // No pauseId, an unknown one, or expired: no hash, and the extension
-    // refuses a readable draft. Another pause's hash never applies here.
-    const held =
-      key && deps.redis.isAvailable()
-        ? await deps.redis.getJSON<HeldLocalAgentClick>(key).catch(() => null)
-        : null;
-    const approvedDraftHash =
-      held && held.label === call.confirm.label && typeof held.draftHash === 'string'
-        ? held.draftHash
-        : undefined;
+    // Never an approvedDraftHash: the extension refuses a Send whose draft
+    // it can read, which leaves it to the user.
     const outcome = await deps.bridge.call({
       userId: user.id,
       organizationId: user.organizationId,
@@ -129,7 +111,6 @@ export async function runLocalAgentBrowserCall(
         tabId: call.confirm.tabId,
         ref: call.confirm.ref,
         approvedLabel: call.confirm.label,
-        ...(approvedDraftHash ? { approvedDraftHash } : {}),
       },
       timeoutMs: BROWSER_TOOL_TIMEOUTS_MS.browserClick,
       emit,
@@ -138,12 +119,12 @@ export async function runLocalAgentBrowserCall(
     if (!outcome.ok) return { ok: false, error: outcome.error };
     const result = (outcome.result ?? {}) as Record<string, unknown>;
     if (result.needsApproval === true) {
+      if (hasDraftInfo(result)) return fail('SEND_LEFT_TO_USER', LOCAL_AGENT_SEND_LEFT_TO_USER);
       return fail(
         'PAGE_CHANGED',
         'The page changed before it could be pressed. Take a new snapshot.',
       );
     }
-    if (held && key) await deps.redis.del(key).catch(() => undefined);
     return { ok: true, result: frameBrowserResult('browserClick', result) };
   }
 
@@ -155,30 +136,18 @@ export async function runLocalAgentBrowserCall(
     emit,
     abortSignal,
     prepareCommitClick: async (click) => {
-      // Each pause holds its own hash, so an OK given for one pause can't
-      // release the draft read at a later one. Only a kept draft's hash is
-      // held: one whose text was dropped was never the user's to approve.
-      const draftHash = click.draft ? click.draftHash : undefined;
-      const pauseId = draftHash ? createId() : undefined;
-      if (draftHash && pauseId) {
-        const stored = deps.redis.isAvailable()
-          ? await deps.redis
-              .setJSON(
-                heldClickKey(user.id, call.runId, click.tabId, click.ref, pauseId),
-                { label: click.label, draftHash } satisfies HeldLocalAgentClick,
-                HELD_CLICK_TTL_SECONDS,
-              )
-              .then(() => true)
-              .catch(() => false)
-          : false;
-        // Without the hash the confirmed press would only be refused again.
-        if (!stored) {
-          return {
-            type: 'browser_click',
-            ok: false,
-            error: "This click can't be held for the user's OK right now. Try again shortly.",
-          };
-        }
+      // A Gmail Send paused on its draft (read or not): the OK in the notch
+      // couldn't press it, so it isn't asked for.
+      if (click.draft || click.draftSkipped !== undefined) {
+        return {
+          type: 'browser_click',
+          ok: false,
+          sendLeftToUser: true,
+          tabId: click.tabId,
+          ref: click.ref,
+          error: LOCAL_AGENT_SEND_LEFT_TO_USER,
+          untrustedPageContent: { label: click.label, url: click.url },
+        };
       }
       return {
         type: 'browser_click',
@@ -186,7 +155,6 @@ export async function runLocalAgentBrowserCall(
         requiresConfirmation: true,
         tabId: click.tabId,
         ref: click.ref,
-        ...(pauseId ? { pauseId } : {}),
         untrustedPageContent: { label: click.label, url: click.url },
       };
     },

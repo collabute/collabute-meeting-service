@@ -208,11 +208,21 @@ export interface PendingChromeClick {
      */
     draft?: ChromeClickDraft;
     /**
-     * The draft's hash, set only with `draft`: confirm sends it as
-     * `approvedDraftHash`, so it is never kept for a draft that was dropped
-     * (too big, bad shape, not Gmail) and so never shown.
+     * The draft's hash, set only with `draft` (never for one that was dropped
+     * as too big, the wrong shape or not on Gmail). Keeping it doesn't make it
+     * approvable: confirm sends it as `approvedDraftHash`, which tells the
+     * extension the user saw this exact email, only when the draft was shown,
+     * that is when `letterBuilt` is set and the desktop's confirm says
+     * `letterShown`. Any other confirm of a click with draft info leaves
+     * Send to the user.
      */
     draftHash?: string;
+    /**
+     * Set by the voice turn once it built a Letter from `draft` and sent it
+     * to the desktop. Half of "shown": the desktop's `letterShown` is the
+     * other half.
+     */
+    letterBuilt?: boolean;
     /**
      * Why there's no draft (e.g. "too-large"), from the extension or from
      * the server dropping the one it sent: a code matching
@@ -370,6 +380,13 @@ export const RETIRED_PENDING_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 export const RETIRED_PENDING_ACTION_MESSAGE =
   "Collabute tasks are no longer supported, so this wasn't done. Ask Flow again to do it in Linear.";
+
+/**
+ * A confirmed Flow in Chrome Send whose email the user wasn't shown in a
+ * Letter: the server doesn't ask the extension to press it.
+ */
+export const CHROME_SEND_LEFT_TO_USER_MESSAGE =
+  "I can't show you that email here, so I won't press Send. Press Send in Gmail yourself.";
 
 export const PENDING_ACTION_TTL_SECONDS = 300; // 5 minutes
 export const PENDING_ACTION_KEY_PREFIX = 'pending:action:';

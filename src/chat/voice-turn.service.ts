@@ -246,6 +246,12 @@ export class VoiceTurnService {
         language,
       });
       if (!built) return null;
+      // Recorded before the Letter goes out: confirm forwards the draft's
+      // hash only for an action marked here. Unmarked, the reply keeps the
+      // text card and a yes leaves Send to the user.
+      if (!(await this.chatService.markChromeClickLetterBuilt(pendingId, userContext))) {
+        return null;
+      }
       surfacedPendingIds.add(pendingId);
       return { surface: built, pendingId };
     } catch (error) {

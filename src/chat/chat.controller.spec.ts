@@ -81,7 +81,6 @@ describe('ChatController home chat history', () => {
       {} as never,
       chatArtifacts as never,
       {} as never,
-      {} as never,
     );
   });
 
@@ -499,6 +498,34 @@ describe('ChatController home chat history', () => {
     expect(chatArtifacts.getVersions).toHaveBeenCalledWith('art_abc', {
       userId: 'user-1',
       organizationId: 'org-1',
+    });
+  });
+
+  describe('POST /chat/confirm-action', () => {
+    const confirmAction = jest.fn().mockResolvedValue({ ok: true });
+    beforeEach(() => {
+      confirmAction.mockClear();
+      (chatService as unknown as { confirmAction: jest.Mock }).confirmAction = confirmAction;
+    });
+
+    it.each([
+      ['true when the desktop says the Letter was shown', { letterShown: true }, true],
+      ['false when it says it was not', { letterShown: false }, false],
+      ['false when an older desktop leaves it out', {}, false],
+    ])('passes letterShown %s', async (_case, extra, letterShown) => {
+      await controller.confirmAction(user, { pendingId: 'pa_1', confirmed: true, ...extra });
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', organizationId: 'org-1' }),
+        'pa_1',
+        true,
+        undefined,
+        letterShown,
+      );
+    });
+
+    it('still accepts fields it does not know', async () => {
+      await controller.confirmAction(user, { pendingId: 'pa_1', confirmed: true, extra: 1 });
+      expect(confirmAction).toHaveBeenCalledTimes(1);
     });
   });
 });

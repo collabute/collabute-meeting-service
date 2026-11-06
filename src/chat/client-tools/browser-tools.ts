@@ -142,13 +142,16 @@ export const ChromeClickDraftSchema = z.object({
 
 /**
  * What a click result's draft leaves for the pending action. `draft`, the
- * text the user is shown, is kept only when it validates and the click's
+ * text a Letter can show, is kept only when it validates and the click's
  * own URL is https://mail.google.com; the extension's `site` alone isn't
- * trusted. `draftHash` comes only with a kept draft: confirm sends it as
- * `approvedDraftHash`, which tells the extension the user saw this draft,
- * so it is never forwarded for one the user wasn't shown. Without it the
- * extension refuses to press a Send whose draft it can read. A dropped
- * draft leaves `draftSkipped` instead, a content-free code for the log.
+ * trusted. `draftHash` comes only with a kept draft. Kept is not shown:
+ * `approvedDraftHash` tells the extension the user saw this exact email, so
+ * confirm forwards it only for a draft whose Letter the voice turn built
+ * and the desktop says was on screen for the yes. Without it the extension
+ * refuses to press a Send whose draft it can read, so every other confirm
+ * (text chat, a refused Letter, a plain card, a local agent) leaves Send to
+ * the user. A dropped draft leaves `draftSkipped` instead, a content-free
+ * code for the log.
  */
 export interface ChromeClickDraftResult {
   draft?: ChromeClickDraft;
