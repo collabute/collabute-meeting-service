@@ -208,12 +208,14 @@ export interface PendingChromeClick {
      */
     draft?: ChromeClickDraft;
     /**
-     * The draft's hash, kept even when `draft` was dropped (too big, bad
-     * text, not Gmail) so confirm still sends `approvedDraftHash`.
+     * The draft's hash, set only with `draft`: confirm sends it as
+     * `approvedDraftHash`, so it is never kept for a draft that was dropped
+     * (too big, bad shape, not Gmail) and so never shown.
      */
     draftHash?: string;
     /**
-     * Why the extension read no draft (e.g. "too-large"): a code matching
+     * Why there's no draft (e.g. "too-large"), from the extension or from
+     * the server dropping the one it sent: a code matching
      * [a-z-]{1,40}, logged by the voice turn and never shown to the model.
      */
     draftSkipped?: string;

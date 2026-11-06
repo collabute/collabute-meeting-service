@@ -253,10 +253,10 @@ describe('ChatService Flow in Chrome Send clicks with a draft', () => {
       });
     });
 
-    it('sends approvedDraftHash for a draft whose text was dropped (too big, not Gmail)', async () => {
+    it('sends no approvedDraftHash for a hash whose draft text was dropped (never shown)', async () => {
       values.set(
         `${PENDING_ACTION_KEY_PREFIX}pa_1`,
-        stored({ payload: { ...click, draftHash: 'sha256:big' } }),
+        stored({ payload: { ...click, draftHash: 'sha256:big', draftSkipped: 'too-large' } }),
       );
       service.clientToolBridge.call.mockResolvedValue({ ok: true, result: {} });
       await confirm();
@@ -264,7 +264,6 @@ describe('ChatService Flow in Chrome Send clicks with a draft', () => {
         tabId: 't9',
         ref: 'f4.e2',
         approvedLabel: 'Send',
-        approvedDraftHash: 'sha256:big',
       });
     });
 

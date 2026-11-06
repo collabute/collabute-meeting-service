@@ -156,14 +156,16 @@ export async function runLocalAgentBrowserCall(
     abortSignal,
     prepareCommitClick: async (click) => {
       // Each pause holds its own hash, so an OK given for one pause can't
-      // release the draft read at a later one.
-      const pauseId = click.draftHash ? createId() : undefined;
-      if (click.draftHash && pauseId) {
+      // release the draft read at a later one. Only a kept draft's hash is
+      // held: one whose text was dropped was never the user's to approve.
+      const draftHash = click.draft ? click.draftHash : undefined;
+      const pauseId = draftHash ? createId() : undefined;
+      if (draftHash && pauseId) {
         const stored = deps.redis.isAvailable()
           ? await deps.redis
               .setJSON(
                 heldClickKey(user.id, call.runId, click.tabId, click.ref, pauseId),
-                { label: click.label, draftHash: click.draftHash } satisfies HeldLocalAgentClick,
+                { label: click.label, draftHash } satisfies HeldLocalAgentClick,
                 HELD_CLICK_TTL_SECONDS,
               )
               .then(() => true)

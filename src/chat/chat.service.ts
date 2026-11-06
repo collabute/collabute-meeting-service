@@ -6289,8 +6289,10 @@ export class ChatService {
         error: "Your browser isn't connected to Flow right now. Open it and try again.",
       };
     }
-    // Actions stored before `draftHash` existed carry the hash in the draft.
-    const approvedDraftHash = click.draftHash ?? click.draft?.hash;
+    // Only a kept draft's hash: one whose text was dropped was never shown,
+    // so the OK can't approve it. Actions stored before `draftHash` existed
+    // carry the hash in the draft.
+    const approvedDraftHash = click.draft ? (click.draftHash ?? click.draft.hash) : undefined;
     const outcome = await this.clientToolBridge.call({
       userId: userContext.userId,
       organizationId: userContext.organizationId,

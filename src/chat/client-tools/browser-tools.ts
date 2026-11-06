@@ -141,16 +141,20 @@ export const ChromeClickDraftSchema = z.object({
 }) satisfies z.ZodType<ChromeClickDraft>;
 
 /**
- * What a click result's draft leaves for the pending action. `draftHash` is
- * kept whenever the extension sent a well-formed hash, so confirm still
- * sends `approvedDraftHash` and the extension refuses a changed draft.
- * `draft`, the text the user is shown, is kept only when it validates and
- * the click's own URL is https://mail.google.com; the extension's `site`
- * alone isn't trusted. Without `draft` there is no letter (`hasDraft` false).
+ * What a click result's draft leaves for the pending action. `draft`, the
+ * text the user is shown, is kept only when it validates and the click's
+ * own URL is https://mail.google.com; the extension's `site` alone isn't
+ * trusted. `draftHash` comes only with a kept draft: confirm sends it as
+ * `approvedDraftHash`, which tells the extension the user saw this draft,
+ * so it is never forwarded for one the user wasn't shown. Without it the
+ * extension refuses to press a Send whose draft it can read. A dropped
+ * draft leaves `draftSkipped` instead, a content-free code for the log.
  */
 export interface ChromeClickDraftResult {
   draft?: ChromeClickDraft;
   draftHash?: string;
+  /** Why a draft the extension sent was dropped. */
+  draftSkipped?: 'too-large' | 'not-gmail' | 'bad-shape';
 }
 
 function isGmailUrl(value: string): boolean {
@@ -176,14 +180,22 @@ export function draftSkippedFrom(value: unknown): string | undefined {
   return typeof value === 'string' && DRAFT_SKIPPED_CODE.test(value) ? value : undefined;
 }
 
-/** The draft and hash from a click result; either may be missing or dropped. */
+/**
+ * The draft and its hash from a click result, both or neither: a draft
+ * that doesn't validate (too long, too many addresses, the wrong shape) or
+ * isn't on Gmail is dropped with its hash, and the reason is returned.
+ */
 export function chromeClickDraftFrom(value: unknown, clickUrl: string): ChromeClickDraftResult {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  const hash = draftHash.safeParse((value as Record<string, unknown>).hash);
-  if (!hash.success) return {};
+  if (value === undefined || value === null) return {};
   const parsed = ChromeClickDraftSchema.safeParse(value);
-  if (!parsed.success || !isGmailUrl(clickUrl)) return { draftHash: hash.data };
-  return { draft: parsed.data, draftHash: hash.data };
+  if (!parsed.success) {
+    const tooLarge = parsed.error.issues.some(
+      (issue) => issue.code === 'too_big' && issue.path[0] !== 'hash',
+    );
+    return { draftSkipped: tooLarge ? 'too-large' : 'bad-shape' };
+  }
+  if (!isGmailUrl(clickUrl)) return { draftSkipped: 'not-gmail' };
+  return { draft: parsed.data, draftHash: parsed.data.hash };
 }
 
 /**
@@ -495,11 +507,12 @@ export function buildBrowserTools(
     }
     const result = asRecord(outcome.result);
     if (name === 'browserClick' && result.needsApproval === true && context.prepareCommitClick) {
-      // A malformed draft's text is dropped but its hash is kept; the click
-      // still waits for the OK either way.
+      // A draft that doesn't validate is dropped with its hash, so the OK
+      // can't approve an email the user wasn't shown; the click still waits
+      // for the OK either way. Our reason wins over the extension's.
       const url = String(result.url ?? '');
-      const { draft, draftHash } = chromeClickDraftFrom(result.draft, url);
-      const draftSkipped = draftSkippedFrom(result.draftSkipped);
+      const { draft, draftHash, draftSkipped: dropped } = chromeClickDraftFrom(result.draft, url);
+      const draftSkipped = dropped ?? draftSkippedFrom(result.draftSkipped);
       const paused = await context.prepareCommitClick({
         tabId: String(result.tabId ?? ''),
         ref: String(result.ref ?? ''),

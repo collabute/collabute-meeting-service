@@ -203,12 +203,18 @@ describe('runLocalAgentBrowserCall', () => {
       expect(out).toMatchObject({ ok: true, result: { type: 'browser_click', ok: true } });
     });
 
-    it('keeps the hash of a draft whose text is malformed (no from)', async () => {
-      const { from: _from, ...noFrom } = draft;
-      const { deps: d, calls } = deps([held({ draft: noFrom }), pressed]);
+    it.each([
+      ['too large', { ...draft, body: 'x'.repeat(100_001) }],
+      ['malformed (no from)', (({ from: _from, ...noFrom }) => noFrom)(draft)],
+    ])('holds no hash for a draft whose text is %s', async (_case, dropped) => {
+      const { deps: d, calls, values } = deps([held({ draft: dropped }), pressed]);
       const paused = await runLocalAgentBrowserCall(d, user, click());
-      await runLocalAgentBrowserCall(d, user, confirm({ pauseId: pauseIdOf(paused) }));
-      expect(calls[1]?.arguments).toMatchObject({ approvedDraftHash: 'sha256:seen' });
+      expect(paused).toMatchObject({ ok: true, result: { requiresConfirmation: true } });
+      expect(paused).not.toHaveProperty('result.pauseId');
+      expect(d.redis.setJSON).not.toHaveBeenCalled();
+      expect(values.size).toBe(0);
+      await runLocalAgentBrowserCall(d, user, confirm());
+      expect(calls[1]?.arguments).toEqual({ tabId: 't1', ref: 'e4', approvedLabel: 'Send' });
     });
 
     it('never forwards a hash the agent or the desktop sent', async () => {
