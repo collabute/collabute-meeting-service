@@ -8,6 +8,7 @@ import { draftSkippedFrom } from './client-tools/browser-tools';
 import type { UserContext } from './chat.types';
 import type { FlowSurface } from './surfaces/surface.schema';
 import { surfaceFromToolResult } from './surfaces/surface-from-tool-result';
+import type { SurfaceLanguage } from './surfaces/surface-language';
 import {
   buildVoiceMessage,
   connectPromptFrom,
@@ -116,7 +117,14 @@ export class VoiceTurnService {
       // A spoken turn is a conversation: answer fast rather than think long,
       // in sentences that can be read out as they are.
       // What was on screen is folded into the message: page data, not the user.
-      { reasoningEffort: 'none', spoken: true, untrustedInput: voiceUntrustedInput(input) },
+      // Only a desktop that draws surfaces can show a Letter for a Gmail
+      // Send; without one such a Send is left to the user up front.
+      {
+        reasoningEffort: 'none',
+        spoken: true,
+        untrustedInput: voiceUntrustedInput(input),
+        letterSurfaces: surfacesEnabled,
+      },
       abortSignal,
     )) {
       if (event.type === 'conversation_id') {
@@ -163,6 +171,7 @@ export class VoiceTurnService {
               userContext,
               surfacedPendingIds,
               surfaceRevision,
+              input.language,
             )
           : null;
         if (built) {
@@ -202,6 +211,7 @@ export class VoiceTurnService {
           answer.trim() || text,
           confirmation !== null,
           replySurface,
+          input.language,
         );
     mark('reply');
     this.logTimeline(timeline, startedAt);
@@ -221,6 +231,7 @@ export class VoiceTurnService {
     userContext: UserContext,
     surfacedPendingIds: Set<string>,
     lastRevision: number | undefined,
+    language: SurfaceLanguage | undefined,
   ): Promise<{ surface: FlowSurface; pendingId: string } | null> {
     const result = toolResult?.result as Record<string, unknown> | null | undefined;
     if (!toolResult || !result || typeof result !== 'object') return null;
@@ -239,8 +250,18 @@ export class VoiceTurnService {
       const built = surfaceFromToolResult(toolResult, draft, {
         conversationId,
         minRevision: lastRevision === undefined ? undefined : lastRevision + 1,
+        language,
       });
       if (!built) return null;
+      // Recorded before the Letter goes out: confirm forwards the draft's
+      // hash only for an action marked here, and only if the action still
+      // holds the draft this Letter shows. Unmarked, the reply keeps the
+      // text card and a yes leaves Send to the user.
+      if (
+        !(await this.chatService.markChromeClickLetterBuilt(pendingId, userContext, draft.hash))
+      ) {
+        return null;
+      }
       surfacedPendingIds.add(pendingId);
       return { surface: built, pendingId };
     } catch (error) {
@@ -357,8 +378,9 @@ export class VoiceTurnService {
     answer: string,
     needsConfirmation: boolean,
     surface: FlowSurface | null = null,
+    language?: SurfaceLanguage,
   ): Promise<z.infer<typeof SpokenReplySchema>> {
-    const fallback = fallbackSpokenReply(answer, needsConfirmation, surface);
+    const fallback = fallbackSpokenReply(answer, needsConfirmation, surface, language);
     if (!answer.trim()) return fallback;
     // A short plain answer can be spoken as is; skip the extra model call.
     const direct = directSpokenReply(answer, needsConfirmation, surface);

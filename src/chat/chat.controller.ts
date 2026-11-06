@@ -27,7 +27,6 @@ import {
 } from './voice-turn.service';
 import { RequireAdminOrOwner } from '../common/guards/permissions.guard';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
-import { RedisService } from '../redis';
 import { ChatService } from './chat.service';
 import { EvalFailureService } from './evals/eval-failure.service';
 import { ClientToolBridge } from './client-tools/client-tool-bridge.service';
@@ -64,6 +63,12 @@ const ConfirmActionSchema = z.object({
   pendingId: z.string().min(1),
   confirmed: z.boolean(),
   modifications: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * The desktop's word that the Letter for this pendingId was on screen,
+   * waiting, when the user said yes. Absent (older desktops) means no: a
+   * Gmail Send is then left to the user.
+   */
+  letterShown: z.boolean().optional(),
 });
 
 const ChatIntentSchema = z.enum([
@@ -256,7 +261,6 @@ export class ChatController {
     private readonly clientToolBridge: ClientToolBridge,
     private readonly chatArtifacts: ChatArtifactsService,
     private readonly voiceTurns: VoiceTurnService,
-    private readonly redis: RedisService,
     @Optional() private readonly browserExtension?: BrowserExtensionService,
   ) {}
 
@@ -301,7 +305,6 @@ export class ChatController {
             {
               bridge: this.clientToolBridge,
               extension: this.browserExtension,
-              redis: this.redis,
             },
             { id: user.id, organizationId: user.organizationId },
             input,
@@ -693,6 +696,7 @@ export class ChatController {
       parsed.data.pendingId,
       parsed.data.confirmed,
       parsed.data.modifications,
+      parsed.data.letterShown === true,
     );
   }
 

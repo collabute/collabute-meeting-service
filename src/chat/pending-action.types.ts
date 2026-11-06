@@ -208,15 +208,35 @@ export interface PendingChromeClick {
      */
     draft?: ChromeClickDraft;
     /**
-     * The draft's hash, kept even when `draft` was dropped (too big, bad
-     * text, not Gmail) so confirm still sends `approvedDraftHash`.
+     * The draft's hash, set only with `draft` (never for one that was dropped
+     * as too big, the wrong shape or not on Gmail). Keeping it doesn't make it
+     * approvable: confirm sends it as `approvedDraftHash`, which tells the
+     * extension the user saw this exact email, only when the draft was shown,
+     * that is when `letterBuilt` is set and the desktop's confirm says
+     * `letterShown`. Any other confirm of a click with draft info leaves
+     * Send to the user.
      */
     draftHash?: string;
     /**
-     * Why the extension read no draft (e.g. "too-large"): a code matching
+     * Set by the voice turn once it built a Letter from `draft` and sent it
+     * to the desktop. Half of "shown": the desktop's `letterShown` is the
+     * other half.
+     */
+    letterBuilt?: boolean;
+    /**
+     * Why there's no draft (e.g. "too-large"), from the extension or from
+     * the server dropping the one it sent: a code matching
      * [a-z-]{1,40}, logged by the voice turn and never shown to the model.
+     * On its own it doesn't make the click a Gmail Send: the extension
+     * skips the draft by itself only for clicks that aren't one ("not-send").
      */
     draftSkipped?: string;
+    /**
+     * The extension sent a draft and the server dropped it (too large, the
+     * wrong shape, not on Gmail): a Send nobody can be shown, so confirm
+     * leaves it to the user like a kept draft that wasn't shown.
+     */
+    draftDropped?: boolean;
   };
 }
 
@@ -368,6 +388,21 @@ export const RETIRED_PENDING_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 export const RETIRED_PENDING_ACTION_MESSAGE =
   "Collabute tasks are no longer supported, so this wasn't done. Ask Flow again to do it in Linear.";
+
+/**
+ * A confirmed Flow in Chrome Send whose email the user wasn't shown in a
+ * Letter: the server doesn't ask the extension to press it.
+ */
+export const CHROME_SEND_LEFT_TO_USER_MESSAGE =
+  "I can't show you that email here, so I won't press Send. Press Send in Gmail yourself.";
+
+/**
+ * For the model, when a paused Gmail Send can never be shown in a Letter on
+ * this path (text chat, a background job, a dropped draft): nothing is
+ * offered for an OK.
+ */
+export const CHROME_SEND_LEFT_TO_USER_FOR_MODEL =
+  "This Send is for an email in Gmail, and the user can't be shown that email here, so Flow in Chrome won't press it. Do not retry or ask for an OK. Tell the user the email is ready in Gmail and they need to press Send themselves.";
 
 export const PENDING_ACTION_TTL_SECONDS = 300; // 5 minutes
 export const PENDING_ACTION_KEY_PREFIX = 'pending:action:';

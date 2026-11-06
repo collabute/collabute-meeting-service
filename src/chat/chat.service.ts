@@ -247,6 +247,8 @@ import {
   PENDING_ACTION_KEY_PREFIX,
   RETIRED_PENDING_ACTIONS,
   RETIRED_PENDING_ACTION_MESSAGE,
+  CHROME_SEND_LEFT_TO_USER_FOR_MODEL,
+  CHROME_SEND_LEFT_TO_USER_MESSAGE,
   CODING_AGENT_PROVIDERS,
   parseCodingAgentProvider,
 } from './pending-action.types';
@@ -281,6 +283,14 @@ const CLIENT_HISTORY_MAX_MESSAGES = 20;
 const DELETED_HOME_CHAT_KEY_PREFIX = 'chat:deleted:';
 const DELETED_HOME_CHAT_TTL_SECONDS = 7 * 24 * 60 * 60;
 const CLIENT_HISTORY_MAX_MESSAGE_LENGTH = 4000;
+/** SET KEYS[1] to ARGV[2] only if it still holds ARGV[1], keeping its TTL. */
+const SET_IF_UNCHANGED_KEEP_TTL_SCRIPT = `
+  if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+  local ttl = redis.call("PTTL", KEYS[1])
+  if ttl <= 0 then return 0 end
+  redis.call("SET", KEYS[1], ARGV[2], "PX", ttl)
+  return 1
+`;
 
 interface VercelBillingChargeNormalized {
   date: string;
@@ -387,6 +397,8 @@ interface ChatToolSessionContext {
   macAgents?: MacAgentsPresence | null;
   /** Set only for runs whose stream timeouts leave room for a 3-minute generation. */
   artifacts?: ChatArtifactToolContext;
+  /** See ReplayChatOptions.letterSurfaces. */
+  letterSurfaces?: boolean;
   /**
    * Flow may message the user's inbox (notifyUser): background jobs and
    * scheduled runs only, never a live chat. See offersNotifyUser.
@@ -444,6 +456,12 @@ interface ReplayChatOptions {
    * screen for a voice turn); it taints the turn for memory writes.
    */
   untrustedInput?: string | null;
+  /**
+   * A voice turn whose desktop draws surfaces: the only caller that may
+   * show a Letter for a paused Gmail Send. Anywhere else such a Send is left
+   * to the user straight away instead of asking for an OK that can't press it.
+   */
+  letterSurfaces?: boolean;
 }
 
 const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
@@ -2334,6 +2352,7 @@ export class ChatService {
       unattended: unattendedRun,
       untrustedInput,
       macAgents,
+      letterSurfaces: replayOptions?.letterSurfaces === true,
     };
     const allToolsForRouting = this.buildTools(
       userContext,
@@ -2613,6 +2632,7 @@ export class ChatService {
       untrustedInput,
       memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
       macAgents,
+      letterSurfaces: replayOptions?.letterSurfaces === true,
     };
     const allTools = this.buildTools(
       userContext,
@@ -4829,7 +4849,10 @@ export class ChatService {
         maxWaitMs: clientTools.longRunning ? undefined : SHORT_RUN_BROWSER_WAIT_MS,
         // In the user's Chrome, Send/Submit clicks become an approval.
         prepareCommitClick: chrome
-          ? (click) => this.prepareChromeClick(userContext, click)
+          ? (click) =>
+              this.prepareChromeClick(userContext, click, {
+                letterSurfaces: sessionContext?.letterSurfaces === true,
+              })
           : undefined,
       });
       for (const [toolName, tool] of Object.entries(browserTools)) {
@@ -6235,6 +6258,54 @@ export class ChatService {
     return draftSkippedFrom(pending.payload.draftSkipped) ?? null;
   }
 
+  /**
+   * Records on a paused Chrome click that the voice turn built a Letter from
+   * its draft and is sending it to the desktop: half of what lets confirm
+   * forward the draft's hash. Updated in place and only if unchanged, keeping
+   * the action's TTL. False when it's missing, expired, another user's, not
+   * a Chrome click, has no draft, holds a draft other than the one the Letter
+   * was built from (`letterDraftHash`), or changed meanwhile: then no Letter.
+   */
+  async markChromeClickLetterBuilt(
+    pendingId: string,
+    userContext: UserContext,
+    letterDraftHash: string,
+  ): Promise<boolean> {
+    if (!letterDraftHash) return false;
+    if (!pendingId || !this.redis.isAvailable()) return false;
+    const key = `${PENDING_ACTION_KEY_PREFIX}${pendingId}`;
+    const raw = await this.redis.get(key);
+    if (!raw) return false;
+    let pending: PendingAction;
+    try {
+      pending = JSON.parse(raw) as PendingAction;
+    } catch {
+      return false;
+    }
+    if (
+      !pending ||
+      pending.action !== 'chrome_click' ||
+      pending.userId !== userContext.userId ||
+      pending.organizationId !== userContext.organizationId ||
+      !pending.payload.draft ||
+      // The hash confirm would forward must be the Letter's draft's.
+      (pending.payload.draftHash ?? pending.payload.draft.hash) !== letterDraftHash
+    ) {
+      return false;
+    }
+    if (pending.payload.letterBuilt === true) return true;
+    const marked: PendingChromeClick = {
+      ...pending,
+      payload: { ...pending.payload, letterBuilt: true },
+    };
+    const updated = await this.redis.evalScript(
+      SET_IF_UNCHANGED_KEEP_TTL_SCRIPT,
+      [key],
+      [raw, JSON.stringify(marked)],
+    );
+    return updated === 1;
+  }
+
   /** Holds a job's committing click in the cloud browser for the user's OK. */
   /**
    * Flow in Chrome: a send/submit click waits for the user's OK. The notch,
@@ -6243,7 +6314,21 @@ export class ChatService {
   private async prepareChromeClick(
     userContext: UserContext,
     click: PendingChromeClick['payload'],
+    { letterSurfaces = false }: { letterSurfaces?: boolean } = {},
   ): Promise<Record<string, unknown>> {
+    // A Gmail Send that can never be shown in a Letter here (text chat, a
+    // background job, a draft the server dropped): an OK couldn't press it,
+    // so none is asked for. A voice turn with surfaces may build a Letter.
+    if (click.draftDropped === true || (click.draft && !letterSurfaces)) {
+      return {
+        type: 'chrome_click',
+        requiresConfirmation: false,
+        sendLeftToUser: true,
+        untrustedPageContent: { label: click.label, url: click.url },
+        error: CHROME_SEND_LEFT_TO_USER_FOR_MODEL,
+        message: CHROME_SEND_LEFT_TO_USER_FOR_MODEL,
+      };
+    }
     const pendingId = createId();
     const pending: PendingChromeClick = {
       action: 'chrome_click',
@@ -6277,11 +6362,24 @@ export class ChatService {
     };
   }
 
-  /** The user OK'd a Flow in Chrome click: the extension presses it now. */
+  /**
+   * The user OK'd a Flow in Chrome click: the extension presses it now. A
+   * Gmail Send the extension paused on its draft is pressed only with
+   * `approvedDraftHash`, and that is sent only for a draft the user was
+   * shown: a kept draft whose Letter the voice turn built (`letterBuilt`)
+   * and the desktop says was on screen for the yes (`letterShown`). Any
+   * other confirm of a click with draft info (text chat, the model's
+   * confirmAction, a refused Letter, a plain card, an older desktop, a
+   * dropped draft) leaves Send to the user without calling the extension.
+   */
   private async executeChromeClick(
     userContext: UserContext,
     click: PendingChromeClick['payload'],
+    letterShown = false,
   ): Promise<Record<string, unknown>> {
+    const leftToUser = this.chromeClickSendLeftToUser(click, letterShown);
+    if (leftToUser) return leftToUser;
+    const approvedDraftHash = this.chromeClickApprovedDraftHash(click, letterShown);
     if (!this.browserExtension || !(await this.browserExtension.isOnline(userContext.userId))) {
       return {
         type: 'chrome_click_executed',
@@ -6289,8 +6387,6 @@ export class ChatService {
         error: "Your browser isn't connected to Flow right now. Open it and try again.",
       };
     }
-    // Actions stored before `draftHash` existed carry the hash in the draft.
-    const approvedDraftHash = click.draftHash ?? click.draft?.hash;
     const outcome = await this.clientToolBridge.call({
       userId: userContext.userId,
       organizationId: userContext.organizationId,
@@ -6321,6 +6417,41 @@ export class ChatService {
       };
     }
     return { type: 'chrome_click_executed', success: true, label: click.label, url: result.url };
+  }
+
+  /**
+   * The draft hash confirm forwards: only for a kept draft whose Letter was
+   * built (`letterBuilt`) and on screen for the yes (`letterShown`).
+   */
+  private chromeClickApprovedDraftHash(
+    click: PendingChromeClick['payload'],
+    letterShown: boolean,
+  ): string | undefined {
+    // Actions stored before `draftHash` existed carry the hash in the draft.
+    const draftHash = click.draft ? (click.draftHash ?? click.draft.hash) : undefined;
+    return draftHash && click.letterBuilt === true && letterShown ? draftHash : undefined;
+  }
+
+  /**
+   * The non-retryable "press Send yourself" result for a confirm of a Gmail
+   * Send that wasn't shown (a kept draft without an approved hash, or a
+   * draft the server dropped), or null. A `draftSkipped` code from the
+   * extension alone ("not-send") is a click that isn't a Gmail Send, and is
+   * pressed with approvedLabel as before.
+   */
+  private chromeClickSendLeftToUser(
+    click: PendingChromeClick['payload'],
+    letterShown: boolean,
+  ): Record<string, unknown> | null {
+    const gmailSend = click.draft !== undefined || click.draftDropped === true;
+    if (!gmailSend || this.chromeClickApprovedDraftHash(click, letterShown)) return null;
+    return {
+      type: 'chrome_click_executed',
+      success: false,
+      sendLeftToUser: true,
+      error: CHROME_SEND_LEFT_TO_USER_MESSAGE,
+      message: CHROME_SEND_LEFT_TO_USER_MESSAGE,
+    };
   }
 
   private async prepareCloudBrowserClick(
@@ -6984,12 +7115,13 @@ export class ChatService {
     pendingId: string,
     confirmed: boolean,
     modifications?: Record<string, unknown>,
+    letterShown = false,
   ): Promise<Record<string, unknown>> {
-    return this.executeConfirmAction(userContext, {
-      pendingId,
-      confirmed,
-      modifications: modifications ?? {},
-    });
+    return this.executeConfirmAction(
+      userContext,
+      { pendingId, confirmed, modifications: modifications ?? {} },
+      letterShown,
+    );
   }
 
   private async tryGenerateFollowUpSuggestions(
@@ -7270,9 +7402,14 @@ export class ChatService {
     };
   }
 
+  /**
+   * `letterShown` is the desktop's word that its Letter for this pendingId
+   * was on screen for the yes; it never comes from the model's arguments.
+   */
   private async executeConfirmAction(
     userContext: UserContext,
     args: Record<string, unknown>,
+    letterShown = false,
   ): Promise<Record<string, unknown>> {
     const pendingId = String(args.pendingId ?? '').trim();
     const confirmed = args.confirmed === true;
@@ -7376,7 +7513,12 @@ export class ChatService {
         executionAttemptStarted = true;
       };
 
-      const result = await this.executePendingActionOnce(userContext, args, startExecutionAttempt);
+      const result = await this.executePendingActionOnce(
+        userContext,
+        args,
+        startExecutionAttempt,
+        letterShown,
+      );
       const outcome = this.classifyConfirmationOutcome(result, confirmed);
       let continuation = this.buildConfirmationContinuation(
         pendingId,
@@ -7572,6 +7714,8 @@ export class ChatService {
       result.type === 'connect_prompt' ||
       result.type === 'access_prompt' ||
       result.disabled === true ||
+      // A Send left to the user: nothing was pressed, and asking again won't press it.
+      result.sendLeftToUser === true ||
       (result.type === 'company_brain_executed' &&
         result.action === 'remove' &&
         result.status !== 'removed')
@@ -7672,6 +7816,7 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
     onBeforeMutation?: () => Promise<void>,
+    letterShown = false,
   ): Promise<Record<string, unknown>> {
     const pendingId = String(args.pendingId ?? '').trim();
     const confirmed = args.confirmed === true;
@@ -7769,8 +7914,13 @@ export class ChatService {
     }
 
     if (pending.action === 'chrome_click') {
+      // Refused before anything runs: no execution attempt is recorded and
+      // the action isn't used up, so a stray confirm (the model's, in the
+      // same voice turn) doesn't spoil the user's yes on the Letter.
+      const leftToUser = this.chromeClickSendLeftToUser(pending.payload, letterShown);
+      if (leftToUser) return this.withOptionalAutonomyMetadata(leftToUser, autonomyDecision, false);
       await onBeforeMutation?.();
-      const result = await this.executeChromeClick(userContext, pending.payload);
+      const result = await this.executeChromeClick(userContext, pending.payload, letterShown);
       return this.withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
     }
     if (pending.action === 'cloud_browser_click') {
