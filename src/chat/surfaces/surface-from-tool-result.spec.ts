@@ -2,9 +2,11 @@ import { Logger } from '@nestjs/common';
 import { PENDING_ACTION_TTL_SECONDS, type ChromeClickDraft } from '../pending-action.types';
 import {
   letterSourceLabel,
+  letterTitle,
   parseRecipient,
   surfaceFromToolResult,
 } from './surface-from-tool-result';
+import type { SurfaceLanguage } from './surface-language';
 import { FlowSurfaceSchema, MAX_LABEL } from './surface.schema';
 
 const NOW = Date.parse('2026-11-05T08:00:00.000Z');
@@ -464,12 +466,70 @@ describe('surfaceFromToolResult', () => {
     ])('still refuses %s', (_case, overrides) => {
       expect(surfaceFromToolResult(clickResult(), draft(overrides), ctx)).toBeNull();
     });
+
+    it.each([
+      ['a blank To beside a Cc', { to: ['  '], cc: ['c@x.co'] }],
+      ['an empty To beside a Cc', { to: [''], cc: ['c@x.co'] }],
+      ['a blank Cc beside a To', { cc: ['\t'] }],
+      ['a blank Bcc entry', { bcc: ['me@x.co', ' '] }],
+      ['a number in To', { to: [42], cc: ['c@x.co'] }],
+      ['null in Cc', { cc: [null] }],
+      ['an object in Bcc', { bcc: [{ address: 'me@x.co' }] }],
+    ])('refuses a letter with %s rather than leaving it out', (_case, overrides) => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const stored = draft(overrides as unknown as Partial<ChromeClickDraft>);
+      expect(surfaceFromToolResult(clickResult(), stored, ctx)).toBeNull();
+      expect(warn).toHaveBeenCalledWith('Letter surface refused: a blank or malformed recipient');
+      warn.mockRestore();
+    });
+  });
+
+  describe('letterTitle', () => {
+    const LRI = '\u2066';
+    const PDI = '\u2069';
+    const many = (address: string) => [{ address }, { address: 'b@x.co' }, { address: 'c@x.co' }];
+
+    it('is the full title without a limit, or when it fits', () => {
+      expect(letterTitle(many('a@x.co'), 'en')).toBe('Send to a@x.co and 2 others?');
+      expect(letterTitle(many('a@x.co'), 'en', 28)).toBe('Send to a@x.co and 2 others?');
+      expect(letterTitle([], 'en')).toBe('Send to ?');
+    });
+
+    it('keeps the end of the address after an ellipsis', () => {
+      expect(letterTitle(many('ali.rezaei@northwind.co'), 'en', 40)).toBe(
+        'Send to \u2026zaei@northwind.co and 2 others?',
+      );
+      expect(letterTitle(many('ali.rezaei@northwind.co'), 'fa', 40)).toBe(
+        `ارسال به ${LRI}\u2026i@northwind.co${PDI} و ۲ نفر دیگر؟`,
+      );
+      expect(letterTitle(many('ali.rezaei@northwind.co'), 'ar', 40)).toBe(
+        `إرسال إلى ${LRI}\u2026@northwind.co${PDI} وشخصين آخرين؟`,
+      );
+    });
+
+    it('never starts the kept end on half a surrogate pair', () => {
+      const title = letterTitle([{ address: `${'\u{1F600}'.repeat(30)}@x.co` }], 'en', 30);
+      // 30 leaves 20 UTF-16 units for the end, which would start on half an emoji.
+      expect(title).toBe(`Send to \u2026${'\u{1F600}'.repeat(7)}@x.co?`);
+      expect(title.length).toBeLessThanOrEqual(30);
+    });
+
+    it.each(['en', 'fa', 'ar'] as const)(
+      'stays within the limit with balanced isolates in %s',
+      (language) => {
+        for (let length = 1; length <= 520; length += 13) {
+          const title = letterTitle(many(`${'a'.repeat(length)}@x.co`), language, 60);
+          expect(title.length).toBeLessThanOrEqual(60);
+          expect(title.split(LRI).length).toBe(title.split(PDI).length);
+        }
+      },
+    );
   });
 
   describe('in Persian and Arabic', () => {
-    const FSI = '\u2068';
+    const LRI = '\u2066';
     const PDI = '\u2069';
-    const iso = (text: string) => `${FSI}${text}${PDI}`;
+    const iso = (text: string) => `${LRI}${text}${PDI}`;
     const fa = { ...ctx, language: 'fa' as const };
     const ar = { ...ctx, language: 'ar' as const };
 
@@ -482,8 +542,8 @@ describe('surfaceFromToolResult', () => {
 
       const arSurface = surfaceFromToolResult(clickResult(), draft({ subject: '' }), ar);
       expect(arSurface?.fallback).toEqual({ title: `إرسال إلى ${iso('a@x.co')}؟` });
-      expect(arSurface?.done).toEqual({ title: `أُرسلت إلى ${iso('a@x.co')}` });
-      expect(arSurface?.source).toEqual({ label: `قُرئت من ${iso('mail.google.com')}` });
+      expect(arSurface?.done).toEqual({ title: `تم الإرسال إلى ${iso('a@x.co')}` });
+      expect(arSurface?.source).toEqual({ label: `مأخوذة من ${iso('mail.google.com')}` });
       expect(arSurface?.actions.map((action) => action.label)).toEqual(['Cancel', 'Send']);
       expect(FlowSurfaceSchema.safeParse(faSurface).success).toBe(true);
       expect(FlowSurfaceSchema.safeParse(arSurface).success).toBe(true);
@@ -530,12 +590,12 @@ describe('surfaceFromToolResult', () => {
       });
       expect(
         surfaceFromToolResult(clickResult(), draft({ from: 'sales@northwind.co' }), ar)?.source,
-      ).toEqual({ label: `من ${iso('sales@northwind.co')} · قُرئت من ${iso('mail.google.com')}` });
+      ).toEqual({ label: `من ${iso('sales@northwind.co')} · مأخوذة من ${iso('mail.google.com')}` });
     });
 
     describe.each([
       ['fa' as const, 'از ', ' · خوانده‌شده از ', 'خوانده‌شده از '],
-      ['ar' as const, 'من ', ' · قُرئت من ', 'قُرئت من '],
+      ['ar' as const, 'من ', ' · مأخوذة من ', 'مأخوذة من '],
     ])('the %s source line', (language, from, readFromAfter, readFromAlone) => {
       const host = 'mail.google.com';
       const full = (address: string) => `${from}${iso(address)}${readFromAfter}${iso(host)}`;
@@ -584,12 +644,15 @@ describe('surfaceFromToolResult', () => {
     });
 
     it('reads an unknown language as English', () => {
-      expect(letterSourceLabel(undefined, 'mail.google.com', 'en')).toBe(
+      const german = 'de' as SurfaceLanguage;
+      expect(letterSourceLabel(undefined, 'mail.google.com', german)).toBe(
         'Read from mail.google.com',
       );
-      expect(surfaceFromToolResult(clickResult(), draft(), ctx)?.fallback.title).toBe(
-        'Send to a@x.co?',
-      );
+      const surface = surfaceFromToolResult(clickResult(), draft(), { ...ctx, language: german });
+      expect(surface?.fallback.title).toBe('Send to a@x.co?');
+      expect(surface?.done?.title).toBe('Sent to a@x.co');
+      expect(surface?.source).toEqual({ label: 'Read from mail.google.com' });
+      expect(letterTitle([{ address: 'a@x.co' }], german)).toBe('Send to a@x.co?');
     });
   });
 });

@@ -222,7 +222,7 @@ describe('VoiceTurnService surfaces', () => {
     );
     const ui = events.find((event) => event.type === 'ui');
     expect(ui?.type === 'ui' && ui.surface.fallback.title).toBe(
-      'ارسال به \u2068ali@northwind.co\u2069؟',
+      'ارسال به \u2066ali@northwind.co\u2069؟',
     );
     expect(ui?.type === 'ui' && ui.surface.actions.map((action) => action.label)).toEqual([
       'Cancel',
@@ -230,8 +230,8 @@ describe('VoiceTurnService surfaces', () => {
     ]);
     expect(events.at(-1)).toMatchObject({
       type: 'reply',
-      spoken: 'این پیش‌نویس است. بفرستم؟',
-      title: 'ارسال به \u2068ali@northwind.co\u2069؟',
+      spoken: 'پیش‌نویس آماده است. بفرستمش؟',
+      title: 'ارسال به \u2066ali@northwind.co\u2069؟',
     });
   });
 

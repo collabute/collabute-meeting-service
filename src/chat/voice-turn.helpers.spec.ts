@@ -277,7 +277,7 @@ describe('voice turn helpers', () => {
       expect(readsSurfaceAloud('I drafted "Deck for Friday". Send it?', surface)).toBe(true);
       expect(readsSurfaceAloud('Sending to ali@northwind.co. OK?', surface)).toBe(true);
       expect(readsSurfaceAloud("Here's the draft to Ali. Send it?", surface)).toBe(false);
-      expect(readsSurfaceAloud('این پیش‌نویس است. بفرستم؟', surface)).toBe(false);
+      expect(readsSurfaceAloud('پیش‌نویس آماده است. بفرستمش؟', surface)).toBe(false);
     });
 
     it('ignores recipients that are not real addresses', () => {
@@ -320,19 +320,84 @@ describe('voice turn helpers', () => {
 
     it('says the on-screen line in Persian and Arabic', () => {
       expect(fallbackSpokenReply('A long answer.', true, surface, 'fa').spoken).toBe(
-        'این پیش‌نویس است. بفرستم؟',
+        'پیش‌نویس آماده است. بفرستمش؟',
       );
       expect(fallbackSpokenReply('A long answer.', true, surface, 'ar').spoken).toBe(
         'هذه هي المسودة. هل أرسلها؟',
       );
       expect(surfaceSpokenReply(surface, false, 'fa').spoken).toBe('روی صفحه‌تان است.');
-      expect(surfaceSpokenReply(surface, false, 'ar').spoken).toBe('إنها على شاشتك.');
+      expect(surfaceSpokenReply(surface, false, 'ar').spoken).toBe('إنها معروضة على شاشتك.');
       expect(surfaceSpokenReply(surface, false).spoken).toBe("It's on your screen.");
     });
 
     it('gives no detail for a letter with an empty subject', () => {
       const untitled = { ...surface, fallback: { title: surface.fallback.title } };
       expect(surfaceSpokenReply(untitled, true).detail).toBe('');
+    });
+
+    describe.each([
+      ['en' as const, 'Send to ', ' and 2 others?'],
+      ['fa' as const, 'ارسال به ', ' و ۲ نفر دیگر؟'],
+      ['ar' as const, 'إرسال إلى ', ' وشخصين آخرين؟'],
+    ])('a long address in the %s title', (language, before, after) => {
+      const LRI = '\u2066';
+      const PDI = '\u2069';
+      const isolated = language !== 'en';
+      const letter = (address: string) =>
+        surfaceFromToolResult(
+          {
+            result: {
+              type: 'chrome_click',
+              pendingId: 'pa_1',
+              requiresConfirmation: true,
+              hasDraft: true,
+            },
+          },
+          {
+            site: 'gmail',
+            from: '',
+            to: [address, 'b@x.co'],
+            cc: ['c@x.co'],
+            bcc: [],
+            subject: 'Deck for Friday',
+            body: 'B',
+            hash: 'h1',
+          },
+          { conversationId: 'conv_1', language },
+        )!;
+      const wrap = (address: string) => (isolated ? `${LRI}${address}${PDI}` : address);
+
+      it('keeps the end of the address, closes its isolate and keeps the count', () => {
+        const address = `${'ali.rezaei.'.repeat(8)}@northwind.co`;
+        const surface = letter(address);
+        expect(surface.fallback.title).toBe(`${before}${wrap(address)}${after}`);
+        const { title } = surfaceSpokenReply(surface, true, language);
+        // What's left of 60 after the fixed words, the isolate and the ellipsis.
+        const kept = 60 - `${before}${wrap('\u2026')}${after}`.length;
+        expect(title).toBe(`${before}${wrap(`\u2026${address.slice(-kept)}`)}${after}`);
+        expect(title).toHaveLength(60);
+        expect(address.slice(-kept)).toMatch(/@northwind\.co$/);
+      });
+
+      it('balances the isolates and stays within 60 for any length', () => {
+        for (let length = 10; length <= 300; length += 7) {
+          const { title } = surfaceSpokenReply(
+            letter(`${'a'.repeat(length)}@northwind.co`),
+            false,
+            language,
+          );
+          expect(title.length).toBeLessThanOrEqual(60);
+          expect(title.endsWith(after)).toBe(true);
+          expect(title.split(LRI).length - 1).toBe(isolated ? 1 : 0);
+          expect(title.split(PDI).length - 1).toBe(isolated ? 1 : 0);
+          if (isolated) expect(title.indexOf(LRI)).toBeLessThan(title.indexOf(PDI));
+        }
+      });
+
+      it('leaves a title that fits as it is', () => {
+        const surface = letter('ali@northwind.co');
+        expect(surfaceSpokenReply(surface, true, language).title).toBe(surface.fallback.title);
+      });
     });
 
     it('keeps the old lines when there is no surface', () => {

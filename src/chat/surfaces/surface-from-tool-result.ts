@@ -7,7 +7,7 @@ import {
   type LetterData,
   type SurfaceRecipient,
 } from './surface.schema';
-import { LETTER_COPY, type SurfaceLanguage } from './surface-language';
+import { LETTER_COPY, surfaceLanguage, type SurfaceLanguage } from './surface-language';
 
 const logger = new Logger('SurfaceFromToolResult');
 
@@ -99,10 +99,43 @@ function recipientSummary(recipients: SurfaceRecipient[], language: SurfaceLangu
   return LETTER_COPY[language].recipients(first.address, rest.length);
 }
 
-function stringList(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-    : [];
+/**
+ * The letter's "Send to …?" title. With `maxLength`, a title over it keeps
+ * the end of the first address after an ellipsis, so the domain stays
+ * visible, rather than being cut anywhere: the address's isolate is always
+ * closed and "and N others" always kept.
+ */
+export function letterTitle(
+  recipients: SurfaceRecipient[],
+  language: SurfaceLanguage,
+  maxLength = Infinity,
+): string {
+  const copy = LETTER_COPY[surfaceLanguage(language)];
+  const [first, ...rest] = recipients;
+  const titleFor = (address: string) =>
+    copy.sendTo(first ? copy.recipients(address, rest.length) : '');
+  const address = first?.address ?? '';
+  const over = titleFor(address).length - maxLength;
+  if (over <= 0) return titleFor(address);
+  // One character of the room goes to the ellipsis.
+  let end = address.slice(Math.min(address.length, over + 1));
+  // Never start on the second half of a surrogate pair.
+  if (/^[\uDC00-\uDFFF]/.test(end)) end = end.slice(1);
+  return titleFor(`\u2026${end}`);
+}
+
+/**
+ * A recipient list's strings, [] when there is no list, or null when any
+ * entry is blank or not a string: dropping it would show a letter that
+ * leaves out where the email really goes (a blank To beside a Cc would read
+ * as Cc only).
+ */
+function recipientList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return [];
+  const list = value.filter(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0,
+  );
+  return list.length === value.length ? list : null;
 }
 
 function letterSize(data: LetterData): 'card' | 'sheet' {
@@ -132,7 +165,7 @@ export function letterSourceLabel(
   host: string | undefined,
   language: SurfaceLanguage = 'en',
 ): string {
-  const labels = LETTER_COPY[language].sourceLabels(address, host);
+  const labels = LETTER_COPY[surfaceLanguage(language)].sourceLabels(address, host);
   // The last label is "read from <host>" alone, short for any host we know.
   return labels.find((label) => label.length <= MAX_LABEL) ?? labels[labels.length - 1];
 }
@@ -169,9 +202,12 @@ function letterSurface(
   const pendingId = typeof record.pendingId === 'string' ? record.pendingId : '';
   if (!pendingId) return null;
 
-  const to = parseRecipients(stringList(draft.to));
-  const cc = parseRecipients(stringList(draft.cc));
-  const bcc = parseRecipients(stringList(draft.bcc));
+  const lists = [draft.to, draft.cc, draft.bcc].map(recipientList);
+  if (lists.some((list) => list === null)) {
+    logger.warn('Letter surface refused: a blank or malformed recipient');
+    return null;
+  }
+  const [to, cc, bcc] = lists.map((list) => parseRecipients(list ?? []));
   const subject = typeof draft.subject === 'string' ? draft.subject : '';
   // A draft without `from` came from an extension that didn't read it (or
   // was stored before it did): its text isn't shown, the hash still guards
@@ -195,7 +231,8 @@ function letterSurface(
     return null;
   }
   const host: string | undefined = DRAFT_SITE_HOSTS[draft.site];
-  const language = ctx.language ?? 'en';
+  // Anything but a known language is English.
+  const language = surfaceLanguage(ctx.language);
   const copy = LETTER_COPY[language];
   const data: LetterData = {
     to,
@@ -206,7 +243,8 @@ function letterSurface(
   };
 
   const now = ctx.now ?? Date.now();
-  const who = recipientSummary([...to, ...cc, ...bcc], language);
+  const recipients = [...to, ...cc, ...bcc];
+  const who = recipientSummary(recipients, language);
   // An empty subject leaves the second line out rather than showing a blank.
   const detail = data.subject.trim() ? { detail: data.subject } : {};
   const candidate = {
@@ -224,7 +262,7 @@ function letterSurface(
     ],
     // The alias the email goes out as, shown by its address.
     source: { label: letterSourceLabel(from?.address, host, language) },
-    fallback: { title: copy.sendTo(who), ...detail },
+    fallback: { title: letterTitle(recipients, language), ...detail },
     expiresAt: new Date(now + PENDING_ACTION_TTL_SECONDS * 1000).toISOString(),
     done: { title: copy.sentTo(who), ...detail },
   };

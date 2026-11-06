@@ -15,12 +15,14 @@ export function surfaceLanguage(value: unknown): SurfaceLanguage {
 }
 
 /**
- * Wraps text that reads left to right (an address, a host) in a first
- * strong isolate (U+2068 … U+2069), so it keeps its own order inside a
- * right-to-left line and doesn't pull the words around it out of place.
+ * Wraps text that reads left to right (an address, a host) in a
+ * left-to-right isolate (U+2066 … U+2069), so it keeps its own order inside
+ * a right-to-left line and doesn't pull the words around it out of place.
+ * Not a first strong isolate: an address like "علي@evil.co" would then take
+ * its direction from the Arabic and read backwards.
  */
 export function isolate(text: string): string {
-  return `⁨${text}⁩`;
+  return `\u2066${text}\u2069`;
 }
 
 const PERSIAN_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
@@ -78,9 +80,9 @@ const ARABIC: LetterCopy = {
     return `${isolate(first)} و${localDigits(others, ARABIC_DIGITS)} آخرين`;
   },
   sendTo: (who) => `إرسال إلى ${who}؟`,
-  sentTo: (who) => `أُرسلت إلى ${who}`,
+  sentTo: (who) => `تم الإرسال إلى ${who}`,
   sourceLabels: (address, host) => {
-    const readFrom = `قُرئت من ${host ? isolate(host) : 'الصفحة'}`;
+    const readFrom = `مأخوذة من ${host ? isolate(host) : 'الصفحة'}`;
     if (!address) return [readFrom];
     const from = `من ${isolate(address)}`;
     return [`${from} · ${readFrom}`, from, readFrom];
@@ -104,13 +106,13 @@ export const SURFACE_SPOKEN: Record<
     showing: "It's on your screen.",
   },
   fa: {
-    draftConfirm: 'این پیش‌نویس است. بفرستم؟',
+    draftConfirm: 'پیش‌نویس آماده است. بفرستمش؟',
     confirm: 'روی صفحه‌تان است. ادامه بدهم؟',
     showing: 'روی صفحه‌تان است.',
   },
   ar: {
     draftConfirm: 'هذه هي المسودة. هل أرسلها؟',
-    confirm: 'إنها على شاشتك. هل أتابع؟',
-    showing: 'إنها على شاشتك.',
+    confirm: 'إنها معروضة على شاشتك. هل أتابع؟',
+    showing: 'إنها معروضة على شاشتك.',
   },
 };

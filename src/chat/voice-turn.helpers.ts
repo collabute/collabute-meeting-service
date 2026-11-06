@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { activeTabPromptTitle, activeTabPromptUrl } from './client-tools/browser-tools';
+import { letterTitle } from './surfaces/surface-from-tool-result';
 import type { FlowSurface } from './surfaces/surface.schema';
 import { SURFACE_SPOKEN, surfaceLanguage, type SurfaceLanguage } from './surfaces/surface-language';
 
@@ -191,10 +192,16 @@ export function directSpokenReply(
   };
 }
 
+/** The spoken reply's title, as long as the other spoken titles. */
+const SPOKEN_TITLE_MAX = 60;
+
 /**
  * What Sarah says when the content is on screen: refer to it rather than
  * read it, in the desktop's language. Used when the line can't come from
- * the answer or the summarizer.
+ * the answer or the summarizer. A letter's title too long for the line
+ * shortens its address, never cutting through it: a cut there would leave
+ * the address's isolate open (swallowing whatever a client puts after the
+ * title) and drop "and N others".
  */
 export function surfaceSpokenReply(
   surface: FlowSurface,
@@ -202,10 +209,17 @@ export function surfaceSpokenReply(
   language: SurfaceLanguage = 'en',
 ): z.infer<typeof SpokenReplySchema> {
   const draft = surface.template === 'letter';
-  const lines = SURFACE_SPOKEN[language];
+  const known = surfaceLanguage(language);
+  const lines = SURFACE_SPOKEN[known];
+  let { title } = surface.fallback;
+  if (title.length > SPOKEN_TITLE_MAX) {
+    const { data } = surface;
+    const recipients = [...data.to, ...(data.cc ?? []), ...(data.bcc ?? [])];
+    title = letterTitle(recipients, known, SPOKEN_TITLE_MAX);
+  }
   return {
     spoken: needsConfirmation ? (draft ? lines.draftConfirm : lines.confirm) : lines.showing,
-    title: surface.fallback.title.slice(0, 60),
+    title,
     detail: surface.fallback.detail?.slice(0, 120) ?? '',
   };
 }
