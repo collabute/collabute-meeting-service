@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
 import { z } from 'zod';
 import type {
@@ -5,6 +6,7 @@ import type {
   ToolExecuteOptions,
   ToolModelContentPart,
 } from '../../ai/vercel-ai.service';
+import type { ChromeClickDraft } from '../pending-action.types';
 import { screenshotFor, stashScreenshot } from './browser-screenshots';
 import type { ClientToolBridge } from './client-tool-bridge.service';
 import {
@@ -112,7 +114,76 @@ export interface BrowserToolContext {
     ref: string;
     label: string;
     url: string;
+    draft?: ChromeClickDraft;
+    draftHash?: string;
+    /** Why the extension read no draft: a sanitized code, never page text. */
+    draftSkipped?: string;
   }) => Promise<Record<string, unknown>>;
+}
+
+const draftAddresses = z.array(z.string().max(1_000)).max(100);
+const draftHash = z.string().min(1).max(256);
+
+/**
+ * The draft a needsApproval browserClick may carry (Flow in Chrome, Gmail).
+ * It is page content, so it is checked here and kept out of the model's view.
+ */
+export const ChromeClickDraftSchema = z.object({
+  site: z.literal('gmail'),
+  /** The send-as alias; "" when the compose has no From field. */
+  from: z.string().max(1_000),
+  to: draftAddresses,
+  cc: draftAddresses,
+  bcc: draftAddresses,
+  subject: z.string().max(1_000),
+  body: z.string().max(100_000),
+  hash: draftHash,
+}) satisfies z.ZodType<ChromeClickDraft>;
+
+/**
+ * What a click result's draft leaves for the pending action. `draftHash` is
+ * kept whenever the extension sent a well-formed hash, so confirm still
+ * sends `approvedDraftHash` and the extension refuses a changed draft.
+ * `draft`, the text the user is shown, is kept only when it validates and
+ * the click's own URL is https://mail.google.com; the extension's `site`
+ * alone isn't trusted. Without `draft` there is no letter (`hasDraft` false).
+ */
+export interface ChromeClickDraftResult {
+  draft?: ChromeClickDraft;
+  draftHash?: string;
+}
+
+function isGmailUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname === 'mail.google.com';
+  } catch {
+    return false;
+  }
+}
+
+const logger = new Logger('BrowserTools');
+
+/** A `draftSkipped` code: lowercase letters and hyphens, 1 to 40 characters. */
+const DRAFT_SKIPPED_CODE = /^[a-z-]{1,40}$/;
+
+/**
+ * The extension's reason for reading no draft on a pause, or undefined. It
+ * is meant to be a short content-free code; anything else is dropped, so no
+ * page text can ride along in it. It is only logged, never shown to the model.
+ */
+export function draftSkippedFrom(value: unknown): string | undefined {
+  return typeof value === 'string' && DRAFT_SKIPPED_CODE.test(value) ? value : undefined;
+}
+
+/** The draft and hash from a click result; either may be missing or dropped. */
+export function chromeClickDraftFrom(value: unknown, clickUrl: string): ChromeClickDraftResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const hash = draftHash.safeParse((value as Record<string, unknown>).hash);
+  if (!hash.success) return {};
+  const parsed = ChromeClickDraftSchema.safeParse(value);
+  if (!parsed.success || !isGmailUrl(clickUrl)) return { draftHash: hash.data };
+  return { draft: parsed.data, draftHash: hash.data };
 }
 
 /**
@@ -424,12 +495,27 @@ export function buildBrowserTools(
     }
     const result = asRecord(outcome.result);
     if (name === 'browserClick' && result.needsApproval === true && context.prepareCommitClick) {
-      return context.prepareCommitClick({
+      // A malformed draft's text is dropped but its hash is kept; the click
+      // still waits for the OK either way.
+      const url = String(result.url ?? '');
+      const { draft, draftHash } = chromeClickDraftFrom(result.draft, url);
+      const draftSkipped = draftSkippedFrom(result.draftSkipped);
+      const paused = await context.prepareCommitClick({
         tabId: String(result.tabId ?? ''),
         ref: String(result.ref ?? ''),
         label: String(result.label ?? '').slice(0, 200),
-        url: String(result.url ?? ''),
+        url,
+        ...(draft ? { draft } : {}),
+        ...(draftHash ? { draftHash } : {}),
+        ...(draftSkipped ? { draftSkipped } : {}),
       });
+      // One line per paused click, on every path (chat, voice, jobs, local
+      // agents): the sanitized code only, no page text. The model's result
+      // doesn't carry it.
+      if (draftSkipped && paused.requiresConfirmation === true) {
+        logger.log(`Chrome Send paused without a Letter: ${draftSkipped}`);
+      }
+      return paused;
     }
     return FRAMERS[name](result);
   };
@@ -537,7 +623,11 @@ export function buildBrowserTools(
       }),
       execute: (args: unknown, options?: ToolExecuteOptions) => {
         // Only the user's approval may press a send/submit control.
-        const { approvedLabel: _never, ...input } = stripUndefined(args) as Record<string, unknown>;
+        const {
+          approvedLabel: _never,
+          approvedDraftHash: _neverHash,
+          ...input
+        } = stripUndefined(args) as Record<string, unknown>;
         return run('browserClick', input, options);
       },
     },

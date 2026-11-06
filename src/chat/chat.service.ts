@@ -172,6 +172,7 @@ import {
   buildBrowserAgentPromptSection,
   buildBrowserTools,
   buildConnectChromeTool,
+  draftSkippedFrom,
   getSupportedBrowserCapability,
   isBrowserToolName,
   matchBrowserIntent,
@@ -230,6 +231,7 @@ import {
   type PendingConnectorToolCall,
   type PendingCloudBrowserClick,
   type PendingChromeClick,
+  type ChromeClickDraft,
   type PendingCreateNotionPage,
   type PendingUpdateNotionPage,
   type PendingIngestCompanyBrain,
@@ -6182,6 +6184,57 @@ export class ChatService {
     };
   }
 
+  /**
+   * The draft a pending Flow in Chrome Send click will send, exactly as the
+   * extension read it and stored for confirm. The tool_result a stream yields
+   * never carries it (it's page content, kept from the model), so a surface
+   * with a Send button is built from this. Null when it's missing, expired,
+   * another user's or organization's, not a Chrome click, or has no draft.
+   */
+  async storedChromeClickDraft(
+    pendingId: string,
+    userContext: UserContext,
+  ): Promise<ChromeClickDraft | null> {
+    if (!pendingId || !this.redis.isAvailable()) return null;
+    const pending = await this.redis.getJSON<PendingAction>(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+    );
+    if (
+      !pending ||
+      pending.action !== 'chrome_click' ||
+      pending.userId !== userContext.userId ||
+      pending.organizationId !== userContext.organizationId
+    ) {
+      return null;
+    }
+    return pending.payload.draft ?? null;
+  }
+
+  /**
+   * The extension's reason for reading no draft on a paused Chrome click
+   * ("too-large", …), for the voice turn's log. Re-checked against the
+   * [a-z-]{1,40} code shape on the way out. Null when there is none, or the
+   * action is missing, expired, another user's or not a Chrome click.
+   */
+  async storedChromeClickDraftSkipped(
+    pendingId: string,
+    userContext: UserContext,
+  ): Promise<string | null> {
+    if (!pendingId || !this.redis.isAvailable()) return null;
+    const pending = await this.redis.getJSON<PendingAction>(
+      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
+    );
+    if (
+      !pending ||
+      pending.action !== 'chrome_click' ||
+      pending.userId !== userContext.userId ||
+      pending.organizationId !== userContext.organizationId
+    ) {
+      return null;
+    }
+    return draftSkippedFrom(pending.payload.draftSkipped) ?? null;
+  }
+
   /** Holds a job's committing click in the cloud browser for the user's OK. */
   /**
    * Flow in Chrome: a send/submit click waits for the user's OK. The notch,
@@ -6189,7 +6242,7 @@ export class ChatService {
    */
   private async prepareChromeClick(
     userContext: UserContext,
-    click: { tabId: string; ref: string; label: string; url: string },
+    click: PendingChromeClick['payload'],
   ): Promise<Record<string, unknown>> {
     const pendingId = createId();
     const pending: PendingChromeClick = {
@@ -6217,6 +6270,9 @@ export class ChatService {
       site,
       // The label comes from the page.
       untrustedPageContent: { label: click.label, url: click.url },
+      // The draft's text stays out: it's page content. The voice turn reads
+      // it from the stored action to show it.
+      hasDraft: click.draft !== undefined,
       message: `Pressing "${click.label.slice(0, 80)}" on ${site} needs the user's OK. It has NOT happened yet. Stop and ask in one short sentence what it will do (e.g. "Send it to Boardy?"). Never say it's sent, done or prepared elsewhere.`,
     };
   }
@@ -6233,14 +6289,23 @@ export class ChatService {
         error: "Your browser isn't connected to Flow right now. Open it and try again.",
       };
     }
+    // Actions stored before `draftHash` existed carry the hash in the draft.
+    const approvedDraftHash = click.draftHash ?? click.draft?.hash;
     const outcome = await this.clientToolBridge.call({
       userId: userContext.userId,
       organizationId: userContext.organizationId,
       conversationId: `confirm:${click.tabId}`,
       toolCallId: createId(),
       name: 'browserClick',
-      // Only this path sets approvedLabel; the model's browserClick can't.
-      arguments: { tabId: click.tabId, ref: click.ref, approvedLabel: click.label },
+      // Only this path sets approvedLabel and approvedDraftHash; the model's
+      // browserClick can't. With the hash, the extension refuses the click if
+      // the draft changed after the user saw it.
+      arguments: {
+        tabId: click.tabId,
+        ref: click.ref,
+        approvedLabel: click.label,
+        ...(approvedDraftHash ? { approvedDraftHash } : {}),
+      },
       timeoutMs: 30_000,
       emit: this.browserExtension.emitter(userContext.userId),
     });

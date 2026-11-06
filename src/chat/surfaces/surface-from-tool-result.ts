@@ -1,0 +1,231 @@
+import { Logger } from '@nestjs/common';
+import { PENDING_ACTION_TTL_SECONDS, type ChromeClickDraft } from '../pending-action.types';
+import {
+  FlowSurfaceSchema,
+  MAX_LABEL,
+  type FlowSurface,
+  type LetterData,
+  type SurfaceRecipient,
+} from './surface.schema';
+
+const logger = new Logger('SurfaceFromToolResult');
+
+export interface SurfaceContext {
+  conversationId: string;
+  /** Defaults to Date.now(); fixed in tests. */
+  now?: number;
+  /**
+   * The lowest revision to use, so a second preview in the same second
+   * still morphs over the first.
+   */
+  minRevision?: number;
+}
+
+/** Over any of these, a letter opens as a scrolling sheet instead of a card. */
+const CARD_MAX_BODY_CHARS = 400;
+const CARD_MAX_BODY_LINES = 8;
+const CARD_MAX_RECIPIENTS = 3;
+
+const ADDRESS = /^[^\s@<>]+@[^\s@<>]+$/;
+const LOOKS_LIKE_ADDRESS = /[^\s@<>]+@[^\s@<>]+/;
+
+/** Unicode format (Cf) and control (Cc) characters: invisible, or they reorder text. */
+const FORMAT_OR_CONTROL = /[\p{Cf}\p{Cc}]/u;
+/** Bidi embeddings, overrides and isolates: they can make text read backwards. */
+const DIRECTION_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/;
+/** Controls plus direction controls; ZWNJ and the like stay, Persian names need them. */
+const NAME_HIDDEN = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u;
+
+/**
+ * An address the chip can show as is: no invisible or reordering
+ * characters, and an ASCII domain (no lookalike letters from other scripts).
+ */
+function isShowableAddress(address: string): boolean {
+  if (FORMAT_OR_CONTROL.test(address)) return false;
+  const at = address.lastIndexOf('@');
+  const domain = at >= 0 ? address.slice(at + 1) : '';
+  return /^[\x21-\x7e]*$/.test(domain);
+}
+
+/**
+ * Parses one recipient string as the email will be sent. `Name <addr>` gives
+ * a name and the address in the brackets; anything else is used whole as the
+ * address, so the chip always shows what the email really goes to. A display
+ * name that itself looks like an address is dropped: it could only mislead
+ * ("ceo@bank.com" <someone@else.co>). Returns null when the recipient can't
+ * be shown honestly: an address with a format or control character (U+200B,
+ * U+202E, …) or a non-ASCII domain, or a name with a control or direction
+ * override. The caller then builds no letter, and the user gets the plain
+ * confirmation instead of a chip that hides where the email goes.
+ */
+export function parseRecipient(raw: string): SurfaceRecipient | null {
+  const value = raw.trim();
+  const match = /^(.*?)\s*<([^<>]*)>$/.exec(value);
+  if (!match) return isShowableAddress(value) ? { address: value } : null;
+  const address = match[2].trim();
+  const name = match[1]
+    .trim()
+    .replace(/^"(.*)"$/s, '$1')
+    .trim();
+  if (!ADDRESS.test(address) || /[<>]/.test(name)) {
+    return isShowableAddress(value) ? { address: value } : null;
+  }
+  if (!isShowableAddress(address) || NAME_HIDDEN.test(name)) return null;
+  if (!name || LOOKS_LIKE_ADDRESS.test(name)) return { address };
+  return { name, address };
+}
+
+/** Every recipient parsed, or null if any can't be shown. */
+function parseRecipients(list: string[]): SurfaceRecipient[] | null {
+  const parsed = list.map(parseRecipient);
+  return parsed.every((recipient): recipient is SurfaceRecipient => recipient !== null)
+    ? parsed
+    : null;
+}
+
+/**
+ * Who the title names: the first recipient by address, never by display
+ * name (a draft can say "Mom <x@evil.co>"), plus how many others there are
+ * across to, cc and bcc. Addresses are at most 500 characters and drafts
+ * at most 300 recipients, so the title stays within the schema's line.
+ */
+function recipientSummary(recipients: SurfaceRecipient[]): string {
+  const [first, ...rest] = recipients;
+  if (!first) return '';
+  if (!rest.length) return first.address;
+  return `${first.address} and ${rest.length} ${rest.length === 1 ? 'other' : 'others'}`;
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
+}
+
+function letterSize(data: LetterData): 'card' | 'sheet' {
+  const recipients = data.to.length + (data.cc?.length ?? 0) + (data.bcc?.length ?? 0);
+  const lines = data.body.split(/\r\n|\r|\n/).length;
+  return data.body.length > CARD_MAX_BODY_CHARS ||
+    lines > CARD_MAX_BODY_LINES ||
+    recipients > CARD_MAX_RECIPIENTS
+    ? 'sheet'
+    : 'card';
+}
+
+/** Where each draft site's text was read, for the surface's source line. */
+const DRAFT_SITE_HOSTS: Record<ChromeClickDraft['site'], string> = {
+  gmail: 'mail.google.com',
+};
+
+/**
+ * The letter's source line, within the label limit. A long sender address
+ * drops the "read from" part, and one too long even alone drops the sender,
+ * rather than failing the whole letter or cutting the address.
+ */
+export function letterSourceLabel(address: string | undefined, host: string): string {
+  const readFrom = `Read from ${host}`;
+  if (!address) return readFrom;
+  const full = `From ${address} · read from ${host}`;
+  if (full.length <= MAX_LABEL) return full;
+  const sender = `From ${address}`;
+  return sender.length <= MAX_LABEL ? sender : readFrom;
+}
+
+/**
+ * The surface for a prepared action's tool result, or null when there's
+ * nothing to show (or it doesn't validate, in which case the turn keeps
+ * today's text card). No model call. A Flow in Chrome Send click becomes a
+ * letter built from `storedDraft`, the draft stored with its pending action
+ * for confirm; the tool result never carries the draft's text, and nothing
+ * in the result or the model's prose goes into the letter. Text is copied
+ * as plain data; nothing in it can add actions or change the template.
+ */
+export function surfaceFromToolResult(
+  toolResult: { name?: string; result: unknown } | undefined,
+  storedDraft: ChromeClickDraft | null | undefined,
+  ctx: SurfaceContext,
+): FlowSurface | null {
+  const result = toolResult?.result;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
+  const record = result as Record<string, unknown>;
+  if (record.type === 'chrome_click' && storedDraft) {
+    return letterSurface(record, storedDraft, ctx);
+  }
+  return null;
+}
+
+function letterSurface(
+  record: Record<string, unknown>,
+  draft: ChromeClickDraft,
+  ctx: SurfaceContext,
+): FlowSurface | null {
+  if (record.requiresConfirmation !== true || record.error) return null;
+  const pendingId = typeof record.pendingId === 'string' ? record.pendingId : '';
+  if (!pendingId) return null;
+
+  const to = parseRecipients(stringList(draft.to));
+  const cc = parseRecipients(stringList(draft.cc));
+  const bcc = parseRecipients(stringList(draft.bcc));
+  const subject = typeof draft.subject === 'string' ? draft.subject : '';
+  // A draft without `from` came from an extension that didn't read it (or
+  // was stored before it did): its text isn't shown, the hash still guards
+  // the click.
+  if (typeof draft.from !== 'string') {
+    logger.warn('Letter surface refused: the draft has no From field');
+    return null;
+  }
+  // "" means the compose had no From field to read.
+  const from = draft.from.trim() ? parseRecipient(draft.from) : undefined;
+  // Hidden characters in who or what: no letter, the plain confirmation instead.
+  if (
+    !to ||
+    !cc ||
+    !bcc ||
+    from === null ||
+    DIRECTION_CONTROLS.test(subject) ||
+    /\p{Cc}/u.test(subject)
+  ) {
+    logger.warn('Letter surface refused: hidden characters in a sender, recipient or the subject');
+    return null;
+  }
+  const host = DRAFT_SITE_HOSTS[draft.site] ?? 'the page';
+  const data: LetterData = {
+    to,
+    ...(cc.length ? { cc } : {}),
+    ...(bcc.length ? { bcc } : {}),
+    subject,
+    body: typeof draft.body === 'string' ? draft.body : '',
+  };
+
+  const now = ctx.now ?? Date.now();
+  const who = recipientSummary([...to, ...cc, ...bcc]);
+  const candidate = {
+    v: 1,
+    id: `srf_email_${ctx.conversationId || pendingId}`,
+    revision: Math.max(Math.floor(now / 1000), ctx.minRevision ?? 1),
+    template: 'letter',
+    size: letterSize(data),
+    state: 'waiting',
+    accent: 'auto',
+    data,
+    actions: [
+      { id: 'cancel', label: 'Cancel', style: 'secondary', kind: 'cancel', pendingId },
+      { id: 'confirm', label: 'Send', style: 'primary', kind: 'confirm', pendingId },
+    ],
+    // The alias the email goes out as, shown by its address.
+    source: { label: letterSourceLabel(from?.address, host) },
+    fallback: { title: `Send to ${who}?`, detail: data.subject },
+    expiresAt: new Date(now + PENDING_ACTION_TTL_SECONDS * 1000).toISOString(),
+    done: { title: `Sent to ${who}`, detail: data.subject },
+  };
+
+  const parsed = FlowSurfaceSchema.safeParse(candidate);
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join('; ');
+    logger.warn(`Letter surface failed validation, using the text card: ${issues}`);
+    return null;
+  }
+  return parsed.data;
+}

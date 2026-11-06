@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { activeTabPromptTitle, activeTabPromptUrl } from './client-tools/browser-tools';
+import type { FlowSurface } from './surfaces/surface.schema';
 
 export const VoiceTurnSchema = z.object({
   transcript: z.string().trim().min(1).max(4_000),
@@ -13,6 +14,11 @@ export const VoiceTurnSchema = z.object({
       selectedText: z.string().max(4_000).optional(),
     })
     .optional(),
+  /**
+   * The desktop draws surfaces (`ui` events). Only then may a turn send
+   * them or shape its spoken reply around one; older clients omit it.
+   */
+  surfaces: z.boolean().optional(),
 });
 
 export type VoiceTurnInput = z.infer<typeof VoiceTurnSchema>;
@@ -40,6 +46,11 @@ export type VoiceTurnEvent =
   | { type: 'status'; text: string }
   /** A short line Sarah says while the agent works, e.g. "Checking your calendar." */
   | { type: 'say'; text: string }
+  /**
+   * A rich interface for the notch, sent as soon as the tool result is in
+   * and before the reply. Older desktops ignore it and draw the reply.
+   */
+  | { type: 'ui'; surface: FlowSurface }
   | {
       type: 'reply';
       conversationId: string;
@@ -119,7 +130,9 @@ export function pendingConfirmationFrom(
 export function fallbackSpokenReply(
   answer: string,
   needsConfirmation: boolean,
+  surface?: FlowSurface | null,
 ): z.infer<typeof SpokenReplySchema> {
+  if (surface) return surfaceSpokenReply(surface, needsConfirmation);
   const plain = answer
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
@@ -145,9 +158,12 @@ export function fallbackSpokenReply(
 export function directSpokenReply(
   answer: string,
   needsConfirmation: boolean,
+  surface?: FlowSurface | null,
 ): z.infer<typeof SpokenReplySchema> | null {
   const text = answer.trim();
   if (!text) return null;
+  // With a surface on screen, a short answer that repeats it needs condensing.
+  if (surface && readsSurfaceAloud(text, surface)) return null;
   const isList = /^\s*([-*•]|\d+[.)])\s/m.test(text);
   if (isList || /\|.*\||```|https?:\/\/|\]\(/.test(text)) return null;
   const plain = text
@@ -162,6 +178,71 @@ export function directSpokenReply(
     title: firstSentence.replace(/[.!?]$/, '').slice(0, 60),
     detail: '',
   };
+}
+
+/**
+ * What Sarah says when the content is on screen: refer to it rather than
+ * read it. Used when the line can't come from the answer or the summarizer.
+ */
+export function surfaceSpokenReply(
+  surface: FlowSurface,
+  needsConfirmation: boolean,
+): z.infer<typeof SpokenReplySchema> {
+  const draft = surface.template === 'letter';
+  return {
+    spoken: needsConfirmation
+      ? draft
+        ? "Here's the draft. Send it?"
+        : "It's on your screen. Should I go ahead?"
+      : "It's on your screen.",
+    title: surface.fallback.title.slice(0, 60),
+    detail: surface.fallback.detail?.slice(0, 120) ?? '',
+  };
+}
+
+function normalizeForMatch(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function words(value: string): string[] {
+  return value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/** Five words in a row from the body counts as reading it out. */
+const QUOTED_RUN_WORDS = 5;
+
+function wordRuns(list: string[], size: number): Set<string> {
+  const runs = new Set<string>();
+  for (let i = 0; i + size <= list.length; i += 1) runs.add(list.slice(i, i + size).join(' '));
+  return runs;
+}
+
+/** Shorter than this, an address would match almost any spoken line. */
+const MIN_MATCHED_ADDRESS_CHARS = 4;
+
+/**
+ * True when a spoken line repeats what the surface already shows: the
+ * subject, an address, or a run of the body's words. A recipient that isn't
+ * a real address (no @, or a few characters, e.g. "a" from a malformed To)
+ * is ignored, or it would match nearly every line.
+ */
+export function readsSurfaceAloud(spoken: string, surface: FlowSurface): boolean {
+  const said = normalizeForMatch(spoken);
+  if (!said) return false;
+  const { data } = surface;
+  const addresses = [...data.to, ...(data.cc ?? []), ...(data.bcc ?? [])]
+    .map((r) => normalizeForMatch(r.address))
+    .filter((address) => address.includes('@') && address.length >= MIN_MATCHED_ADDRESS_CHARS);
+  const subject = normalizeForMatch(data.subject);
+  if (subject.length >= 4 && said.includes(subject)) return true;
+  if (addresses.some((address) => said.includes(address))) return true;
+  const saidWords = words(spoken);
+  const bodyWords = words(data.body);
+  if (bodyWords.length < QUOTED_RUN_WORDS) {
+    return bodyWords.length > 1 && ` ${saidWords.join(' ')} `.includes(` ${bodyWords.join(' ')} `);
+  }
+  const bodyRuns = wordRuns(bodyWords, QUOTED_RUN_WORDS);
+  return [...wordRuns(saidWords, QUOTED_RUN_WORDS)].some((run) => bodyRuns.has(run));
 }
 
 const CONNECTABLE_ACTIONS = new Set(['connect', 'reconnect']);
