@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { activeTabPromptTitle, activeTabPromptUrl } from './client-tools/browser-tools';
+import { letterTitle } from './surfaces/surface-from-tool-result';
 import type { FlowSurface } from './surfaces/surface.schema';
+import { SURFACE_SPOKEN, surfaceLanguage, type SurfaceLanguage } from './surfaces/surface-language';
 
 export const VoiceTurnSchema = z.object({
   transcript: z.string().trim().min(1).max(4_000),
@@ -19,9 +21,18 @@ export const VoiceTurnSchema = z.object({
    * them or shape its spoken reply around one; older clients omit it.
    */
   surfaces: z.boolean().optional(),
+  /**
+   * The desktop's UI language, for the words the server writes on a surface
+   * and the fixed line spoken with it: "en", "fa" or "ar". Anything else,
+   * or nothing, is English; an unknown value never fails the request.
+   */
+  language: z.unknown().optional().transform(surfaceLanguage),
 });
 
-export type VoiceTurnInput = z.infer<typeof VoiceTurnSchema>;
+/** A parsed voice turn; `language` may be left out when built directly (English). */
+export type VoiceTurnInput = Omit<z.infer<typeof VoiceTurnSchema>, 'language'> & {
+  language?: SurfaceLanguage;
+};
 
 /** A prepared action waiting for the user's yes (POST /chat/confirm-action). */
 export interface VoicePendingConfirmation {
@@ -131,8 +142,9 @@ export function fallbackSpokenReply(
   answer: string,
   needsConfirmation: boolean,
   surface?: FlowSurface | null,
+  language: SurfaceLanguage = 'en',
 ): z.infer<typeof SpokenReplySchema> {
-  if (surface) return surfaceSpokenReply(surface, needsConfirmation);
+  if (surface) return surfaceSpokenReply(surface, needsConfirmation, language);
   const plain = answer
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
@@ -180,22 +192,34 @@ export function directSpokenReply(
   };
 }
 
+/** The spoken reply's title, as long as the other spoken titles. */
+const SPOKEN_TITLE_MAX = 60;
+
 /**
  * What Sarah says when the content is on screen: refer to it rather than
- * read it. Used when the line can't come from the answer or the summarizer.
+ * read it, in the desktop's language. Used when the line can't come from
+ * the answer or the summarizer. A letter's title too long for the line
+ * shortens its address, never cutting through it: a cut there would leave
+ * the address's isolate open (swallowing whatever a client puts after the
+ * title) and drop "and N others".
  */
 export function surfaceSpokenReply(
   surface: FlowSurface,
   needsConfirmation: boolean,
+  language: SurfaceLanguage = 'en',
 ): z.infer<typeof SpokenReplySchema> {
   const draft = surface.template === 'letter';
+  const known = surfaceLanguage(language);
+  const lines = SURFACE_SPOKEN[known];
+  let { title } = surface.fallback;
+  if (title.length > SPOKEN_TITLE_MAX) {
+    const { data } = surface;
+    const recipients = [...data.to, ...(data.cc ?? []), ...(data.bcc ?? [])];
+    title = letterTitle(recipients, known, SPOKEN_TITLE_MAX);
+  }
   return {
-    spoken: needsConfirmation
-      ? draft
-        ? "Here's the draft. Send it?"
-        : "It's on your screen. Should I go ahead?"
-      : "It's on your screen.",
-    title: surface.fallback.title.slice(0, 60),
+    spoken: needsConfirmation ? (draft ? lines.draftConfirm : lines.confirm) : lines.showing,
+    title,
     detail: surface.fallback.detail?.slice(0, 120) ?? '',
   };
 }

@@ -143,6 +143,31 @@ describe('FlowSurfaceSchema', () => {
     }
   });
 
+  it('accepts an empty subject or body, and a letter only to Cc or Bcc', () => {
+    const empty = withChange((s) => Object.assign(s.data, { subject: '', body: '' }));
+    const ccOnly = withChange((s) =>
+      Object.assign(s.data, { to: [], cc: [{ address: 'c@x.co' }] }),
+    );
+    const bccOnly = withChange((s) =>
+      Object.assign(s.data, { to: [], cc: [], bcc: [{ address: 'b@x.co' }] }),
+    );
+    for (const surface of [empty, ccOnly, bccOnly]) {
+      expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+    }
+  });
+
+  it('rejects a letter with no recipient in to, cc or bcc, or no to list at all', () => {
+    const none = withChange((s) => Object.assign(s.data, { to: [], cc: [], bcc: [] }));
+    const noTo = withChange((s) => {
+      delete (s.data as { to?: unknown }).to;
+      Object.assign(s.data, { cc: [{ address: 'c@x.co' }] });
+    });
+    const tooLong = withChange((s) => (s.data.subject = 'x'.repeat(1_001)));
+    for (const surface of [none, noTo, tooLong]) {
+      expect(FlowSurfaceSchema.safeParse(surface).success).toBe(false);
+    }
+  });
+
   it('rejects a revision that is not a positive integer', () => {
     for (const revision of [0, -1, 1.5]) {
       const surface = withChange((s) => (s.revision = revision));

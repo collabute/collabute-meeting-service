@@ -322,23 +322,47 @@ describe('buildBrowserTools', () => {
       expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draft, draftHash: 'sha256:abc' });
     });
 
+    // The hash goes with the text: forwarding it as approvedDraftHash would
+    // let the user OK an email they were never shown, and the extension
+    // would press it.
     it.each([
-      ['another site', { ...draft, site: 'outlook' }],
-      ['no from (an extension that does not read it)', { ...draft, from: undefined }],
-      ['a from that is not text', { ...draft, from: ['sam@collabute.ai'] }],
-      ['a from over 1,000 characters', { ...draft, from: 'f'.repeat(1_001) }],
-      ['a recipient that is not text', { ...draft, to: [{ address: 'a@x.co' }] }],
-      ['no cc list', { ...draft, cc: undefined }],
-      ['a body that is not text', { ...draft, body: 42 }],
       ['a body over 100,000 characters', { ...draft, body: 'x'.repeat(100_001) }],
       ['a subject over 1,000 characters', { ...draft, subject: 's'.repeat(1_001) }],
+      ['a from over 1,000 characters', { ...draft, from: 'f'.repeat(1_001) }],
+      ['an address over 1,000 characters', { ...draft, cc: ['a'.repeat(1_001)] }],
       [
         'over 100 recipients',
         { ...draft, to: Array.from({ length: 101 }, (_, i) => `u${i}@x.co`) },
       ],
-    ])('drops the text of a draft with %s but keeps its hash for confirm', async (_case, bad) => {
+    ])('drops a draft with %s and its hash, as too-large', async (_case, bad) => {
       const { prepareCommitClick } = await clickWith({ draft: bad });
-      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draftHash: 'sha256:abc' });
+      expect(prepareCommitClick).toHaveBeenCalledWith({
+        ...click,
+        draftSkipped: 'too-large',
+        draftDropped: true,
+      });
+    });
+
+    it.each([
+      ['another site', { ...draft, site: 'outlook' }],
+      ['no from (an extension that does not read it)', { ...draft, from: undefined }],
+      ['a from that is not text', { ...draft, from: ['sam@collabute.ai'] }],
+      ['a recipient that is not text', { ...draft, to: [{ address: 'a@x.co' }] }],
+      ['no cc list', { ...draft, cc: undefined }],
+      ['a body that is not text', { ...draft, body: 42 }],
+      ['a missing hash', { ...draft, hash: undefined }],
+      ['an empty hash', { ...draft, hash: '' }],
+      ['a hash that is not text', { ...draft, hash: 42 }],
+      ['a hash over 256 characters', { ...draft, hash: 'h'.repeat(257) }],
+      ['a string', 'draft'],
+      ['an array', [draft]],
+    ])('drops a draft with %s and its hash, as bad-shape', async (_case, bad) => {
+      const { prepareCommitClick } = await clickWith({ draft: bad });
+      expect(prepareCommitClick).toHaveBeenCalledWith({
+        ...click,
+        draftSkipped: 'bad-shape',
+        draftDropped: true,
+      });
     });
 
     it.each([
@@ -348,23 +372,43 @@ describe('buildBrowserTools', () => {
       ['a userinfo trick', 'https://mail.google.com@evil.co/'],
       ['a URL that does not parse', 'mail.google.com'],
     ])(
-      'drops the text but keeps the hash when the click is on %s, whatever site says',
+      'drops the draft and its hash when the click is on %s, whatever site says',
       async (_case, url) => {
         const { prepareCommitClick } = await clickWith({ draft, url });
-        expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, url, draftHash: 'sha256:abc' });
+        expect(prepareCommitClick).toHaveBeenCalledWith({
+          ...click,
+          url,
+          draftSkipped: 'not-gmail',
+          draftDropped: true,
+        });
       },
     );
 
+    it("prefers its own reason for a dropped draft over the extension's", async () => {
+      const { prepareCommitClick } = await clickWith({
+        draft: { ...draft, body: 'x'.repeat(100_001) },
+        draftSkipped: 'compose-not-found',
+      });
+      expect(prepareCommitClick).toHaveBeenCalledWith({
+        ...click,
+        draftSkipped: 'too-large',
+        draftDropped: true,
+      });
+    });
+
     it.each([
-      ['a missing hash', { ...draft, hash: undefined }],
-      ['an empty hash', { ...draft, hash: '' }],
-      ['a hash that is not text', { ...draft, hash: 42 }],
-      ['a hash over 256 characters', { ...draft, hash: 'h'.repeat(257) }],
-      ['a string', 'draft'],
-      ['an array', [draft]],
-    ])('drops a draft with %s and keeps the click', async (_case, bad) => {
-      const { prepareCommitClick } = await clickWith({ draft: bad });
-      expect(prepareCommitClick).toHaveBeenCalledWith(click);
+      ['a body of exactly 100,000 characters', { ...draft, body: 'x'.repeat(100_000) }],
+      [
+        'exactly 100 recipients',
+        { ...draft, to: Array.from({ length: 100 }, (_, i) => `u${i}@x.co`) },
+      ],
+    ])('keeps a draft with %s, and its hash', async (_case, edge) => {
+      const { prepareCommitClick } = await clickWith({ draft: edge });
+      expect(prepareCommitClick).toHaveBeenCalledWith({
+        ...click,
+        draft: edge,
+        draftHash: 'sha256:abc',
+      });
     });
 
     it('sends no draft when an older extension sends none', async () => {
@@ -388,6 +432,13 @@ describe('buildBrowserTools', () => {
         ...click,
         draftSkipped: 'compose-not-found',
       });
+    });
+
+    // The extension's own skip ("not-send" for a Settings save) isn't a
+    // dropped draft: the click isn't a Gmail Send.
+    it('does not mark an extension-reported skip as a dropped draft', async () => {
+      const { prepareCommitClick } = await clickWith({ draftSkipped: 'not-send' });
+      expect(prepareCommitClick).toHaveBeenCalledWith({ ...click, draftSkipped: 'not-send' });
     });
 
     it.each([
@@ -467,6 +518,13 @@ describe('buildBrowserTools', () => {
       expect(draftSkippedFrom('a'.repeat(40))).toBe('a'.repeat(40));
       expect(draftSkippedFrom('-')).toBe('-');
     });
+
+    it.each(['too-large', 'not-gmail', 'bad-shape', 'compose-not-found'])(
+      'accepts the draftSkipped code %s',
+      (code) => {
+        expect(draftSkippedFrom(code)).toBe(code);
+      },
+    );
 
     it('never lets the model set approvedDraftHash or approvedLabel', async () => {
       const { call } = await clickWith(
