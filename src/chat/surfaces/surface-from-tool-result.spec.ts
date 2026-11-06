@@ -1,7 +1,11 @@
 import { Logger } from '@nestjs/common';
 import { PENDING_ACTION_TTL_SECONDS, type ChromeClickDraft } from '../pending-action.types';
-import { parseRecipient, surfaceFromToolResult } from './surface-from-tool-result';
-import { FlowSurfaceSchema } from './surface.schema';
+import {
+  letterSourceLabel,
+  parseRecipient,
+  surfaceFromToolResult,
+} from './surface-from-tool-result';
+import { FlowSurfaceSchema, MAX_LABEL } from './surface.schema';
 
 const NOW = Date.parse('2026-11-05T08:00:00.000Z');
 
@@ -259,9 +263,42 @@ describe('surfaceFromToolResult', () => {
       expect(surfaceFromToolResult(clickResult(), old as ChromeClickDraft, ctx)).toBeNull();
     });
 
-    it('builds no letter when the alias is too long for the source line', () => {
-      const from = `${'s'.repeat(60)}@northwind.co`;
-      expect(surfaceFromToolResult(clickResult(), draft({ from }), ctx)).toBeNull();
+    // "From " is 5 characters and " · read from mail.google.com" is 28, so
+    // the full line fits an address of up to 47 and "From <addr>" up to 75.
+    const addressOf = (length: number) =>
+      `${'s'.repeat(length - '@northwind.co'.length)}@northwind.co`;
+
+    it('keeps the full source line for an address that just fits', () => {
+      const from = addressOf(47);
+      const label = surfaceFromToolResult(clickResult(), draft({ from }), ctx)?.source?.label;
+      expect(label).toBe(`From ${from} · read from mail.google.com`);
+      expect(label).toHaveLength(MAX_LABEL);
+    });
+
+    it('drops "read from" when the address is too long for the full line', () => {
+      for (const length of [48, 60, 75]) {
+        const from = addressOf(length);
+        const surface = surfaceFromToolResult(clickResult(), draft({ from }), ctx);
+        expect(surface?.source).toEqual({ label: `From ${from}` });
+        expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+      }
+    });
+
+    it('drops the sender when even "From <addr>" is too long', () => {
+      const from = `Northwind Sales <${addressOf(76)}>`;
+      const surface = surfaceFromToolResult(clickResult(), draft({ from }), ctx);
+      expect(surface?.source).toEqual({ label: 'Read from mail.google.com' });
+      expect(FlowSurfaceSchema.safeParse(surface).success).toBe(true);
+    });
+  });
+
+  describe('letterSourceLabel', () => {
+    it('never goes over the label limit', () => {
+      for (let length = 1; length <= 200; length += 1) {
+        const address = 'a'.repeat(length);
+        expect(letterSourceLabel(address, 'mail.google.com').length).toBeLessThanOrEqual(MAX_LABEL);
+      }
+      expect(letterSourceLabel(undefined, 'mail.google.com')).toBe('Read from mail.google.com');
     });
   });
 

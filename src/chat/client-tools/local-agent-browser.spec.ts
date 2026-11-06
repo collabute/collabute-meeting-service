@@ -179,6 +179,11 @@ describe('runLocalAgentBrowserCall', () => {
         name: 'browserClick',
         confirm: { tabId: 't1', ref: 'e4', label: 'Send', ...extra },
       });
+    const pauseIdOf = (out: unknown): string => {
+      const id = (out as { result?: { pauseId?: unknown } }).result?.pauseId;
+      if (typeof id !== 'string') throw new Error('no pauseId in the paused result');
+      return id;
+    };
 
     it('presses the confirmed click with the hash from the pause', async () => {
       const { deps: d, calls } = deps([held(), pressed]);
@@ -188,7 +193,7 @@ describe('runLocalAgentBrowserCall', () => {
       expect(JSON.stringify(paused)).not.toContain('sha256:seen');
       expect(JSON.stringify(paused)).not.toContain('ali@northwind.co');
 
-      const out = await runLocalAgentBrowserCall(d, user, confirm());
+      const out = await runLocalAgentBrowserCall(d, user, confirm({ pauseId: pauseIdOf(paused) }));
       expect(calls[1]?.arguments).toEqual({
         tabId: 't1',
         ref: 'e4',
@@ -201,8 +206,8 @@ describe('runLocalAgentBrowserCall', () => {
     it('keeps the hash of a draft whose text is malformed (no from)', async () => {
       const { from: _from, ...noFrom } = draft;
       const { deps: d, calls } = deps([held({ draft: noFrom }), pressed]);
-      await runLocalAgentBrowserCall(d, user, click());
-      await runLocalAgentBrowserCall(d, user, confirm());
+      const paused = await runLocalAgentBrowserCall(d, user, click());
+      await runLocalAgentBrowserCall(d, user, confirm({ pauseId: pauseIdOf(paused) }));
       expect(calls[1]?.arguments).toMatchObject({ approvedDraftHash: 'sha256:seen' });
     });
 
@@ -223,25 +228,63 @@ describe('runLocalAgentBrowserCall', () => {
       expect(calls[1]?.arguments).toEqual({ tabId: 't1', ref: 'e4', approvedLabel: 'Send' });
     });
 
-    it('uses the hash only for the same run, tab, ref and label', async () => {
-      const { deps: d, calls } = deps([held(), pressed, pressed, pressed]);
-      await runLocalAgentBrowserCall(d, user, click());
-      await runLocalAgentBrowserCall(d, user, confirm({}, 'other-run'));
-      await runLocalAgentBrowserCall(d, user, confirm({ ref: 'e5' }));
-      await runLocalAgentBrowserCall(d, user, confirm({ label: 'Send now' }));
+    it('uses the hash only for the same run, tab, ref, label and pause', async () => {
+      const { deps: d, calls } = deps([held(), pressed, pressed, pressed, pressed, pressed]);
+      const pauseId = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
+      await runLocalAgentBrowserCall(d, user, confirm({ pauseId }, 'other-run'));
+      await runLocalAgentBrowserCall(d, user, confirm({ pauseId, ref: 'e5' }));
+      await runLocalAgentBrowserCall(d, user, confirm({ pauseId, label: 'Send now' }));
+      await runLocalAgentBrowserCall(d, user, confirm({ pauseId: 'someotherpause' }));
+      await runLocalAgentBrowserCall(d, user, confirm());
+      expect(calls).toHaveLength(6);
       for (const call of calls.slice(1)) {
         expect(call.arguments).not.toHaveProperty('approvedDraftHash');
       }
     });
 
+    it('releases only the hash of the pause that was approved', async () => {
+      // Pause on H1, the agent edits the draft, pause again on H2.
+      const {
+        deps: d,
+        calls,
+        values,
+      } = deps([
+        held(),
+        held({ draft: { ...draft, body: 'Edited', hash: 'sha256:edited' } }),
+        pressed,
+        pressed,
+      ]);
+      const first = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
+      const second = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
+      expect(second).not.toBe(first);
+      expect(values.size).toBe(2);
+
+      // The stale first prompt carries H1, never H2; the extension refuses it
+      // because the draft on the page is now H2.
+      await runLocalAgentBrowserCall(d, user, confirm({ pauseId: first }));
+      expect(calls[2]?.arguments).toMatchObject({ approvedDraftHash: 'sha256:seen' });
+      await runLocalAgentBrowserCall(d, user, confirm({ pauseId: second }));
+      expect(calls[3]?.arguments).toMatchObject({ approvedDraftHash: 'sha256:edited' });
+    });
+
+    it('keys the held hash by user and keeps it for 15 minutes', async () => {
+      const { deps: d } = deps([held()]);
+      const pauseId = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
+      expect(d.redis.setJSON).toHaveBeenCalledWith(
+        `local-agent-click:user-1:r:t1:e4:${pauseId}`,
+        { label: 'Send', draftHash: 'sha256:seen' },
+        15 * 60,
+      );
+    });
+
     it('drops the hash after the press, and keeps it when the page changed', async () => {
       const { deps: d, values } = deps([held(), { needsApproval: true }, pressed]);
-      await runLocalAgentBrowserCall(d, user, click());
+      const pauseId = pauseIdOf(await runLocalAgentBrowserCall(d, user, click()));
       expect(values.size).toBe(1);
-      const changed = await runLocalAgentBrowserCall(d, user, confirm());
+      const changed = await runLocalAgentBrowserCall(d, user, confirm({ pauseId }));
       expect(changed).toMatchObject({ ok: false, error: { code: 'PAGE_CHANGED' } });
       expect(values.size).toBe(1);
-      await runLocalAgentBrowserCall(d, user, confirm());
+      await runLocalAgentBrowserCall(d, user, confirm({ pauseId }));
       expect(values.size).toBe(0);
     });
 
@@ -256,6 +299,7 @@ describe('runLocalAgentBrowserCall', () => {
       const { deps: d, values } = deps([held({ draft: undefined, url: 'https://x.com/' })]);
       const out = await runLocalAgentBrowserCall(d, user, click());
       expect(out).toMatchObject({ ok: true, result: { requiresConfirmation: true } });
+      expect(out.ok && out.result).not.toHaveProperty('pauseId');
       expect(values.size).toBe(0);
     });
   });

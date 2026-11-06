@@ -13,7 +13,7 @@ import { z } from 'zod';
  */
 
 const MAX_ID = 256;
-const MAX_LABEL = 80;
+export const MAX_LABEL = 80;
 const MAX_LINE = 600;
 
 const text = (max: number) => z.string().min(1).max(max);

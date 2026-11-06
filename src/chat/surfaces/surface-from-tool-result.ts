@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { PENDING_ACTION_TTL_SECONDS, type ChromeClickDraft } from '../pending-action.types';
 import {
   FlowSurfaceSchema,
+  MAX_LABEL,
   type FlowSurface,
   type LetterData,
   type SurfaceRecipient,
@@ -117,6 +118,20 @@ const DRAFT_SITE_HOSTS: Record<ChromeClickDraft['site'], string> = {
 };
 
 /**
+ * The letter's source line, within the label limit. A long sender address
+ * drops the "read from" part, and one too long even alone drops the sender,
+ * rather than failing the whole letter or cutting the address.
+ */
+export function letterSourceLabel(address: string | undefined, host: string): string {
+  const readFrom = `Read from ${host}`;
+  if (!address) return readFrom;
+  const full = `From ${address} · read from ${host}`;
+  if (full.length <= MAX_LABEL) return full;
+  const sender = `From ${address}`;
+  return sender.length <= MAX_LABEL ? sender : readFrom;
+}
+
+/**
  * The surface for a prepared action's tool result, or null when there's
  * nothing to show (or it doesn't validate, in which case the turn keeps
  * today's text card). No model call. A Flow in Chrome Send click becomes a
@@ -197,11 +212,8 @@ function letterSurface(
       { id: 'cancel', label: 'Cancel', style: 'secondary', kind: 'cancel', pendingId },
       { id: 'confirm', label: 'Send', style: 'primary', kind: 'confirm', pendingId },
     ],
-    // The alias the email goes out as, shown by its address. Too long to fit
-    // the label means no letter rather than a cut-off sender.
-    source: {
-      label: from ? `From ${from.address} · read from ${host}` : `Read from ${host}`,
-    },
+    // The alias the email goes out as, shown by its address.
+    source: { label: letterSourceLabel(from?.address, host) },
     fallback: { title: `Send to ${who}?`, detail: data.subject },
     expiresAt: new Date(now + PENDING_ACTION_TTL_SECONDS * 1000).toISOString(),
     done: { title: `Sent to ${who}`, detail: data.subject },

@@ -217,18 +217,25 @@ function wordRuns(list: string[], size: number): Set<string> {
   return runs;
 }
 
+/** Shorter than this, an address would match almost any spoken line. */
+const MIN_MATCHED_ADDRESS_CHARS = 4;
+
 /**
  * True when a spoken line repeats what the surface already shows: the
- * subject, an address, or a run of the body's words.
+ * subject, an address, or a run of the body's words. A recipient that isn't
+ * a real address (no @, or a few characters, e.g. "a" from a malformed To)
+ * is ignored, or it would match nearly every line.
  */
 export function readsSurfaceAloud(spoken: string, surface: FlowSurface): boolean {
   const said = normalizeForMatch(spoken);
   if (!said) return false;
   const { data } = surface;
-  const addresses = [...data.to, ...(data.cc ?? []), ...(data.bcc ?? [])].map((r) => r.address);
+  const addresses = [...data.to, ...(data.cc ?? []), ...(data.bcc ?? [])]
+    .map((r) => normalizeForMatch(r.address))
+    .filter((address) => address.includes('@') && address.length >= MIN_MATCHED_ADDRESS_CHARS);
   const subject = normalizeForMatch(data.subject);
   if (subject.length >= 4 && said.includes(subject)) return true;
-  if (addresses.some((address) => said.includes(normalizeForMatch(address)))) return true;
+  if (addresses.some((address) => said.includes(address))) return true;
   const saidWords = words(spoken);
   const bodyWords = words(data.body);
   if (bodyWords.length < QUOTED_RUN_WORDS) {
