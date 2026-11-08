@@ -34,9 +34,9 @@ describe('normalizeFollowUpSuggestions', () => {
   it('drops blanks and duplicates', () => {
     expect(
       normalizeFollowUpSuggestions({
-        suggestions: ['Summarize Slack', 'summarize slack', '   ', 'Open the meeting notes'],
+        suggestions: ['Summarize Linear', 'summarize linear', '   ', 'Open the meeting notes'],
       }),
-    ).toEqual(['Summarize Slack', 'Open the meeting notes']);
+    ).toEqual(['Summarize Linear', 'Open the meeting notes']);
   });
 });
 
@@ -75,5 +75,20 @@ describe('isSubstantiveFollowUpSource', () => {
         'The release failed because the signing certificate expired, so renewing it should unblock the next deployment.',
       ),
     ).toBe(true);
+  });
+});
+
+describe('Slack follow-ups', () => {
+  it('drops chips that would read Slack and keeps chips that send', () => {
+    expect(
+      normalizeFollowUpSuggestions({
+        suggestions: [
+          'Check Slack for decisions this week',
+          'Summarize #launch on Slack',
+          'Send the recap to #launch on Slack',
+          'What did we decide in standup?',
+        ],
+      }),
+    ).toEqual(['Send the recap to #launch on Slack', 'What did we decide in standup?']);
   });
 });
