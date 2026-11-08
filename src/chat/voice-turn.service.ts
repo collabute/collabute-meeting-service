@@ -202,13 +202,18 @@ export class VoiceTurnService {
     // desktop drops a letter whose pendingId isn't the confirmation's.
     const replySurface =
       surface && confirmation && confirmation.pendingId === surfacePendingId ? surface : null;
+    const written = answer.trim() || text;
+    if (!connect && !confirmation && written.trim()) {
+      mark('answer');
+      yield { type: 'answer', conversationId, text: written };
+    }
     // A missing integration decides what to say: the written answer would
     // just repeat "X isn't connected yet".
     const reply = connect
       ? connectSpokenReply(connect)
       : await this.spokenReply(
           input.transcript,
-          answer.trim() || text,
+          written,
           confirmation !== null,
           replySurface,
           input.language,
