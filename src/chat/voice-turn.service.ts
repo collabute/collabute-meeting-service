@@ -440,5 +440,9 @@ function liveCardReply(
   const direct = directSpokenReply(written, false, null);
   if (direct) return direct;
   const fallback = fallbackSpokenReply(written, false, null, language);
-  return { ...fallback, title: fallback.spoken.replace(/[.!?]$/, '').slice(0, 60) };
+  const sentence = fallback.spoken.replace(/[.!?]$/, '');
+  // At most 60 characters, cut at a word.
+  const title =
+    sentence.length <= 60 ? sentence : `${sentence.slice(0, 60).replace(/\s+\S*$/, '')}…`;
+  return { ...fallback, title };
 }
