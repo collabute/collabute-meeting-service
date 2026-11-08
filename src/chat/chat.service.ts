@@ -1609,7 +1609,7 @@ export class ChatService {
     const searchTool: ToolDefinition = {
       description:
         'Discover tools available for this request that are not already active. Call this ' +
-        'whenever the user needs a capability your active tools do not cover (Slack, Linear, ' +
+        'whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, ' +
         'Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, ' +
         "company brain, product insights, public web search, websites in the user's Chrome). Returns " +
         'matching tool names with one-line descriptions and their domain. Matching tools are ' +
@@ -9301,6 +9301,7 @@ export class ChatService {
       0,
       '- Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.',
       '- For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.',
+      '- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.',
     );
     if (capabilities.length === 1) {
       capabilities.push('- Workspace context and collaboration tools');
