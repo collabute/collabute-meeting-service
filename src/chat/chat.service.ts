@@ -123,7 +123,7 @@ import {
   PREPARE_IMPLEMENT_TASK_DESCRIPTION,
 } from './implementation-prepare';
 import { buildSignedInternalHeaders } from '../common/utils/internal-context';
-import { getInstantCasualResponse } from './casual-guard';
+import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
@@ -1177,6 +1177,14 @@ export class ChatService {
     } else if (signals.hasCodeWork && !signals.hasTicketWrite && candidates.includes('task')) {
       primaryIntent = 'task';
       routeReason = 'rule:code_work';
+    } else if (
+      candidates.length === 0 &&
+      (getInstantCasualResponse(message, null) !== null || isShortAcknowledgmentMessage(message))
+    ) {
+      // "hi", "thanks", "ok": nothing to route, so don't wait ~0.8 s on the
+      // classifier to learn that.
+      primaryIntent = 'general';
+      routeReason = 'rule:casual';
     } else if (candidates.length === 0) {
       primaryIntent = (await classify()).intent;
       routeReason = `llm_classifier:${primaryIntent}`;

@@ -1738,6 +1738,22 @@ describe('ChatService smart routing', () => {
     });
   });
 
+  it('routes greetings and acknowledgments without the classifier', async () => {
+    const planner = service as unknown as {
+      planToolsForMessage: (
+        message: string,
+        scope: object,
+        tools: typeof allTools,
+      ) => Promise<{ primaryIntent: string; routeReason: string }>;
+    };
+    for (const message of ['hi', 'hey there!', 'thanks', 'ok']) {
+      const plan = await planner.planToolsForMessage(message, {}, allTools);
+      expect(plan.primaryIntent).toBe('general');
+      expect(plan.routeReason).toContain('rule:casual');
+    }
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
   it('routes broad org overview questions across meeting, calendar, and task tools', async () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }
