@@ -62,6 +62,13 @@ export type VoiceTurnEvent =
    * and before the reply. Older desktops ignore it and draw the reply.
    */
   | { type: 'ui'; surface: FlowSurface }
+  /**
+   * The agent's written answer, sent as soon as it's in when nothing waits on
+   * the user (no yes/no, no app to connect), before the spoken line is
+   * condensed. A live voice session words it itself and needn't wait for
+   * `reply`; other desktops ignore it and wait for `reply` as before.
+   */
+  | { type: 'answer'; conversationId: string; text: string }
   | {
       type: 'reply';
       conversationId: string;
