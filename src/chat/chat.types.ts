@@ -358,7 +358,6 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
   browser: [
     ...BROWSER_TOOL_NAMES,
     'connectChrome',
-    'fetchWorkspaceContext',
     'searchCompanyBrain',
     'getCompanyBrainSource',
     'searchMeetings',
@@ -368,7 +367,6 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
   // createArtifact plus the read tools that gather facts for the brief.
   artifact: [
     'createArtifact',
-    'fetchWorkspaceContext',
     'searchMeetings',
     'getRecentMeetings',
     'getMeetingSummary',

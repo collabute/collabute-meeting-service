@@ -65,7 +65,11 @@ import {
   FLOW_MEMORY_WRITE_TOOL_NAMES,
 } from '../common/clients/mcp-memory-tools';
 import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
-import { FAST_REASONING_OPTIONS, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
+import {
+  chatTurnReasoningEffort,
+  FAST_REASONING_OPTIONS,
+  PROMPT_CACHE_BREAKPOINT,
+} from '../ai/openrouter-provider';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { MacAgentsService, type MacAgentsPresence } from './client-tools/mac-agents.service';
@@ -1266,10 +1270,6 @@ export class ChatService {
       }
     }
 
-    if (allTools.fetchWorkspaceContext) {
-      eligibleToolNames.add('fetchWorkspaceContext');
-    }
-
     return this.pickToolsByNames([...eligibleToolNames], allTools);
   }
 
@@ -1672,9 +1672,6 @@ export class ChatService {
         };
 
     const warmStart = warmStartNames.filter((name) => allTools[name]);
-    if (warmStart.includes('fetchWorkspaceContext') && allTools.getWorkspaceContext) {
-      warmStart.push('getWorkspaceContext');
-    }
     // Every route can hand long work to a background job.
     if (allTools.startBackgroundJob && !warmStart.includes('startBackgroundJob')) {
       warmStart.push('startBackgroundJob');
@@ -2282,6 +2279,21 @@ export class ChatService {
       return;
     }
 
+    // Workspace memory only needs the message, so start it now: it loads while
+    // the request is routed and the run is recorded, instead of after them.
+    const memoryPromise = this.gatewayMemory.getMemory({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      intentType: input.meetingId ? 'qa' : 'chat',
+      query: routingText,
+      meetingId: input.meetingId,
+      ...(replayOptions?.backgroundJobId || replayOptions?.unattended || replayOptions?.replayOfRunId
+        ? { purpose: 'background' as const }
+        : {}),
+    });
+    // Early returns below never await it.
+    memoryPromise.catch(() => undefined);
+
     yield this.createProgressStep(
       'load_scope',
       'load_scope',
@@ -2517,14 +2529,7 @@ export class ChatService {
       .getCollection().items;
     await this.appendEvidenceItemsToRun(run, scopeEvidenceItems);
 
-    const rawMemory = await this.gatewayMemory.getMemory({
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      intentType: input.meetingId ? 'qa' : 'chat',
-      query: routingText,
-      meetingId: input.meetingId,
-      ...(unattendedRun ? { purpose: 'background' as const } : {}),
-    });
+    const rawMemory = await memoryPromise;
     const memory = this.sanitizeMemoryInjectionResponse(rawMemory, userContext, conversationId);
     const memoryEvidenceBuilder = new EvidenceBuilder()
       .addFromMemory(memory, routingText)
@@ -2781,13 +2786,17 @@ export class ChatService {
               }
             : artifactRun
               ? { timeout: ARTIFACT_STREAM_TIMEOUT }
-              : replayOptions?.reasoningEffort
-                ? {
-                    providerOptions: {
-                      openrouter: { reasoning: { effort: replayOptions.reasoningEffort } },
+              : {
+                  // Chat turns answer without extended thinking: on DEV a
+                  // three-round turn spent ~9.5 of 13.3 s thinking at "high".
+                  providerOptions: {
+                    openrouter: {
+                      reasoning: {
+                        effort: replayOptions?.reasoningEffort ?? chatTurnReasoningEffort(),
+                      },
                     },
-                  }
-                : {}),
+                  },
+                }),
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
             surface: 'homepage-chat',
@@ -3222,7 +3231,6 @@ export class ChatService {
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
     const all = this.buildTools(userContext, undefined, sessionContext, authorizationSettings);
     const keys = [
-      'fetchWorkspaceContext',
       'searchCompanyBrain',
       'getCompanyBrainSource',
       'listCompanyBrainImports',
@@ -3478,70 +3486,6 @@ export class ChatService {
         .join(', ') || 'none';
 
     const tools: Record<string, ToolDefinition> = {
-      fetchWorkspaceContext: {
-        description:
-          'Load workspace-specific memory and organizational context for this request. Use this early when you need personalized context before answering or using other tools.',
-        inputSchema: z.object({
-          query: z
-            .string()
-            .min(1)
-            .describe('The current user request or the specific context to load'),
-          meetingId: z
-            .string()
-            .optional()
-            .describe('Meeting ID when the request is tied to a specific meeting conversation'),
-        }),
-        execute: wrapWithSpan('fetchWorkspaceContext', async (args: unknown) => {
-          const { query, meetingId: argMeetingId } = args as {
-            query: string;
-            meetingId?: string;
-          };
-
-          if (!userContext.organizationId) {
-            return {
-              type: 'workspace_context',
-              contextAvailable: false,
-              summary: 'Workspace context is unavailable for this request.',
-              sources: [],
-              confidence: 0,
-            };
-          }
-
-          const meetingId =
-            argMeetingId?.trim() || sessionContext?.meetingId?.trim() || undefined;
-          // Background reads don't mark memories used, so they don't share a cache entry.
-          const cacheKey = `tool:workspace-context:${userContext.userId}:${userContext.organizationId}:${meetingId ?? 'none'}:${unattended ? 'background:' : ''}${query.trim().toLowerCase()}`;
-          return this.getCachedOrExecute(cacheKey, 90, async () => {
-            const memory = await this.gatewayMemory.getMemory({
-              userId: userContext.userId,
-              organizationId: userContext.organizationId,
-              intentType: meetingId ? 'qa' : 'chat',
-              query,
-              meetingId,
-              ...(unattended ? { purpose: 'background' as const } : {}),
-            });
-
-            return {
-              type: 'workspace_context',
-              contextAvailable: true,
-              summary:
-                memory.systemPromptAddendum ||
-                'No extra workspace context was found for this request.',
-              structuredContext: memory.structuredContext,
-              sources: memory.sources,
-              confidence: memory.confidence,
-              memories: memory.memories.map((item) => ({
-                type: item.type,
-                content: item.content,
-                source: item.source,
-                confidence: item.confidence,
-              })),
-              userContext: memory.userContext,
-            };
-          });
-        }),
-      },
-
       prepareCompanyBrainIngestion: {
         description:
           `Prepare an organization-wide company-brain import for explicit user confirmation. ` +
@@ -4705,11 +4649,6 @@ export class ChatService {
       }
     }
 
-    tools.getWorkspaceContext = {
-      ...tools.fetchWorkspaceContext,
-      description:
-        'Compatibility alias for fetchWorkspaceContext. Load workspace-specific memory and organizational context for this request.',
-    };
 
     // A message in the user's own inbox. The recipient is always this run's
     // user, never a tool argument.
@@ -9332,15 +9271,14 @@ export class ChatService {
         '- For current external information outside the workspace (news, docs, prices, library versions): use webSearch, then fetchWebPage to read a specific result.',
       );
     }
-    if (toolNames.includes('fetchWorkspaceContext')) {
-      capabilities.push('- Workspace context');
-      toolGuidance.splice(
-        2,
-        0,
-        '- If personalized workspace context could help, call fetchWorkspaceContext early before other tools.',
-        '- For broad org/workplace status questions (catch me up, what is going on at my org): call fetchWorkspaceContext, then combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected) as needed. Synthesize across domains; do not stop after a single tool or integration gate.',
-      );
-    }
+    // Workspace context (memories, preferences, company brain) is loaded before
+    // the model runs and is already in this prompt, so there's no tool round for it.
+    toolGuidance.splice(
+      2,
+      0,
+      '- Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.',
+      '- For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.',
+    );
     if (capabilities.length === 1) {
       capabilities.push('- Workspace context and collaboration tools');
     }
@@ -9398,7 +9336,7 @@ GitHub tools are read-only except githubProposeAction, which only creates a pend
         '- PostHog product analytics, dashboards, errors, web analytics, and LLM cost evidence',
       );
       toolGuidance.push(
-        '- For live product analytics or PostHog evidence: call fetchWorkspaceContext first when workspace context matters, then use PostHog tools for current data.',
+        '- For live product analytics or PostHog evidence: use PostHog tools for current data.',
       );
       conditionalSections.push(`## PostHog Interaction Rules
 PostHog tools are read-only and require a PostHog projectId for project data.
@@ -13686,9 +13624,6 @@ Result summary: ${params.resultSummary}`;
     // Tasks live in the user's Linear connector, so a task turn starts with its tools.
     if (intent === 'task') {
       for (const name of this.connectorToolNames(allTools)) filtered[name] = allTools[name];
-    }
-    if (intent !== 'slack' && allTools.fetchWorkspaceContext) {
-      filtered.fetchWorkspaceContext = allTools.fetchWorkspaceContext;
     }
 
     this.logger.log(

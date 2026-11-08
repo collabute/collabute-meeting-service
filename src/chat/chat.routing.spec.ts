@@ -1749,13 +1749,10 @@ describe('ChatService smart routing', () => {
       expect.arrayContaining(['meeting', 'calendar', 'task']),
     );
     expect(plan.eligibleToolNames).toEqual(
-      expect.arrayContaining([
-        'fetchWorkspaceContext',
-        'getRecentMeetings',
-        'getUpcomingCalendarEvents',
-        'linear_list_issues',
-      ]),
+      expect.arrayContaining(['getRecentMeetings', 'getUpcomingCalendarEvents', 'linear_list_issues']),
     );
+    // Workspace context is in the prompt already: no tool round for it.
+    expect(plan.eligibleToolNames).not.toContain('fetchWorkspaceContext');
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 

@@ -46,6 +46,19 @@ export function chatReasoning(env: NodeJS.ProcessEnv = process.env): {
 }
 
 /**
+ * Thinking for a chat turn (Home chat and meeting chat): none by default, so
+ * each model round of the tool loop starts answering in ~0.8 s instead of
+ * 2–5 s. CHAT_TURN_REASONING_EFFORT raises it without a code change. Other
+ * uses of the chat model (summaries, detection, artifacts) keep chatReasoning().
+ */
+export function chatTurnReasoningEffort(env: NodeJS.ProcessEnv = process.env): ChatReasoningEffort {
+  const effort = env.CHAT_TURN_REASONING_EFFORT?.trim().toLowerCase();
+  return CHAT_REASONING_EFFORTS.includes(effort as ChatReasoningEffort)
+    ? (effort as ChatReasoningEffort)
+    : 'none';
+}
+
+/**
  * For small, latency-bound calls (intent routing, follow-up chips, the spoken
  * summary) and voice turns: thinking off. Only `effort: 'none'` (sent as
  * `enabled: false`) turns it off. Measured on Haiku 5.5 via OpenRouter with
