@@ -22,6 +22,12 @@ export const VoiceTurnSchema = z.object({
    */
   surfaces: z.boolean().optional(),
   /**
+   * A live voice session asks: it speaks the early `answer` in its own words,
+   * so a plain answer's `reply` skips the model call that condenses the
+   * spoken line. Older clients omit it.
+   */
+  live: z.boolean().optional(),
+  /**
    * The desktop's UI language, for the words the server writes on a surface
    * and the fixed line spoken with it: "en", "fa" or "ar". Anything else,
    * or nothing, is English; an unknown value never fails the request.
@@ -62,6 +68,13 @@ export type VoiceTurnEvent =
    * and before the reply. Older desktops ignore it and draw the reply.
    */
   | { type: 'ui'; surface: FlowSurface }
+  /**
+   * The agent's written answer, sent as soon as it's in when nothing waits on
+   * the user (no yes/no, no app to connect), before the spoken line is
+   * condensed. A live voice session words it itself and needn't wait for
+   * `reply`; other desktops ignore it and wait for `reply` as before.
+   */
+  | { type: 'answer'; conversationId: string; text: string }
   | {
       type: 'reply';
       conversationId: string;

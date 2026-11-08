@@ -202,13 +202,22 @@ export class VoiceTurnService {
     // desktop drops a letter whose pendingId isn't the confirmation's.
     const replySurface =
       surface && confirmation && confirmation.pendingId === surfacePendingId ? surface : null;
+    const written = answer.trim() || text;
+    const sentAnswer = !connect && !confirmation && written.trim() !== '';
+    if (sentAnswer) {
+      mark('answer');
+      yield { type: 'answer', conversationId, text: written };
+    }
     // A missing integration decides what to say: the written answer would
     // just repeat "X isn't connected yet".
+    // A live session already speaks `answer`: its card needs no model call.
     const reply = connect
       ? connectSpokenReply(connect)
-      : await this.spokenReply(
+      : sentAnswer && input.live === true
+        ? liveCardReply(written, input.language)
+        : await this.spokenReply(
           input.transcript,
-          answer.trim() || text,
+          written,
           confirmation !== null,
           replySurface,
           input.language,
@@ -421,4 +430,19 @@ export class VoiceTurnService {
       return fallback;
     }
   }
+}
+
+/** The reply for a live turn's notch card: no model call, its first sentence as the title. */
+function liveCardReply(
+  written: string,
+  language: SurfaceLanguage | undefined,
+): z.infer<typeof SpokenReplySchema> {
+  const direct = directSpokenReply(written, false, null);
+  if (direct) return direct;
+  const fallback = fallbackSpokenReply(written, false, null, language);
+  const sentence = fallback.spoken.replace(/[.!?]$/, '');
+  // At most 60 characters, cut at a word.
+  const title =
+    sentence.length <= 60 ? sentence : `${sentence.slice(0, 60).replace(/\s+\S*$/, '')}…`;
+  return { ...fallback, title };
 }

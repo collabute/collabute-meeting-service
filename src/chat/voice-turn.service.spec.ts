@@ -167,6 +167,59 @@ describe('VoiceTurnService surfaces', () => {
     });
   });
 
+  it('sends a plain answer before the reply, so a live session needn\'t wait for the spoken line', async () => {
+    const { events } = await runTurn(
+      [{ type: 'chunk', content: 'You have three meetings tomorrow, the first at nine.' }],
+      undefined,
+      { transcript: 'what do I have tomorrow' },
+    );
+    const types = events.map((event) => event.type);
+    expect(types.indexOf('answer')).toBeGreaterThan(-1);
+    expect(types.indexOf('answer')).toBeLessThan(types.indexOf('reply'));
+    expect(events.find((event) => event.type === 'answer')).toEqual({
+      type: 'answer',
+      conversationId: 'conv_1',
+      text: 'You have three meetings tomorrow, the first at nine.',
+    });
+  });
+
+  it('skips the spoken-line model call for a live turn, titling the card from the answer', async () => {
+    const long =
+      'You have three meetings tomorrow. ' +
+      'The first is the design review at nine with Sara and the product team, then a one to one with Ali at eleven, ' +
+      'and the quarterly planning session runs from two until four in the big room on the third floor.';
+    const { events } = await runTurn([{ type: 'chunk', content: long }], undefined, {
+      transcript: 'what do I have tomorrow',
+      live: true,
+    });
+    expect(generateTextMock).not.toHaveBeenCalled();
+    expect(events.at(-1)).toMatchObject({
+      type: 'reply',
+      title: 'You have three meetings tomorrow',
+      text: long,
+    });
+  });
+
+  it('still condenses a long answer for a turn that is not live', async () => {
+    generateTextMock.mockResolvedValue({
+      output: { spoken: 'Three meetings tomorrow.', title: '3 meetings', detail: '' },
+    });
+    const long = 'word '.repeat(60).trim() + '.';
+    const { events } = await runTurn([{ type: 'chunk', content: long }], undefined, {
+      transcript: 'what do I have tomorrow',
+    });
+    expect(generateTextMock).toHaveBeenCalledTimes(1);
+    expect(events.at(-1)).toMatchObject({ type: 'reply', spoken: 'Three meetings tomorrow.' });
+  });
+
+  it('sends no early answer when the reply waits on a yes', async () => {
+    const { events } = await runTurn([
+      sendClick('pa_1'),
+      { type: 'chunk', content: "Here's the draft to Ali. Send it?" },
+    ]);
+    expect(events.some((event) => event.type === 'answer')).toBe(false);
+  });
+
   it('sends a second click as a higher revision of the same surface', async () => {
     const { events } = await runTurn([sendClick('pa_1'), sendClick('pa_2')]);
     const surfaces = events.flatMap((event) => (event.type === 'ui' ? [event.surface] : []));
