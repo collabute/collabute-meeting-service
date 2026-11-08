@@ -22,6 +22,12 @@ export const VoiceTurnSchema = z.object({
    */
   surfaces: z.boolean().optional(),
   /**
+   * A live voice session asks: it speaks the early `answer` in its own words,
+   * so a plain answer's `reply` skips the model call that condenses the
+   * spoken line. Older clients omit it.
+   */
+  live: z.boolean().optional(),
+  /**
    * The desktop's UI language, for the words the server writes on a surface
    * and the fixed line spoken with it: "en", "fa" or "ar". Anything else,
    * or nothing, is English; an unknown value never fails the request.
