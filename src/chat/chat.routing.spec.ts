@@ -1738,6 +1738,38 @@ describe('ChatService smart routing', () => {
     });
   });
 
+  it('routes decision questions to meeting tools by rule', async () => {
+    const plan = await (
+      service as unknown as {
+        planToolsForMessage: (
+          message: string,
+          scope: object,
+          tools: typeof allTools,
+        ) => Promise<{ primaryIntent: string; routeReason: string; selectedTools: string[] }>;
+      }
+    ).planToolsForMessage('What did we decide this week?', {}, allTools);
+    expect(plan.primaryIntent).toBe('meeting');
+    expect(plan.routeReason).toBe('rule:single_candidate:meeting');
+    expect(plan.selectedTools).toEqual(expect.arrayContaining(['getRecentMeetings', 'searchMeetings']));
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('warm-starts only the core read tools for an open general turn', async () => {
+    const plan = await (
+      service as unknown as {
+        planToolsForMessage: (
+          message: string,
+          scope: object,
+          tools: typeof allTools,
+        ) => Promise<{ primaryIntent: string; selectedTools: string[]; eligibleToolNames: string[] }>;
+      }
+    ).planToolsForMessage('hi', {}, allTools);
+    expect(plan.primaryIntent).toBe('general');
+    expect(plan.selectedTools.length).toBeLessThanOrEqual(5);
+    expect(plan.selectedTools).toEqual(expect.arrayContaining(['getRecentMeetings']));
+    expect(plan.eligibleToolNames.length).toBeGreaterThan(plan.selectedTools.length);
+  });
+
   it('routes greetings and acknowledgments without the classifier', async () => {
     const planner = service as unknown as {
       planToolsForMessage: (

@@ -504,6 +504,19 @@ const EVENT_PREP_WARM_START_TOOLS = [
   'getUpcomingCalendarEvents',
   'getCalendarEventsForDate',
 ] as const;
+/**
+ * Read tools most open questions start with. An open "general" turn (no domain
+ * signal) warm-starts only these, plus search_tools for the rest: it used to put
+ * every tool's schema in the prompt, which made each model round slower to its
+ * first token.
+ */
+const CORE_READ_WARM_START_TOOLS = [
+  'searchMeetings',
+  'getRecentMeetings',
+  'getMeetingSummary',
+  'getUpcomingCalendarEvents',
+  'searchCompanyBrain',
+] as const;
 const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
 const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
 const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
@@ -1068,7 +1081,7 @@ export class ChatService {
       hasMeeting:
         scopedHints.hasMeeting ||
         has(
-          /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b|\borganizational memory\b|\b(?:my|our)\s+memory\b/,
+          /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b|\bdecid(?:e|ed|ing)\b|\bdecisions?\b|\bagreed\b|\bdiscussed\b|\btalked about\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b|\borganizational memory\b|\b(?:my|our)\s+memory\b/,
         ),
       hasOrgOverview: has(
         /\bwhat(?:'s|s| is)?\s+going\s+on\b|\bcatch\s+me\s+up\b|\bat\s+my\s+org\b|\bin\s+my\s+org\b|\bat\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bin\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bwork\s+today\b|\bstatus\s+of\s+(?:the\s+)?(?:org|organization|workspace|company)\b|\borg(?:anization)?\s+(?:status|overview|update)\b/,
@@ -1453,7 +1466,9 @@ export class ChatService {
             )
           : eligibleTools;
     const eligibleToolNames = Object.keys(tools);
-    const selectedTools = eligibleToolNames;
+    const openGeneral = primaryIntent === 'general' && candidateIntents.length === 0;
+    const coreReadTools = CORE_READ_WARM_START_TOOLS.filter((name) => name in allTools);
+    const selectedTools = openGeneral ? coreReadTools.filter((name) => name in tools) : eligibleToolNames;
 
     const mutationRiskSummary = getMutationToolsInPlan(selectedTools);
 
