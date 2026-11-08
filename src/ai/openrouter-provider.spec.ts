@@ -5,6 +5,7 @@ import {
   createOpenRouterProvider,
   OPENROUTER_CHAT_MODEL,
   OPENROUTER_EMBEDDING_MODEL,
+  chatTurnReasoningEffort,
 } from './openrouter-provider';
 import { VercelAiService } from './vercel-ai.service';
 
@@ -156,5 +157,13 @@ describe('OpenRouter provider', () => {
     expect(chatReasoning({ CHAT_REASONING_EFFORT: 'LOW' })).toEqual({ effort: 'low' });
     expect(chatReasoning({ CHAT_REASONING_EFFORT: 'extreme' })).toEqual({ effort: 'high' });
     expect(chatReasoning({})).toEqual({ effort: 'high' });
+  });
+});
+
+describe('chatTurnReasoningEffort', () => {
+  it('turns thinking off for chat turns unless CHAT_TURN_REASONING_EFFORT says otherwise', () => {
+    expect(chatTurnReasoningEffort({})).toBe('none');
+    expect(chatTurnReasoningEffort({ CHAT_TURN_REASONING_EFFORT: 'LOW' })).toBe('low');
+    expect(chatTurnReasoningEffort({ CHAT_TURN_REASONING_EFFORT: 'extreme' })).toBe('none');
   });
 });

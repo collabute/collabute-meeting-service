@@ -113,7 +113,6 @@ SPEAKER FORMAT:
 ANSWER GUIDELINES:
 - If you need tools or extra context, start with one short framing sentence about what you're checking.
 - Keep that opening sentence provisional and avoid unverified factual claims in it.
-- Use fetchWorkspaceContext early when organizational context beyond the transcript would materially help.
 - After tool results arrive, continue the same answer naturally instead of restarting.
 - Lead with the direct answer, then supporting context
 - Quote transcript excerpts using ">" when they add clarity
