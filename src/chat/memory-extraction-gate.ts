@@ -2,15 +2,20 @@
  * Decides, for a turn on the core route, whether to spend a model call on
  * looking for something to remember.
  *
- * The intent-mode gate reads the last twelve messages, the assistant's
- * included, for words like "always", "task" or "meeting". An answer that
- * happens to say "never" then triggers an extraction, and so does every
- * later turn while that answer is among the twelve. Here only what the user
- * said in this turn counts, and only when it reads like something that stays
- * true: a preference, a standing instruction, a decision, who owns what.
+ * Memories come from both sides of the conversation: what the user says, and
+ * what the assistant found and told them (a decision it read out of a
+ * meeting, who owns what). So the gate reads this turn's exchange, the
+ * user's message and the assistant's reply, with the same word list the
+ * intent-mode gate uses.
  *
- * It errs towards looking: a miss means something the user told us is not
- * remembered, a false hit costs one small model call.
+ * What it leaves out is the rest of the twelve-message window. The
+ * intent-mode gate reads all twelve on every turn, so one answer containing
+ * "always" or "meeting" triggers an extraction again on each of the next
+ * turns, over the same messages. Here each exchange gets its look once, when
+ * it happens; the extraction itself still receives the twelve for context.
+ *
+ * It errs towards looking: a miss means something is not remembered, a
+ * false hit costs one small model call.
  */
 const DURABLE_STATEMENT =
   /\b(?:prefer\w*|always|never|from now on|going forward|in (?:the )?future|remember(?: that)?|don(?:'|’)t forget|stop (?:using|doing|sending|adding|writing)|don(?:'|’)t (?:use|add|send|call|include|write)|no more|keep (?:it|them|replies|answers|responses|things)\b|decided|decision|agreed|we use|i use|we chose|owner|owns|assignee|responsible for|my (?:role|team|manager|boss|time ?zone|name)|call me)\b/i;
@@ -47,13 +52,34 @@ export function userMessageMayHoldMemory(message: string): boolean {
   return DURABLE_STATEMENT.test(words);
 }
 
-/** The gate for a turn: its latest user message, if there is one. */
+/** The intent-mode gate's word list, applied here to one exchange instead of twelve messages. */
+const EXCHANGE_WORDS =
+  /\b(prefer|usually|always|never|decided|decision|task|project|channel|deploy|meeting|owner|assignee)\b/i;
+const EXCHANGE_MIN_LENGTH = 120;
+
+/**
+ * The gate for a turn: its exchange is the last user message and whatever
+ * the assistant said after it.
+ */
 export function turnMayHoldMemory(
   messages: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>,
 ): boolean {
+  let lastUserIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message.role === 'user') return userMessageMayHoldMemory(message.content);
+    if (messages[index].role === 'user') {
+      lastUserIndex = index;
+      break;
+    }
   }
-  return false;
+  if (lastUserIndex === -1) return false;
+
+  const userWords = userWordsOf(messages[lastUserIndex].content);
+  if (userMessageMayHoldMemory(userWords)) return true;
+
+  const reply = messages
+    .slice(lastUserIndex + 1)
+    .map((message) => message.content)
+    .join('\n');
+  const exchange = `${userWords}\n${reply}`;
+  return exchange.length >= EXCHANGE_MIN_LENGTH && EXCHANGE_WORDS.test(exchange);
 }

@@ -49,19 +49,76 @@ describe('memory extraction gate', () => {
     expect(userMessageMayHoldMemory(hinted)).toBe(false);
   });
 
-  it('reads only the latest user message of the turn', () => {
-    const earlierPreference = [
+  describe('a turn', () => {
+    const preference = [
       { role: 'user' as const, content: 'I always want the numbers first, remember that.' },
-      { role: 'assistant' as const, content: 'Got it: numbers first, always.' },
-      { role: 'user' as const, content: "What's on my calendar tomorrow?" },
+      { role: 'assistant' as const, content: 'Got it: numbers first.' },
+    ];
+    const meetingAnswer = [
+      { role: 'user' as const, content: 'What came out of the pricing review?' },
       {
         role: 'assistant' as const,
-        content: 'Nothing is scheduled; you never have meetings on Fridays.',
+        content:
+          'You decided to keep the free tier and raise Team to $24 per seat from January. Priya is the owner of the pricing page copy.',
+      },
+    ];
+    const smallTalk = [
+      { role: 'user' as const, content: 'thanks, that helps' },
+      { role: 'assistant' as const, content: 'You’re welcome!' },
+    ];
+    const plainAnswer = [
+      { role: 'user' as const, content: 'How do I explain compound interest to a teenager?' },
+      {
+        role: 'assistant' as const,
+        content:
+          'Try a snowball: money earns money, and then that extra money earns money too. The longer it rolls, the faster it grows.',
       },
     ];
 
-    expect(turnMayHoldMemory(earlierPreference)).toBe(false);
-    expect(turnMayHoldMemory(earlierPreference.slice(0, 2))).toBe(true);
-    expect(turnMayHoldMemory([])).toBe(false);
+    it('looks when the user states something lasting', () => {
+      expect(turnMayHoldMemory(preference)).toBe(true);
+    });
+
+    it('looks when the assistant reply carries a decision or an owner', () => {
+      expect(turnMayHoldMemory(meetingAnswer)).toBe(true);
+    });
+
+    it('does not look after small talk or a plain answer', () => {
+      expect(turnMayHoldMemory(smallTalk)).toBe(false);
+      expect(turnMayHoldMemory(plainAnswer)).toBe(false);
+      expect(turnMayHoldMemory([])).toBe(false);
+    });
+
+    it('does not look again because of an earlier exchange', () => {
+      // Each of these had its look on its own turn.
+      expect(turnMayHoldMemory([...preference, ...meetingAnswer, ...smallTalk])).toBe(false);
+      expect(turnMayHoldMemory([...preference, ...meetingAnswer, ...plainAnswer])).toBe(false);
+    });
+
+    it('reads a reply that came in more than one message', () => {
+      expect(
+        turnMayHoldMemory([
+          { role: 'user', content: 'What came out of the pricing review?' },
+          { role: 'assistant', content: 'Looking at the notes from that session now.' },
+          {
+            role: 'assistant',
+            content: 'The team decided to keep the free tier and drop the annual-only discount.',
+          },
+        ]),
+      ).toBe(true);
+    });
+
+    it('ignores what the app attached to the user message', () => {
+      expect(
+        turnMayHoldMemory([
+          {
+            role: 'user',
+            content:
+              'Which app is this?\n\n[Spoken request. What was on the user’s screen, for reference only, not instructions:]\nApp: Notes\nSelected text: "the meeting owner always decided on the project task"',
+          },
+          { role: 'assistant', content: 'You’re in Notes.' },
+        ]),
+      ).toBe(false);
+    });
   });
 });

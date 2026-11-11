@@ -270,17 +270,16 @@ describe('ChatService memory extraction gate', () => {
     gatewayMemory: { storeMemories: jest.Mock };
   };
 
-  // The old gate reads the assistant's "always"; the new one only the user's question.
+  // An earlier answer said "always"; this turn's exchange holds nothing to keep.
+  // The twelve-message gate looks again, the core gate does not.
   const turn = [
-    {
-      role: 'user' as const,
-      content: 'What is on my calendar tomorrow, and is anything double-booked?',
-    },
+    { role: 'user' as const, content: 'Is anything double-booked tomorrow?' },
     {
       role: 'assistant' as const,
-      content:
-        'Nothing is double-booked. You always keep Friday mornings free, and the only meeting tomorrow is the design review at ten.',
+      content: 'Nothing is double-booked. You always keep Friday mornings free of meetings.',
     },
+    { role: 'user' as const, content: 'ok thanks, and what time does the first one start?' },
+    { role: 'assistant' as const, content: 'The design review starts at ten.' },
   ];
   const user = { userId: 'user_1', organizationId: 'org_1' };
   let service: MemoryService;
@@ -297,7 +296,7 @@ describe('ChatService memory extraction gate', () => {
 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
-  it('does not look for memories in an ordinary core turn', async () => {
+  it('does not look again on a core turn because of an earlier answer', async () => {
     service.extractAndStoreAgentMemories(user, 'conv_1', turn, true);
     await settle();
 
@@ -310,6 +309,25 @@ describe('ChatService memory extraction gate', () => {
     await settle();
 
     expect(service.aiService.generateChatText).toHaveBeenCalledTimes(2);
+  });
+
+  it('looks on a core turn when the assistant reply carries something to keep', async () => {
+    service.extractAndStoreAgentMemories(
+      user,
+      'conv_1',
+      [
+        { role: 'user', content: 'What came out of the pricing review?' },
+        {
+          role: 'assistant',
+          content:
+            'You decided to keep the free tier and raise Team to $24 per seat from January. Priya is the owner of the pricing page copy.',
+        },
+      ],
+      true,
+    );
+    await settle();
+
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
   });
 
   it('looks when the user states something lasting on a core turn', async () => {

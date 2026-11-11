@@ -10174,7 +10174,7 @@ ${excerpts.join('\n')}`;
     messages: Array<{ role: 'user' | 'assistant'; content: string }>,
     coreRoute = false,
   ): void {
-    // Core turns look only at what the user just said; see memory-extraction-gate.ts.
+    // Core turns look at this turn's exchange, not the whole window; see memory-extraction-gate.ts.
     const worthLooking = coreRoute
       ? turnMayHoldMemory(messages)
       : this.shouldAttemptAgentMemoryExtraction(messages);
