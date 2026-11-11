@@ -38,7 +38,7 @@ const DEFAULT_ENVIRONMENT: Required<ReplayEnvironment> = {
 /** How long to wait for work the service starts after the reply is sent. */
 const POST_STREAM_SETTLE_MS = 1500;
 
-type Counter = { modelCalls: number; kinds: string[]; logs: string[] };
+type Counter = { modelCalls: number; kinds: string[]; logs: string[]; modelInput?: string };
 
 /**
  * Counts requests to the model per replayed turn. Every model call the
@@ -56,9 +56,31 @@ globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
   if (counter && url.includes('openrouter.ai')) {
     counter.modelCalls += 1;
     counter.kinds.push(describeModelCall(args[1]?.body));
+    counter.modelInput ??= lastUserMessageOf(args[1]?.body);
   }
   return realFetch(...args);
 }) as typeof fetch;
+
+/** The text of the last user message in a request that carries tools (the answer's own). */
+function lastUserMessageOf(body: unknown): string | undefined {
+  if (typeof body !== 'string') return undefined;
+  try {
+    const request = JSON.parse(body) as {
+      tools?: unknown[];
+      messages?: Array<{ role?: string; content?: unknown }>;
+    };
+    if (!request.tools?.length) return undefined;
+    const last = [...(request.messages ?? [])].reverse().find((message) => message.role === 'user');
+    if (!last) return undefined;
+    if (typeof last.content === 'string') return last.content;
+    return (Array.isArray(last.content) ? last.content : [])
+      .map((part) => (part as { text?: unknown }).text)
+      .filter((text): text is string => typeof text === 'string')
+      .join('\n');
+  } catch {
+    return undefined;
+  }
+}
 
 /** "answer" for a call that carries tools, else the first words of its prompt. */
 function describeModelCall(body: unknown): string {
@@ -259,12 +281,13 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
     'artifactGeneration',
     'caldavWrites',
     'actionDispatcher',
-    'inboxClient',
     'websocket',
   ]) {
     service[name] = stub(name, {});
   }
   service.cloudBrowser = stub('cloudBrowser', { isAvailable: () => false });
+  // No inbox in a replay, so a scheduled run can't message anyone.
+  service.inboxClient = stub('inboxClient', { isAvailable: () => false });
 
   // Connection checks that would reach other services.
   service.checkSlackConnection = resolved({ isConnected: false });
@@ -330,6 +353,7 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
     modelCalls: 0,
     modelCallKinds: [],
     logs: [],
+    modelInput: '',
     timeline: [],
     durationMs: 0,
     error: undefined,
@@ -342,7 +366,11 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
       const stream = service.streamChat(
         input,
         USER,
-        replayCase.spoken ? ({ spoken: true } as never) : undefined,
+        replayCase.spoken
+          ? ({ spoken: true } as never)
+          : replayCase.scheduled
+            ? ({ unattended: true, scheduledRun: { inboxDelivery: true } } as never)
+            : undefined,
       ) as AsyncGenerator<ChatStreamEvent>;
       for await (const event of stream) {
         const at = `${Date.now() - startedAt}ms`;
@@ -395,5 +423,6 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
   outcome.modelCalls = counter.modelCalls;
   outcome.modelCallKinds = counter.kinds;
   outcome.logs = counter.logs;
+  outcome.modelInput = counter.modelInput ?? '';
   return outcome;
 }

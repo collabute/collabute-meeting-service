@@ -35,6 +35,10 @@ export interface ReplayExpectation {
   responseMatches?: RegExp[];
   /** The reply matches none of these patterns. */
   responseNotMatches?: RegExp[];
+  /** The user's message, as the model received it, matches every pattern. */
+  modelInputMatches?: RegExp[];
+  /** The user's message, as the model received it, matches none of these. */
+  modelInputNotMatches?: RegExp[];
   /** A call to `tool` whose arguments (as JSON) match the pattern. */
   toolArgsMatch?: Array<{ tool: string; matches: RegExp }>;
   /** No call to `tool` has arguments (as JSON) that match the pattern. */
@@ -52,6 +56,8 @@ export interface ReplayCase {
   message: string;
   /** Sent as a spoken turn, with this app in front. */
   spoken?: { appName: string };
+  /** Run as a schedule the user set up: nobody watching, the message is its prompt. */
+  scheduled?: boolean;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   environment?: ReplayEnvironment;
   expect: ReplayExpectation;
@@ -77,6 +83,8 @@ export interface ReplayOutcome {
   modelCallKinds: string[];
   /** Warnings and errors the service logged during the turn. */
   logs: string[];
+  /** The last user message of the first request to the model, as sent. */
+  modelInput: string;
   /** When each stream event arrived, e.g. "1200ms tool_call getRecentMeetings". */
   timeline: string[];
   durationMs: number;

@@ -11,6 +11,7 @@ const outcome = (overrides: Partial<ReplayOutcome> = {}): ReplayOutcome => ({
   modelCalls: 1,
   modelCallKinds: ['answer'],
   logs: [],
+  modelInput: '',
   timeline: [],
   durationMs: 10,
   ...overrides,
@@ -80,6 +81,24 @@ describe('checkOutcome', () => {
         checkOutcome(
           expectation,
           outcome({ toolCalls: calls, toolArgs: ['{}', '{"timeZone":"Asia/Dubai"}'] }),
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it('checks the message as the model received it', () => {
+    const received = outcome({ modelInput: '[redacted tool invocation] fails.' });
+    const expectation = {
+      modelInputMatches: [/which function fails/],
+      modelInputNotMatches: [/\[redacted/],
+    };
+
+    expect(failed(checkOutcome(expectation, received))).toHaveLength(2);
+    expect(
+      failed(
+        checkOutcome(
+          expectation,
+          outcome({ modelInput: 'Run the API tests and tell me which function fails.' }),
         ),
       ),
     ).toEqual([]);

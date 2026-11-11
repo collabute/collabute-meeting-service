@@ -206,6 +206,14 @@ const redactText = (text: string, keepHtmlTags: boolean): string => {
   return redacted.trim();
 };
 
+/**
+ * Removes characters that can't be seen (zero-width, control). The one
+ * cleaning step applied to text that is otherwise passed through as written.
+ */
+export function stripInvisibleCharacters(text: string): string {
+  return text.replace(ZERO_WIDTH_REGEX, "").replace(CONTROL_CHARS_REGEX, "");
+}
+
 export interface InjectionCheckOptions {
   /**
    * The text is what the user typed or pasted into their own message, not
