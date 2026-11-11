@@ -1964,11 +1964,13 @@ export class ChatService {
       userContext?: UserContext;
       traceId?: string;
       blockHighConfidence?: boolean;
+      /** What the user typed or pasted into their own message: the HTML in it is kept. */
+      authoredByUser?: boolean;
     },
   ): string {
     if (!value) return '';
 
-    const result = checkForInjection(value);
+    const result = checkForInjection(value, { authoredByUser: options?.authoredByUser });
     if (result.detectedPatterns.length > 0 && options?.userContext && options.traceId) {
       this.logInjectionDetection(
         result,
@@ -2374,18 +2376,29 @@ export class ChatService {
       routingText = selectionResolution.resolvedMessage;
       durableUserContent = selectionResolution.resolvedMessage;
     }
+    // A message typed in a chat is the user's own, HTML included. A spoken
+    // turn carries what was selected on screen, and a job or scheduled run
+    // carries a prompt the user didn't type: those are cleaned as before.
+    const typedByUser = !(
+      replayOptions?.spoken ||
+      replayOptions?.backgroundJobId ||
+      replayOptions?.unattended
+    );
     textContent = this.sanitizeUntrustedText(textContent, {
       source: 'user_message',
+      authoredByUser: typedByUser,
       userContext,
       traceId: conversationId,
     });
     routingText = this.sanitizeUntrustedText(routingText, {
       source: 'user_instruction',
+      authoredByUser: typedByUser,
       userContext,
       traceId: conversationId,
     });
     durableUserContent = this.sanitizeUntrustedText(durableUserContent, {
       source: 'user_message_summary',
+      authoredByUser: typedByUser,
       userContext,
       traceId: conversationId,
     });
@@ -2695,7 +2708,11 @@ export class ChatService {
         (ungatedMutations ? ', UNGATED_MUTATIONS_PRESENT' : ''),
     );
 
-    const userMessageContent = await this.buildFinalUserMessageContent(input, textContent);
+    const userMessageContent = await this.buildFinalUserMessageContent(
+      input,
+      textContent,
+      typedByUser,
+    );
     if (!userMessageContent) {
       yield {
         type: 'error',
@@ -10958,6 +10975,8 @@ ${excerpts.join('\n')}`;
       source: 'conversation_history',
       userContext,
       traceId: conversationId,
+      // An earlier message of the user's own keeps the code they pasted in it.
+      authoredByUser: message.role === 'user',
     }).trim();
 
     if (!content) {
@@ -11196,6 +11215,7 @@ ${excerpts.join('\n')}`;
    */
   private async buildMultimodalContent(
     input: ChatMessageInput,
+    typedByUser = false,
   ): Promise<
     | string
     | Array<
@@ -11205,8 +11225,11 @@ ${excerpts.join('\n')}`;
       >
   > {
     // If no parts, return the message string directly
+    // In a typed chat everything below is what the user typed or pasted into
+    // this message, so the HTML in it is kept (InjectionCheckOptions.authoredByUser).
+    const fromUser = { authoredByUser: typedByUser };
     if (!input.parts || input.parts.length === 0) {
-      return this.sanitizeUntrustedText(input.message || '');
+      return this.sanitizeUntrustedText(input.message || '', fromUser);
     }
 
     // Check if there are any file parts
@@ -11214,7 +11237,7 @@ ${excerpts.join('\n')}`;
 
     // If no files, just return text content
     if (!hasFiles) {
-      return this.sanitizeUntrustedText(this.extractTextFromInput(input));
+      return this.sanitizeUntrustedText(this.extractTextFromInput(input), fromUser);
     }
 
     // Build multimodal content array
@@ -11226,7 +11249,7 @@ ${excerpts.join('\n')}`;
 
     for (const part of input.parts) {
       if (part.type === 'text') {
-        contentParts.push({ type: 'text', text: this.sanitizeUntrustedText(part.text) });
+        contentParts.push({ type: 'text', text: this.sanitizeUntrustedText(part.text, fromUser) });
       } else if (part.type === 'file') {
         if (part.mediaType.startsWith('image/')) {
           contentParts.push({
@@ -11245,7 +11268,10 @@ ${excerpts.join('\n')}`;
 
     // If message field is also provided, prepend it as text
     if (input.message && input.message.trim()) {
-      contentParts.unshift({ type: 'text', text: this.sanitizeUntrustedText(input.message) });
+      contentParts.unshift({
+        type: 'text',
+        text: this.sanitizeUntrustedText(input.message, fromUser),
+      });
     }
 
     return contentParts;
@@ -11254,6 +11280,7 @@ ${excerpts.join('\n')}`;
   private async buildFinalUserMessageContent(
     input: ChatMessageInput,
     resolvedText: string,
+    typedByUser = false,
   ): Promise<
     | string
     | Array<
@@ -11267,7 +11294,7 @@ ${excerpts.join('\n')}`;
       ...input,
       message: input.parts?.length && !input.message ? undefined : resolvedText,
     };
-    const content = await this.buildMultimodalContent(normalizedInput);
+    const content = await this.buildMultimodalContent(normalizedInput, typedByUser);
     const attachedNote = this.buildAttachedDocumentsNote(input.documents);
 
     if (typeof content === 'string') {
@@ -11615,6 +11642,10 @@ ${entries.join('\n')}`;
           msg.content.length > MAX_MESSAGE_LENGTH
             ? msg.content.slice(0, MAX_MESSAGE_LENGTH) + '...'
             : msg.content,
+          // A user message was cleaned when it arrived. Stripping the HTML it
+          // was allowed to keep would lose it on the next turn, and the stored
+          // copy would no longer match the one the client sends back.
+          { authoredByUser: msg.role === 'user' },
         ),
       }));
       const preparedContext = await this.prepareConversationContext(
