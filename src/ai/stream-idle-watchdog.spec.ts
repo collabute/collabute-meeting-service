@@ -126,6 +126,39 @@ describe('StreamIdleWatchdog', () => {
     expect(onIdle).toHaveBeenCalledTimes(1);
   });
 
+  it('waits for the arguments of an exempt tool however long the model takes to write them', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    watchdog.activity();
+    watchdog.toolInputStarted('call_1', 'createArtifact');
+    advance(4 * 60_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    // The call arrives; the tool has not started executing yet.
+    watchdog.toolInputFinished('call_1');
+    watchdog.activity();
+    advance(45_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the arguments of any other tool the longer wait', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    watchdog.activity();
+    watchdog.toolInputStarted('call_1', 'delegateToAgent');
+    advance(119_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets unfinished arguments when the round ends', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    watchdog.toolInputStarted('call_1', 'createArtifact');
+    watchdog.toolInputStarted('call_2', 'delegateToAgent');
+    watchdog.betweenRounds();
+    watchdog.activity();
+    advance(45_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
   it('fires once', () => {
     const { onIdle, advance } = setup();
     advance(45_000);

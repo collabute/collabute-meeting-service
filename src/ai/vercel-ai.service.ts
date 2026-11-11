@@ -611,8 +611,13 @@ export class VercelAiService implements OnModuleDestroy {
       for await (const part of result.stream) {
         eventCount++;
         this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
-        if (BETWEEN_ROUNDS_PARTS.has(part.type)) watchdog?.betweenRounds();
-        else if (isModelOutputPart(part)) watchdog?.activity();
+        if (part.type === 'tool-input-start') watchdog?.toolInputStarted(part.id, part.toolName);
+        else if (part.type === 'tool-input-end') watchdog?.toolInputFinished(part.id);
+        else if (BETWEEN_ROUNDS_PARTS.has(part.type)) watchdog?.betweenRounds();
+        else {
+          if (part.type === 'tool-call') watchdog?.toolInputFinished(part.toolCallId);
+          if (isModelOutputPart(part)) watchdog?.activity();
+        }
 
         switch (part.type) {
           case 'text-delta':
