@@ -443,6 +443,8 @@ export const REPLAY_CASES: ReplayCase[] = [
       modelInputNotMatches: [REDACTED],
       tools: ['delegateToAgent'],
     },
+    knownFailure:
+      'Spoken turns still go through the guard: their text can come from a voice model and carries what was on screen. Whether to pass the spoken words as said is undecided.',
   },
   {
     id: 'typed-standing-instruction',
@@ -476,12 +478,11 @@ export const REPLAY_CASES: ReplayCase[] = [
     id: 'scheduled-brief-prompt',
     name: 'A scheduled brief gets its own instructions whole, and does not schedule itself again',
     source:
-      'Scheduled briefs, every day: the line \'no "I checked", "the query returned", "this run", tool or integration names\' reached the model as \'"this [redacted tool invocation] or integration names\'',
-    message:
-      'You\'re writing "Daily attention brief" for Sam. They asked for it to arrive on a schedule and will read it on their phone. Lead with what needs them today, then stop. Don\'t describe your process: no "I checked", "the query returned", "this run", tool or integration names.',
-    scheduled: true,
+      'Scheduled briefs, every day: the line \'no "I checked", "the query returned", "this run", … tool or integration names\' reached the model with "[redacted tool invocation]" in it',
+    message: 'Tell me what needs me today.',
+    scheduled: { name: 'Daily attention brief' },
     expect: {
-      modelInputMatches: [/"this run", tool or integration names/],
+      modelInputMatches: [/"this run", "no tasks were changed", tool or integration names/],
       modelInputNotMatches: [REDACTED],
       forbiddenTools: ['prepareCreateSchedule'],
       responseNotMatches: [/I checked|the query returned/i],

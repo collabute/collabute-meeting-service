@@ -56,8 +56,11 @@ export interface ReplayCase {
   message: string;
   /** Sent as a spoken turn, with this app in front. */
   spoken?: { appName: string };
-  /** Run as a schedule the user set up: nobody watching, the message is its prompt. */
-  scheduled?: boolean;
+  /**
+   * Run as a schedule with this name: nobody watching, and `message` is the
+   * schedule's request, wrapped in the product's scheduled-run prompt.
+   */
+  scheduled?: { name: string };
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   environment?: ReplayEnvironment;
   expect: ReplayExpectation;

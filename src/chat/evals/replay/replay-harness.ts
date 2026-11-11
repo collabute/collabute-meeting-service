@@ -14,6 +14,7 @@ import { withRequestTimeZone } from '../../../common/time-zone/request-time-zone
 import { ChatService } from '../../chat.service';
 import type { ChatMessageInput, ChatStreamEvent, UserContext } from '../../chat.types';
 import { buildVoiceMessage } from '../../voice-turn.helpers';
+import { buildScheduledRunPrompt } from '../../../inngest/workflows/schedule.workflow';
 import { fixtureFor } from './replay-fixtures';
 import type { ReplayCase, ReplayEnvironment, ReplayOutcome } from './replay.types';
 
@@ -325,6 +326,15 @@ function withFixtureTools(service: ChatService, environment: Required<ReplayEnvi
 }
 
 function messageFor(replayCase: ReplayCase): string {
+  if (replayCase.scheduled) {
+    return buildScheduledRunPrompt({
+      scheduleName: replayCase.scheduled.name,
+      schedulePrompt: replayCase.message,
+      trustMode: 'ask_first',
+      timezone: DEFAULT_ENVIRONMENT.timeZone,
+      readerName: USER.userName,
+    });
+  }
   if (!replayCase.spoken) return replayCase.message;
   return buildVoiceMessage({
     transcript: replayCase.message,

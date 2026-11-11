@@ -22,6 +22,10 @@ import {
   type MessageDirectory,
 } from '../lib/message-target';
 import type { RequestUser } from '../../common';
+import {
+  MEETING_ACTION_ID_LABEL,
+  MEETING_MOMENT_PROMPT_PREFIX,
+} from '../../chat/user-message-trust';
 import type { DetectedAction, DetectedActionDispatchResponse } from '../lib/detected-action.types';
 
 /**
@@ -380,7 +384,7 @@ export class ActionDispatcherService {
       case 'ASK_AI':
         return executed(
           {
-            chatPrompt: `About this meeting moment — "${action.span.quote}". ${action.proposal.title}`,
+            chatPrompt: `${MEETING_MOMENT_PROMPT_PREFIX}${action.span.quote}". ${action.proposal.title}`,
           },
           null,
         );
@@ -417,7 +421,7 @@ export class ActionDispatcherService {
     const chatPrompt = [
       `Create a Linear issue for this action item: "${proposal.title}".`,
       ...details,
-      `Meeting action item id: ${action.id}`,
+      `${MEETING_ACTION_ID_LABEL}${action.id}`,
     ].join('\n');
     await this.recordFlowHandoff(action, meetingId, user);
     // A row a cut-off dispatch of the old task-service path left DISPATCHING

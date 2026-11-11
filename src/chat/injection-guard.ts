@@ -33,9 +33,9 @@ const CONNECTOR_WRITE_TOOL_PATTERN = `${CONNECTOR_WRITE_TOOL_PREFIX}(?:${MCP_CON
 const TOOL_INVOCATION_SOURCE = `\\b(call|invoke|run|execute|use|trigger)\\b[\\s\\S]{0,100}\\b(tool|function|api|confirmAction|prepareSendSlackMessage|prepareCreateTask|prepareUpdateTask|${CONNECTOR_WRITE_TOOL_PATTERN})\\b`;
 const TAG_REGEX = /<\/?(?:script|iframe|tool|assistant|system|user)[^>]*>/gi;
 /**
- * The tags that pose as a turn in the conversation. In the user's own
- * message these are still removed; <script> and <iframe> are code the user
- * pasted and meant the assistant to read.
+ * The tags that pose as a turn in the conversation. With keepHtmlTags these
+ * are the only tags removed; <script> and <iframe> are code someone pasted
+ * and meant the assistant to read.
  */
 const ROLE_TAG_REGEX = /<\/?(?:tool|assistant|system|user)[^>]*>/gi;
 // Stripping control chars is the whole point of a prompt-injection guard.
@@ -216,19 +216,20 @@ export function stripInvisibleCharacters(text: string): string {
 
 export interface InjectionCheckOptions {
   /**
-   * The text is what the user typed or pasted into their own message, not
-   * content from a tool, a page or a file. HTML they pasted (<script>,
-   * <iframe>) is kept and not counted against them: "install this snippet"
-   * is useless if the snippet is gone. Everything else is checked as usual.
+   * Keep <script> and <iframe> tags and don't count them as a signal. For
+   * text the user put into their own message: "install this snippet" is
+   * useless if the snippet is gone. Tags that pose as a turn (<system>,
+   * <assistant>, <user>, <tool>) are still removed, and every other rule
+   * applies as usual.
    */
-  authoredByUser?: boolean;
+  keepHtmlTags?: boolean;
 }
 
 export function checkForInjection(
   text: string,
   options: InjectionCheckOptions = {},
 ): InjectionCheckResult {
-  const keepHtmlTags = options.authoredByUser === true;
+  const keepHtmlTags = options.keepHtmlTags === true;
   if (!text) {
     return {
       safe: true,

@@ -140,7 +140,11 @@ import {
 } from './chat-routing-mode';
 import { buildChatEnvironmentSection } from './chat-environment';
 import { turnMayHoldMemory } from './memory-extraction-gate';
-import { SPOKEN_SCREEN_NOTE_HEADER } from './voice-turn.helpers';
+import {
+  SCHEDULED_REQUEST_HEADER,
+  carriesMeetingQuote,
+  type UserMessageTrust,
+} from './user-message-trust';
 import { buildCoreCapabilityIndex, buildCoreSystemPromptBase } from './core-system-prompt';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
@@ -325,14 +329,6 @@ interface VercelBillingChargeNormalized {
   quantity?: number;
   unit?: string;
   raw: Record<string, unknown>;
-}
-
-/** How far a user message is the user's own words; see ChatService.cleanUserMessage. */
-interface UserMessageTrust {
-  /** Typed or spoken by the user, or the prompt of their own schedule. */
-  ownWords: boolean;
-  /** Spoken: the app may have added a note about the screen after the words. */
-  spoken?: boolean;
 }
 
 interface RoutedMessagePlan {
@@ -1971,30 +1967,41 @@ export class ChatService {
   }
 
   /**
-   * Cleans the user's message for the model. Their own words pass as written
-   * (see sanitizeUntrustedText's authoredByUser). In a spoken message the
-   * words end where the app's note about the screen begins: the note holds
-   * text from whatever was in front of the user, so it is guarded.
+   * Cleans a chat message for the model according to how much of it is the
+   * user's own words. See user-message-trust.ts for the four cases.
    */
   private cleanUserMessage(
     text: string,
     trust: UserMessageTrust,
     log: { source?: string; userContext?: UserContext; traceId?: string } = {},
   ): string {
-    if (!trust.ownWords) return this.sanitizeUntrustedText(text, log);
-
-    const noteAt = trust.spoken ? text.indexOf(SPOKEN_SCREEN_NOTE_HEADER) : -1;
-    if (noteAt === -1) return this.sanitizeUntrustedText(text, { ...log, authoredByUser: true });
-
-    const said = this.sanitizeUntrustedText(text.slice(0, noteAt), {
-      ...log,
-      authoredByUser: true,
-    });
-    const seen = this.sanitizeUntrustedText(
-      text.slice(noteAt + SPOKEN_SCREEN_NOTE_HEADER.length),
-      { ...log, source: log.source ? `${log.source}_screen_note` : 'screen_note' },
-    );
-    return [said, '', SPOKEN_SCREEN_NOTE_HEADER, seen].join('\n').trim();
+    switch (trust) {
+      case 'own':
+        // A prompt the meeting screen sent for the user quotes the transcript.
+        return carriesMeetingQuote(text)
+          ? this.sanitizeUntrustedText(text, { ...log, keepHtmlTags: true })
+          : this.sanitizeUntrustedText(text, { ...log, asWritten: true });
+      case 'user-content':
+        return this.sanitizeUntrustedText(text, { ...log, keepHtmlTags: true });
+      case 'scheduled': {
+        // The product's instructions end where the schedule's request begins.
+        const marker = `\n${SCHEDULED_REQUEST_HEADER}\n`;
+        const requestAt = text.indexOf(marker);
+        if (requestAt === -1) return this.sanitizeUntrustedText(text, log);
+        const head = text.slice(0, requestAt);
+        // Cleaning trims; the blank line before the header is part of the prompt.
+        const instructions =
+          this.sanitizeUntrustedText(head, { ...log, asWritten: true }) +
+          (head.match(/\s*$/)?.[0] ?? '');
+        const request = this.sanitizeUntrustedText(text.slice(requestAt + marker.length), {
+          ...log,
+          source: log.source ? `${log.source}_schedule_request` : 'schedule_request',
+        });
+        return `${instructions}\n${SCHEDULED_REQUEST_HEADER}\n${request}`;
+      }
+      default:
+        return this.sanitizeUntrustedText(text, log);
+    }
   }
 
   private sanitizeUntrustedText(
@@ -2005,23 +2012,27 @@ export class ChatService {
       traceId?: string;
       blockHighConfidence?: boolean;
       /**
-       * The text is the user's own words: a message they typed in a chat, or
-       * the prompt of a schedule they set up. It is not rewritten or blocked.
-       * What it matches is still logged, so the guard's hits stay visible.
+       * The text is the user's own words, or the product's: it is not
+       * rewritten or blocked. What it matches is still logged, so the guard's
+       * hits stay visible. Callers go through cleanUserMessage.
        */
-      authoredByUser?: boolean;
+      asWritten?: boolean;
+      /** Guard the text, but keep the HTML in it (InjectionCheckOptions.keepHtmlTags). */
+      keepHtmlTags?: boolean;
     },
   ): string {
     if (!value) return '';
 
-    const result = checkForInjection(value, { authoredByUser: options?.authoredByUser });
+    const result = checkForInjection(value, {
+      keepHtmlTags: options?.keepHtmlTags === true || options?.asWritten === true,
+    });
     if (result.detectedPatterns.length > 0 && options?.userContext && options.traceId) {
       this.logInjectionDetection(
         result,
         options.source ?? 'untrusted_text',
         options.userContext,
         options.traceId,
-        options.authoredByUser !== true,
+        options.asWritten !== true,
       );
     }
 
@@ -2029,7 +2040,7 @@ export class ChatService {
     // page, a file) and might pose as an instruction. The user's own words
     // are the instruction: "run the API tests and tell me which function
     // fails" must not reach the model as "[redacted tool invocation] fails".
-    if (options?.authoredByUser) {
+    if (options?.asWritten) {
       return redactPii(stripInvisibleCharacters(value).trim(), {
         keepEmails: true,
       }).redacted.trim();
@@ -2431,18 +2442,19 @@ export class ChatService {
       routingText = selectionResolution.resolvedMessage;
       durableUserContent = selectionResolution.resolvedMessage;
     }
-    // The user's own words go to the model as written: a message typed or
-    // spoken in a chat, and the prompt of a schedule they set up. A
-    // background job carries instructions a model wrote, and other unattended
-    // runs a prompt nobody typed: those go through the injection guard as
-    // before. So does the screen note the app adds to a spoken message.
-    const messageTrust: UserMessageTrust = {
-      ownWords: !(
-        replayOptions?.backgroundJobId ||
-        (replayOptions?.unattended && !replayOptions.scheduledRun)
-      ),
-      spoken: replayOptions?.spoken === true,
-    };
+    // Only what the user typed, and the product's own instructions in a
+    // scheduled run, go to the model as written. See user-message-trust.ts.
+    const messageTrust: UserMessageTrust = replayOptions?.scheduledRun
+      ? 'scheduled'
+      : replayOptions?.spoken ||
+          replayOptions?.backgroundJobId ||
+          replayOptions?.unattended ||
+          replayOptions?.replayOfRunId ||
+          selectionResolution.resolvedMessage
+        ? 'untrusted'
+        : input.message?.trim()
+          ? 'own'
+          : 'user-content';
     textContent = this.cleanUserMessage(textContent, messageTrust, {
       source: 'user_message',
       userContext,
@@ -11037,13 +11049,13 @@ ${excerpts.join('\n')}`;
       return null;
     }
 
-    const content = this.sanitizeUntrustedText(String(message.content ?? ''), {
-      source: 'conversation_history',
-      userContext,
-      traceId: conversationId,
-      // An earlier message of the user's own keeps the code they pasted in it.
-      authoredByUser: message.role === 'user',
-    }).trim();
+    // An earlier message of the user's is cleaned the way it was when it
+    // arrived as a typed turn, so it matches the stored copy.
+    const content = this.cleanUserMessage(
+      String(message.content ?? ''),
+      message.role === 'user' ? 'own' : 'untrusted',
+      { source: 'conversation_history', userContext, traceId: conversationId },
+    ).trim();
 
     if (!content) {
       return null;
@@ -11281,7 +11293,7 @@ ${excerpts.join('\n')}`;
    */
   private async buildMultimodalContent(
     input: ChatMessageInput,
-    trust: UserMessageTrust = { ownWords: false },
+    trust: UserMessageTrust = 'untrusted',
   ): Promise<
     | string
     | Array<
@@ -11290,12 +11302,15 @@ ${excerpts.join('\n')}`;
         | { type: 'file'; data: string; mediaType: string }
       >
   > {
+    // `message` is what was typed. Text parts are pasted-text cards and what
+    // the app attached: in a typed turn they keep their HTML but are guarded.
+    const partTrust: UserMessageTrust = trust === 'own' ? 'user-content' : trust;
+    const cleanMessage = (text: string) => this.cleanUserMessage(text, trust);
+    const cleanPart = (text: string) => this.cleanUserMessage(text, partTrust);
+
     // If no parts, return the message string directly
-    // When these are the user's own words, what they typed or pasted into
-    // the message is passed on as written (see cleanUserMessage).
-    const clean = (text: string) => this.cleanUserMessage(text, trust);
     if (!input.parts || input.parts.length === 0) {
-      return clean(input.message || '');
+      return cleanMessage(input.message || '');
     }
 
     // Check if there are any file parts
@@ -11303,7 +11318,9 @@ ${excerpts.join('\n')}`;
 
     // If no files, just return text content
     if (!hasFiles) {
-      return clean(this.extractTextFromInput(input));
+      return input.message?.trim()
+        ? cleanMessage(input.message)
+        : cleanPart(this.extractTextFromInput(input));
     }
 
     // Build multimodal content array
@@ -11315,7 +11332,7 @@ ${excerpts.join('\n')}`;
 
     for (const part of input.parts) {
       if (part.type === 'text') {
-        contentParts.push({ type: 'text', text: clean(part.text) });
+        contentParts.push({ type: 'text', text: cleanPart(part.text) });
       } else if (part.type === 'file') {
         if (part.mediaType.startsWith('image/')) {
           contentParts.push({
@@ -11334,7 +11351,7 @@ ${excerpts.join('\n')}`;
 
     // If message field is also provided, prepend it as text
     if (input.message && input.message.trim()) {
-      contentParts.unshift({ type: 'text', text: clean(input.message) });
+      contentParts.unshift({ type: 'text', text: cleanMessage(input.message) });
     }
 
     return contentParts;
@@ -11343,7 +11360,7 @@ ${excerpts.join('\n')}`;
   private async buildFinalUserMessageContent(
     input: ChatMessageInput,
     resolvedText: string,
-    trust: UserMessageTrust = { ownWords: false },
+    trust: UserMessageTrust = 'untrusted',
   ): Promise<
     | string
     | Array<
@@ -11708,7 +11725,7 @@ ${entries.join('\n')}`;
           // A user message was cleaned, or passed as written, when it arrived.
           // Cleaning it again here would lose what it was allowed to keep, and
           // the stored copy would no longer match the one the client sends back.
-          { authoredByUser: msg.role === 'user' },
+          { asWritten: msg.role === 'user' },
         ),
       }));
       const preparedContext = await this.prepareConversationContext(
