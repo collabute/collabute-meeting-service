@@ -3,6 +3,7 @@ import {
   formatScheduleRunImessage,
   splitScheduleReport,
 } from './schedule.workflow';
+import { SCHEDULED_REQUEST_HEADER } from '../../chat/chat-message-cleaning';
 
 describe('splitScheduleReport', () => {
   it('lifts the leading headline into the title', () => {
@@ -34,6 +35,21 @@ describe('buildScheduledRunPrompt', () => {
     expect(prompt).toContain('Saturday, October 10 at 9:00');
     expect(prompt).toContain('greet Sam by first name');
     expect(prompt.endsWith('Tell me what needs me today.')).toBe(true);
+  });
+
+  it("puts the schedule's request after the one request header, which the chat service splits on", () => {
+    const prompt = buildScheduledRunPrompt({
+      scheduleName: 'Daily brief',
+      schedulePrompt: 'Tell me what needs me today.',
+      trustMode: 'ask_first',
+      timezone: 'UTC',
+      readerName: 'Sam',
+    });
+
+    expect(prompt.endsWith(`\n${SCHEDULED_REQUEST_HEADER}\nTell me what needs me today.`)).toBe(
+      true,
+    );
+    expect(prompt.split(`\n${SCHEDULED_REQUEST_HEADER}\n`)).toHaveLength(2);
   });
 
   it('survives an unknown timezone and a missing name', () => {

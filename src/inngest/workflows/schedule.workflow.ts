@@ -6,6 +6,7 @@ import type { CommunicationServiceClient } from '../../common/clients/communicat
 import type { ScheduleAgentRunner } from '../../chat/schedule-agent-runner.service';
 import type { WebSocketService } from '../../websocket/websocket.service';
 import type { UserContext } from '../../chat/chat.types';
+import { SCHEDULED_REQUEST_HEADER } from '../../chat/chat-message-cleaning';
 
 export interface ScheduleWorkflowDeps {
   scheduleClient: GatewayScheduleClient;
@@ -72,7 +73,8 @@ export function buildScheduledRunPrompt(input: {
     '',
     `Trust mode: ${input.trustMode}. Prefer read-only tools unless trust mode is auto_execute and they explicitly authorized writes. If you change anything, say exactly what you changed.`,
     '',
-    'Their request:',
+    // The chat service guards what follows this line in full.
+    SCHEDULED_REQUEST_HEADER,
     input.schedulePrompt,
   ].join('\n');
 }

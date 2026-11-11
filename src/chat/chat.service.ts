@@ -140,6 +140,11 @@ import {
 } from './chat-routing-mode';
 import { buildChatEnvironmentSection } from './chat-environment';
 import { turnMayHoldMemory } from './memory-extraction-gate';
+import {
+  chatMessageKind,
+  cleanChatMessage,
+  type ChatMessageKind,
+} from './chat-message-cleaning';
 import { buildCoreCapabilityIndex, buildCoreSystemPromptBase } from './core-system-prompt';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
@@ -2377,34 +2382,20 @@ export class ChatService {
       routingText = selectionResolution.resolvedMessage;
       durableUserContent = selectionResolution.resolvedMessage;
     }
-    // A message from the user, typed or spoken, and the prompt of a schedule
-    // they set up are checked with the rules for a user's chat message (see
-    // InjectionCheckOptions.userMessage): still guarded, but ordinary wording
-    // and pasted HTML are left alone. A background job's instructions were
-    // written by a model, and other unattended runs carry a prompt nobody
-    // sent: those are cleaned as before.
-    const userMessageRules = !(
-      replayOptions?.backgroundJobId ||
-      (replayOptions?.unattended && !replayOptions.scheduledRun)
-    );
-    textContent = this.sanitizeUntrustedText(textContent, {
-      source: 'user_message',
-      userMessage: userMessageRules,
-      userContext,
-      traceId: conversationId,
-    });
-    routingText = this.sanitizeUntrustedText(routingText, {
-      source: 'user_instruction',
-      userMessage: userMessageRules,
-      userContext,
-      traceId: conversationId,
-    });
-    durableUserContent = this.sanitizeUntrustedText(durableUserContent, {
-      source: 'user_message_summary',
-      userMessage: userMessageRules,
-      userContext,
-      traceId: conversationId,
-    });
+    // Which guard rules each part of the message gets: chat-message-cleaning.ts.
+    const messageKind = chatMessageKind(replayOptions);
+    const cleanMessage = (text: string, source: string) =>
+      cleanChatMessage(text, messageKind, (piece, userMessage, part) =>
+        this.sanitizeUntrustedText(piece, {
+          source: part ? `${source}_${part}` : source,
+          userMessage,
+          userContext,
+          traceId: conversationId,
+        }),
+      );
+    textContent = cleanMessage(textContent, 'user_message');
+    routingText = cleanMessage(routingText, 'user_instruction');
+    durableUserContent = cleanMessage(durableUserContent, 'user_message_summary');
 
     if (!textContent) {
       yield { type: 'error', error: 'Message content is required' };
@@ -2714,7 +2705,7 @@ export class ChatService {
     const userMessageContent = await this.buildFinalUserMessageContent(
       input,
       textContent,
-      userMessageRules,
+      messageKind,
     );
     if (!userMessageContent) {
       yield {
@@ -11228,7 +11219,7 @@ ${excerpts.join('\n')}`;
    */
   private async buildMultimodalContent(
     input: ChatMessageInput,
-    userMessageRules = false,
+    messageKind: ChatMessageKind = 'guarded',
   ): Promise<
     | string
     | Array<
@@ -11238,11 +11229,17 @@ ${excerpts.join('\n')}`;
       >
   > {
     // If no parts, return the message string directly
-    // For a message from a user, everything below is checked with the rules
-    // for a user's chat message (InjectionCheckOptions.userMessage).
-    const fromUser = { userMessage: userMessageRules };
+    // The message is cleaned by kind (chat-message-cleaning.ts). Text parts
+    // are pasted-text cards and what the app attached: in a typed turn they
+    // get the rules for a user's message, otherwise the full rules.
+    const cleanMessage = (text: string) =>
+      cleanChatMessage(text, messageKind, (piece, userMessage) =>
+        this.sanitizeUntrustedText(piece, { userMessage }),
+      );
+    const cleanPart = (text: string) =>
+      this.sanitizeUntrustedText(text, { userMessage: messageKind === 'chat' });
     if (!input.parts || input.parts.length === 0) {
-      return this.sanitizeUntrustedText(input.message || '', fromUser);
+      return cleanMessage(input.message || '');
     }
 
     // Check if there are any file parts
@@ -11250,7 +11247,9 @@ ${excerpts.join('\n')}`;
 
     // If no files, just return text content
     if (!hasFiles) {
-      return this.sanitizeUntrustedText(this.extractTextFromInput(input), fromUser);
+      return input.message?.trim()
+        ? cleanMessage(input.message)
+        : cleanPart(this.extractTextFromInput(input));
     }
 
     // Build multimodal content array
@@ -11262,7 +11261,7 @@ ${excerpts.join('\n')}`;
 
     for (const part of input.parts) {
       if (part.type === 'text') {
-        contentParts.push({ type: 'text', text: this.sanitizeUntrustedText(part.text, fromUser) });
+        contentParts.push({ type: 'text', text: cleanPart(part.text) });
       } else if (part.type === 'file') {
         if (part.mediaType.startsWith('image/')) {
           contentParts.push({
@@ -11281,10 +11280,7 @@ ${excerpts.join('\n')}`;
 
     // If message field is also provided, prepend it as text
     if (input.message && input.message.trim()) {
-      contentParts.unshift({
-        type: 'text',
-        text: this.sanitizeUntrustedText(input.message, fromUser),
-      });
+      contentParts.unshift({ type: 'text', text: cleanMessage(input.message) });
     }
 
     return contentParts;
@@ -11293,7 +11289,7 @@ ${excerpts.join('\n')}`;
   private async buildFinalUserMessageContent(
     input: ChatMessageInput,
     resolvedText: string,
-    userMessageRules = false,
+    messageKind: ChatMessageKind = 'guarded',
   ): Promise<
     | string
     | Array<
@@ -11307,7 +11303,7 @@ ${excerpts.join('\n')}`;
       ...input,
       message: input.parts?.length && !input.message ? undefined : resolvedText,
     };
-    const content = await this.buildMultimodalContent(normalizedInput, userMessageRules);
+    const content = await this.buildMultimodalContent(normalizedInput, messageKind);
     const attachedNote = this.buildAttachedDocumentsNote(input.documents);
 
     if (typeof content === 'string') {

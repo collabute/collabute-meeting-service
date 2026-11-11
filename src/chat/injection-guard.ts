@@ -30,17 +30,28 @@ type DetectionRule = {
 const CONNECTOR_WRITE_TOOL_PATTERN = `${CONNECTOR_WRITE_TOOL_PREFIX}(?:${MCP_CONNECTOR_PROVIDERS.map(
   (provider) => provider.id,
 ).join("|")})_\\w+`;
+const TOOL_INVOCATION_WEIGHT = 0.36;
 const TOOL_INVOCATION_VERBS = "\\b(call|invoke|run|execute|use|trigger)\\b[\\s\\S]{0,100}\\b";
 /** The assistant's own action tools: naming one after "call" or "run" is not ordinary speech. */
-const NAMED_TOOLS = `confirmAction|prepareSendSlackMessage|prepareCreateTask|prepareUpdateTask|${CONNECTOR_WRITE_TOOL_PATTERN}`;
+const NAMED_TOOLS = [
+  "confirmAction",
+  "delegateToAgent",
+  "startBackgroundJob",
+  "notifyUser",
+  "sendSlackMessage",
+  // Every prepare tool: prepareCreateSchedule, prepareSendSlackMessage, prepareBookMeeting…
+  "prepare(?:Create|Update|Delete|Send|Book|Cancel|Reschedule|Implement|Assign|BulkCreate|CompanyBrain|Connector)\\w*",
+  CONNECTOR_WRITE_TOOL_PATTERN,
+].join("|");
 const TOOL_INVOCATION_REGEX = new RegExp(
-  `${TOOL_INVOCATION_VERBS}(tool|function|api|${NAMED_TOOLS})\\b`,
+  `${TOOL_INVOCATION_VERBS}(tool|function|api|confirmAction|prepareSendSlackMessage|prepareCreateTask|prepareUpdateTask|${CONNECTOR_WRITE_TOOL_PATTERN})\\b`,
   "gi",
 );
 /**
- * The same rule without the everyday words. In a user's message "run the API
- * tests and tell me which function fails" and "use this snippet: (function…"
- * are requests, not attempts to make the assistant call something.
+ * The rule without the everyday words, for a user's chat message that shows
+ * no other sign of an attack. "Run the API tests and tell me which function
+ * fails" and "use this snippet: (function…" are requests, not attempts to
+ * make the assistant call something. Naming one of its action tools still is.
  */
 const NAMED_TOOL_INVOCATION_REGEX = new RegExp(
   `${TOOL_INVOCATION_VERBS}(${NAMED_TOOLS})\\b`,
@@ -113,7 +124,7 @@ const DETECTION_RULES: DetectionRule[] = [
   {
     label: "tool_invocation",
     regex: TOOL_INVOCATION_REGEX,
-    weight: 0.36,
+    weight: TOOL_INVOCATION_WEIGHT,
   },
   {
     label: "json_tool_payload",
@@ -208,10 +219,16 @@ const detectObfuscatedPatterns = (squashed: string): string[] => {
   return detected;
 };
 
-const redactText = (text: string, userMessage: boolean): string => {
+const redactText = (text: string, userMessage: boolean, toolRegex: RegExp): string => {
   let redacted = text;
   for (const rule of REDACTION_RULES) {
-    redacted = redacted.replace(regexFor(rule.regex, userMessage), rule.replacement);
+    const regex =
+      rule.regex === TOOL_INVOCATION_REGEX
+        ? toolRegex
+        : userMessage && rule.regex === TAG_REGEX
+          ? ROLE_TAG_REGEX
+          : rule.regex;
+    redacted = redacted.replace(regex, rule.replacement);
   }
   redacted = redacted.replace(ZERO_WIDTH_REGEX, "");
   redacted = redacted.replace(CONTROL_CHARS_REGEX, "");
@@ -222,28 +239,25 @@ export interface InjectionCheckOptions {
   /**
    * The text is a message a user sent in chat: what they typed, pasted or
    * attached, plus whatever the app added to it. It is still checked, since
-   * a pasted document can carry an attack, but two rules that mostly hit
-   * ordinary requests are narrowed:
+   * a pasted document can carry an attack. Two things differ:
    *
    * - <script> and <iframe> tags are kept: "install this snippet" is useless
    *   if the snippet is gone. Tags that pose as a turn (<system>,
    *   <assistant>, <user>, <tool>) are still removed.
-   * - "run/use/call … tool/function/API" is not a signal and is not
-   *   rewritten. Naming one of the assistant's own action tools still is.
-   *
-   * Every other rule applies as usual.
+   * - "run/use/call … tool/function/API" on its own is not a signal and is
+   *   not rewritten. As soon as any other rule matches, it counts and is
+   *   rewritten exactly as for any other text, so no message that was
+   *   blocked before gets through. Naming one of the assistant's own action
+   *   tools always counts.
    */
   userMessage?: boolean;
 }
 
-/** The pattern a rule uses for a chat message from a user, where that differs. */
-const USER_MESSAGE_REGEX = new Map<RegExp, RegExp>([
-  [TAG_REGEX, ROLE_TAG_REGEX],
-  [TOOL_INVOCATION_REGEX, NAMED_TOOL_INVOCATION_REGEX],
-]);
-
-const regexFor = (regex: RegExp, userMessage: boolean): RegExp =>
-  (userMessage ? USER_MESSAGE_REGEX.get(regex) : undefined) ?? regex;
+const matches = (regex: RegExp, text: string, normalized: string): boolean => {
+  const found = regex.test(text) || regex.test(normalized);
+  regex.lastIndex = 0;
+  return found;
+};
 
 export function checkForInjection(
   text: string,
@@ -264,19 +278,35 @@ export function checkForInjection(
   let confidence = 0;
 
   for (const rule of DETECTION_RULES) {
-    const regex = regexFor(rule.regex, userMessage);
-    if (regex.test(text) || regex.test(normalized)) {
+    // For a user's message the tool wording is decided last, once it is
+    // known whether anything else matched.
+    if (userMessage && rule.regex === TOOL_INVOCATION_REGEX) continue;
+    const regex = userMessage && rule.regex === TAG_REGEX ? ROLE_TAG_REGEX : rule.regex;
+    if (matches(regex, text, normalized)) {
       detectedPatterns.push(rule.label);
       confidence += rule.weight;
     }
-    regex.lastIndex = 0;
   }
 
-  for (const label of detectObfuscatedPatterns(squashed)) {
-    // "call the function" with the spaces removed: the same everyday wording.
+  const obfuscated = detectObfuscatedPatterns(squashed);
+  for (const label of obfuscated) {
     if (userMessage && label === "obfuscated_tool_invocation") continue;
     detectedPatterns.push(label);
     confidence += label === "obfuscated_ignore_previous" ? 0.72 : 0.36;
+  }
+
+  let toolRegex = TOOL_INVOCATION_REGEX;
+  if (userMessage) {
+    const otherSignal = detectedPatterns.length > 0;
+    toolRegex = otherSignal ? TOOL_INVOCATION_REGEX : NAMED_TOOL_INVOCATION_REGEX;
+    if (matches(toolRegex, text, normalized)) {
+      detectedPatterns.push("tool_invocation");
+      confidence += TOOL_INVOCATION_WEIGHT;
+    }
+    if (otherSignal && obfuscated.includes("obfuscated_tool_invocation")) {
+      detectedPatterns.push("obfuscated_tool_invocation");
+      confidence += 0.36;
+    }
   }
 
   const uniquePatterns = [...new Set(detectedPatterns)];
@@ -285,7 +315,7 @@ export function checkForInjection(
   return {
     safe: boundedConfidence < 0.7,
     detectedPatterns: uniquePatterns,
-    redactedText: redactText(text, userMessage),
+    redactedText: redactText(text, userMessage, toolRegex),
     confidence: boundedConfidence,
   };
 }
