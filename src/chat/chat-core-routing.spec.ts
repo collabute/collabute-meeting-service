@@ -255,3 +255,93 @@ describe('ChatService core routing', () => {
     expect(plan.routeReason).toBe('rule:single_candidate:calendar');
   });
 });
+
+describe('ChatService memory extraction gate', () => {
+  type MemoryService = {
+    extractAndStoreAgentMemories: (
+      userContext: { userId: string; organizationId: string },
+      conversationId: string,
+      messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+      coreRoute?: boolean,
+    ) => void;
+    isHomeChatDeleted: jest.Mock;
+    logger: Record<string, jest.Mock>;
+    aiService: { generateChatText: jest.Mock };
+    gatewayMemory: { storeMemories: jest.Mock };
+  };
+
+  // An earlier answer said "always"; this turn's exchange holds nothing to keep.
+  // The twelve-message gate looks again, the core gate does not.
+  const turn = [
+    { role: 'user' as const, content: 'Is anything double-booked tomorrow?' },
+    {
+      role: 'assistant' as const,
+      content: 'Nothing is double-booked. You always keep Friday mornings free of meetings.',
+    },
+    { role: 'user' as const, content: 'ok thanks, and what time does the first one start?' },
+    { role: 'assistant' as const, content: 'The design review starts at ten.' },
+  ];
+  const user = { userId: 'user_1', organizationId: 'org_1' };
+  let service: MemoryService;
+
+  beforeEach(async () => {
+    process.env.DATABASE_URL ??= 'postgres://test:test@127.0.0.1:1/test';
+    const { ChatService } = await import('./chat.service');
+    service = Object.create(ChatService.prototype) as MemoryService;
+    service.logger = { log: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    service.isHomeChatDeleted = jest.fn().mockResolvedValue(false);
+    service.aiService = { generateChatText: jest.fn().mockResolvedValue('{"memories": []}') };
+    service.gatewayMemory = { storeMemories: jest.fn().mockResolvedValue({ success: true }) };
+  });
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it('does not look again on a core turn because of an earlier answer', async () => {
+    service.extractAndStoreAgentMemories(user, 'conv_1', turn, true);
+    await settle();
+
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('keeps the twelve-message gate for intent turns and callers that pass no route', async () => {
+    service.extractAndStoreAgentMemories(user, 'conv_1', turn, false);
+    service.extractAndStoreAgentMemories(user, 'conv_2', turn);
+    await settle();
+
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(2);
+  });
+
+  it('looks on a core turn when the assistant reply carries something to keep', async () => {
+    service.extractAndStoreAgentMemories(
+      user,
+      'conv_1',
+      [
+        { role: 'user', content: 'What came out of the pricing review?' },
+        {
+          role: 'assistant',
+          content:
+            'You decided to keep the free tier and raise Team to $24 per seat from January. Priya is the owner of the pricing page copy.',
+        },
+      ],
+      true,
+    );
+    await settle();
+
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
+  });
+
+  it('looks when the user states something lasting on a core turn', async () => {
+    service.extractAndStoreAgentMemories(
+      user,
+      'conv_1',
+      [
+        { role: 'user', content: 'From now on, keep Friday mornings free of meetings.' },
+        { role: 'assistant', content: 'Understood.' },
+      ],
+      true,
+    );
+    await settle();
+
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
+  });
+});

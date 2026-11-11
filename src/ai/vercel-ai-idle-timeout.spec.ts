@@ -117,6 +117,50 @@ describe('VercelAiService idle timeout', () => {
     ]);
   });
 
+  it('waits while the model writes the arguments of an exempt tool', async () => {
+    // The provider sends the start of the call, then nothing until the long argument is complete.
+    mockedStreamText.mockImplementation(((options: {
+      abortSignal?: AbortSignal;
+      tools: GivenTools;
+    }) => ({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step' };
+        yield { type: 'tool-input-start', id: 'call_1', toolName: 'createArtifact' };
+        yield { type: 'tool-input-delta', id: 'call_1', delta: '{"kind":"pdf","brief":"' };
+        await wait(160);
+        if (options.abortSignal?.aborted) {
+          yield { type: 'abort' };
+          return;
+        }
+        yield { type: 'tool-input-end', id: 'call_1' };
+        yield { type: 'tool-call', toolCallId: 'call_1', toolName: 'createArtifact', input: {} };
+        const output = await options.tools.createArtifact.execute({}, { toolCallId: 'call_1' });
+        yield { type: 'tool-result', toolCallId: 'call_1', toolName: 'createArtifact', output };
+        yield { type: 'finish-step', finishReason: 'tool-calls' };
+        yield { type: 'start-step' };
+        yield { type: 'text-delta', id: 't1', text: 'Here is your file.' };
+        yield { type: 'finish', finishReason: 'stop' };
+      })(),
+    })) as never);
+
+    const events = await collect(
+      createService().streamChatWithTools({
+        model: 'gateway/test-model',
+        messages: [{ role: 'user', content: 'Make me a PDF' }],
+        tools: { createArtifact: slowTool(5) },
+        idleTimeout: { idleMs: 40, firstEventMs: 80, exemptTools: ['createArtifact'] },
+      }),
+    );
+
+    expect(events.map((event) => event.type)).toEqual([
+      'tool_call',
+      'tool_result',
+      'chunk',
+      'done',
+    ]);
+  });
+
   it('does not wait for a model that names an exempt tool and then stalls', async () => {
     // The call has been named but its execute hasn't started: still the model's silence.
     mockedStreamText.mockImplementation(((options: { abortSignal?: AbortSignal }) => ({
@@ -208,6 +252,71 @@ describe('VercelAiService idle timeout', () => {
       'chunk',
       'done',
     ]);
+  });
+
+  it('still ends a round that sends only non-output parts after it has started', async () => {
+    mockedStreamText.mockImplementation(((options: { abortSignal?: AbortSignal }) => ({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step' };
+        yield { type: 'text-delta', id: 't1', text: 'Working' };
+        // The provider keeps the connection busy without producing a word.
+        for (let tick = 0; tick < 40 && !options.abortSignal?.aborted; tick += 1) {
+          yield { type: 'raw', rawValue: { keepAlive: true } };
+          yield { type: 'text-delta', id: 't1', text: '' };
+          await wait(10);
+        }
+        if (options.abortSignal?.aborted) {
+          yield { type: 'abort' };
+          return;
+        }
+        yield { type: 'finish', finishReason: 'stop' };
+      })(),
+    })) as never);
+
+    const events = await collect(
+      createService().streamChatWithTools({
+        model: 'gateway/test-model',
+        messages: [{ role: 'user', content: 'Hello' }],
+        tools: {},
+        idleTimeout: { idleMs: 40, firstEventMs: 2_000, exemptTools: [] },
+      }),
+    );
+
+    expect(events).toEqual([
+      { type: 'chunk', content: 'Working' },
+      { type: 'error', error: 'The AI response timed out before it finished.' },
+    ]);
+  });
+
+  it('does not count a block opening as the round having started', async () => {
+    // The provider has answered and opened a text block, but no word has come yet.
+    mockedStreamText.mockImplementation(((options: { abortSignal?: AbortSignal }) => ({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step' };
+        yield { type: 'text-start', id: 't1' };
+        yield { type: 'text-delta', id: 't1', text: '' };
+        await wait(160);
+        if (options.abortSignal?.aborted) {
+          yield { type: 'abort' };
+          return;
+        }
+        yield { type: 'text-delta', id: 't1', text: 'Slow first word.' };
+        yield { type: 'finish', finishReason: 'stop' };
+      })(),
+    })) as never);
+
+    const events = await collect(
+      createService().streamChatWithTools({
+        model: 'gateway/test-model',
+        messages: [{ role: 'user', content: 'Hello' }],
+        tools: {},
+        idleTimeout: { idleMs: 40, firstEventMs: 2_000, exemptTools: [] },
+      }),
+    );
+
+    expect(events).toEqual([{ type: 'chunk', content: 'Slow first word.' }, { type: 'done' }]);
   });
 
   it('gives a round longer to produce its first event', async () => {

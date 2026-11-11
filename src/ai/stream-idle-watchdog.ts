@@ -8,8 +8,9 @@
  * notice. With this, such a run keeps the long SDK timeouts for the tool and
  * still stops after `idleMs` of silence at any other time.
  *
- * A tool counts as running from the moment its execute is called, not from
- * the moment the model names it: the model can stall between the two.
+ * A tool counts as running from the moment its execute is called. Before
+ * that the model is writing the call's arguments, which has its own rule:
+ * see toolInputStarted.
  */
 export interface StreamIdleTimeout {
   /** Silence, in milliseconds, after which the run is stopped. */
@@ -20,14 +21,22 @@ export interface StreamIdleTimeout {
    * queue the request before anything streams. Defaults to `idleMs`.
    */
   firstEventMs?: number;
-  /** Tools that may run for longer than `idleMs` without the stream moving. */
+  /**
+   * Tools that may run, or have their arguments written, for longer than any
+   * idle limit without the stream moving. The SDK timeouts still bound them.
+   */
   exemptTools: readonly string[];
 }
+
+const INPUT_KEY_PREFIX = 'input:';
+const inputKey = (toolCallId: string): string => `${INPUT_KEY_PREFIX}${toolCallId}`;
 
 export class StreamIdleWatchdog {
   private lastActivityAt: number;
   private readonly exemptInFlight = new Set<string>();
   private toolsInFlight = 0;
+  /** Tool calls whose arguments the model is still writing. */
+  private readonly inputsInFlight = new Set<string>();
   private awaitingFirstEvent = true;
   private timer: ReturnType<typeof setInterval> | null = null;
   private fired = false;
@@ -56,12 +65,40 @@ export class StreamIdleWatchdog {
   betweenRounds(): void {
     this.lastActivityAt = this.now();
     this.awaitingFirstEvent = this.toolsInFlight === 0;
+    // No argument is still being written once a round has ended.
+    for (const key of this.exemptInFlight) {
+      if (key.startsWith(INPUT_KEY_PREFIX)) this.exemptInFlight.delete(key);
+    }
+    this.inputsInFlight.clear();
   }
 
-  /** Any stream event: the model or a tool is still producing something. */
+  /** Output from the model (a word, a thought, a tool call), or a tool starting or finishing. */
   activity(): void {
     this.lastActivityAt = this.now();
     this.awaitingFirstEvent = false;
+  }
+
+  /**
+   * The model has started writing a tool call's arguments. A provider can
+   * hold back a long argument until it is complete, so the stream may say
+   * nothing while the model writes: an exempt tool pauses the watchdog (its
+   * argument can be a whole document brief), any other gets the longer wait.
+   */
+  toolInputStarted(toolCallId: string, toolName: string): void {
+    this.lastActivityAt = this.now();
+    this.awaitingFirstEvent = false;
+    if (this.config.exemptTools.includes(toolName)) {
+      this.exemptInFlight.add(inputKey(toolCallId));
+    } else {
+      this.inputsInFlight.add(toolCallId);
+    }
+  }
+
+  /** The arguments are complete (the call follows) or the round ended. */
+  toolInputFinished(toolCallId: string): void {
+    this.lastActivityAt = this.now();
+    this.exemptInFlight.delete(inputKey(toolCallId));
+    this.inputsInFlight.delete(toolCallId);
   }
 
   /** A tool's execute has begun. Exempt tools pause the watchdog until they finish. */
@@ -87,9 +124,10 @@ export class StreamIdleWatchdog {
 
   check(): void {
     if (this.fired || this.exemptInFlight.size > 0) return;
-    const limit = this.awaitingFirstEvent
-      ? (this.config.firstEventMs ?? this.config.idleMs)
-      : this.config.idleMs;
+    const limit =
+      this.awaitingFirstEvent || this.inputsInFlight.size > 0
+        ? (this.config.firstEventMs ?? this.config.idleMs)
+        : this.config.idleMs;
     if (this.now() - this.lastActivityAt < limit) return;
     this.fired = true;
     this.stop();

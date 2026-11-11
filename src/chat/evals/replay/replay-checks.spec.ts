@@ -85,6 +85,32 @@ describe('checkOutcome', () => {
     ).toEqual([]);
   });
 
+  it('flags arguments a tool must not be called with', () => {
+    const expectation = {
+      toolArgsNotMatch: [{ tool: 'delegateToAgent', matches: /"mode":"computer"/ }],
+    };
+
+    expect(
+      failed(
+        checkOutcome(
+          expectation,
+          outcome({ toolCalls: ['delegateToAgent'], toolArgs: ['{"mode":"computer"}'] }),
+        ),
+      ),
+    ).toHaveLength(1);
+    expect(
+      failed(
+        checkOutcome(
+          expectation,
+          outcome({
+            toolCalls: ['checkAgentJob', 'delegateToAgent'],
+            toolArgs: ['{"mode":"computer"}', '{"mode":"code"}'],
+          }),
+        ),
+      ),
+    ).toEqual([]);
+  });
+
   it('judges the script of the reply, ignoring links', () => {
     const persian =
       'PDF تصمیم‌های مهم جلسه آماده است: [دریافت فایل](artifact://art_some_long_identifier)';

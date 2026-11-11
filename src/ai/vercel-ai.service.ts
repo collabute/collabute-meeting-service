@@ -178,6 +178,28 @@ export interface StreamEvent {
  */
 const BETWEEN_ROUNDS_PARTS: ReadonlySet<string> = new Set(['start', 'start-step', 'finish-step']);
 
+/**
+ * Whether a stream part is output from the model, by the SDK's own test for
+ * its chunk timer (isOutputChunk in stream-text.ts). Parts that only open or
+ * close a block (text-start, response metadata) are not: a provider can send
+ * those and then take its time over the first word.
+ */
+function isModelOutputPart(part: { type: string; text?: unknown; delta?: unknown }): boolean {
+  switch (part.type) {
+    case 'text-delta':
+    case 'reasoning-delta':
+      return typeof part.text === 'string' && part.text.length > 0;
+    case 'tool-input-delta':
+      return typeof part.delta === 'string' && part.delta.length > 0;
+    case 'tool-call':
+    case 'file':
+    case 'reasoning-file':
+      return true;
+    default:
+      return false;
+  }
+}
+
 const OPENROUTER_STREAM_TIMEOUT = {
   totalMs: 4 * 60 * 1000,
   stepMs: 2 * 60 * 1000,
@@ -589,8 +611,13 @@ export class VercelAiService implements OnModuleDestroy {
       for await (const part of result.stream) {
         eventCount++;
         this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
-        if (BETWEEN_ROUNDS_PARTS.has(part.type)) watchdog?.betweenRounds();
-        else watchdog?.activity();
+        if (part.type === 'tool-input-start') watchdog?.toolInputStarted(part.id, part.toolName);
+        else if (part.type === 'tool-input-end') watchdog?.toolInputFinished(part.id);
+        else if (BETWEEN_ROUNDS_PARTS.has(part.type)) watchdog?.betweenRounds();
+        else {
+          if (part.type === 'tool-call') watchdog?.toolInputFinished(part.toolCallId);
+          if (isModelOutputPart(part)) watchdog?.activity();
+        }
 
         switch (part.type) {
           case 'text-delta':

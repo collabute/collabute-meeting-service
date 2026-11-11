@@ -37,6 +37,8 @@ export interface ReplayExpectation {
   responseNotMatches?: RegExp[];
   /** A call to `tool` whose arguments (as JSON) match the pattern. */
   toolArgsMatch?: Array<{ tool: string; matches: RegExp }>;
+  /** No call to `tool` has arguments (as JSON) that match the pattern. */
+  toolArgsNotMatch?: Array<{ tool: string; matches: RegExp }>;
   /** The reply is written in this script. */
   script?: 'latin' | 'arabic';
 }
