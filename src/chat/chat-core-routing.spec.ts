@@ -20,13 +20,6 @@ jest.mock('../common', () => ({
   WebSearchClient: class {},
 }));
 
-// Loading the service loads the database module, which wants a URL; nothing connects.
-process.env.DATABASE_URL ??= 'postgres://test:test@127.0.0.1:1/test';
-
-const { ChatService } = require('./chat.service') as {
-  ChatService: typeof import('./chat.service').ChatService;
-};
-
 type Plan = {
   intent: string;
   routeReason: string;
@@ -85,7 +78,14 @@ describe('chat routing mode', () => {
 
 describe('ChatService core routing', () => {
   const previousMode = process.env.CHAT_ROUTING_MODE;
+  let ChatService: typeof import('./chat.service').ChatService;
   let service: PlanningService;
+
+  beforeAll(async () => {
+    // Loading the service loads the database module, which wants a URL; nothing connects.
+    process.env.DATABASE_URL ??= 'postgres://test:test@127.0.0.1:1/test';
+    ({ ChatService } = await import('./chat.service'));
+  });
 
   beforeEach(() => {
     service = Object.create(ChatService.prototype) as PlanningService;
