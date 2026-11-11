@@ -87,7 +87,7 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
     lines.push(
       `- Mac: online${agents ? `, with ${agents}` : ''}. Work in an app on the Mac, or in code, goes to delegateToAgent.` +
         (projects ? ` Projects there: ${projects}.` : '') +
-        ' While a job runs there, "stop" or "cancel" on its own ends it (stopAgentJob). When the user wants one part of the work stopped or changed ("stop looking for X", "no, I meant Y"), that is a correction: pass it on with steerAgentJob, in their words plus what they meant if their words alone would not be clear to the agent, so it carries on with the task.',
+        ' While a job runs there, "stop", "cancel" or "drop it" ends the job (stopAgentJob). When the user wants one part of the work stopped or changed ("stop looking for X", "no, I meant Y"), that is a correction: pass it on with steerAgentJob, in their words plus what they meant if their words alone would not be clear to the agent, so it carries on with the task.',
     );
   } else if (facts.mac === null) {
     // Offline, or online with no agent signed in: the service can't tell which.
