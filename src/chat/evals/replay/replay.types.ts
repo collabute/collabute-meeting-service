@@ -71,6 +71,10 @@ export interface ReplayOutcome {
   steps: string[];
   /** Requests to the model during the turn, of every kind. */
   modelCalls: number;
+  /** What each request was: "answer", or the first words of a side call's prompt. */
+  modelCallKinds: string[];
+  /** Warnings and errors the service logged during the turn. */
+  logs: string[];
   durationMs: number;
   routing?: string;
   error?: string;

@@ -38,7 +38,7 @@ const DEFAULT_ENVIRONMENT: Required<ReplayEnvironment> = {
 /** How long to wait for work the service starts after the reply is sent. */
 const POST_STREAM_SETTLE_MS = 1500;
 
-type Counter = { modelCalls: number };
+type Counter = { modelCalls: number; kinds: string[]; logs: string[] };
 
 /**
  * Counts requests to the model per replayed turn. Every model call the
@@ -53,16 +53,41 @@ globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
   const url =
     typeof target === 'string' ? target : target instanceof URL ? target.href : target.url;
   const counter = turnCounter.getStore();
-  if (counter && url.includes('openrouter.ai')) counter.modelCalls += 1;
+  if (counter && url.includes('openrouter.ai')) {
+    counter.modelCalls += 1;
+    counter.kinds.push(describeModelCall(args[1]?.body));
+  }
   return realFetch(...args);
 }) as typeof fetch;
 
-const silentLogger = {
+/** "answer" for a call that carries tools, else the first words of its prompt. */
+function describeModelCall(body: unknown): string {
+  if (typeof body !== 'string') return 'unknown';
+  try {
+    const request = JSON.parse(body) as {
+      tools?: unknown[];
+      messages?: Array<{ content?: unknown }>;
+    };
+    if (request.tools?.length) return 'answer';
+    const first = request.messages?.[0]?.content;
+    const text = typeof first === 'string' ? first : JSON.stringify(first ?? '');
+    return text.replace(/\s+/g, ' ').slice(0, 60);
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Drops routine logging; warnings and errors are kept with the turn that caused them. */
+const quietLogger = {
   log: () => undefined,
   debug: () => undefined,
-  warn: () => undefined,
-  error: () => undefined,
   verbose: () => undefined,
+  warn: (message: unknown) => {
+    turnCounter.getStore()?.logs.push(`warn: ${String(message).slice(0, 300)}`);
+  },
+  error: (message: unknown) => {
+    turnCounter.getStore()?.logs.push(`error: ${String(message).slice(0, 300)}`);
+  },
 };
 
 const resolved =
@@ -94,7 +119,7 @@ function createAiService(): VercelAiService {
     // No POSTHOG key: replay runs must not show up as production traces.
   });
   const ai = new VercelAiService(config);
-  (ai as unknown as { logger: typeof silentLogger }).logger = silentLogger;
+  (ai as unknown as { logger: typeof quietLogger }).logger = quietLogger;
   return ai;
 }
 
@@ -103,7 +128,7 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
   const service = Object.create(ChatService.prototype) as Record<string, unknown>;
   const memory = new Map<string, unknown>();
 
-  service.logger = silentLogger;
+  service.logger = quietLogger;
   service.aiService = createAiService();
   service.analytics = stub('analytics', {
     createTrace: () => ({
@@ -248,6 +273,11 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
   return service as unknown as ChatService;
 }
 
+/** The stubbed service on its own, for looking at what it would offer the model. */
+export function createServiceForInspection(environment: Required<ReplayEnvironment>): ChatService {
+  return createService(environment);
+}
+
 /** Real tool definitions, fixture results. */
 function withFixtureTools(service: ChatService, environment: Required<ReplayEnvironment>): void {
   const target = service as unknown as {
@@ -281,7 +311,7 @@ function messageFor(replayCase: ReplayCase): string {
 
 export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutcome> {
   const environment = { ...DEFAULT_ENVIRONMENT, ...replayCase.environment };
-  const counter: Counter = { modelCalls: 0 };
+  const counter: Counter = { modelCalls: 0, kinds: [], logs: [] };
   const service = createService(environment);
   withFixtureTools(service, environment);
 
@@ -298,6 +328,8 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
     resultTypes: [],
     steps: [],
     modelCalls: 0,
+    modelCallKinds: [],
+    logs: [],
     durationMs: 0,
     error: undefined,
     routing: undefined,
@@ -352,5 +384,7 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
   // Work that starts once the reply is out (memory extraction) is part of the turn's cost.
   await new Promise((resolve) => setTimeout(resolve, POST_STREAM_SETTLE_MS));
   outcome.modelCalls = counter.modelCalls;
+  outcome.modelCallKinds = counter.kinds;
+  outcome.logs = counter.logs;
   return outcome;
 }

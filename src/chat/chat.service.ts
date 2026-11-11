@@ -125,6 +125,14 @@ import {
 import { buildSignedInternalHeaders } from '../common/utils/internal-context';
 import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
+import {
+  CORE_IDLE_TIMEOUT,
+  CORE_MAX_STEPS,
+  CORE_ROUTE_REASON,
+  CORE_WARM_START_TOOLS,
+  chatRoutingMode,
+  isCoreRoute,
+} from './chat-routing-mode';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import { MemoryWriteGuard, type MemoryIndexNames } from './memory-write-guard';
@@ -1398,6 +1406,7 @@ export class ChatService {
     allTools: Record<string, ToolDefinition>,
     mentionedIntegrations: IntegrationMentionProvider[] = [],
     browserCapability?: BrowserCapability,
+    options: { coreRoutingAllowed?: boolean } = {},
   ): Promise<RoutedMessagePlan> {
     const browserPlan = browserCapability
       ? this.planBrowserRoute(
@@ -1410,6 +1419,20 @@ export class ChatService {
       : null;
     if (browserPlan) {
       return this.withNotifyUserWarmStart(browserPlan, allTools);
+    }
+
+    // Briefings keep their fixed toolsets; every other turn starts from the
+    // core set when the model is trusted to pick its own tools.
+    if (
+      options.coreRoutingAllowed &&
+      chatRoutingMode() === 'core' &&
+      !this.isEventPrepQuery(message) &&
+      !this.isRoutinePreviewQuery(message)
+    ) {
+      return this.withNotifyUserWarmStart(
+        this.planCoreRoute(allTools, mentionedIntegrations),
+        allTools,
+      );
     }
 
     let { intent, primaryIntent, candidateIntents, maxSteps, routeReason, detail } =
@@ -1491,6 +1514,49 @@ export class ChatService {
       },
       allTools,
     );
+  }
+
+  /**
+   * The plan for a turn in `core` routing mode: the same starting tools for
+   * every message, plus the tools of any integration the user @-mentioned.
+   * The message text is not read.
+   */
+  private planCoreRoute(
+    allTools: Record<string, ToolDefinition>,
+    mentionedIntegrations: IntegrationMentionProvider[],
+  ): RoutedMessagePlan {
+    const mentionedIntents = this.getMentionedIntents(mentionedIntegrations);
+    const warmStart = new Set<string>(CORE_WARM_START_TOOLS);
+    for (const intent of mentionedIntents) {
+      for (const name of TOOL_GROUPS[intent] ?? []) warmStart.add(name);
+      if (intent === 'task') {
+        for (const name of this.connectorToolNames(allTools)) warmStart.add(name);
+      }
+    }
+    const selectedTools = [...warmStart].filter((name) => name in allTools);
+    const eligibleToolNames = Object.keys(allTools);
+    const routeReason =
+      mentionedIntegrations.length > 0
+        ? `${CORE_ROUTE_REASON}+provider_mentions:${mentionedIntegrations.join('|')}`
+        : CORE_ROUTE_REASON;
+
+    return {
+      intent: 'general',
+      primaryIntent: 'general',
+      candidateIntents: mentionedIntents,
+      maxSteps: CORE_MAX_STEPS,
+      routeReason,
+      retryMode: 'none',
+      eligibleToolNames,
+      selectedTools,
+      tools: allTools,
+      detail:
+        `intent=general, primaryIntent=general, routeReason=${routeReason}, ` +
+        `candidates=${mentionedIntents.join('|') || 'none'}, maxSteps=${CORE_MAX_STEPS}, ` +
+        `eligibleToolCount=${eligibleToolNames.length}, ` +
+        `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
+      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
+    };
   }
 
   /**
@@ -2401,6 +2467,7 @@ export class ChatService {
       allToolsForRouting,
       mentionedIntegrations,
       browserCapability,
+      { coreRoutingAllowed: true },
     );
     const effectiveRoutedPlan = replayOptions?.intent
       ? this.applyReplayIntentOverride(routedPlan, replayOptions.intent, allToolsForRouting)
@@ -2807,7 +2874,22 @@ export class ChatService {
                   },
                 },
               }
-            : artifactRun
+            : isCoreRoute(plan.routeReason)
+              ? {
+                  // Any core turn may create a file, so it gets the file
+                  // timeouts; the idle timeout still ends a stalled turn at
+                  // the usual 45 seconds. Thinking stays as for chat turns.
+                  timeout: ARTIFACT_STREAM_TIMEOUT,
+                  idleTimeout: CORE_IDLE_TIMEOUT,
+                  providerOptions: {
+                    openrouter: {
+                      reasoning: {
+                        effort: replayOptions?.reasoningEffort ?? chatTurnReasoningEffort(),
+                      },
+                    },
+                  },
+                }
+              : artifactRun
               ? { timeout: ARTIFACT_STREAM_TIMEOUT }
               : {
                   // Chat turns answer without extended thinking: on DEV a

@@ -1,0 +1,72 @@
+/**
+ * Gives up on a model stream that has gone quiet, except while a tool that is
+ * known to take minutes is running.
+ *
+ * The SDK's own chunk timeout can't tell the two apart: its timer keeps
+ * running while a tool executes, so a run that may create a file needs a
+ * chunk timeout of minutes, and then a stalled model also takes minutes to
+ * notice. With this, such a run keeps the long SDK timeouts for the tool and
+ * still stops after `idleMs` of silence at any other time.
+ */
+export interface StreamIdleTimeout {
+  /** Silence, in milliseconds, after which the run is stopped. */
+  idleMs: number;
+  /** Tools that may run for longer than `idleMs` without the stream moving. */
+  exemptTools: readonly string[];
+}
+
+export class StreamIdleWatchdog {
+  private lastActivityAt: number;
+  private readonly exemptInFlight = new Set<string>();
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private fired = false;
+
+  constructor(
+    private readonly config: StreamIdleTimeout,
+    private readonly onIdle: () => void,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.lastActivityAt = this.now();
+  }
+
+  start(checkEveryMs = 1000): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => this.check(), checkEveryMs);
+    // Never the reason the process stays alive.
+    this.timer.unref?.();
+  }
+
+  /** Any stream event: the model or a tool is still producing something. */
+  activity(): void {
+    this.lastActivityAt = this.now();
+  }
+
+  toolStarted(toolCallId: string, toolName: string): void {
+    this.activity();
+    if (this.config.exemptTools.includes(toolName)) this.exemptInFlight.add(toolCallId);
+  }
+
+  toolFinished(toolCallId: string): void {
+    this.activity();
+    this.exemptInFlight.delete(toolCallId);
+  }
+
+  /** True once the watchdog has stopped the run. */
+  hasFired(): boolean {
+    return this.fired;
+  }
+
+  check(): void {
+    if (this.fired || this.exemptInFlight.size > 0) return;
+    if (this.now() - this.lastActivityAt < this.config.idleMs) return;
+    this.fired = true;
+    this.stop();
+    this.onIdle();
+  }
+
+  stop(): void {
+    if (!this.timer) return;
+    clearInterval(this.timer);
+    this.timer = null;
+  }
+}

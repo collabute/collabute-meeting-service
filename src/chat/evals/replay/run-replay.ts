@@ -2,6 +2,9 @@
  * Replays production chat turns against the real model.
  *
  *   OPENROUTER_API_KEY=… pnpm evals:replay [--only <id,id>] [--repeat <n>] [--out <file.json>]
+ *                                           [--routing intent|core]
+ *
+ * --routing runs the turns in that CHAT_ROUTING_MODE, whatever the environment says.
  *
  * A case passes when every repeat passes. Cases marked `knownFailure` don't
  * fail the run; they are listed, and shown as `passes?` when every repeat
@@ -10,6 +13,7 @@
  */
 import './replay-env';
 import { writeFileSync } from 'node:fs';
+import { chatRoutingMode } from '../../chat-routing-mode';
 import { REPLAY_CASES } from './replay-cases';
 import { runReplayCase } from './replay-harness';
 import { checkOutcome } from './replay-checks';
@@ -30,6 +34,8 @@ async function runCase(replayCase: ReplayCase): Promise<ReplayResult> {
       resultTypes: [],
       steps: [],
       modelCalls: 0,
+      modelCallKinds: [],
+      logs: [],
       durationMs: 0,
       error: error instanceof Error ? (error.stack ?? error.message) : String(error),
     };
@@ -66,6 +72,8 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  const routing = argValue('--routing');
+  if (routing) process.env.CHAT_ROUTING_MODE = routing;
   const only = argValue('--only')?.split(',');
   const repeat = Math.max(1, Number(argValue('--repeat') ?? '1'));
   const cases = only ? REPLAY_CASES.filter((item) => only.includes(item.id)) : REPLAY_CASES;
@@ -93,6 +101,8 @@ async function main(): Promise<void> {
       lines.push(`            ✗ ${check.label}: ${check.detail ?? ''}`.slice(0, 400));
     }
     lines.push(`            tools: ${failed.outcome.toolCalls.join(', ') || 'none'}`);
+    lines.push(`            model calls: ${failed.outcome.modelCallKinds.join(' | ')}`);
+    for (const log of failed.outcome.logs.slice(0, 3)) lines.push(`            ${log}`);
     lines.push(
       `            route: ${(failed.outcome.routing ?? '').split(', eligibleToolCount')[0]}`,
     );
@@ -101,6 +111,7 @@ async function main(): Promise<void> {
 
   const total = cases.length;
   const passedCount = results.filter((runs) => runs.every((run) => run.passed)).length;
+  console.log(`routing mode: ${chatRoutingMode()}`);
   console.log(lines.join('\n'));
   console.log(
     `\n${passedCount}/${total} cases pass` +
