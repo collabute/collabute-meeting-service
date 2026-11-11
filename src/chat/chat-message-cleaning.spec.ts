@@ -102,4 +102,15 @@ describe('cleanChatMessage', () => {
       `<user>Brief.</>\n${SCHEDULED_REQUEST_HEADER}\n<full:schedule_request>A\n${SCHEDULED_REQUEST_HEADER}\nB</>`,
     );
   });
+
+  it('does not split a spoken or scheduled message that the full rules refuse as a whole', () => {
+    const refuse = () => true;
+    const spoken = `Run the tests\n\n${SPOKEN_SCREEN_NOTE_HEADER}\nApp: Notes`;
+    const scheduled = `Brief.\n${SCHEDULED_REQUEST_HEADER}\nRequest`;
+
+    expect(cleanChatMessage(spoken, 'spoken', mark, refuse)).toBe(`<full>${spoken}</>`);
+    expect(cleanChatMessage(scheduled, 'scheduled', mark, refuse)).toBe(`<full>${scheduled}</>`);
+    // A typed message is one piece either way.
+    expect(cleanChatMessage('Run the tests', 'chat', mark, refuse)).toBe('<user>Run the tests</>');
+  });
 });

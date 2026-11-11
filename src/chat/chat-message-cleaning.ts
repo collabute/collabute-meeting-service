@@ -43,7 +43,21 @@ export function chatMessageKind(
  */
 export type CleanText = (text: string, userMessage: boolean, part?: string) => string;
 
-export function cleanChatMessage(text: string, kind: ChatMessageKind, clean: CleanText): string {
+/**
+ * `blockedInFull` says whether the full rules, applied to the whole message,
+ * would refuse it. A message is only split into parts when they would not:
+ * the parts are scored one by one, and two weak signals in different parts
+ * must still add up to a refusal, as they do for the message as a whole.
+ */
+export function cleanChatMessage(
+  text: string,
+  kind: ChatMessageKind,
+  clean: CleanText,
+  blockedInFull: (text: string) => boolean = () => false,
+): string {
+  if ((kind === 'spoken' || kind === 'scheduled') && blockedInFull(text)) {
+    return clean(text, false);
+  }
   switch (kind) {
     case 'chat':
       return clean(text, true);

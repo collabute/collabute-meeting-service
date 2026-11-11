@@ -330,6 +330,10 @@ interface VercelBillingChargeNormalized {
   raw: Record<string, unknown>;
 }
 
+/** Whether the injection guard's full rules refuse a text outright. */
+const blockedByFullRules = (text: string): boolean =>
+  shouldBlockInjectionRouting(checkForInjection(text));
+
 interface RoutedMessagePlan {
   intent: ChatIntent;
   primaryIntent: ChatIntent;
@@ -2385,13 +2389,17 @@ export class ChatService {
     // Which guard rules each part of the message gets: chat-message-cleaning.ts.
     const messageKind = chatMessageKind(replayOptions);
     const cleanMessage = (text: string, source: string) =>
-      cleanChatMessage(text, messageKind, (piece, userMessage, part) =>
-        this.sanitizeUntrustedText(piece, {
-          source: part ? `${source}_${part}` : source,
-          userMessage,
-          userContext,
-          traceId: conversationId,
-        }),
+      cleanChatMessage(
+        text,
+        messageKind,
+        (piece, userMessage, part) =>
+          this.sanitizeUntrustedText(piece, {
+            source: part ? `${source}_${part}` : source,
+            userMessage,
+            userContext,
+            traceId: conversationId,
+          }),
+        blockedByFullRules,
       );
     textContent = cleanMessage(textContent, 'user_message');
     routingText = cleanMessage(routingText, 'user_instruction');
@@ -11233,8 +11241,11 @@ ${excerpts.join('\n')}`;
     // are pasted-text cards and what the app attached: in a typed turn they
     // get the rules for a user's message, otherwise the full rules.
     const cleanMessage = (text: string) =>
-      cleanChatMessage(text, messageKind, (piece, userMessage) =>
-        this.sanitizeUntrustedText(piece, { userMessage }),
+      cleanChatMessage(
+        text,
+        messageKind,
+        (piece, userMessage) => this.sanitizeUntrustedText(piece, { userMessage }),
+        blockedByFullRules,
       );
     const cleanPart = (text: string) =>
       this.sanitizeUntrustedText(text, { userMessage: messageKind === 'chat' });

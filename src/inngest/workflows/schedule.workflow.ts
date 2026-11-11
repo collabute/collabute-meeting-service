@@ -7,6 +7,7 @@ import type { ScheduleAgentRunner } from '../../chat/schedule-agent-runner.servi
 import type { WebSocketService } from '../../websocket/websocket.service';
 import type { UserContext } from '../../chat/chat.types';
 import { SCHEDULED_REQUEST_HEADER } from '../../chat/chat-message-cleaning';
+import { checkForInjection, shouldBlockInjectionRouting } from '../../chat/injection-guard';
 
 export interface ScheduleWorkflowDeps {
   scheduleClient: GatewayScheduleClient;
@@ -55,10 +56,19 @@ export function buildScheduledRunPrompt(input: {
   now?: Date;
 }): string {
   const firstName = input.readerName?.trim().split(/\s+/)[0] || null;
+  // The name sits above the request header, among the product's own
+  // instructions, which the chat service checks with the lighter rules for a
+  // user's message. It comes from the same place as the request, so it gets
+  // the full rules here. A name the guard would refuse outright is left as
+  // it is: the chat service then refuses the whole prompt, as it always did.
+  const nameCheck = checkForInjection(input.scheduleName);
+  const scheduleName = shouldBlockInjectionRouting(nameCheck)
+    ? input.scheduleName
+    : nameCheck.redactedText;
   const when = formatLocalNow(input.now ?? new Date(), input.timezone);
 
   return [
-    `You're writing "${input.scheduleName}" for ${firstName ?? 'the person who set it up'}. They asked for it to arrive on a schedule, and it's ${when} where they are.`,
+    `You're writing "${scheduleName}" for ${firstName ?? 'the person who set it up'}. They asked for it to arrive on a schedule, and it's ${when} where they are.`,
     `They'll read it on their phone between other things. Write like a sharp, warm teammate who already did the digging, not like a system reporting on itself.`,
     '',
     'How to write it:',
