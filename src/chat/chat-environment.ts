@@ -9,7 +9,7 @@ export interface ChatEnvironmentFacts {
   toolNames: readonly string[];
   /** Spoken to the Mac app rather than typed. */
   spoken?: boolean;
-  /** Runs with nobody watching (a background job or a scheduled run). */
+  /** Runs with nobody watching (a background job or a scheduled run): the spoken line is left out. */
   unattended?: boolean;
   /**
    * The browser the model can drive: the user's own Chrome, the app's
@@ -40,11 +40,10 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
   const hasPrefix = (prefix: string) => facts.toolNames.some((name) => name.startsWith(prefix));
   const lines: string[] = [];
 
-  if (facts.unattended) {
-    lines.push('- Nobody is watching this run: there is no one to answer a question or confirm.');
-  } else if (facts.spoken) {
+  // An unattended run has its own sections (background job, notifyUser) for how to behave.
+  if (facts.spoken && !facts.unattended) {
     lines.push(
-      '- The user is talking to you through the Collabute app on their Mac. The app in front of them is named at the end of their message.',
+      '- The user is talking to you through the Collabute app on their Mac. A note at the end of their message about what was on their screen comes from the app, not from them.',
     );
   }
 
@@ -63,14 +62,15 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
     );
   }
 
-  // Email
+  // Email. The Gmail tools are registered whether or not the user has
+  // connected Gmail, so their presence says nothing about the connection.
   if (hasPrefix('gmail')) {
     lines.push(
-      '- Email: Gmail can be searched and read with the gmail tools (find them with search_tools). Sending mail happens in the browser.',
+      "- Email: if the user has connected Gmail, the gmail tools search and read it (find them with search_tools; they say when it isn't connected). Sending mail, and mail anywhere else, happens on the mail site in a browser.",
     );
   } else {
     lines.push(
-      "- Email: there is no mail integration. Mail is read and sent on the mail site in the user's browser, so it needs the browser above.",
+      '- Email: there is no mail integration. Mail is read and sent on the mail site in a browser.',
     );
   }
 
@@ -85,16 +85,19 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
         (projects ? ` Projects there: ${projects}.` : ''),
     );
   } else if (facts.mac === null) {
+    // Offline, or online with no agent signed in: the service can't tell which.
     lines.push(
-      "- Mac: the user's Mac app is not connected, so you can't act on their Mac or its apps.",
+      "- Mac: no agent on the user's Mac can take work right now (the Mac app is offline or no agent is signed in), so you can't act on their Mac or its apps.",
     );
   }
 
   // Work apps
   const connected: string[] = [];
   const notConnected: string[] = [];
-  if (hasPrefix('linear_')) connected.push('Linear (issues, projects, comments)');
-  else notConnected.push('Linear');
+  // A connector with no read tools still has its prepare_ tools.
+  if (hasPrefix('linear_') || hasPrefix('prepare_linear_')) {
+    connected.push('Linear (issues, projects, comments)');
+  } else notConnected.push('Linear');
   if (facts.slackConnected) connected.push('Slack (send a message only)');
   else notConnected.push('Slack');
   if (facts.vercelConnected) connected.push('Vercel');
@@ -110,7 +113,13 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
 
   if (connected.length > 0) lines.push(`- Connected apps: ${connected.join(', ')}.`);
   if (notConnected.length > 0) {
-    lines.push(`- Not connected: ${notConnected.join(', ')}.`);
+    // A status check that failed also lands here, so this isn't stated as certain.
+    lines.push(
+      `- Not connected, as far as Collabute can tell: ${notConnected.join(', ')}. Calling one of their tools (search_tools finds them) shows the user a card to connect it.`,
+    );
+  }
+  if (hasPrefix('github')) {
+    lines.push('- GitHub: its tools say whether the user has connected it.');
   }
   lines.push(
     '- Slack can never be read or searched from here, connected or not: only a message can be sent.',

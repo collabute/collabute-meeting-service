@@ -16,7 +16,7 @@ describe('core system prompt', () => {
 
   it('fills every placeholder', () => {
     expect(prompt).not.toMatch(/\{\{[a-zA-Z]+\}\}/);
-    expect(prompt).toContain("You are Flow, Sam Carter's assistant inside Collabute");
+    expect(prompt).toContain("You are Sam Carter's assistant inside Collabute");
     expect(prompt).toContain('Sam Carter (sam@example.com) at Northwind');
     expect(prompt).toContain('Current time: Wednesday, November 11, 2026 at 5:00 PM');
   });
@@ -44,6 +44,30 @@ describe('core system prompt', () => {
     });
 
     expect(bare.endsWith('the quickest way to settle it.')).toBe(true);
+  });
+
+  it('keeps a "$" in a name as it is', () => {
+    const withDollar = buildCoreSystemPromptBase({
+      userName: 'Sam',
+      userEmail: 'sam@example.com',
+      organizationName: "Cash$& Co $' $$",
+      currentDateTime: 'now',
+      environment: '## Your setup\n- Connected apps: PostHog (project "$1 plan").',
+      conditionalSections: '',
+    });
+
+    expect(withDollar).toContain("at Cash$& Co $' $$.");
+    expect(withDollar).toContain('PostHog (project "$1 plan")');
+  });
+
+  it('does not name the assistant, which spoken turns do themselves', () => {
+    expect(CORE_CHAT_SYSTEM_PROMPT).not.toMatch(/\bFlow\b|\bObvee\b/);
+  });
+
+  it('sends a request for an unconnected app to its tool, for the connect card', () => {
+    expect(CORE_CHAT_SYSTEM_PROMPT).toContain(
+      "For an app that isn't connected, call its tool anyway: it shows the user a card to connect it.",
+    );
   });
 
   it('does not describe a product-management copilot', () => {

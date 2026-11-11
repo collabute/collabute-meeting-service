@@ -97,9 +97,21 @@ describe('StreamIdleWatchdog', () => {
     advance(44_000);
     expect(onIdle).not.toHaveBeenCalled();
     watchdog.toolFinished('call_2');
+    // Its result reaches the stream as output, then the step ends.
+    watchdog.activity();
+    watchdog.betweenRounds();
     advance(119_000);
     expect(onIdle).not.toHaveBeenCalled();
     advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the short limit after a tool error the model reports while still streaming', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    watchdog.betweenRounds();
+    // An invalid tool call: the error arrives as output, nothing has executed.
+    watchdog.activity();
+    advance(45_000);
     expect(onIdle).toHaveBeenCalledTimes(1);
   });
 

@@ -169,7 +169,10 @@ describe('VercelAiService idle timeout', () => {
   });
 
   it('gives the provider longer to start the round that follows a tool', async () => {
-    mockedStreamText.mockImplementation(((options: { tools: GivenTools }) => ({
+    mockedStreamText.mockImplementation(((options: {
+      abortSignal?: AbortSignal;
+      tools: GivenTools;
+    }) => ({
       stream: (async function* () {
         yield { type: 'start' };
         yield { type: 'start-step' };
@@ -178,7 +181,12 @@ describe('VercelAiService idle timeout', () => {
         yield { type: 'tool-result', toolCallId: 'call_1', toolName: 'getRecentMeetings', output };
         yield { type: 'finish-step', finishReason: 'tool-calls' };
         // The next round has been requested; the provider is slow to answer.
+        // Like the SDK, the stream ends with an abort part if the run is stopped.
         await wait(160);
+        if (options.abortSignal?.aborted) {
+          yield { type: 'abort' };
+          return;
+        }
         yield { type: 'start-step' };
         yield { type: 'text-delta', id: 't1', text: 'Two meetings this week.' };
         yield { type: 'finish', finishReason: 'stop' };
@@ -203,15 +211,19 @@ describe('VercelAiService idle timeout', () => {
   });
 
   it('gives a round longer to produce its first event', async () => {
-    mockedStreamText.mockReturnValue({
+    mockedStreamText.mockImplementation(((options: { abortSignal?: AbortSignal }) => ({
       stream: (async function* () {
         yield { type: 'start' };
-        yield { type: 'start-step' };
         await wait(120);
+        if (options.abortSignal?.aborted) {
+          yield { type: 'abort' };
+          return;
+        }
+        yield { type: 'start-step' };
         yield { type: 'text-delta', id: 't1', text: 'Queued, then fine.' };
         yield { type: 'finish', finishReason: 'stop' };
       })(),
-    } as never);
+    })) as never);
 
     const events = await collect(
       createService().streamChatWithTools({

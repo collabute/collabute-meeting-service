@@ -26,14 +26,17 @@ describe('buildChatEnvironmentSection', () => {
     expect(section).toContain(
       '- Connected apps: Linear (issues, projects, comments), Slack (send a message only), PostHog (project "Web"), Calendly.',
     );
-    expect(section).toContain('- Not connected: Vercel, Notion.');
+    expect(section).toContain('- Not connected, as far as Collabute can tell: Vercel, Notion.');
+    expect(section).toContain('shows the user a card to connect it');
   });
 
   it('leaves out the connected line when nothing is connected', () => {
     const section = buildChatEnvironmentSection(facts());
 
     expect(section).not.toContain('Connected apps');
-    expect(section).toContain('- Not connected: Linear, Slack, Vercel, PostHog, Notion.');
+    expect(section).toContain(
+      '- Not connected, as far as Collabute can tell: Linear, Slack, Vercel, PostHog, Notion.',
+    );
   });
 
   it('always says Slack cannot be read', () => {
@@ -58,11 +61,27 @@ describe('buildChatEnvironmentSection', () => {
     expect(buildChatEnvironmentSection(facts())).not.toContain('Browser:');
   });
 
-  it('sends mail through the browser unless Gmail tools are registered', () => {
+  it('does not claim Gmail is connected just because its tools are registered', () => {
     expect(buildChatEnvironmentSection(facts())).toContain('there is no mail integration');
-    expect(buildChatEnvironmentSection(facts({ toolNames: ['gmailSearchMessages'] }))).toContain(
-      'Gmail can be searched and read',
+
+    const withGmailTools = buildChatEnvironmentSection(
+      facts({ toolNames: ['gmailSearchMessages'] }),
     );
+    expect(withGmailTools).toContain('if the user has connected Gmail');
+    expect(withGmailTools).not.toContain('there is no mail integration');
+  });
+
+  it('counts Linear as connected when only its write tools are registered', () => {
+    expect(
+      buildChatEnvironmentSection(facts({ toolNames: ['prepare_linear_create_issue'] })),
+    ).toContain('Connected apps: Linear');
+  });
+
+  it('leaves GitHub to its tools, which are registered either way', () => {
+    expect(buildChatEnvironmentSection(facts({ toolNames: ['githubListRepositories'] }))).toContain(
+      '- GitHub: its tools say whether the user has connected it.',
+    );
+    expect(buildChatEnvironmentSection(facts())).not.toContain('GitHub');
   });
 
   it('says whether the Mac can take work', () => {
@@ -80,9 +99,10 @@ describe('buildChatEnvironmentSection', () => {
     expect(online).toContain('- Mac: online, with Claude, Codex (not signed in).');
     expect(online).toContain('Projects there: web, api.');
 
-    expect(buildChatEnvironmentSection(facts({ mac: null }))).toContain(
-      "the user's Mac app is not connected",
-    );
+    // Null covers a Mac that is offline and one that is online with nobody signed in.
+    const unavailable = buildChatEnvironmentSection(facts({ mac: null }));
+    expect(unavailable).toContain("no agent on the user's Mac can take work right now");
+    expect(unavailable).not.toContain('not connected');
     // A run that can't use the Mac at all says nothing about it.
     expect(buildChatEnvironmentSection(facts())).not.toContain('Mac:');
   });
@@ -95,12 +115,13 @@ describe('buildChatEnvironmentSection', () => {
     expect(section).not.toContain('project-13');
   });
 
-  it('tells a spoken turn where the front app is named, and an unattended run that nobody is there', () => {
+  it('explains the screen note on a spoken turn, and not on an unattended run', () => {
     expect(buildChatEnvironmentSection(facts({ spoken: true }))).toContain(
-      'The app in front of them is named at the end of their message',
+      'A note at the end of their message about what was on their screen comes from the app',
     );
     const unattended = buildChatEnvironmentSection(facts({ spoken: true, unattended: true }));
-    expect(unattended).toContain('Nobody is watching this run');
     expect(unattended).not.toContain('talking to you');
+    // How an unattended run behaves is the background-job section's to say.
+    expect(unattended).not.toMatch(/nobody is watching|no one to/i);
   });
 });

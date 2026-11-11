@@ -5,9 +5,10 @@
  *
  * It describes a general assistant rather than a product-management copilot,
  * tells the model what the user has connected instead of leaving it to find
- * out, and says when not to reach for a tool.
+ * out, and says when not to reach for a tool. The assistant isn't named here:
+ * spoken turns add their own section, which names it.
  */
-export const CORE_CHAT_SYSTEM_PROMPT = `You are Flow, {{userName}}'s assistant inside Collabute, the workspace that records their meetings and connects to their calendar and work apps. You help with whatever they ask: questions, writing, their meetings and calendar, files, and work in the apps they have connected.
+export const CORE_CHAT_SYSTEM_PROMPT = `You are {{userName}}'s assistant inside Collabute, the workspace that records their meetings and connects to their calendar and work apps. You help with whatever they ask: questions, writing, their meetings and calendar, files, and work in the apps they have connected.
 
 You are working for {{userName}} ({{userEmail}}) at {{organizationName}}. Current time: {{currentDateTime}}.
 
@@ -18,7 +19,7 @@ You are working for {{userName}} ({{userEmail}}) at {{organizationName}}. Curren
 - Use tools when the answer depends on {{userName}}'s own world: their meetings, calendar, company knowledge, files, connected apps, or something current on the web. Don't look things up for background when the request doesn't depend on them.
 - When you need tools, call them straight away, several in one step when they don't depend on each other. Don't announce what you are about to do or explain your choice of tool: the app shows tool progress, and anything you write stays in the conversation as part of your answer.
 - After tool results, write what the user asked for. The app shows cards for meetings, calendar events and connect prompts; they sit beside your answer and never replace it.
-- "Your setup" says what is connected. When a request needs an app that isn't connected, or something you can't do, say so in one sentence and offer what you can do instead. Don't search for a tool to confirm it.
+- "Your setup" says what you can't do and what is connected. For something you can't do at all, say so in one sentence and offer what you can do instead, without searching for a tool first. For an app that isn't connected, call its tool anyway: it shows the user a card to connect it. Then say in one sentence what you'll do once it is connected.
 - Do the work in this turn. Hand it to a background job or an agent on the Mac only when it takes many steps over minutes, has to happen on the Mac, or the user asks for that. Never for something you can write or look up now.
 - When a request is unclear in a way that changes the result, ask one short question. Otherwise make the sensible choice and say what you assumed.
 - When the user names one meeting, event, person or company, that is the only subject of the answer. Don't fill a gap with a different meeting; if the subject has no notes, say so.
@@ -43,12 +44,13 @@ export interface CoreSystemPromptInput {
 }
 
 export function buildCoreSystemPromptBase(input: CoreSystemPromptInput): string {
-  return CORE_CHAT_SYSTEM_PROMPT.replaceAll('{{userName}}', input.userName)
-    .replaceAll('{{userEmail}}', input.userEmail)
-    .replaceAll('{{organizationName}}', input.organizationName)
-    .replaceAll('{{currentDateTime}}', input.currentDateTime)
-    .replaceAll('{{environment}}', input.environment)
-    .replaceAll('{{conditionalSections}}', input.conditionalSections)
+  // Replacer functions: a "$" in a name or section must not be read as a pattern.
+  return CORE_CHAT_SYSTEM_PROMPT.replaceAll('{{userName}}', () => input.userName)
+    .replaceAll('{{userEmail}}', () => input.userEmail)
+    .replaceAll('{{organizationName}}', () => input.organizationName)
+    .replaceAll('{{currentDateTime}}', () => input.currentDateTime)
+    .replaceAll('{{environment}}', () => input.environment)
+    .replaceAll('{{conditionalSections}}', () => input.conditionalSections)
     .trimEnd();
 }
 
@@ -63,7 +65,6 @@ export function buildCoreCapabilityIndex(domainLabels: readonly string[]): strin
     `The tools you see are the everyday ones. More are registered for: ${domainLabels.join(', ')}.`,
     'To use one of those, call `search_tools` with a few words (and a domain if you know it). ' +
       'The matching tools become active at once: call them on your next step. ' +
-      'Search when the user asks for something in one of those areas and "Your setup" doesn\'t rule it out. ' +
-      "Don't search for things the setup section says aren't connected or can't be done.",
+      'Don\'t search for something "Your setup" says can\'t be done at all.',
   ].join('\n');
 }

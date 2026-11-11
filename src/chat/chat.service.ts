@@ -1702,8 +1702,8 @@ export class ChatService {
         'activated automatically — call them on your next step. load_tools is optional if you ' +
         'need extra names. Only tools connected and permitted for this workspace appear.' +
         (options.coreRoute
-          ? ' Do not call this to double-check something "Your setup" already rules out ' +
-            '(reading or searching Slack, an app listed as not connected): answer that it is not available.'
+          ? ' Do not call this to double-check something "Your setup" says cannot be done ' +
+            '(reading or searching Slack): answer that it is not possible.'
           : ''),
       inputSchema: z.object({
         query: z
