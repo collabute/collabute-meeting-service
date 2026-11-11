@@ -485,7 +485,7 @@ export const REPLAY_CASES: ReplayCase[] = [
     message: 'Tell me what needs me today.',
     scheduled: { name: 'Daily attention brief' },
     expect: {
-      modelInputMatches: [/"this run", "no tasks were changed", tool or integration names/],
+      modelInputMatches: [/"this run", "no tasks were changed", names of tools or integrations/],
       modelInputNotMatches: [REDACTED],
       forbiddenTools: ['prepareCreateSchedule'],
       responseNotMatches: [/I checked|the query returned/i],
