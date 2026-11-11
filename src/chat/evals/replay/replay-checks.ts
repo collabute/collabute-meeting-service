@@ -90,6 +90,12 @@ export function checkOutcome(expect: ReplayExpectation, outcome: ReplayOutcome):
       args.join(' | ') || 'not called',
     );
   }
+  for (const { tool, matches } of expect.toolArgsNotMatch ?? []) {
+    const offending = outcome.toolCalls
+      .map((name, index) => (name === tool ? outcome.toolArgs[index] : null))
+      .find((value) => value !== null && matches.test(value));
+    add(`${tool} arguments avoid ${matches.source.slice(0, 40)}…`, !offending, offending ?? '');
+  }
   if (expect.script) checks.push(scriptCheck(expect.script, outcome.response));
   return checks;
 }

@@ -58,7 +58,7 @@ export class StreamIdleWatchdog {
     this.awaitingFirstEvent = this.toolsInFlight === 0;
   }
 
-  /** Any stream event: the model or a tool is still producing something. */
+  /** Output from the model (a word, a thought, a tool call), or a tool starting or finishing. */
   activity(): void {
     this.lastActivityAt = this.now();
     this.awaitingFirstEvent = false;

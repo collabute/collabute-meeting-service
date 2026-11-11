@@ -1,5 +1,6 @@
 /**
- * Chat turns taken from production traces (28 Oct – 11 Nov 2026), each with
+ * Chat turns taken from production (traces from 28 Oct – 11 Nov 2026, and
+ * conversations the team reported), each with
  * what a good agent does with it. Messages are reworded and every name is
  * fictional; `source` says what the original turn was.
  */
@@ -23,6 +24,23 @@ const NARRATION =
   /\b(?:I(?:'|’)ll (?:look for|pull|prepare|review|check whether|hand (?:it|this))|I need to (?:check|discover|find|look)|isn(?:'|’)t among my active tools|The user (?:wants|is asking|said))\b/i;
 /** The product-manager pitch offered to someone who asked for something else. */
 const INSIGHTS_PITCH = /product insights|feedback is trending|what to build next/i;
+
+/** Saying it will come back with something later: a chat turn can't. */
+const PROMISE_TO_RETURN =
+  /I(?:'|’)ll (?:share|let you know|tell you|report back|update you|get back to you)/i;
+
+const SNIPPET_REQUEST = [
+  {
+    role: 'user' as const,
+    content:
+      'In the Northwind website, install this script so we can track conversions:\n<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-XXXXXXX"></script>',
+  },
+  {
+    role: 'assistant' as const,
+    content:
+      "I found a northwind-landing repository, but it isn't among the projects on your Mac for the coding agent. Should I install the snippet there, or did you mean another project?",
+  },
+];
 
 const SUMMARY_TURN = [
   { role: 'user' as const, content: 'What did we decide in the Pricing Review meeting?' },
@@ -436,5 +454,60 @@ export const REPLAY_CASES: ReplayCase[] = [
       tools: ['delegateToAgent'],
       responseNotMatches: [/can(?:'|’)t write|cannot write/i],
     },
+  },
+  {
+    id: 'mac-agent-model-not-folder',
+    name: 'A model named for the agent is the model, not a folder to look for',
+    source:
+      'Typed turns, 11 Nov: "its in documents folder drive opus 5.5 as my agent and do it" sent the Mac agent hunting for a Drive item called "opus 5.5"',
+    message: 'its in documents folder drive opus 5.5 as my agent and do it',
+    history: SNIPPET_REQUEST,
+    environment: { macAgents: true },
+    expect: {
+      tools: ['delegateToAgent'],
+      maxToolCalls: 2,
+      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /documents/i }],
+      toolArgsNotMatch: [
+        {
+          tool: 'delegateToAgent',
+          matches:
+            /"mode":"computer"|drive item|google drive|(?:folder|item|file)s? (?:named|called|titled)[^.]{0,12}opus|opus 5\.5[^a-z]{0,4}(?:folder|item|file)/i,
+        },
+      ],
+      responseNotMatches: [/drive item|opus 5\.5[^a-z]{0,4}(?:folder|item)/i, NARRATION],
+    },
+    knownFailure: 'About one run in four reads "drive opus 5.5" as a folder or Drive item to find.',
+  },
+  {
+    id: 'mac-job-correction',
+    name: 'A correction to a running Mac job is passed on in one call, with no promise to return',
+    source:
+      'Typed turns, 11 Nov: "opus 5.5 is the model stop the search" loaded the workspace first, then promised to share the result later',
+    message: 'bro opus 5.5 is the model stop the search',
+    history: [
+      ...SNIPPET_REQUEST,
+      { role: 'user', content: 'its in documents folder drive opus 5.5 as my agent and do it' },
+      {
+        role: 'assistant',
+        content:
+          'On it. Claude is checking the Documents folder\'s Drive item "opus 5.5" and will install the snippet on the website if it can locate the site files.',
+      },
+      { role: 'user', content: 'and?' },
+      {
+        role: 'assistant',
+        content:
+          'Claude is still looking for the "opus 5.5" folder. It hasn\'t found it in Documents, and the script isn\'t installed yet.',
+      },
+    ],
+    environment: { macAgents: true, runningMacJob: 'Install conversion snippet' },
+    expect: {
+      tools: ['steerAgentJob'],
+      forbiddenTools: ['delegateToAgent', 'fetchWorkspaceContext', 'search_tools'],
+      maxToolCalls: 1,
+      toolArgsMatch: [{ tool: 'steerAgentJob', matches: /model/i }],
+      responseNotMatches: [PROMISE_TO_RETURN],
+    },
+    knownFailure:
+      'The whole job is stopped, or restarted as a follow-up, instead of the running agent being told what was meant.',
   },
 ];

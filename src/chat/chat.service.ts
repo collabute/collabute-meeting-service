@@ -139,6 +139,7 @@ import {
   isCoreRoute,
 } from './chat-routing-mode';
 import { buildChatEnvironmentSection } from './chat-environment';
+import { turnMayHoldMemory } from './memory-extraction-gate';
 import { buildCoreCapabilityIndex, buildCoreSystemPromptBase } from './core-system-prompt';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
@@ -3073,7 +3074,12 @@ export class ChatService {
             fullResponse,
             generatedArtifactParts,
           );
-          this.extractAndStoreAgentMemories(userContext, conversationId, history.slice(-12));
+          this.extractAndStoreAgentMemories(
+            userContext,
+            conversationId,
+            history.slice(-12),
+            coreRoute,
+          );
         } else if (generatedArtifactParts.length > 0) {
           // The model stopped without its closing line; keep the file in history.
           await this.persistHomeChatTurnIfNeeded(
@@ -10166,8 +10172,13 @@ ${excerpts.join('\n')}`;
     userContext: UserContext,
     conversationId: string,
     messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+    coreRoute = false,
   ): void {
-    if (!this.shouldAttemptAgentMemoryExtraction(messages)) {
+    // Core turns look only at what the user just said; see memory-extraction-gate.ts.
+    const worthLooking = coreRoute
+      ? turnMayHoldMemory(messages)
+      : this.shouldAttemptAgentMemoryExtraction(messages);
+    if (!worthLooking) {
       return;
     }
 

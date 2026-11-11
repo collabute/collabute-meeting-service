@@ -210,6 +210,36 @@ describe('VercelAiService idle timeout', () => {
     ]);
   });
 
+  it('does not count a block opening as the round having started', async () => {
+    // The provider has answered and opened a text block, but no word has come yet.
+    mockedStreamText.mockImplementation(((options: { abortSignal?: AbortSignal }) => ({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step' };
+        yield { type: 'text-start', id: 't1' };
+        yield { type: 'text-delta', id: 't1', text: '' };
+        await wait(160);
+        if (options.abortSignal?.aborted) {
+          yield { type: 'abort' };
+          return;
+        }
+        yield { type: 'text-delta', id: 't1', text: 'Slow first word.' };
+        yield { type: 'finish', finishReason: 'stop' };
+      })(),
+    })) as never);
+
+    const events = await collect(
+      createService().streamChatWithTools({
+        model: 'gateway/test-model',
+        messages: [{ role: 'user', content: 'Hello' }],
+        tools: {},
+        idleTimeout: { idleMs: 40, firstEventMs: 2_000, exemptTools: [] },
+      }),
+    );
+
+    expect(events).toEqual([{ type: 'chunk', content: 'Slow first word.' }, { type: 'done' }]);
+  });
+
   it('gives a round longer to produce its first event', async () => {
     mockedStreamText.mockImplementation(((options: { abortSignal?: AbortSignal }) => ({
       stream: (async function* () {
