@@ -245,10 +245,11 @@ export interface InjectionCheckOptions {
    *   if the snippet is gone. Tags that pose as a turn (<system>,
    *   <assistant>, <user>, <tool>) are still removed.
    * - "run/use/call … tool/function/API" on its own is not a signal and is
-   *   not rewritten. As soon as any other rule matches, it counts and is
-   *   rewritten exactly as for any other text, so no message that was
-   *   blocked before gets through. Naming one of the assistant's own action
-   *   tools always counts.
+   *   not rewritten, also when it is disguised (spelled with look-alike
+   *   letters), which on its own used to be enough to refuse a text. As soon
+   *   as any other rule matches, it counts and is rewritten exactly as for
+   *   any other text, so that message gets the verdict it always got. Naming
+   *   one of the assistant's own action tools always counts.
    */
   userMessage?: boolean;
 }
