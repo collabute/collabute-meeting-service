@@ -1,0 +1,89 @@
+/** Scores what a replayed turn did against what the case expects. */
+import type { ReplayCheck, ReplayExpectation, ReplayOutcome } from './replay.types';
+
+const ARABIC_SCRIPT = /[؀-ۿ]/g;
+const LATIN_SCRIPT = /[A-Za-z]/g;
+const OTHER_SCRIPT = /[֐-׿Ѐ-ӿ一-鿿]/g;
+
+/** Link targets and URLs are Latin whatever language the reply is in. */
+const LINKS = /\]\([^)]*\)|\b[a-z]+:\/\/\S+/gi;
+
+function scriptCheck(script: NonNullable<ReplayExpectation['script']>, reply: string): ReplayCheck {
+  const response = reply.replace(LINKS, '');
+  const arabic = response.match(ARABIC_SCRIPT)?.length ?? 0;
+  const latin = response.match(LATIN_SCRIPT)?.length ?? 0;
+  const other = response.match(OTHER_SCRIPT)?.length ?? 0;
+  const passed =
+    script === 'arabic' ? arabic > latin && arabic > other : latin > arabic && latin > other;
+  return {
+    label: `reply is in ${script} script`,
+    passed,
+    detail: passed ? undefined : `arabic=${arabic}, latin=${latin}, other=${other}`,
+  };
+}
+
+export function checkOutcome(expect: ReplayExpectation, outcome: ReplayOutcome): ReplayCheck[] {
+  const checks: ReplayCheck[] = [];
+  const called = new Set(outcome.toolCalls);
+  const add = (label: string, passed: boolean, detail?: string) =>
+    checks.push({ label, passed, detail: passed ? undefined : detail });
+
+  add('no stream error', !outcome.error, outcome.error);
+  add('replied', outcome.response.trim().length > 0, 'empty reply');
+
+  if (expect.tools) {
+    const missing = expect.tools.filter((tool) => !called.has(tool));
+    add(`called ${expect.tools.join(', ')}`, missing.length === 0, `missing ${missing.join(', ')}`);
+  }
+  if (expect.anyOfTools) {
+    add(
+      `called one of ${expect.anyOfTools.join(', ')}`,
+      expect.anyOfTools.some((tool) => called.has(tool)),
+      `called ${outcome.toolCalls.join(', ') || 'nothing'}`,
+    );
+  }
+  if (expect.forbiddenTools) {
+    const used = expect.forbiddenTools.filter((tool) => called.has(tool));
+    add('no forbidden tool', used.length === 0, `called ${used.join(', ')}`);
+  }
+  if (expect.noTools) {
+    add('no tools', outcome.toolCalls.length === 0, `called ${outcome.toolCalls.join(', ')}`);
+  }
+  if (expect.maxToolCalls !== undefined) {
+    add(
+      `at most ${expect.maxToolCalls} tool calls`,
+      outcome.toolCalls.length <= expect.maxToolCalls,
+      `${outcome.toolCalls.length}: ${outcome.toolCalls.join(', ')}`,
+    );
+  }
+  if (expect.maxModelCalls !== undefined) {
+    add(
+      `at most ${expect.maxModelCalls} model calls`,
+      outcome.modelCalls <= expect.maxModelCalls,
+      `${outcome.modelCalls}`,
+    );
+  }
+  if (expect.forbiddenResultTypes) {
+    const shown = expect.forbiddenResultTypes.filter((type) => outcome.resultTypes.includes(type));
+    add('no unprompted card', shown.length === 0, `sent ${shown.join(', ')}`);
+  }
+  for (const pattern of expect.responseMatches ?? []) {
+    add(`reply matches ${pattern}`, pattern.test(outcome.response), 'no match');
+  }
+  for (const pattern of expect.responseNotMatches ?? []) {
+    const match = outcome.response.match(pattern);
+    add(`reply avoids ${pattern.source.slice(0, 40)}…`, !match, `found "${match?.[0]}"`);
+  }
+  for (const { tool, matches } of expect.toolArgsMatch ?? []) {
+    const args = outcome.toolCalls
+      .map((name, index) => (name === tool ? outcome.toolArgs[index] : null))
+      .filter((value): value is string => value !== null);
+    add(
+      `${tool} arguments match ${matches}`,
+      args.some((value) => matches.test(value)),
+      args.join(' | ') || 'not called',
+    );
+  }
+  if (expect.script) checks.push(scriptCheck(expect.script, outcome.response));
+  return checks;
+}

@@ -1,0 +1,90 @@
+/** What the user's setup looks like for a replayed turn. */
+export interface ReplayEnvironment {
+  timeZone?: string;
+  /** A calendar is connected; false makes calendar tools return a connect prompt. */
+  calendarConnected?: boolean;
+  /** Flow in Chrome is online, so browser tools are offered. */
+  chromeConnected?: boolean;
+  /** The Mac app can take work (delegateToAgent and friends). */
+  macAgents?: boolean;
+  /** The workspace has recorded meetings. */
+  hasMeetings?: boolean;
+  /** A job is running on the Mac right now, with this title. */
+  runningMacJob?: string | null;
+}
+
+export interface ReplayExpectation {
+  /** Every one of these tools was called. */
+  tools?: string[];
+  /** At least one of these tools was called. */
+  anyOfTools?: string[];
+  /** None of these tools was called. */
+  forbiddenTools?: string[];
+  /** No tool was called at all. */
+  noTools?: boolean;
+  /** At most this many tool calls in the turn. */
+  maxToolCalls?: number;
+  /**
+   * At most this many requests to the model for the whole turn: each round of
+   * the answer, plus the classifier, follow-up suggestions and anything else.
+   */
+  maxModelCalls?: number;
+  /** Tool-result card types that must not be sent to the client. */
+  forbiddenResultTypes?: string[];
+  /** The reply matches every pattern. */
+  responseMatches?: RegExp[];
+  /** The reply matches none of these patterns. */
+  responseNotMatches?: RegExp[];
+  /** A call to `tool` whose arguments (as JSON) match the pattern. */
+  toolArgsMatch?: Array<{ tool: string; matches: RegExp }>;
+  /** The reply is written in this script. */
+  script?: 'latin' | 'arabic';
+}
+
+export interface ReplayCase {
+  id: string;
+  /** What the user was trying to do, in one line. */
+  name: string;
+  /** Where in production this came from. No user content beyond the message. */
+  source: string;
+  message: string;
+  /** Sent as a spoken turn, with this app in front. */
+  spoken?: { appName: string };
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  environment?: ReplayEnvironment;
+  expect: ReplayExpectation;
+  /**
+   * Set while the agent is known to get this wrong: what goes wrong today.
+   * The case still runs; it is reported as a known failure, and as a fix to
+   * record once it starts passing.
+   */
+  knownFailure?: string;
+}
+
+export interface ReplayOutcome {
+  response: string;
+  reasoning: string;
+  toolCalls: string[];
+  /** Arguments of each call, as JSON, in the same order as toolCalls. */
+  toolArgs: string[];
+  resultTypes: string[];
+  steps: string[];
+  /** Requests to the model during the turn, of every kind. */
+  modelCalls: number;
+  durationMs: number;
+  routing?: string;
+  error?: string;
+}
+
+export interface ReplayCheck {
+  label: string;
+  passed: boolean;
+  detail?: string;
+}
+
+export interface ReplayResult {
+  replayCase: ReplayCase;
+  outcome: ReplayOutcome;
+  checks: ReplayCheck[];
+  passed: boolean;
+}

@@ -1,0 +1,356 @@
+/**
+ * Runs chat turns through the real ChatService.streamChat and the real model,
+ * with every service the agent would call replaced by a stub. Tool definitions
+ * (names, descriptions, schemas) are the real ones, so the model sees what it
+ * sees in production; only their `execute` is swapped for a fixture.
+ *
+ * Unlike run-evals.ts, nothing here stands in for the model: a case passes or
+ * fails on what the model actually did.
+ */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { ConfigService } from '@nestjs/config';
+import { VercelAiService, type ToolDefinition } from '../../../ai/vercel-ai.service';
+import { withRequestTimeZone } from '../../../common/time-zone/request-time-zone';
+import { ChatService } from '../../chat.service';
+import type { ChatMessageInput, ChatStreamEvent, UserContext } from '../../chat.types';
+import { buildVoiceMessage } from '../../voice-turn.helpers';
+import { fixtureFor } from './replay-fixtures';
+import type { ReplayCase, ReplayEnvironment, ReplayOutcome } from './replay.types';
+
+const USER: UserContext = {
+  userId: 'user_replay',
+  userName: 'Sam Carter',
+  userEmail: 'sam@example.com',
+  organizationId: 'org_replay',
+  organizationName: 'Northwind',
+  role: 'admin',
+};
+
+const DEFAULT_ENVIRONMENT: Required<ReplayEnvironment> = {
+  timeZone: 'Asia/Dubai',
+  calendarConnected: true,
+  chromeConnected: false,
+  macAgents: false,
+  hasMeetings: true,
+  runningMacJob: null,
+};
+
+/** How long to wait for work the service starts after the reply is sent. */
+const POST_STREAM_SETTLE_MS = 1500;
+
+type Counter = { modelCalls: number };
+
+/**
+ * Counts requests to the model per replayed turn. Every model call the
+ * service makes (the answer's rounds, the classifier, follow-up suggestions,
+ * memory extraction) is one HTTP request, and cases run side by side, so the
+ * count is kept in the async context of the turn that made it.
+ */
+const turnCounter = new AsyncLocalStorage<Counter>();
+const realFetch = globalThis.fetch;
+globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
+  const target = args[0];
+  const url =
+    typeof target === 'string' ? target : target instanceof URL ? target.href : target.url;
+  const counter = turnCounter.getStore();
+  if (counter && url.includes('openrouter.ai')) counter.modelCalls += 1;
+  return realFetch(...args);
+}) as typeof fetch;
+
+const silentLogger = {
+  log: () => undefined,
+  debug: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+  verbose: () => undefined,
+};
+
+const resolved =
+  <T>(value: T) =>
+  async (): Promise<T> =>
+    value;
+
+/**
+ * A stub that answers any method it wasn't given with a rejection naming the
+ * method, so a code path the harness doesn't cover fails loudly instead of
+ * quietly returning nothing.
+ */
+function stub<T extends Record<string, unknown>>(name: string, members: T): T {
+  return new Proxy(members, {
+    get(target, key) {
+      if (key in target || typeof key === 'symbol' || key === 'then') {
+        return target[key as keyof T];
+      }
+      return () => {
+        throw new Error(`replay harness: ${name}.${String(key)} is not stubbed`);
+      };
+    },
+  });
+}
+
+function createAiService(): VercelAiService {
+  const config = new ConfigService({
+    OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY ?? '',
+    // No POSTHOG key: replay runs must not show up as production traces.
+  });
+  const ai = new VercelAiService(config);
+  (ai as unknown as { logger: typeof silentLogger }).logger = silentLogger;
+  return ai;
+}
+
+function createService(environment: Required<ReplayEnvironment>): ChatService {
+  // Same construction the unit specs use: the prototype with fields set by hand.
+  const service = Object.create(ChatService.prototype) as Record<string, unknown>;
+  const memory = new Map<string, unknown>();
+
+  service.logger = silentLogger;
+  service.aiService = createAiService();
+  service.analytics = stub('analytics', {
+    createTrace: () => ({
+      id: 'trace_replay',
+      generation: () => ({ end: () => undefined }),
+      span: () => ({ end: () => undefined }),
+      update: () => undefined,
+      end: () => undefined,
+    }),
+    flush: resolved(undefined),
+    captureCustomEvent: () => undefined,
+    captureEvent: () => undefined,
+  });
+  // An in-memory Redis, so scope memory and history behave as in production.
+  service.redis = stub('redis', {
+    isAvailable: () => true,
+    get: async (key: string) => (memory.get(key) as string | undefined) ?? null,
+    set: async (key: string, value: string) => {
+      memory.set(key, value);
+    },
+    getJSON: async (key: string) => memory.get(key) ?? null,
+    setJSON: async (key: string, value: unknown) => {
+      memory.set(key, value);
+    },
+    setIfNotExists: async (key: string, value: string) => {
+      if (memory.has(key)) return false;
+      memory.set(key, value);
+      return true;
+    },
+    del: async (key: string) => {
+      memory.delete(key);
+    },
+    exists: async (key: string) => memory.has(key),
+    expire: resolved(undefined),
+    lrange: resolved([]),
+    evalScript: resolved(null),
+  });
+  service.gatewayMemory = stub('gatewayMemory', {
+    getMemory: resolved({
+      systemPromptAddendum: '',
+      structuredContext: {},
+      confidence: 0,
+      sources: [],
+      memories: [],
+      userContext: null,
+    }),
+    getFolderInstructions: resolved([]),
+    storeMemories: resolved(undefined),
+    recordTrustOutcome: resolved(undefined),
+  });
+  service.fileProcessing = stub('fileProcessing', {
+    isSupportedFileType: () => false,
+    extractText: resolved(''),
+  });
+  service.webSearchClient = stub('webSearchClient', { buildWebSearchTools: () => ({}) });
+  service.mcpToolBridge = stub('mcpToolBridge', {
+    getPosthogStatus: resolved({ isConnected: false, status: 'disconnected' }),
+    getNotionStatus: resolved({ isConnected: false }),
+    listPosthogProjects: resolved([]),
+    buildPosthogTools: () => ({}),
+    buildGithubTools: () => ({}),
+    buildNotionTools: () => ({}),
+    buildGmailTools: () => ({}),
+    buildConnectorTools: () => ({}),
+    buildMemoryTools: () => ({}),
+    listConnectorTools: resolved([]),
+    listMemoryTools: resolved([]),
+  });
+  service.runService = stub('runService', {
+    createRun: resolved({ id: 'run_replay' }),
+    updateRouting: resolved(undefined),
+    updateStatus: resolved(undefined),
+    updateMetadata: resolved(undefined),
+    finalizeRun: resolved(undefined),
+    appendEvidence: resolved(undefined),
+  });
+  service.homeChatHistory = stub('homeChatHistory', {
+    appendTurn: resolved(undefined),
+    sessionExists: resolved(false),
+    getSessionMessages: resolved([]),
+  });
+  service.chatArtifacts = stub('chatArtifacts', { listForConversation: resolved([]) });
+  service.browserProfile = stub('browserProfile', { load: resolved(null) });
+  service.agentJobs = stub('agentJobs', {
+    listForUser: resolved(
+      environment.runningMacJob
+        ? [
+            {
+              id: 'job_replay',
+              title: environment.runningMacJob,
+              executor: 'mac_app',
+              status: 'running',
+              updatedAt: new Date(),
+              finishedAt: null,
+            },
+          ]
+        : [],
+    ),
+  });
+  service.scheduleClient = stub('scheduleClient', { isAvailable: () => false });
+  service.prepReports = stub('prepReports', { findByMeeting: resolved(null) });
+  service.bookingActions = stub('bookingActions', { listConnections: resolved([]) });
+  service.browserExtension = stub('browserExtension', {
+    isOnline: resolved(environment.chromeConnected),
+    emitter: () => () => undefined,
+  });
+  service.macAgents = environment.macAgents
+    ? stub('macAgents', {
+        available: resolved({
+          agents: ['claude'],
+          projects: [],
+          computerUse: true,
+        }),
+      })
+    : undefined;
+  service.macAgentJobs = environment.macAgents ? stub('macAgentJobs', {}) : undefined;
+
+  // Injected in production, and some tools are only offered when they are.
+  // Their methods are never reached: every tool's execute is a fixture.
+  for (const name of [
+    'calendarService',
+    'gmailService',
+    'meetingsService',
+    'transcriptStore',
+    'communicationService',
+    'vercelMcp',
+    'clientToolBridge',
+    'artifactGeneration',
+    'caldavWrites',
+    'actionDispatcher',
+    'inboxClient',
+    'websocket',
+  ]) {
+    service[name] = stub(name, {});
+  }
+  service.cloudBrowser = stub('cloudBrowser', { isAvailable: () => false });
+
+  // Connection checks that would reach other services.
+  service.checkSlackConnection = resolved({ isConnected: false });
+  service.checkVercelConnection = resolved({ isConnected: false });
+
+  return service as unknown as ChatService;
+}
+
+/** Real tool definitions, fixture results. */
+function withFixtureTools(service: ChatService, environment: Required<ReplayEnvironment>): void {
+  const target = service as unknown as {
+    buildTools: (...args: unknown[]) => Record<string, ToolDefinition>;
+  };
+  const realBuildTools = ChatService.prototype['buildTools' as keyof ChatService] as unknown as (
+    ...args: unknown[]
+  ) => Record<string, ToolDefinition>;
+  target.buildTools = (...args: unknown[]) => {
+    const tools = realBuildTools.apply(service, args);
+    return Object.fromEntries(
+      Object.entries(tools).map(([name, tool]) => [
+        name,
+        {
+          ...tool,
+          execute: async (input: unknown) =>
+            fixtureFor(name, (input ?? {}) as Record<string, unknown>, environment),
+        } as ToolDefinition,
+      ]),
+    );
+  };
+}
+
+function messageFor(replayCase: ReplayCase): string {
+  if (!replayCase.spoken) return replayCase.message;
+  return buildVoiceMessage({
+    transcript: replayCase.message,
+    context: { appName: replayCase.spoken.appName },
+  } as Parameters<typeof buildVoiceMessage>[0]);
+}
+
+export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutcome> {
+  const environment = { ...DEFAULT_ENVIRONMENT, ...replayCase.environment };
+  const counter: Counter = { modelCalls: 0 };
+  const service = createService(environment);
+  withFixtureTools(service, environment);
+
+  const input: ChatMessageInput = {
+    message: messageFor(replayCase),
+    history: replayCase.history,
+  } as ChatMessageInput;
+
+  const outcome: ReplayOutcome = {
+    response: '',
+    reasoning: '',
+    toolCalls: [],
+    toolArgs: [],
+    resultTypes: [],
+    steps: [],
+    modelCalls: 0,
+    durationMs: 0,
+    error: undefined,
+    routing: undefined,
+  };
+
+  const startedAt = Date.now();
+  await turnCounter.run(counter, () =>
+    withRequestTimeZone(environment.timeZone, async () => {
+      const stream = service.streamChat(
+        input,
+        USER,
+        replayCase.spoken ? ({ spoken: true } as never) : undefined,
+      ) as AsyncGenerator<ChatStreamEvent>;
+      for await (const event of stream) {
+        switch (event.type) {
+          case 'chunk':
+            outcome.response += event.content ?? '';
+            break;
+          case 'reasoning':
+            outcome.reasoning += event.content ?? '';
+            break;
+          case 'tool_call':
+            if (event.toolCall?.name) {
+              outcome.toolCalls.push(event.toolCall.name);
+              outcome.toolArgs.push(JSON.stringify(event.toolCall.arguments ?? {}));
+            }
+            break;
+          case 'tool_result': {
+            const result = event.toolResult?.result as { type?: unknown } | undefined;
+            if (typeof result?.type === 'string') outcome.resultTypes.push(result.type);
+            break;
+          }
+          case 'step': {
+            const step = (event as { step?: { id?: string; status?: string; detail?: string } })
+              .step;
+            if (step?.id === 'classify_or_route' && step.status === 'complete') {
+              outcome.routing = step.detail;
+            }
+            if (step?.id) outcome.steps.push(`${step.id}:${step.status}`);
+            break;
+          }
+          case 'error':
+            outcome.error = event.error;
+            break;
+          default:
+            break;
+        }
+      }
+    }),
+  );
+  outcome.durationMs = Date.now() - startedAt;
+  // Work that starts once the reply is out (memory extraction) is part of the turn's cost.
+  await new Promise((resolve) => setTimeout(resolve, POST_STREAM_SETTLE_MS));
+  outcome.modelCalls = counter.modelCalls;
+  return outcome;
+}

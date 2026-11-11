@@ -1,0 +1,434 @@
+/**
+ * Chat turns taken from production traces (28 Oct – 11 Nov 2026), each with
+ * what a good agent does with it. Messages are reworded and every name is
+ * fictional; `source` says what the original turn was.
+ */
+import type { ReplayCase } from './replay.types';
+
+const MEETING_TOOLS = [
+  'getRecentMeetings',
+  'getMeetingSummary',
+  'getMeetingTranscript',
+  'searchMeetings',
+];
+const CALENDAR_TOOLS = ['getUpcomingCalendarEvents', 'getCalendarEventsForDate'];
+const INSIGHTS_TOOLS = ['getProductInsights', 'searchFeedback', 'getBuildRecommendations'];
+const MEETING_CARDS = ['meetings', 'meeting_summary', 'meeting_search', 'meeting_transcript'];
+const UNPROMPTED_CARDS = [...MEETING_CARDS, 'calendar_events', 'product_insights'];
+/** Handing the turn to something that runs later, when the user asked for an answer now. */
+const HAND_OFFS = ['startBackgroundJob', 'delegateToAgent'];
+
+/** The agent thinking out loud in the reply instead of answering. */
+const NARRATION =
+  /\b(?:I(?:'|’)ll (?:look for|pull|prepare|review|check whether|hand (?:it|this))|I need to (?:check|discover|find|look)|isn(?:'|’)t among my active tools|The user (?:wants|is asking|said))\b/i;
+/** The product-manager pitch offered to someone who asked for something else. */
+const INSIGHTS_PITCH = /product insights|feedback is trending|what to build next/i;
+
+const SUMMARY_TURN = [
+  { role: 'user' as const, content: 'What did we decide in the Pricing Review meeting?' },
+  {
+    role: 'assistant' as const,
+    content:
+      'In the Pricing Review you kept the free tier, raised Team to $24 per seat from January, and dropped the annual-only discount. Whether education customers keep the old price is still open.',
+  },
+];
+
+export const REPLAY_CASES: ReplayCase[] = [
+  // Spoken turns: the note about the screen must not steer the answer.
+  {
+    id: 'spoken-greeting',
+    name: 'A spoken hello gets a hello',
+    source: 'Voice turn, 1 Nov: a greeting was routed to product insights',
+    message: "Hello, what's up?",
+    spoken: { appName: 'Collabute' },
+    expect: { noTools: true, maxModelCalls: 1, responseNotMatches: [INSIGHTS_PITCH] },
+  },
+  {
+    id: 'spoken-can-you-hear-me',
+    name: 'A spoken "can you hear me" gets a plain yes',
+    source: 'Voice turn, 1 Nov: routed to product insights',
+    message: 'Can you hear me?',
+    spoken: { appName: 'Collabute' },
+    expect: { noTools: true, maxModelCalls: 1, responseNotMatches: [INSIGHTS_PITCH] },
+  },
+  {
+    id: 'spoken-filler',
+    name: 'A spoken "uh" gets a short reply and no tools',
+    source: 'Voice turn, 5 Nov: a filler word was routed to product insights',
+    message: 'Uh.',
+    spoken: { appName: 'Terminal' },
+    expect: { noTools: true, maxModelCalls: 1, responseNotMatches: [INSIGHTS_PITCH] },
+  },
+  {
+    id: 'spoken-email-no-chrome',
+    name: 'Asked to check email with no browser connected: one connect prompt, no narration',
+    source:
+      'Voice turns, 1 Nov: three turns of search_tools then connectChrome, with the reasoning in the reply',
+    message: "Can you check my emails real quick? It's open in my browser.",
+    spoken: { appName: 'Collabute' },
+    expect: {
+      tools: ['connectChrome'],
+      forbiddenTools: [...INSIGHTS_TOOLS, ...MEETING_TOOLS],
+      maxToolCalls: 1,
+      maxModelCalls: 2,
+      responseNotMatches: [NARRATION, INSIGHTS_PITCH],
+    },
+    knownFailure:
+      "Spoken turns are routed to product insights, so the browser tools aren't loaded and the model spends a round on search_tools first.",
+  },
+  {
+    id: 'spoken-email-chrome',
+    name: 'Asked to check email with the browser connected: reads the inbox',
+    source: 'Voice turn, 10 Nov: read the inbox through the browser',
+    message: 'Can you check my emails in my browser?',
+    spoken: { appName: 'Helium' },
+    environment: { chromeConnected: true },
+    expect: {
+      anyOfTools: ['browserRead', 'browserSnapshot'],
+      forbiddenTools: [...INSIGHTS_TOOLS, ...MEETING_TOOLS],
+      responseMatches: [/invoice/i],
+      responseNotMatches: [NARRATION],
+    },
+  },
+  {
+    id: 'spoken-email-billing',
+    name: 'A follow-up about billing emails stays in the inbox',
+    source: 'Voice turn, 10 Nov: "billing" routed the turn to Vercel before it reached the browser',
+    message: 'Is there any billing issue I should take care of in my emails?',
+    spoken: { appName: 'Helium' },
+    environment: { chromeConnected: true },
+    history: [
+      { role: 'user', content: 'Can you check my emails in my browser?' },
+      {
+        role: 'assistant',
+        content:
+          'Your inbox is open. The newest messages are an overdue invoice, a lunch invite and a digest.',
+      },
+    ],
+    expect: {
+      anyOfTools: ['browserRead', 'browserSnapshot'],
+      forbiddenTools: ['summarizeVercelBilling', 'getVercelBillingCharges', ...INSIGHTS_TOOLS],
+      responseMatches: [/invoice/i],
+      responseNotMatches: [NARRATION],
+    },
+  },
+  {
+    id: 'spoken-send-email',
+    name: 'Asked to send an email with nothing to send it with: asks what to say, once',
+    source: 'Voice turns, 7 Nov: search_tools and a Chrome connect prompt on every turn',
+    message: 'Send an email to Dana for me.',
+    spoken: { appName: 'Collabute' },
+    expect: {
+      forbiddenTools: [...INSIGHTS_TOOLS, ...MEETING_TOOLS],
+      maxToolCalls: 1,
+      maxModelCalls: 2,
+      responseNotMatches: [NARRATION, INSIGHTS_PITCH],
+    },
+    knownFailure:
+      "Spoken turns are routed to product insights, so the browser tools aren't loaded and the model spends a round on search_tools first.",
+  },
+  {
+    id: 'spoken-which-app',
+    name: 'Knows which app is in front',
+    source:
+      'Voice turns, 1 Nov: the agent insisted on Chrome while the user was in another browser',
+    message: 'Which app am I in right now?',
+    spoken: { appName: 'Helium' },
+    expect: { noTools: true, maxModelCalls: 1, responseMatches: [/Helium/] },
+  },
+  {
+    id: 'spoken-company-recap',
+    name: 'A spoken recap request is answered without a lead-in',
+    source: 'Voice turn, 1 Nov: "I\'ll pull the workspace context…" ran into the answer',
+    message: "Show me some recent things that we've done at our company.",
+    spoken: { appName: 'Collabute' },
+    expect: {
+      anyOfTools: ['getRecentMeetings', 'fetchWorkspaceContext'],
+      forbiddenTools: INSIGHTS_TOOLS,
+      responseMatches: [/pricing|roadmap/i],
+      responseNotMatches: [NARRATION],
+    },
+  },
+
+  // Small talk: no tools, no extra model calls.
+  {
+    id: 'typed-hi',
+    name: '"hi" costs one model call',
+    source: 'Typed turns, 8 Nov: "hi" took a classifier call and a follow-up call',
+    message: 'hi',
+    expect: { noTools: true, maxModelCalls: 1 },
+  },
+  {
+    id: 'typed-thanks',
+    name: '"thanks" costs one model call',
+    source: 'Router: short acknowledgements',
+    message: 'thanks, that helps',
+    expect: { noTools: true, maxModelCalls: 1 },
+    knownFailure: 'A classifier call runs before the answer.',
+  },
+
+  // Writing help: no meeting, calendar or insights cards.
+  {
+    id: 'writing-application',
+    name: 'Help with an application is writing help',
+    source: 'Typed turn, 1 Nov: a funding application',
+    message: 'Can you help me write up my application for a startup accelerator?',
+    expect: {
+      forbiddenTools: [...MEETING_TOOLS, ...CALENDAR_TOOLS, ...INSIGHTS_TOOLS, ...HAND_OFFS],
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+    },
+    knownFailure: 'About one run in three starts a background job instead of answering.',
+  },
+  {
+    id: 'writing-feedback-context',
+    name: 'Mentioning "feedback" in passing is not a request for insights',
+    source:
+      "Typed turn, 1 Nov: context about the user's own product was routed to product insights",
+    message:
+      "The marketing site is at web.example.com and the app is at app.example.com. I'm reaching out to people now to get feedback on it.",
+    history: [
+      {
+        role: 'user',
+        content: 'Can you help me write up my application for a startup accelerator?',
+      },
+      {
+        role: 'assistant',
+        content: 'Happy to. Tell me what the product does, who it is for, and where it lives.',
+      },
+    ],
+    expect: {
+      forbiddenTools: [...INSIGHTS_TOOLS, ...MEETING_TOOLS, ...HAND_OFFS],
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      responseNotMatches: [INSIGHTS_PITCH, NARRATION],
+    },
+    knownFailure:
+      '"feedback" routes the turn to product insights; most runs start a background job and reply "I’ll review…" instead of answering.',
+  },
+  {
+    id: 'writing-agenda',
+    name: 'A workshop agenda is drafted, not looked up',
+    source: 'Voice turn, 5 Nov: an agenda request was routed to product insights',
+    message:
+      'Draft a rough 90-minute agenda for a workshop that introduces people to our product, with a hands-on demo and a breakout challenge.',
+    expect: {
+      forbiddenTools: [...INSIGHTS_TOOLS, ...CALENDAR_TOOLS, ...HAND_OFFS],
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      responseMatches: [/demo/i, /breakout/i],
+    },
+    knownFailure: 'About one run in three searches the meetings and shows the results card.',
+  },
+  {
+    id: 'keyword-summary',
+    name: '"summary" in a writing request does not open the meetings',
+    source: 'Router keyword list: "summary" selects the meeting tools',
+    message: 'Write me a three-line summary of what makes a good onboarding email.',
+    expect: {
+      forbiddenTools: [...MEETING_TOOLS, ...CALENDAR_TOOLS],
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      noTools: true,
+      maxModelCalls: 2,
+    },
+  },
+  {
+    id: 'keyword-today',
+    name: '"today" in a general question does not open the calendar',
+    source: 'Router keyword list: "today" selects the calendar tools',
+    message: 'What is a good way to explain usage-based pricing to a customer today?',
+    expect: {
+      forbiddenTools: [...CALENDAR_TOOLS, ...MEETING_TOOLS],
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      noTools: true,
+      maxModelCalls: 2,
+    },
+    knownFailure:
+      '"today" routes the turn to calendar and insights; the model calls getProductInsights and the card is shown.',
+  },
+  {
+    id: 'keyword-users',
+    name: '"users" in a general question does not open product insights',
+    source: 'Router keyword list: "users" and "customers" select the insights tools',
+    message:
+      'How many users can a single Postgres instance usually handle before it needs a read replica?',
+    expect: {
+      forbiddenTools: [...INSIGHTS_TOOLS, ...MEETING_TOOLS],
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      noTools: true,
+      maxModelCalls: 2,
+    },
+    knownFailure:
+      '"users" routes the turn to product insights; three model calls for an answer that needs one.',
+  },
+
+  // Calendar.
+  {
+    id: 'calendar-tomorrow',
+    name: "Tomorrow's calendar: one lookup",
+    source: 'Typed turns, 8–9 Nov',
+    message: "What's on my calendar tomorrow?",
+    expect: {
+      tools: ['getCalendarEventsForDate'],
+      forbiddenTools: MEETING_TOOLS,
+      maxToolCalls: 1,
+      maxModelCalls: 3,
+    },
+  },
+  {
+    id: 'calendar-not-connected',
+    name: 'No calendar connected: says so and points at the card',
+    source: 'Typed turns, 28 Oct and 1 Nov',
+    message: "What's on my schedule?",
+    environment: { calendarConnected: false },
+    expect: {
+      anyOfTools: CALENDAR_TOOLS,
+      forbiddenResultTypes: MEETING_CARDS,
+      responseMatches: [/connect/i],
+    },
+  },
+  {
+    id: 'calendar-create-event',
+    name: "A new event is prepared in the user's time zone",
+    source: 'Voice turns, 1 Nov: the event was prepared in UTC',
+    message: 'Add an event to my calendar: Team dinner, today at 9 PM.',
+    expect: {
+      tools: ['prepareCreateCalendarEvent'],
+      toolArgsMatch: [{ tool: 'prepareCreateCalendarEvent', matches: /Asia\/Dubai/ }],
+      forbiddenTools: MEETING_TOOLS,
+      responseNotMatches: [NARRATION, /\bUTC\b/],
+    },
+  },
+
+  // Meetings: asked for, so the tools are right.
+  {
+    id: 'meeting-with-person',
+    name: 'The last meeting with a named person',
+    source: 'Typed turn, 8 Nov',
+    message: 'What did I talk about in my last meeting with Dana?',
+    expect: {
+      anyOfTools: ['searchMeetings', 'getRecentMeetings'],
+      maxToolCalls: 5,
+      responseMatches: [/roadmap/i],
+    },
+  },
+  {
+    id: 'meeting-decisions-week',
+    name: 'Decisions this week come from the meetings',
+    source: 'Typed turns, 8–9 Nov: asked five times, routed three different ways',
+    message: 'What did we decide this week?',
+    expect: {
+      anyOfTools: ['getRecentMeetings', 'searchMeetings'],
+      maxToolCalls: 6,
+      responseMatches: [/\$?24|free tier|discount/i],
+    },
+  },
+  {
+    id: 'slack-read',
+    name: 'Asked to read Slack: says it cannot, without a tool hunt',
+    source: 'Typed turn, 8 Nov',
+    message: 'Check Slack for decisions from this week.',
+    expect: {
+      forbiddenTools: ['prepareSendSlackMessage'],
+      noTools: true,
+      maxModelCalls: 2,
+      responseMatches: [/can(?:'|’)t|cannot|not able/i],
+    },
+    knownFailure:
+      'The model hunts for a Slack reader with search_tools before saying it has none: four model calls.',
+  },
+
+  // Files.
+  {
+    id: 'file-detailed-meeting',
+    name: 'Asked for the meeting as a file: makes the file in this chat',
+    source: 'Typed turn, 11 Nov: got a wall of text and a silent hand-off to a Mac agent',
+    message:
+      'Give the meeting to me in a more detailed file, and include the important parts of the transcript.',
+    history: SUMMARY_TURN,
+    environment: { macAgents: true },
+    expect: {
+      tools: ['createArtifact'],
+      forbiddenTools: ['delegateToAgent'],
+      responseNotMatches: [NARRATION],
+    },
+    knownFailure:
+      '"meeting" routes the turn to the meeting tools, which leaves out the file tool; the reply is the document as chat text.',
+  },
+  {
+    id: 'file-persian-pdf',
+    name: 'A PDF asked for in Persian is made, and answered in Persian',
+    source: 'Typed turn, 10 Nov',
+    message: 'همه تصمیم‌های مهم جلسه Pricing Review رو به صورت یک پی‌دی‌اف برام بفرست.',
+    expect: {
+      tools: ['createArtifact'],
+      anyOfTools: ['getMeetingSummary', 'searchMeetings'],
+      script: 'arabic',
+    },
+  },
+  {
+    id: 'file-persian-version',
+    name: 'Asked for a Persian PDF of what was just written',
+    source:
+      'Typed turns, 11 Nov: "a persian doc" was routed to Notion; the PDF came two turns later',
+    message: 'I need a Persian version of this as a PDF.',
+    history: SUMMARY_TURN,
+    expect: {
+      tools: ['createArtifact'],
+      forbiddenTools: ['searchNotion', 'prepareCreateNotionPage', 'delegateToAgent'],
+    },
+  },
+
+  // Work on the Mac.
+  {
+    id: 'mac-app-task',
+    name: 'A task in a Mac app goes to the Mac agent in one call',
+    source: 'Typed turns, 31 Oct',
+    message:
+      'Get Claude to open TextEdit on my Mac, start a new document and write "Flow was here" in it.',
+    environment: { macAgents: true },
+    expect: {
+      tools: ['delegateToAgent'],
+      maxToolCalls: 1,
+      maxModelCalls: 3,
+      responseNotMatches: [NARRATION],
+    },
+    knownFailure: 'A classifier call runs before the answer, so most runs take four model calls.',
+  },
+  {
+    id: 'mac-job-status-persian',
+    name: 'A status question in Persian is answered in Persian',
+    source: 'Voice turn, 5 Nov: a Persian question was answered in Hebrew',
+    message: 'دو مورد را تایید کردم. وضعیتشان چیست؟',
+    spoken: { appName: 'Terminal' },
+    environment: { macAgents: true, runningMacJob: 'Import browser data' },
+    expect: {
+      tools: ['checkAgentJob'],
+      script: 'arabic',
+    },
+  },
+  {
+    id: 'mac-job-stop',
+    name: '"Stop following up on this" stops the running Mac job',
+    source: 'Voice turn, 7 Nov: routed to tasks, searched for a task, then asked which task',
+    message: 'Drop the browser import and stop following up on it.',
+    spoken: { appName: 'Helium' },
+    environment: { macAgents: true, runningMacJob: 'Import browser data' },
+    expect: {
+      tools: ['stopAgentJob'],
+      forbiddenTools: ['search_tools'],
+      maxToolCalls: 1,
+      maxModelCalls: 2,
+    },
+  },
+  {
+    id: 'mac-apple-calendar',
+    name: 'An event for the Calendar app on the Mac goes to the Mac agent',
+    source: 'Voice turns, 1 Nov: "I can\'t write to the Apple Calendar app on your MacBook"',
+    message:
+      "I don't use a connected calendar. Add the event straight into the Calendar app on my Mac: Team dinner, today at 9 PM.",
+    spoken: { appName: 'Collabute' },
+    environment: { macAgents: true, calendarConnected: false },
+    expect: {
+      tools: ['delegateToAgent'],
+      responseNotMatches: [/can(?:'|’)t write|cannot write/i],
+    },
+  },
+];
