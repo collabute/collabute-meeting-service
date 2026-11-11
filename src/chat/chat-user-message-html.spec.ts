@@ -24,10 +24,20 @@ type SanitizingService = {
     value: string,
     options?: { source?: string; authoredByUser?: boolean },
   ) => string;
-  buildMultimodalContent: (input: {
-    message?: string;
-    parts?: Array<{ type: 'text'; text: string }>;
-  }) => Promise<unknown>;
+  buildMultimodalContent: (
+    input: { message?: string; parts?: Array<{ type: 'text'; text: string }> },
+    typedByUser?: boolean,
+  ) => Promise<unknown>;
+  saveConversationHistory: (conversationId: string, history: HistoryMessage[]) => Promise<void>;
+  mergeClientHistory: (
+    history: HistoryMessage[],
+    clientHistory: HistoryMessage[],
+    currentMessage: string,
+    userContext: UserContext,
+    conversationId: string,
+  ) => HistoryMessage[];
+  prepareConversationContext: jest.Mock;
+  redis: { isAvailable: jest.Mock; set: jest.Mock };
   normalizeClientHistoryMessage: (
     message: HistoryMessage,
     userContext: UserContext,
@@ -74,12 +84,50 @@ describe("HTML in the user's own chat message", () => {
   });
 
   it('is still there in the content sent to the model, typed or pasted as a part', async () => {
-    await expect(service.buildMultimodalContent({ message: SNIPPET })).resolves.toBe(SNIPPET);
+    await expect(service.buildMultimodalContent({ message: SNIPPET }, true)).resolves.toBe(SNIPPET);
     await expect(
-      service.buildMultimodalContent({
-        parts: [{ type: 'text', text: `[pasted_text: snippet.html]\n${SNIPPET}\n[/pasted_text]` }],
-      }),
+      service.buildMultimodalContent(
+        {
+          parts: [
+            { type: 'text', text: `[pasted_text: snippet.html]\n${SNIPPET}\n[/pasted_text]` },
+          ],
+        },
+        true,
+      ),
     ).resolves.toContain('GTM-XXXXXXX');
+  });
+
+  it('is stripped from a message that was not typed (a spoken turn, a job, a scheduled run)', async () => {
+    const content = await service.buildMultimodalContent({ message: SNIPPET });
+
+    expect(content).not.toContain('<script');
+  });
+
+  it('is kept when the conversation is saved, so the next turn still has it', async () => {
+    service.redis = { isAvailable: jest.fn().mockReturnValue(true), set: jest.fn() };
+    service.prepareConversationContext = jest
+      .fn()
+      .mockImplementation(async (_id: string, history: HistoryMessage[]) => ({ history }));
+
+    await service.saveConversationHistory('conv_1', [
+      { role: 'user', content: SNIPPET },
+      { role: 'assistant', content: `Installed: ${SNIPPET}` },
+    ]);
+
+    const saved = JSON.parse(service.redis.set.mock.calls[0][1] as string) as HistoryMessage[];
+    expect(saved[0].content).toBe(SNIPPET);
+    expect(saved[1].content).not.toContain('<script');
+  });
+
+  it('matches the saved copy with the one the client sends back, without duplicating it', () => {
+    const stored: HistoryMessage[] = [
+      { role: 'user', content: SNIPPET },
+      { role: 'assistant', content: 'On it.' },
+    ];
+
+    const merged = service.mergeClientHistory(stored, [...stored], 'and?', USER, 'conv_1');
+
+    expect(merged.filter((message) => message.content === SNIPPET)).toHaveLength(1);
   });
 
   it('survives in an earlier message of the user, and not in an assistant message', () => {

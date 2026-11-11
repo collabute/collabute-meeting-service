@@ -2376,21 +2376,29 @@ export class ChatService {
       routingText = selectionResolution.resolvedMessage;
       durableUserContent = selectionResolution.resolvedMessage;
     }
+    // A message typed in a chat is the user's own, HTML included. A spoken
+    // turn carries what was selected on screen, and a job or scheduled run
+    // carries a prompt the user didn't type: those are cleaned as before.
+    const typedByUser = !(
+      replayOptions?.spoken ||
+      replayOptions?.backgroundJobId ||
+      replayOptions?.unattended
+    );
     textContent = this.sanitizeUntrustedText(textContent, {
       source: 'user_message',
-      authoredByUser: true,
+      authoredByUser: typedByUser,
       userContext,
       traceId: conversationId,
     });
     routingText = this.sanitizeUntrustedText(routingText, {
       source: 'user_instruction',
-      authoredByUser: true,
+      authoredByUser: typedByUser,
       userContext,
       traceId: conversationId,
     });
     durableUserContent = this.sanitizeUntrustedText(durableUserContent, {
       source: 'user_message_summary',
-      authoredByUser: true,
+      authoredByUser: typedByUser,
       userContext,
       traceId: conversationId,
     });
@@ -2700,7 +2708,11 @@ export class ChatService {
         (ungatedMutations ? ', UNGATED_MUTATIONS_PRESENT' : ''),
     );
 
-    const userMessageContent = await this.buildFinalUserMessageContent(input, textContent);
+    const userMessageContent = await this.buildFinalUserMessageContent(
+      input,
+      textContent,
+      typedByUser,
+    );
     if (!userMessageContent) {
       yield {
         type: 'error',
@@ -11203,6 +11215,7 @@ ${excerpts.join('\n')}`;
    */
   private async buildMultimodalContent(
     input: ChatMessageInput,
+    typedByUser = false,
   ): Promise<
     | string
     | Array<
@@ -11212,9 +11225,9 @@ ${excerpts.join('\n')}`;
       >
   > {
     // If no parts, return the message string directly
-    // Everything below is what the user typed or pasted into this message,
-    // so the HTML in it is kept (see InjectionCheckOptions.authoredByUser).
-    const fromUser = { authoredByUser: true };
+    // In a typed chat everything below is what the user typed or pasted into
+    // this message, so the HTML in it is kept (InjectionCheckOptions.authoredByUser).
+    const fromUser = { authoredByUser: typedByUser };
     if (!input.parts || input.parts.length === 0) {
       return this.sanitizeUntrustedText(input.message || '', fromUser);
     }
@@ -11267,6 +11280,7 @@ ${excerpts.join('\n')}`;
   private async buildFinalUserMessageContent(
     input: ChatMessageInput,
     resolvedText: string,
+    typedByUser = false,
   ): Promise<
     | string
     | Array<
@@ -11280,7 +11294,7 @@ ${excerpts.join('\n')}`;
       ...input,
       message: input.parts?.length && !input.message ? undefined : resolvedText,
     };
-    const content = await this.buildMultimodalContent(normalizedInput);
+    const content = await this.buildMultimodalContent(normalizedInput, typedByUser);
     const attachedNote = this.buildAttachedDocumentsNote(input.documents);
 
     if (typeof content === 'string') {
@@ -11628,6 +11642,10 @@ ${entries.join('\n')}`;
           msg.content.length > MAX_MESSAGE_LENGTH
             ? msg.content.slice(0, MAX_MESSAGE_LENGTH) + '...'
             : msg.content,
+          // A user message was cleaned when it arrived. Stripping the HTML it
+          // was allowed to keep would lose it on the next turn, and the stored
+          // copy would no longer match the one the client sends back.
+          { authoredByUser: msg.role === 'user' },
         ),
       }));
       const preparedContext = await this.prepareConversationContext(
