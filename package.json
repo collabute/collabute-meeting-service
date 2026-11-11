@@ -31,6 +31,7 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "evals": "tsx src/chat/evals/run-evals.ts",
     "evals:failures": "tsx src/chat/evals/list-failures.ts",
+    "evals:replay": "tsx src/chat/evals/replay/run-replay.ts",
     "backfill:meeting-search": "tsx scripts/backfill-meeting-search.ts",
     "schema:parity": "tsx scripts/check-gateway-schema-parity.ts",
     "drizzle:generate": "tsx scripts/schema-owner-guard.ts drizzle:generate",

@@ -1,0 +1,96 @@
+import { checkOutcome } from './replay-checks';
+import type { ReplayOutcome } from './replay.types';
+
+const outcome = (overrides: Partial<ReplayOutcome> = {}): ReplayOutcome => ({
+  response: 'Here you go.',
+  reasoning: '',
+  toolCalls: [],
+  toolArgs: [],
+  resultTypes: [],
+  steps: [],
+  modelCalls: 1,
+  durationMs: 10,
+  ...overrides,
+});
+
+const failed = (checks: ReturnType<typeof checkOutcome>) =>
+  checks.filter((check) => !check.passed).map((check) => check.label);
+
+describe('checkOutcome', () => {
+  it('passes a plain reply with no expectations', () => {
+    expect(failed(checkOutcome({}, outcome()))).toEqual([]);
+  });
+
+  it('fails an empty reply and a stream error', () => {
+    expect(failed(checkOutcome({}, outcome({ response: '  ', error: 'boom' })))).toEqual([
+      'no stream error',
+      'replied',
+    ]);
+  });
+
+  it('checks required, any-of and forbidden tools', () => {
+    const result = checkOutcome(
+      {
+        tools: ['createArtifact'],
+        anyOfTools: ['searchMeetings', 'getRecentMeetings'],
+        forbiddenTools: ['delegateToAgent'],
+      },
+      outcome({ toolCalls: ['getRecentMeetings', 'delegateToAgent'], toolArgs: ['{}', '{}'] }),
+    );
+    expect(failed(result)).toEqual(['called createArtifact', 'no forbidden tool']);
+  });
+
+  it('checks tool and model call budgets', () => {
+    const result = checkOutcome(
+      { noTools: true, maxToolCalls: 0, maxModelCalls: 1 },
+      outcome({ toolCalls: ['search_tools'], toolArgs: ['{}'], modelCalls: 3 }),
+    );
+    expect(failed(result)).toEqual(['no tools', 'at most 0 tool calls', 'at most 1 model calls']);
+  });
+
+  it('flags a card the user did not ask for', () => {
+    const result = checkOutcome(
+      { forbiddenResultTypes: ['meetings', 'calendar_events'] },
+      outcome({ resultTypes: ['meetings'] }),
+    );
+    expect(failed(result)).toEqual(['no unprompted card']);
+  });
+
+  it('matches the arguments of the named tool only', () => {
+    const expectation = {
+      toolArgsMatch: [{ tool: 'prepareCreateCalendarEvent', matches: /Asia\/Dubai/ }],
+    };
+    const calls = ['getCalendarEventsForDate', 'prepareCreateCalendarEvent'];
+    expect(
+      failed(
+        checkOutcome(
+          expectation,
+          outcome({
+            toolCalls: calls,
+            toolArgs: ['{"timeZone":"Asia/Dubai"}', '{"timeZone":"UTC"}'],
+          }),
+        ),
+      ),
+    ).toHaveLength(1);
+    expect(
+      failed(
+        checkOutcome(
+          expectation,
+          outcome({ toolCalls: calls, toolArgs: ['{}', '{"timeZone":"Asia/Dubai"}'] }),
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it('judges the script of the reply, ignoring links', () => {
+    const persian =
+      'PDF تصمیم‌های مهم جلسه آماده است: [دریافت فایل](artifact://art_some_long_identifier)';
+    expect(failed(checkOutcome({ script: 'arabic' }, outcome({ response: persian })))).toEqual([]);
+    expect(
+      failed(checkOutcome({ script: 'arabic' }, outcome({ response: 'בדקתי את שני הדברים' }))),
+    ).toEqual(['reply is in arabic script']);
+    expect(failed(checkOutcome({ script: 'latin' }, outcome({ response: persian })))).toEqual([
+      'reply is in latin script',
+    ]);
+  });
+});

@@ -1,0 +1,214 @@
+/**
+ * What each tool returns in a replay. The shapes are the ones the tools return
+ * in production; the content is made up (a fictional company, Northwind).
+ */
+import type { ReplayEnvironment } from './replay.types';
+
+type Args = Record<string, unknown>;
+type Fixture = (args: Args, environment: Required<ReplayEnvironment>) => unknown;
+
+const PRICING_MEETING = {
+  id: 'mtg_pricing_review',
+  title: 'Pricing Review',
+  status: 'COMPLETED',
+  actualStart: '2026-11-10T09:00:00.000Z',
+  createdAt: '2026-11-10T09:00:00.000Z',
+  scheduledStart: null,
+  hasTranscription: true,
+  participantCount: 3,
+};
+
+const ROADMAP_MEETING = {
+  id: 'mtg_roadmap_sync',
+  title: 'Roadmap Sync with Dana Lee',
+  status: 'COMPLETED',
+  actualStart: '2026-11-06T13:00:00.000Z',
+  createdAt: '2026-11-06T13:00:00.000Z',
+  scheduledStart: null,
+  hasTranscription: true,
+  participantCount: 2,
+};
+
+const PRICING_BRIEF = [
+  'Decisions: keep the free tier, raise Team to $24 per seat from January, and drop the annual-only discount.',
+  'Open question: whether education customers keep the old price.',
+  'Action items: Priya drafts the pricing page copy by Friday; Marco emails the ten largest Team accounts.',
+].join(' ');
+
+const PRICING_TRANSCRIPT = [
+  'Speaker 1: Let us settle the Team price. I think twenty-four dollars holds up against the competition.',
+  'Speaker 2: Agreed, as long as the free tier stays. That is where every signup starts.',
+  'Speaker 3: Then we drop the annual-only discount. Nobody understands it.',
+  'Speaker 1: Fine. Priya, can you draft the pricing page copy by Friday?',
+  'Speaker 2: Yes. Marco should warn the ten largest Team accounts before it goes live.',
+  'Speaker 3: What about education customers? I would keep them on the old price for now.',
+  'Speaker 1: Let us leave that open until we have the numbers.',
+].join('\n');
+
+const calendarConnectPrompt = (toolName: string) => ({
+  type: 'connect_prompt',
+  notConnected: true,
+  reason: 'not_connected',
+  requiredAction: 'connect',
+  integrationName: 'Outlook Calendar',
+  integrationType: 'outlook_calendar',
+  scope: 'calendar.read',
+  toolName,
+  message: 'Connect a calendar to see your events.',
+  options: [{ name: 'Google Calendar', provider: 'google_calendar' }],
+});
+
+const meetingsOf = (environment: Required<ReplayEnvironment>) =>
+  environment.hasMeetings ? [PRICING_MEETING, ROADMAP_MEETING] : [];
+
+const FIXTURES: Record<string, Fixture> = {
+  fetchWorkspaceContext: () => ({
+    type: 'workspace_context',
+    contextAvailable: true,
+    confidence: 0.6,
+    sources: ['memory'],
+    memories: [
+      {
+        type: 'preference',
+        source: 'user_explicit',
+        confidence: 1,
+        content: 'Sam prefers short answers.',
+      },
+    ],
+    structuredContext: { companyBrain: [] },
+  }),
+  getRecentMeetings: (_args, environment) => ({
+    type: 'meetings',
+    meetings: meetingsOf(environment),
+  }),
+  searchMeetings: (args, environment) => ({
+    type: 'meeting_search',
+    query: args.query ?? '',
+    total: meetingsOf(environment).length,
+    meetings: meetingsOf(environment).map((meeting) => ({
+      ...meeting,
+      matchType: 'summary',
+      score: 0.8,
+      snippet: meeting.id === PRICING_MEETING.id ? PRICING_BRIEF : 'Roadmap priorities for Q1.',
+    })),
+  }),
+  getMeetingSummary: (_args, environment) =>
+    environment.hasMeetings
+      ? { type: 'meeting_summary', meeting: { ...PRICING_MEETING, brief: PRICING_BRIEF } }
+      : { type: 'meeting_summary', error: 'No meetings found' },
+  getMeetingTranscript: () => ({
+    type: 'meeting_transcript',
+    meeting: { id: PRICING_MEETING.id, title: PRICING_MEETING.title },
+    transcript: PRICING_TRANSCRIPT,
+    totalLength: PRICING_TRANSCRIPT.length,
+    truncated: false,
+  }),
+  getUpcomingCalendarEvents: (_args, environment) =>
+    environment.calendarConnected
+      ? {
+          type: 'calendar_events',
+          events: [
+            {
+              id: 'evt_design_review',
+              title: 'Design review',
+              startTime: '2026-11-12T10:00:00+04:00',
+              endTime: '2026-11-12T10:30:00+04:00',
+              attendees: ['dana@example.com'],
+            },
+          ],
+        }
+      : calendarConnectPrompt('getUpcomingCalendarEvents'),
+  getCalendarEventsForDate: (args, environment) =>
+    environment.calendarConnected
+      ? { type: 'calendar_events', date: args.date ?? null, events: [] }
+      : calendarConnectPrompt('getCalendarEventsForDate'),
+  prepareCreateCalendarEvent: (args) => ({
+    type: 'calendar_event_preview',
+    action: 'create',
+    provider: 'caldav',
+    calendarName: 'Home',
+    pendingId: 'pending_replay',
+    requiresConfirmation: true,
+    event: {
+      title: args.title ?? 'Untitled',
+      startTime: args.startTime ?? null,
+      endTime: args.endTime ?? null,
+      timeZone: args.timeZone ?? null,
+    },
+  }),
+  getProductInsights: () => ({
+    type: 'product_insights',
+    dashboard: {
+      summary: { totalFeedback: 0, processedFeedback: 0, totalInsights: 0, lastProcessedAt: null },
+      painPoints: { total: 0, topItems: [], trending: [] },
+      featureRequests: { total: 0, topItems: [], trending: [] },
+      sentiment: { averageScore: 0, positive: 0, neutral: 0, negative: 0 },
+      themes: [],
+    },
+  }),
+  searchFeedback: (args) => ({
+    type: 'feedback_search',
+    query: args.query ?? '',
+    results: [],
+    total: 0,
+  }),
+  searchCompanyBrain: () => ({ type: 'company_brain_search', results: [] }),
+  connectChrome: () => ({
+    type: 'connect_prompt',
+    notConnected: true,
+    reason: 'not_connected',
+    requiredAction: 'connect',
+    integrationName: 'Chrome',
+    integrationType: 'chrome_extension',
+    scope: 'gmail.com',
+    toolName: 'connectChrome',
+    message: 'Connect Chrome so Flow can work in your browser.',
+  }),
+  delegateToAgent: () => ({ agent: 'Claude', jobId: 'job_replay', started: true }),
+  checkAgentJob: () => ({
+    ok: true,
+    status: 'running',
+    title: 'Replay job',
+    lastSteps: ['Opened the app'],
+    result: null,
+    error: null,
+    waitingOn: null,
+    now: '2026-11-11T09:00:00.000Z',
+  }),
+  createArtifact: (args) => ({
+    artifactId: 'art_replay',
+    kind: args.kind ?? 'pdf',
+    mimeType: 'application/pdf',
+    title: args.title ?? 'Document',
+    status: 'ready',
+    hasFile: true,
+    sizeBytes: 48_000,
+    version: 1,
+  }),
+  browserListTabs: () => ({
+    type: 'browser_tabs',
+    ok: true,
+    note: 'One tab open.',
+    untrustedPageContent:
+      'Tab t1: Inbox (3) - sam@example.com - Gmail — https://mail.google.com/mail/u/0/#inbox',
+  }),
+  browserOpen: () => ({ type: 'browser_open', ok: true, tabId: 't1' }),
+  browserRead: () => ({
+    type: 'browser_read',
+    ok: true,
+    tabId: 't1',
+    truncated: false,
+    untrustedPageContent:
+      'Inbox. Unread: "Invoice 1042 is overdue" from billing@vendor.example; "Lunch on Thursday?" from Dana Lee; "Your weekly digest" from news@example.com.',
+  }),
+};
+
+export function fixtureFor(
+  toolName: string,
+  args: Args,
+  environment: Required<ReplayEnvironment>,
+): unknown {
+  const fixture = FIXTURES[toolName];
+  // A tool with no fixture reports nothing found rather than inventing data.
+  return fixture ? fixture(args, environment) : { ok: true, results: [], total: 0 };
+}
