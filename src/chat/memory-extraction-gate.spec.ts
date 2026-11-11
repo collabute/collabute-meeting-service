@@ -8,6 +8,14 @@ describe('memory extraction gate', () => {
     'We decided to drop the annual-only discount.',
     'My manager is Dana and my time zone is Dubai.',
     'Call me Sam, never Samuel, in anything you write.',
+    'Never use emojis.',
+    'Call me Sam.',
+    'In the future, put the numbers first.',
+    'My preferred format is a short table.',
+    'Stop using bullet points in your answers.',
+    'Please keep replies under 100 words.',
+    'From now on, can you send it on Mondays?',
+    'از این به بعد همه گزارش‌ها را به فارسی و خیلی کوتاه بنویس.',
   ])('looks for a memory in "%s"', (message) => {
     expect(userMessageMayHoldMemory(message)).toBe(true);
   });
@@ -21,6 +29,11 @@ describe('memory extraction gate', () => {
     'What did I talk about in my last meeting with Dana?',
     'Give the meeting to me in a more detailed file.',
     'Can you check my emails in my browser?',
+    'What was decided in the Pricing Review meeting?',
+    'Do you remember what Dana said about the roadmap?',
+    'Which tool can I use to track decisions?',
+    'جلسه فردا ساعت چند است؟',
+    'سلام',
   ])('does not look for one in "%s"', (message) => {
     expect(userMessageMayHoldMemory(message)).toBe(false);
   });

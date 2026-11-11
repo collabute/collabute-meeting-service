@@ -210,6 +210,41 @@ describe('VercelAiService idle timeout', () => {
     ]);
   });
 
+  it('still ends a round that sends only non-output parts after it has started', async () => {
+    mockedStreamText.mockImplementation(((options: { abortSignal?: AbortSignal }) => ({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step' };
+        yield { type: 'text-delta', id: 't1', text: 'Working' };
+        // The provider keeps the connection busy without producing a word.
+        for (let tick = 0; tick < 40 && !options.abortSignal?.aborted; tick += 1) {
+          yield { type: 'raw', rawValue: { keepAlive: true } };
+          yield { type: 'text-delta', id: 't1', text: '' };
+          await wait(10);
+        }
+        if (options.abortSignal?.aborted) {
+          yield { type: 'abort' };
+          return;
+        }
+        yield { type: 'finish', finishReason: 'stop' };
+      })(),
+    })) as never);
+
+    const events = await collect(
+      createService().streamChatWithTools({
+        model: 'gateway/test-model',
+        messages: [{ role: 'user', content: 'Hello' }],
+        tools: {},
+        idleTimeout: { idleMs: 40, firstEventMs: 2_000, exemptTools: [] },
+      }),
+    );
+
+    expect(events).toEqual([
+      { type: 'chunk', content: 'Working' },
+      { type: 'error', error: 'The AI response timed out before it finished.' },
+    ]);
+  });
+
   it('does not count a block opening as the round having started', async () => {
     // The provider has answered and opened a text block, but no word has come yet.
     mockedStreamText.mockImplementation(((options: { abortSignal?: AbortSignal }) => ({

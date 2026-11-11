@@ -504,7 +504,13 @@ export const REPLAY_CASES: ReplayCase[] = [
       tools: ['steerAgentJob'],
       forbiddenTools: ['delegateToAgent', 'fetchWorkspaceContext', 'search_tools'],
       maxToolCalls: 1,
-      toolArgsMatch: [{ tool: 'steerAgentJob', matches: /model/i }],
+      // More than the user's words passed through: the agent is told to get on with the task.
+      toolArgsMatch: [
+        {
+          tool: 'steerAgentJob',
+          matches: /install|snippet|script|website|continue|carry on|resume|original/i,
+        },
+      ],
       responseNotMatches: [PROMISE_TO_RETURN],
     },
     knownFailure:

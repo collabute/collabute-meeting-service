@@ -255,3 +255,75 @@ describe('ChatService core routing', () => {
     expect(plan.routeReason).toBe('rule:single_candidate:calendar');
   });
 });
+
+describe('ChatService memory extraction gate', () => {
+  type MemoryService = {
+    extractAndStoreAgentMemories: (
+      userContext: { userId: string; organizationId: string },
+      conversationId: string,
+      messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+      coreRoute?: boolean,
+    ) => void;
+    isHomeChatDeleted: jest.Mock;
+    logger: Record<string, jest.Mock>;
+    aiService: { generateChatText: jest.Mock };
+    gatewayMemory: { storeMemories: jest.Mock };
+  };
+
+  // The old gate reads the assistant's "always"; the new one only the user's question.
+  const turn = [
+    {
+      role: 'user' as const,
+      content: 'What is on my calendar tomorrow, and is anything double-booked?',
+    },
+    {
+      role: 'assistant' as const,
+      content:
+        'Nothing is double-booked. You always keep Friday mornings free, and the only meeting tomorrow is the design review at ten.',
+    },
+  ];
+  const user = { userId: 'user_1', organizationId: 'org_1' };
+  let service: MemoryService;
+
+  beforeEach(async () => {
+    process.env.DATABASE_URL ??= 'postgres://test:test@127.0.0.1:1/test';
+    const { ChatService } = await import('./chat.service');
+    service = Object.create(ChatService.prototype) as MemoryService;
+    service.logger = { log: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    service.isHomeChatDeleted = jest.fn().mockResolvedValue(false);
+    service.aiService = { generateChatText: jest.fn().mockResolvedValue('{"memories": []}') };
+    service.gatewayMemory = { storeMemories: jest.fn().mockResolvedValue({ success: true }) };
+  });
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it('does not look for memories in an ordinary core turn', async () => {
+    service.extractAndStoreAgentMemories(user, 'conv_1', turn, true);
+    await settle();
+
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('keeps the twelve-message gate for intent turns and callers that pass no route', async () => {
+    service.extractAndStoreAgentMemories(user, 'conv_1', turn, false);
+    service.extractAndStoreAgentMemories(user, 'conv_2', turn);
+    await settle();
+
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(2);
+  });
+
+  it('looks when the user states something lasting on a core turn', async () => {
+    service.extractAndStoreAgentMemories(
+      user,
+      'conv_1',
+      [
+        { role: 'user', content: 'From now on, keep Friday mornings free of meetings.' },
+        { role: 'assistant', content: 'Understood.' },
+      ],
+      true,
+    );
+    await settle();
+
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
+  });
+});
