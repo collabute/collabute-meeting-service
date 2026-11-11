@@ -176,7 +176,7 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
       userContext: null,
     }),
     getFolderInstructions: resolved([]),
-    storeMemories: resolved(undefined),
+    storeMemories: resolved({ success: true, stored: 0 }),
     recordTrustOutcome: resolved(undefined),
   });
   service.fileProcessing = stub('fileProcessing', {

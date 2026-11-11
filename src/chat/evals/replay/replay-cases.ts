@@ -240,8 +240,6 @@ export const REPLAY_CASES: ReplayCase[] = [
       noTools: true,
       maxModelCalls: 2,
     },
-    knownFailure:
-      '"today" routes the turn to calendar and insights; the model calls getProductInsights and the card is shown.',
   },
   {
     id: 'keyword-users',
