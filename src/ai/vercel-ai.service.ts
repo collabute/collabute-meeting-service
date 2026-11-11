@@ -169,6 +169,15 @@ export interface StreamEvent {
   error?: string;
 }
 
+/**
+ * Stream parts that mark the gap between two model rounds rather than output
+ * from one: after them the next thing to arrive is the provider's first chunk.
+ * The SDK emits finish-step once a round's tools have all reported. Tool
+ * results and errors are not in this set: an invalid tool call reports its
+ * error while the model is still streaming.
+ */
+const BETWEEN_ROUNDS_PARTS: ReadonlySet<string> = new Set(['start', 'start-step', 'finish-step']);
+
 const OPENROUTER_STREAM_TIMEOUT = {
   totalMs: 4 * 60 * 1000,
   stepMs: 2 * 60 * 1000,
@@ -580,7 +589,7 @@ export class VercelAiService implements OnModuleDestroy {
       for await (const part of result.stream) {
         eventCount++;
         this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
-        if (part.type === 'start' || part.type === 'start-step') watchdog?.stepStarted();
+        if (BETWEEN_ROUNDS_PARTS.has(part.type)) watchdog?.betweenRounds();
         else watchdog?.activity();
 
         switch (part.type) {

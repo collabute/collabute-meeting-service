@@ -47,10 +47,15 @@ export class StreamIdleWatchdog {
     this.timer.unref?.();
   }
 
-  /** A model round has been requested; nothing has streamed from it yet. */
-  stepStarted(): void {
+  /**
+   * The stream is between model rounds: one has just ended (its tools have
+   * reported, or the step finished) or is about to begin. The provider gets
+   * the longer wait until the next round's first output, unless a tool is
+   * still running.
+   */
+  betweenRounds(): void {
     this.lastActivityAt = this.now();
-    this.awaitingFirstEvent = true;
+    this.awaitingFirstEvent = this.toolsInFlight === 0;
   }
 
   /** Any stream event: the model or a tool is still producing something. */

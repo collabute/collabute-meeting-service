@@ -6,6 +6,7 @@ const LATIN_SCRIPT = /[A-Za-z]/g;
 const OTHER_SCRIPT = /[֐-׿Ѐ-ӿ一-鿿]/g;
 
 /** Link targets and URLs are Latin whatever language the reply is in. */
+const SHORT_REPLY_LETTERS = 60;
 const LINKS = /\]\([^)]*\)|\b[a-z]+:\/\/\S+/gi;
 
 function scriptCheck(script: NonNullable<ReplayExpectation['script']>, reply: string): ReplayCheck {
@@ -13,8 +14,13 @@ function scriptCheck(script: NonNullable<ReplayExpectation['script']>, reply: st
   const arabic = response.match(ARABIC_SCRIPT)?.length ?? 0;
   const latin = response.match(LATIN_SCRIPT)?.length ?? 0;
   const other = response.match(OTHER_SCRIPT)?.length ?? 0;
+  // The expected script has to be the larger one. A short reply (a line with a
+  // file link) may be mostly a quoted title, so it only needs a clear share.
+  const expected = script === 'arabic' ? arabic : latin;
+  const unexpected = script === 'arabic' ? latin : arabic;
+  const short = arabic + latin + other < SHORT_REPLY_LETTERS;
   const passed =
-    script === 'arabic' ? arabic > latin && arabic > other : latin > arabic && latin > other;
+    expected > other && (expected >= unexpected || (short && expected * 2 >= unexpected));
   return {
     label: `reply is in ${script} script`,
     passed,
