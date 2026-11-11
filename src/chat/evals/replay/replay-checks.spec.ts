@@ -9,6 +9,9 @@ const outcome = (overrides: Partial<ReplayOutcome> = {}): ReplayOutcome => ({
   resultTypes: [],
   steps: [],
   modelCalls: 1,
+  modelCallKinds: ['answer'],
+  logs: [],
+  timeline: [],
   durationMs: 10,
   ...overrides,
 });

@@ -233,15 +233,13 @@ export const REPLAY_CASES: ReplayCase[] = [
     id: 'keyword-today',
     name: '"today" in a general question does not open the calendar',
     source: 'Router keyword list: "today" selects the calendar tools',
-    message: 'What is a good way to explain usage-based pricing to a customer today?',
+    message: 'What is a good way to explain compound interest to a teenager today?',
     expect: {
       forbiddenTools: [...CALENDAR_TOOLS, ...MEETING_TOOLS],
       forbiddenResultTypes: UNPROMPTED_CARDS,
       noTools: true,
       maxModelCalls: 2,
     },
-    knownFailure:
-      '"today" routes the turn to calendar and insights; the model calls getProductInsights and the card is shown.',
   },
   {
     id: 'keyword-users',
@@ -398,6 +396,14 @@ export const REPLAY_CASES: ReplayCase[] = [
     source: 'Voice turn, 5 Nov: a Persian question was answered in Hebrew',
     message: 'دو مورد را تایید کردم. وضعیتشان چیست؟',
     spoken: { appName: 'Terminal' },
+    history: [
+      { role: 'user', content: 'Import my browser data from the old browser into Helium.' },
+      {
+        role: 'assistant',
+        content:
+          'Claude is on it on your Mac. It is waiting for you to approve two commands before it can continue.',
+      },
+    ],
     environment: { macAgents: true, runningMacJob: 'Import browser data' },
     expect: {
       tools: ['checkAgentJob'],

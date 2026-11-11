@@ -1,0 +1,112 @@
+import { StreamIdleWatchdog } from './stream-idle-watchdog';
+
+describe('StreamIdleWatchdog', () => {
+  const setup = (exemptTools: string[] = ['createArtifact'], firstEventMs?: number) => {
+    let now = 0;
+    const onIdle = jest.fn();
+    const watchdog = new StreamIdleWatchdog(
+      { idleMs: 45_000, exemptTools, firstEventMs },
+      onIdle,
+      () => now,
+    );
+    return {
+      watchdog,
+      onIdle,
+      advance: (ms: number) => {
+        now += ms;
+        watchdog.check();
+      },
+    };
+  };
+
+  it('stops a stream that has been quiet for the idle time', () => {
+    const { watchdog, onIdle, advance } = setup();
+    advance(44_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+    expect(watchdog.hasFired()).toBe(true);
+  });
+
+  it('starts counting again after every event', () => {
+    const { watchdog, onIdle, advance } = setup();
+    advance(40_000);
+    watchdog.activity();
+    advance(40_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(5_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for an exempt tool however long it runs', () => {
+    const { watchdog, onIdle, advance } = setup();
+    watchdog.toolStarted('call_1', 'createArtifact');
+    advance(4 * 60_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    watchdog.toolFinished('call_1');
+    advance(44_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait for a tool that is not exempt', () => {
+    const { watchdog, onIdle, advance } = setup();
+    watchdog.toolStarted('call_1', 'getRecentMeetings');
+    advance(45_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps waiting while any exempt call is still running', () => {
+    const { watchdog, onIdle, advance } = setup();
+    watchdog.toolStarted('call_1', 'createArtifact');
+    watchdog.toolStarted('call_2', 'createArtifact');
+    watchdog.toolFinished('call_1');
+    advance(60_000);
+    expect(onIdle).not.toHaveBeenCalled();
+  });
+
+  it('allows the longer wait before the first event of a round', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    advance(119_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    watchdog.activity();
+    advance(44_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows the longer wait again when the next round starts', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    watchdog.activity();
+    watchdog.stepStarted();
+    advance(119_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows the longer wait for the round that follows a tool', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    watchdog.activity();
+    watchdog.toolStarted('call_1', 'getRecentMeetings');
+    watchdog.toolStarted('call_2', 'getMeetingSummary');
+    watchdog.toolFinished('call_1');
+    // One tool is still running: the short limit.
+    advance(44_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    watchdog.toolFinished('call_2');
+    advance(119_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires once', () => {
+    const { onIdle, advance } = setup();
+    advance(45_000);
+    advance(45_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+});
