@@ -72,7 +72,8 @@ export const CORE_MAX_STEPS = 6;
  */
 export const CORE_IDLE_TIMEOUT: StreamIdleTimeout = {
   idleMs: 45_000,
-  // Before a round's first event, as long as a round could take before.
+  // Waiting for a round to begin, the provider gets as long as it had before:
+  // the SDK's own chunk timer only starts at a round's first chunk.
   firstEventMs: 120_000,
   exemptTools: ['createArtifact'],
 };

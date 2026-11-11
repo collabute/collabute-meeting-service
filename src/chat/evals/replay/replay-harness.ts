@@ -330,6 +330,7 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
     modelCalls: 0,
     modelCallKinds: [],
     logs: [],
+    timeline: [],
     durationMs: 0,
     error: undefined,
     routing: undefined,
@@ -344,6 +345,14 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
         replayCase.spoken ? ({ spoken: true } as never) : undefined,
       ) as AsyncGenerator<ChatStreamEvent>;
       for await (const event of stream) {
+        const at = `${Date.now() - startedAt}ms`;
+        if (event.type !== 'chunk' && event.type !== 'reasoning') {
+          const name = event.toolCall?.name ?? event.toolResult?.name;
+          outcome.timeline.push(`${at} ${event.type}${name ? ` ${name}` : ''}`);
+        } else if (!outcome.timeline.at(-1)?.endsWith(` ${event.type}…`)) {
+          // The first of a run of text or thinking deltas.
+          outcome.timeline.push(`${at} ${event.type}…`);
+        }
         switch (event.type) {
           case 'chunk':
             outcome.response += event.content ?? '';

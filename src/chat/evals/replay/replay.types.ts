@@ -75,6 +75,8 @@ export interface ReplayOutcome {
   modelCallKinds: string[];
   /** Warnings and errors the service logged during the turn. */
   logs: string[];
+  /** When each stream event arrived, e.g. "1200ms tool_call getRecentMeetings". */
+  timeline: string[];
   durationMs: number;
   routing?: string;
   error?: string;

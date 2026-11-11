@@ -15,9 +15,9 @@ export interface StreamIdleTimeout {
   /** Silence, in milliseconds, after which the run is stopped. */
   idleMs: number;
   /**
-   * The longer silence allowed at the start of a model round, before its
-   * first event: the provider may queue the request before anything streams.
-   * Defaults to `idleMs`.
+   * The longer silence allowed while waiting for a model round to begin: at
+   * the start, and after the last tool of a round finishes. The provider may
+   * queue the request before anything streams. Defaults to `idleMs`.
    */
   firstEventMs?: number;
   /** Tools that may run for longer than `idleMs` without the stream moving. */
@@ -27,6 +27,7 @@ export interface StreamIdleTimeout {
 export class StreamIdleWatchdog {
   private lastActivityAt: number;
   private readonly exemptInFlight = new Set<string>();
+  private toolsInFlight = 0;
   private awaitingFirstEvent = true;
   private timer: ReturnType<typeof setInterval> | null = null;
   private fired = false;
@@ -61,12 +62,17 @@ export class StreamIdleWatchdog {
   /** A tool's execute has begun. Exempt tools pause the watchdog until they finish. */
   toolStarted(toolCallId: string, toolName: string): void {
     this.activity();
+    this.toolsInFlight += 1;
     if (this.config.exemptTools.includes(toolName)) this.exemptInFlight.add(toolCallId);
   }
 
   toolFinished(toolCallId: string): void {
     this.activity();
     this.exemptInFlight.delete(toolCallId);
+    this.toolsInFlight = Math.max(0, this.toolsInFlight - 1);
+    // The last tool of a round is done: the next model round is requested
+    // now, and the stream says nothing until the provider answers.
+    if (this.toolsInFlight === 0) this.awaitingFirstEvent = true;
   }
 
   /** True once the watchdog has stopped the run. */
