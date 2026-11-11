@@ -1964,11 +1964,13 @@ export class ChatService {
       userContext?: UserContext;
       traceId?: string;
       blockHighConfidence?: boolean;
+      /** What the user typed or pasted into their own message: the HTML in it is kept. */
+      authoredByUser?: boolean;
     },
   ): string {
     if (!value) return '';
 
-    const result = checkForInjection(value);
+    const result = checkForInjection(value, { authoredByUser: options?.authoredByUser });
     if (result.detectedPatterns.length > 0 && options?.userContext && options.traceId) {
       this.logInjectionDetection(
         result,
@@ -2376,16 +2378,19 @@ export class ChatService {
     }
     textContent = this.sanitizeUntrustedText(textContent, {
       source: 'user_message',
+      authoredByUser: true,
       userContext,
       traceId: conversationId,
     });
     routingText = this.sanitizeUntrustedText(routingText, {
       source: 'user_instruction',
+      authoredByUser: true,
       userContext,
       traceId: conversationId,
     });
     durableUserContent = this.sanitizeUntrustedText(durableUserContent, {
       source: 'user_message_summary',
+      authoredByUser: true,
       userContext,
       traceId: conversationId,
     });
@@ -10958,6 +10963,8 @@ ${excerpts.join('\n')}`;
       source: 'conversation_history',
       userContext,
       traceId: conversationId,
+      // An earlier message of the user's own keeps the code they pasted in it.
+      authoredByUser: message.role === 'user',
     }).trim();
 
     if (!content) {
@@ -11205,8 +11212,11 @@ ${excerpts.join('\n')}`;
       >
   > {
     // If no parts, return the message string directly
+    // Everything below is what the user typed or pasted into this message,
+    // so the HTML in it is kept (see InjectionCheckOptions.authoredByUser).
+    const fromUser = { authoredByUser: true };
     if (!input.parts || input.parts.length === 0) {
-      return this.sanitizeUntrustedText(input.message || '');
+      return this.sanitizeUntrustedText(input.message || '', fromUser);
     }
 
     // Check if there are any file parts
@@ -11214,7 +11224,7 @@ ${excerpts.join('\n')}`;
 
     // If no files, just return text content
     if (!hasFiles) {
-      return this.sanitizeUntrustedText(this.extractTextFromInput(input));
+      return this.sanitizeUntrustedText(this.extractTextFromInput(input), fromUser);
     }
 
     // Build multimodal content array
@@ -11226,7 +11236,7 @@ ${excerpts.join('\n')}`;
 
     for (const part of input.parts) {
       if (part.type === 'text') {
-        contentParts.push({ type: 'text', text: this.sanitizeUntrustedText(part.text) });
+        contentParts.push({ type: 'text', text: this.sanitizeUntrustedText(part.text, fromUser) });
       } else if (part.type === 'file') {
         if (part.mediaType.startsWith('image/')) {
           contentParts.push({
@@ -11245,7 +11255,10 @@ ${excerpts.join('\n')}`;
 
     // If message field is also provided, prepend it as text
     if (input.message && input.message.trim()) {
-      contentParts.unshift({ type: 'text', text: this.sanitizeUntrustedText(input.message) });
+      contentParts.unshift({
+        type: 'text',
+        text: this.sanitizeUntrustedText(input.message, fromUser),
+      });
     }
 
     return contentParts;

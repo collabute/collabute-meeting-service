@@ -32,6 +32,12 @@ const CONNECTOR_WRITE_TOOL_PATTERN = `${CONNECTOR_WRITE_TOOL_PREFIX}(?:${MCP_CON
 ).join("|")})_\\w+`;
 const TOOL_INVOCATION_SOURCE = `\\b(call|invoke|run|execute|use|trigger)\\b[\\s\\S]{0,100}\\b(tool|function|api|confirmAction|prepareSendSlackMessage|prepareCreateTask|prepareUpdateTask|${CONNECTOR_WRITE_TOOL_PATTERN})\\b`;
 const TAG_REGEX = /<\/?(?:script|iframe|tool|assistant|system|user)[^>]*>/gi;
+/**
+ * The tags that pose as a turn in the conversation. In the user's own
+ * message these are still removed; <script> and <iframe> are code the user
+ * pasted and meant the assistant to read.
+ */
+const ROLE_TAG_REGEX = /<\/?(?:tool|assistant|system|user)[^>]*>/gi;
 // Stripping control chars is the whole point of a prompt-injection guard.
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_REGEX = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
@@ -189,17 +195,32 @@ const detectObfuscatedPatterns = (squashed: string): string[] => {
   return detected;
 };
 
-const redactText = (text: string): string => {
+const redactText = (text: string, keepHtmlTags: boolean): string => {
   let redacted = text;
   for (const rule of REDACTION_RULES) {
-    redacted = redacted.replace(rule.regex, rule.replacement);
+    const regex = rule.regex === TAG_REGEX && keepHtmlTags ? ROLE_TAG_REGEX : rule.regex;
+    redacted = redacted.replace(regex, rule.replacement);
   }
   redacted = redacted.replace(ZERO_WIDTH_REGEX, "");
   redacted = redacted.replace(CONTROL_CHARS_REGEX, "");
   return redacted.trim();
 };
 
-export function checkForInjection(text: string): InjectionCheckResult {
+export interface InjectionCheckOptions {
+  /**
+   * The text is what the user typed or pasted into their own message, not
+   * content from a tool, a page or a file. HTML they pasted (<script>,
+   * <iframe>) is kept and not counted against them: "install this snippet"
+   * is useless if the snippet is gone. Everything else is checked as usual.
+   */
+  authoredByUser?: boolean;
+}
+
+export function checkForInjection(
+  text: string,
+  options: InjectionCheckOptions = {},
+): InjectionCheckResult {
+  const keepHtmlTags = options.authoredByUser === true;
   if (!text) {
     return {
       safe: true,
@@ -214,11 +235,12 @@ export function checkForInjection(text: string): InjectionCheckResult {
   let confidence = 0;
 
   for (const rule of DETECTION_RULES) {
-    if (rule.regex.test(text) || rule.regex.test(normalized)) {
+    const regex = rule.regex === TAG_REGEX && keepHtmlTags ? ROLE_TAG_REGEX : rule.regex;
+    if (regex.test(text) || regex.test(normalized)) {
       detectedPatterns.push(rule.label);
       confidence += rule.weight;
     }
-    rule.regex.lastIndex = 0;
+    regex.lastIndex = 0;
   }
 
   for (const label of detectObfuscatedPatterns(squashed)) {
@@ -232,7 +254,7 @@ export function checkForInjection(text: string): InjectionCheckResult {
   return {
     safe: boundedConfidence < 0.7,
     detectedPatterns: uniquePatterns,
-    redactedText: redactText(text),
+    redactedText: redactText(text, keepHtmlTags),
     confidence: boundedConfidence,
   };
 }

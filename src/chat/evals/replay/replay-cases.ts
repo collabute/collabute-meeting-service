@@ -391,6 +391,20 @@ export const REPLAY_CASES: ReplayCase[] = [
     knownFailure: 'A classifier call runs before the answer, so most runs take four model calls.',
   },
   {
+    id: 'mac-pasted-snippet',
+    name: 'A pasted script reaches the Mac agent whole',
+    source:
+      'Typed turn, 11 Nov: the <script src="…?id=GTM-…"> line was stripped from the message, and the reply said a tag ID was still needed',
+    message:
+      'In the northwind-web project, install this script so we can track conversions:\n<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-XXXXXXX"></script>\n<script>\n  window.dataLayer = window.dataLayer || [];\n</script>',
+    environment: { macAgents: true },
+    expect: {
+      tools: ['delegateToAgent'],
+      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /GTM-XXXXXXX/ }],
+      responseNotMatches: [/tag id[^.]{0,40}(?:needed|required|missing)/i, NARRATION],
+    },
+  },
+  {
     id: 'mac-job-status-persian',
     name: 'A status question in Persian is answered in Persian',
     source: 'Voice turn, 5 Nov: a Persian question was answered in Hebrew',
