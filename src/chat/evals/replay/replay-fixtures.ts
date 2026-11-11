@@ -35,6 +35,18 @@ const PRICING_BRIEF = [
   'Action items: Priya drafts the pricing page copy by Friday; Marco emails the ten largest Team accounts.',
 ].join(' ');
 
+const ROADMAP_BRIEF = [
+  'Dana and Sam agreed the Q1 roadmap: ship the mobile app first, then the reporting dashboard.',
+  'The public API moves to Q2. Action items: Dana writes the mobile launch plan by Wednesday.',
+].join(' ');
+
+const briefOf = (meetingId: unknown): string | null =>
+  meetingId === ROADMAP_MEETING.id
+    ? ROADMAP_BRIEF
+    : meetingId === PRICING_MEETING.id || meetingId === undefined
+      ? PRICING_BRIEF
+      : null;
+
 const PRICING_TRANSCRIPT = [
   'Speaker 1: Let us settle the Team price. I think twenty-four dollars holds up against the competition.',
   'Speaker 2: Agreed, as long as the free tier stays. That is where every signup starts.',
@@ -81,21 +93,37 @@ const FIXTURES: Record<string, Fixture> = {
     type: 'meetings',
     meetings: meetingsOf(environment),
   }),
-  searchMeetings: (args, environment) => ({
-    type: 'meeting_search',
-    query: args.query ?? '',
-    total: meetingsOf(environment).length,
-    meetings: meetingsOf(environment).map((meeting) => ({
-      ...meeting,
-      matchType: 'summary',
-      score: 0.8,
-      snippet: meeting.id === PRICING_MEETING.id ? PRICING_BRIEF : 'Roadmap priorities for Q1.',
-    })),
-  }),
-  getMeetingSummary: (_args, environment) =>
-    environment.hasMeetings
-      ? { type: 'meeting_summary', meeting: { ...PRICING_MEETING, brief: PRICING_BRIEF } }
-      : { type: 'meeting_summary', error: 'No meetings found' },
+  // Matches the query against titles and summaries, as the real search does.
+  searchMeetings: (args, environment) => {
+    const words = String(args.query ?? '')
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((word) => word.length > 2);
+    const matches = meetingsOf(environment).filter((meeting) => {
+      const text = `${meeting.title} ${briefOf(meeting.id)}`.toLowerCase();
+      return words.length === 0 || words.some((word) => text.includes(word));
+    });
+    return {
+      type: 'meeting_search',
+      query: args.query ?? '',
+      total: matches.length,
+      meetings: matches.map((meeting) => ({
+        ...meeting,
+        matchType: 'summary',
+        score: 0.8,
+        snippet: briefOf(meeting.id),
+      })),
+    };
+  },
+  // The meeting asked for; the latest one when no id is given.
+  getMeetingSummary: (args, environment) => {
+    const meeting = meetingsOf(environment).find(
+      (item) => item.id === (args.meetingId ?? PRICING_MEETING.id),
+    );
+    return meeting
+      ? { type: 'meeting_summary', meeting: { ...meeting, brief: briefOf(meeting.id) } }
+      : { type: 'meeting_summary', error: 'No meetings found' };
+  },
   getMeetingTranscript: () => ({
     type: 'meeting_transcript',
     meeting: { id: PRICING_MEETING.id, title: PRICING_MEETING.title },
