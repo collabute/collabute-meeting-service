@@ -74,27 +74,37 @@ describe('VercelAiService idle timeout', () => {
     ]);
   });
 
+  // The SDK runs a tool by calling the execute it was given; these streams do the same.
+  type GivenTools = Record<
+    string,
+    { execute: (args: unknown, options: unknown) => Promise<unknown> }
+  >;
+
+  const slowTool = (ms: number) => ({
+    description: 'Slow tool',
+    inputSchema: {} as never,
+    execute: async () => {
+      await wait(ms);
+      return { status: 'ready' };
+    },
+  });
+
   it('waits for an exempt tool that runs longer than the idle time', async () => {
-    mockedStreamText.mockReturnValue({
+    mockedStreamText.mockImplementation(((options: { tools: GivenTools }) => ({
       stream: (async function* () {
         yield { type: 'tool-call', toolCallId: 'call_1', toolName: 'createArtifact', input: {} };
-        await wait(160);
-        yield {
-          type: 'tool-result',
-          toolCallId: 'call_1',
-          toolName: 'createArtifact',
-          output: { status: 'ready' },
-        };
+        const output = await options.tools.createArtifact.execute({}, { toolCallId: 'call_1' });
+        yield { type: 'tool-result', toolCallId: 'call_1', toolName: 'createArtifact', output };
         yield { type: 'text-delta', id: 't1', text: 'Here is your file.' };
         yield { type: 'finish', finishReason: 'stop' };
       })(),
-    } as never);
+    })) as never);
 
     const events = await collect(
       createService().streamChatWithTools({
         model: 'gateway/test-model',
         messages: [{ role: 'user', content: 'Make me a PDF' }],
-        tools: {},
+        tools: { createArtifact: slowTool(160) },
         idleTimeout: { idleMs: 40, exemptTools: ['createArtifact'] },
       }),
     );
@@ -107,18 +117,19 @@ describe('VercelAiService idle timeout', () => {
     ]);
   });
 
-  it('does not wait for a tool that is not exempt', async () => {
+  it('does not wait for a model that names an exempt tool and then stalls', async () => {
+    // The call has been named but its execute hasn't started: still the model's silence.
     mockedStreamText.mockImplementation(((options: { abortSignal?: AbortSignal }) => ({
       stream: streamUntilAborted(options, [
-        { type: 'tool-call', toolCallId: 'call_1', toolName: 'getRecentMeetings', input: {} },
+        { type: 'tool-call', toolCallId: 'call_1', toolName: 'createArtifact', input: {} },
       ]),
     })) as never);
 
     const events = await collect(
       createService().streamChatWithTools({
         model: 'gateway/test-model',
-        messages: [{ role: 'user', content: 'Catch me up' }],
-        tools: {},
+        messages: [{ role: 'user', content: 'Make me a PDF' }],
+        tools: { createArtifact: slowTool(10) },
         idleTimeout: { idleMs: 40, exemptTools: ['createArtifact'] },
       }),
     );
@@ -127,6 +138,57 @@ describe('VercelAiService idle timeout', () => {
       type: 'error',
       error: 'The AI response timed out before it finished.',
     });
+  });
+
+  it('does not wait for a tool that is not exempt', async () => {
+    // The real SDK reports the abort once the tool settles; this stream reports it at once.
+    mockedStreamText.mockImplementation(((options: {
+      abortSignal?: AbortSignal;
+      tools: GivenTools;
+    }) => ({
+      stream: (async function* () {
+        yield { type: 'tool-call', toolCallId: 'call_1', toolName: 'getRecentMeetings', input: {} };
+        void options.tools.getRecentMeetings.execute({}, { toolCallId: 'call_1' });
+        yield* streamUntilAborted(options, []);
+      })(),
+    })) as never);
+
+    const events = await collect(
+      createService().streamChatWithTools({
+        model: 'gateway/test-model',
+        messages: [{ role: 'user', content: 'Catch me up' }],
+        tools: { getRecentMeetings: slowTool(400) },
+        idleTimeout: { idleMs: 40, exemptTools: ['createArtifact'] },
+      }),
+    );
+
+    expect(events.at(-1)).toEqual({
+      type: 'error',
+      error: 'The AI response timed out before it finished.',
+    });
+  });
+
+  it('gives a round longer to produce its first event', async () => {
+    mockedStreamText.mockReturnValue({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step' };
+        await wait(120);
+        yield { type: 'text-delta', id: 't1', text: 'Queued, then fine.' };
+        yield { type: 'finish', finishReason: 'stop' };
+      })(),
+    } as never);
+
+    const events = await collect(
+      createService().streamChatWithTools({
+        model: 'gateway/test-model',
+        messages: [{ role: 'user', content: 'Hello' }],
+        tools: {},
+        idleTimeout: { idleMs: 40, firstEventMs: 2_000, exemptTools: [] },
+      }),
+    );
+
+    expect(events).toEqual([{ type: 'chunk', content: 'Queued, then fine.' }, { type: 'done' }]);
   });
 
   it('leaves runs without an idle timeout to the SDK timeouts', async () => {

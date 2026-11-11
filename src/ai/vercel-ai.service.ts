@@ -205,6 +205,13 @@ export const ARTIFACT_STREAM_TIMEOUT: StreamTimeoutConfig = {
   chunkMs: 4.5 * 60 * 1000,
 };
 
+/** A background job that can also create a file: the longer of each limit. */
+export const ARTIFACT_JOB_STREAM_TIMEOUT: StreamTimeoutConfig = {
+  totalMs: Math.max(BACKGROUND_JOB_STREAM_TIMEOUT.totalMs, ARTIFACT_STREAM_TIMEOUT.totalMs),
+  stepMs: Math.max(BACKGROUND_JOB_STREAM_TIMEOUT.stepMs, ARTIFACT_STREAM_TIMEOUT.stepMs),
+  chunkMs: Math.max(BACKGROUND_JOB_STREAM_TIMEOUT.chunkMs, ARTIFACT_STREAM_TIMEOUT.chunkMs),
+};
+
 @Injectable()
 export class VercelAiService implements OnModuleDestroy {
   private readonly logger = new Logger(VercelAiService.name);
@@ -474,6 +481,19 @@ export class VercelAiService implements OnModuleDestroy {
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
+    // Stops the SDK run from outside when the stream goes quiet.
+    const idleAbort = new AbortController();
+    const watchdog = request.idleTimeout
+      ? new StreamIdleWatchdog(request.idleTimeout, () => idleAbort.abort())
+      : null;
+    const abortSignal = watchdog
+      ? AbortSignal.any(
+          [request.abortSignal, idleAbort.signal].filter(
+            (signal): signal is AbortSignal => signal !== undefined,
+          ),
+        )
+      : request.abortSignal;
+
     // Build tools object for streamText
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const aiTools: Record<string, any> = {};
@@ -484,10 +504,16 @@ export class VercelAiService implements OnModuleDestroy {
         inputSchema: toolDef.inputSchema,
         execute: async (args: unknown, options?: ToolExecuteOptions) => {
           this.logger.debug(`Executing tool: ${name}, args: ${JSON.stringify(args)}`);
-          return toolDef.execute(args, {
-            toolCallId: options?.toolCallId,
-            abortSignal: options?.abortSignal,
-          });
+          const watchKey = options?.toolCallId ?? `${name}:${Date.now()}`;
+          watchdog?.toolStarted(watchKey, name);
+          try {
+            return await toolDef.execute(args, {
+              toolCallId: options?.toolCallId,
+              abortSignal: options?.abortSignal,
+            });
+          } finally {
+            watchdog?.toolFinished(watchKey);
+          }
         },
         ...(toolDef.toModelOutput || toolDef.toModelContent
           ? {
@@ -522,19 +548,6 @@ export class VercelAiService implements OnModuleDestroy {
       return { ...step, messages };
     };
 
-    // Stops the SDK run from outside when the stream goes quiet.
-    const idleAbort = new AbortController();
-    const watchdog = request.idleTimeout
-      ? new StreamIdleWatchdog(request.idleTimeout, () => idleAbort.abort())
-      : null;
-    const abortSignal = watchdog
-      ? AbortSignal.any(
-          [request.abortSignal, idleAbort.signal].filter(
-            (signal): signal is AbortSignal => signal !== undefined,
-          ),
-        )
-      : request.abortSignal;
-
     try {
       const sanitizedMessages = this.sanitizeMessages(request.messages);
       const result = streamText({
@@ -567,10 +580,8 @@ export class VercelAiService implements OnModuleDestroy {
       for await (const part of result.stream) {
         eventCount++;
         this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
-        if (part.type === 'tool-call') watchdog?.toolStarted(part.toolCallId, part.toolName);
-        else if (part.type === 'tool-result' || part.type === 'tool-error') {
-          watchdog?.toolFinished(part.toolCallId);
-        } else watchdog?.activity();
+        if (part.type === 'start' || part.type === 'start-step') watchdog?.stepStarted();
+        else watchdog?.activity();
 
         switch (part.type) {
           case 'text-delta':

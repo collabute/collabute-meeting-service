@@ -1,10 +1,14 @@
 import { StreamIdleWatchdog } from './stream-idle-watchdog';
 
 describe('StreamIdleWatchdog', () => {
-  const setup = (exemptTools: string[] = ['createArtifact']) => {
+  const setup = (exemptTools: string[] = ['createArtifact'], firstEventMs?: number) => {
     let now = 0;
     const onIdle = jest.fn();
-    const watchdog = new StreamIdleWatchdog({ idleMs: 45_000, exemptTools }, onIdle, () => now);
+    const watchdog = new StreamIdleWatchdog(
+      { idleMs: 45_000, exemptTools, firstEventMs },
+      onIdle,
+      () => now,
+    );
     return {
       watchdog,
       onIdle,
@@ -60,6 +64,27 @@ describe('StreamIdleWatchdog', () => {
     watchdog.toolFinished('call_1');
     advance(60_000);
     expect(onIdle).not.toHaveBeenCalled();
+  });
+
+  it('allows the longer wait before the first event of a round', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    advance(119_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    watchdog.activity();
+    advance(44_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows the longer wait again when the next round starts', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    watchdog.activity();
+    watchdog.stepStarted();
+    advance(119_000);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
   });
 
   it('fires once', () => {

@@ -15,6 +15,7 @@ import {
   type StreamEvent,
   type AiPrepareStepFunction,
   type ToolExecuteOptions,
+  ARTIFACT_JOB_STREAM_TIMEOUT,
   ARTIFACT_STREAM_TIMEOUT,
   BACKGROUND_JOB_STREAM_TIMEOUT,
   CLIENT_TOOL_STREAM_TIMEOUT,
@@ -1426,8 +1427,7 @@ export class ChatService {
     if (
       options.coreRoutingAllowed &&
       chatRoutingMode() === 'core' &&
-      !this.isEventPrepQuery(message) &&
-      !this.isRoutinePreviewQuery(message)
+      !this.isBriefingQuery(message, conversationScope)
     ) {
       return this.withNotifyUserWarmStart(
         this.planCoreRoute(allTools, mentionedIntegrations),
@@ -1517,6 +1517,17 @@ export class ChatService {
   }
 
   /**
+   * Event prep ("prep me for <event>") and routine previews, the two requests
+   * that keep a fixed briefing toolset in every routing mode. Same test as the
+   * rule:event_prep and rule:routine_preview routes in inferIntentFromMessage.
+   */
+  private isBriefingQuery(message: string, conversationScope: ConversationScopeMemory): boolean {
+    if (this.isRoutinePreviewQuery(message)) return true;
+    const signals = this.getIntentSignals(message, conversationScope);
+    return signals.hasEventPrep && !this.hasExclusiveIntentThatBeatsEventPrep(signals, message);
+  }
+
+  /**
    * The plan for a turn in `core` routing mode: the same starting tools for
    * every message, plus the tools of any integration the user @-mentioned.
    * The message text is not read.
@@ -1533,6 +1544,9 @@ export class ChatService {
         for (const name of this.connectorToolNames(allTools)) warmStart.add(name);
       }
     }
+    // Runs that may message the user must not have to look for the tool
+    // (withNotifyUserWarmStart leaves a plan alone once its tools include it).
+    warmStart.add(NOTIFY_USER_TOOL_NAME);
     const selectedTools = [...warmStart].filter((name) => name in allTools);
     const eligibleToolNames = Object.keys(allTools);
     const routeReason =
@@ -2878,9 +2892,12 @@ export class ChatService {
               ? {
                   // Any core turn may create a file, so it gets the file
                   // timeouts; the idle timeout still ends a stalled turn at
-                  // the usual 45 seconds. Thinking stays as for chat turns.
-                  timeout: ARTIFACT_STREAM_TIMEOUT,
-                  idleTimeout: CORE_IDLE_TIMEOUT,
+                  // the usual 45 seconds. A job keeps the longer of the job
+                  // and file limits and no idle timeout: nobody is waiting,
+                  // and its tools are slow. Thinking stays as for chat turns.
+                  ...(replayOptions?.backgroundJobId
+                    ? { timeout: ARTIFACT_JOB_STREAM_TIMEOUT }
+                    : { timeout: ARTIFACT_STREAM_TIMEOUT, idleTimeout: CORE_IDLE_TIMEOUT }),
                   providerOptions: {
                     openrouter: {
                       reasoning: {

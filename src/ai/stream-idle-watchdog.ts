@@ -7,10 +7,19 @@
  * chunk timeout of minutes, and then a stalled model also takes minutes to
  * notice. With this, such a run keeps the long SDK timeouts for the tool and
  * still stops after `idleMs` of silence at any other time.
+ *
+ * A tool counts as running from the moment its execute is called, not from
+ * the moment the model names it: the model can stall between the two.
  */
 export interface StreamIdleTimeout {
   /** Silence, in milliseconds, after which the run is stopped. */
   idleMs: number;
+  /**
+   * The longer silence allowed at the start of a model round, before its
+   * first event: the provider may queue the request before anything streams.
+   * Defaults to `idleMs`.
+   */
+  firstEventMs?: number;
   /** Tools that may run for longer than `idleMs` without the stream moving. */
   exemptTools: readonly string[];
 }
@@ -18,6 +27,7 @@ export interface StreamIdleTimeout {
 export class StreamIdleWatchdog {
   private lastActivityAt: number;
   private readonly exemptInFlight = new Set<string>();
+  private awaitingFirstEvent = true;
   private timer: ReturnType<typeof setInterval> | null = null;
   private fired = false;
 
@@ -36,11 +46,19 @@ export class StreamIdleWatchdog {
     this.timer.unref?.();
   }
 
+  /** A model round has been requested; nothing has streamed from it yet. */
+  stepStarted(): void {
+    this.lastActivityAt = this.now();
+    this.awaitingFirstEvent = true;
+  }
+
   /** Any stream event: the model or a tool is still producing something. */
   activity(): void {
     this.lastActivityAt = this.now();
+    this.awaitingFirstEvent = false;
   }
 
+  /** A tool's execute has begun. Exempt tools pause the watchdog until they finish. */
   toolStarted(toolCallId: string, toolName: string): void {
     this.activity();
     if (this.config.exemptTools.includes(toolName)) this.exemptInFlight.add(toolCallId);
@@ -58,7 +76,10 @@ export class StreamIdleWatchdog {
 
   check(): void {
     if (this.fired || this.exemptInFlight.size > 0) return;
-    if (this.now() - this.lastActivityAt < this.config.idleMs) return;
+    const limit = this.awaitingFirstEvent
+      ? (this.config.firstEventMs ?? this.config.idleMs)
+      : this.config.idleMs;
+    if (this.now() - this.lastActivityAt < limit) return;
     this.fired = true;
     this.stop();
     this.onIdle();

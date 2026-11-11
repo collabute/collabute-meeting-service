@@ -38,6 +38,14 @@ type PlanningService = {
     browserCapability?: undefined,
     options?: { coreRoutingAllowed?: boolean },
   ) => Promise<Plan>;
+  buildDynamicToolingContext: (
+    allTools: Record<string, ToolDefinition>,
+    warmStartNames: string[],
+  ) => {
+    tools: Record<string, ToolDefinition>;
+    activeTools: string[];
+    prepareStep: (options: { stepNumber: number; steps: unknown[] }) => unknown;
+  };
   logger: Record<string, jest.Mock>;
   aiService: { generateChatText: jest.Mock };
 };
@@ -70,7 +78,6 @@ describe('chat routing mode', () => {
   it('recognises a core route with or without mentions', () => {
     expect(isCoreRoute('core')).toBe(true);
     expect(isCoreRoute('core+provider_mentions:vercel')).toBe(true);
-    expect(isCoreRoute('core+rule:notify_user')).toBe(true);
     expect(isCoreRoute('rule:single_candidate:meeting')).toBe(false);
     expect(isCoreRoute('llm_classifier:general')).toBe(false);
   });
@@ -127,15 +134,43 @@ describe('ChatService core routing', () => {
     },
   );
 
-  it('keeps every registered tool reachable through search_tools', async () => {
+  it('leaves every other registered tool one load_tools call away', async () => {
     const tools = allTools();
     const plan = await service.planToolsForMessage('hi', {}, tools, [], undefined, {
       coreRoutingAllowed: true,
     });
-
-    expect(Object.keys(plan.tools)).toEqual(Object.keys(tools));
     expect(plan.selectedTools).toContain('createArtifact');
     expect(plan.selectedTools).not.toContain('getProductInsights');
+
+    // What streamChat does with the plan: the warm start is active, the rest is registered.
+    const dynamic = service.buildDynamicToolingContext(tools, plan.selectedTools);
+    expect(dynamic.activeTools).toEqual(
+      expect.arrayContaining(['createArtifact', 'searchMeetings', 'search_tools', 'load_tools']),
+    );
+    expect(dynamic.activeTools).not.toContain('getProductInsights');
+
+    await dynamic.tools.load_tools.execute({ names: ['getProductInsights'] });
+    const nextStep = (await dynamic.prepareStep({ stepNumber: 1, steps: [] })) as {
+      activeTools?: string[];
+    };
+    expect(nextStep.activeTools).toContain('getProductInsights');
+  });
+
+  it('starts runs that may message the user with notifyUser', async () => {
+    const tools = { ...allTools(), notifyUser: makeTool() };
+    const plan = await service.planToolsForMessage(
+      'Write the weekly report',
+      {},
+      tools,
+      [],
+      undefined,
+      {
+        coreRoutingAllowed: true,
+      },
+    );
+
+    expect(plan.routeReason).toBe('core');
+    expect(plan.selectedTools).toContain('notifyUser');
   });
 
   it('skips core tools that are not registered for this user', async () => {
@@ -167,6 +202,20 @@ describe('ChatService core routing', () => {
       expect.arrayContaining(['listVercelDeployments', 'searchMeetings']),
     );
     expect(plan.candidateIntents).toEqual(['vercel', 'task']);
+  });
+
+  it('does not treat "prep me for" a task as event prep', async () => {
+    const plan = await service.planToolsForMessage(
+      'Prep me for creating these Linear tasks',
+      {},
+      allTools(),
+      [],
+      undefined,
+      { coreRoutingAllowed: true },
+    );
+
+    expect(plan.routeReason).toBe('core');
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
   it('leaves event prep on its briefing toolset', async () => {

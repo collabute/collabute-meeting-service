@@ -64,11 +64,15 @@ export const CORE_WARM_START_TOOLS = [
 export const CORE_MAX_STEPS = 6;
 
 /**
- * `core` turns can create a file, so they run with the long stream timeouts
- * file creation needs. This keeps a stalled model from costing the user those
- * minutes: 45 seconds of silence ends the run unless a file is being made.
+ * `core` chat turns can create a file, so they run with the long stream
+ * timeouts file creation needs. This keeps a stalled model from costing the
+ * user those minutes: 45 seconds of silence ends the run unless a file is
+ * being made. Background jobs don't use it: nobody is waiting on them, and
+ * their tools (a cloud browser starting up) are slow in ways a chat's aren't.
  */
 export const CORE_IDLE_TIMEOUT: StreamIdleTimeout = {
   idleMs: 45_000,
+  // Before a round's first event, as long as a round could take before.
+  firstEventMs: 120_000,
   exemptTools: ['createArtifact'],
 };
