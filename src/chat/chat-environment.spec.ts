@@ -71,6 +71,18 @@ describe('buildChatEnvironmentSection', () => {
     expect(withGmailTools).not.toContain('there is no mail integration');
   });
 
+  it('says how mail is reached with the browser this run has', () => {
+    expect(buildChatEnvironmentSection(facts({ browser: 'chrome' }))).toContain(
+      'Mail is handled on the mail site with the browser tools.',
+    );
+    expect(buildChatEnvironmentSection(facts({ toolNames: ['connectChrome'] }))).toContain(
+      "Mail is handled on the mail site in the user's browser, which connectChrome connects.",
+    );
+    expect(buildChatEnvironmentSection(facts())).toContain(
+      "Mail is handled on the mail site in a browser, which this run can't reach.",
+    );
+  });
+
   it('counts Linear as connected when only its write tools are registered', () => {
     expect(
       buildChatEnvironmentSection(facts({ toolNames: ['prepare_linear_create_issue'] })),

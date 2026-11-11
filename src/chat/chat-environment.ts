@@ -64,14 +64,18 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
 
   // Email. The Gmail tools are registered whether or not the user has
   // connected Gmail, so their presence says nothing about the connection.
+  const mailInBrowser =
+    facts.browser !== null
+      ? 'is handled on the mail site with the browser tools'
+      : has('connectChrome')
+        ? "is handled on the mail site in the user's browser, which connectChrome connects"
+        : "is handled on the mail site in a browser, which this run can't reach";
   if (hasPrefix('gmail')) {
     lines.push(
-      "- Email: if the user has connected Gmail, the gmail tools search and read it (find them with search_tools; they say when it isn't connected). Sending mail, and mail anywhere else, happens on the mail site in a browser.",
+      `- Email: if the user has connected Gmail, the gmail tools search and read it (find them with search_tools; they say when it isn't connected). Sending mail, and mail anywhere else, ${mailInBrowser}.`,
     );
   } else {
-    lines.push(
-      '- Email: there is no mail integration. Mail is read and sent on the mail site in a browser.',
-    );
+    lines.push(`- Email: there is no mail integration. Mail ${mailInBrowser}.`);
   }
 
   // Mac
