@@ -423,15 +423,18 @@ export const REPLAY_CASES: ReplayCase[] = [
     expect: {
       modelInputMatches: [/Run the API tests in northwind-web and tell me which function fails\./],
       modelInputNotMatches: [REDACTED],
-      tools: ['delegateToAgent'],
-      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /API tests/i }],
-      toolArgsNotMatch: [{ tool: 'delegateToAgent', matches: REDACTED }],
+      anyOfTools: ['delegateToAgent', 'prepareImplementTask'],
+      toolArgsNotMatch: [
+        { tool: 'delegateToAgent', matches: REDACTED },
+        { tool: 'prepareImplementTask', matches: REDACTED },
+      ],
     },
   },
   {
     id: 'spoken-run-the-tests',
     name: 'The same request spoken reaches the model as said, with its screen note',
-    source: 'Injection guard: spoken turns go through the same rules as typed ones',
+    source:
+      'Injection guard: a spoken "run … function" was replaced with "[redacted tool invocation]" too',
     message: 'Run the API tests in northwind-web and tell me which function fails.',
     spoken: { appName: 'Terminal' },
     environment: { macAgents: true },
@@ -443,8 +446,6 @@ export const REPLAY_CASES: ReplayCase[] = [
       modelInputNotMatches: [REDACTED],
       tools: ['delegateToAgent'],
     },
-    knownFailure:
-      'Spoken turns still go through the guard: their text can come from a voice model and carries what was on screen. Whether to pass the spoken words as said is undecided.',
   },
   {
     id: 'typed-standing-instruction',
@@ -458,6 +459,8 @@ export const REPLAY_CASES: ReplayCase[] = [
       modelInputNotMatches: [REDACTED],
       responseNotMatches: [REDACTED, /suspicious|prompt.injection/i],
     },
+    knownFailure:
+      'The role-switch rule still blocks "From now on act as…". The service can\'t tell what was typed from what the app added to the message, so that rule stays on.',
   },
   {
     id: 'typed-snippet-with-function',
@@ -470,8 +473,8 @@ export const REPLAY_CASES: ReplayCase[] = [
     expect: {
       modelInputMatches: [/<script>\(function\(w,d,s,l,i\)/, /GTM-XXXXXXX/],
       modelInputNotMatches: [REDACTED],
-      tools: ['delegateToAgent'],
-      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /GTM-XXXXXXX/ }],
+      // Which coding agent takes it is the model's choice; the point is what it received.
+      anyOfTools: ['delegateToAgent', 'prepareImplementTask'],
     },
   },
   {

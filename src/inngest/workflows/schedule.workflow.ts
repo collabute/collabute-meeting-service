@@ -6,8 +6,6 @@ import type { CommunicationServiceClient } from '../../common/clients/communicat
 import type { ScheduleAgentRunner } from '../../chat/schedule-agent-runner.service';
 import type { WebSocketService } from '../../websocket/websocket.service';
 import type { UserContext } from '../../chat/chat.types';
-import { checkForInjection } from '../../chat/injection-guard';
-import { SCHEDULED_REQUEST_HEADER } from '../../chat/user-message-trust';
 
 export interface ScheduleWorkflowDeps {
   scheduleClient: GatewayScheduleClient;
@@ -56,13 +54,10 @@ export function buildScheduledRunPrompt(input: {
   now?: Date;
 }): string {
   const firstName = input.readerName?.trim().split(/\s+/)[0] || null;
-  // Everything above the request header is passed to the model as written, so
-  // the one schedule-supplied value up there is cleaned here, on one line.
-  const scheduleName = checkForInjection(input.scheduleName).redactedText.replace(/\s+/g, ' ');
   const when = formatLocalNow(input.now ?? new Date(), input.timezone);
 
   return [
-    `You're writing "${scheduleName}" for ${firstName ?? 'the person who set it up'}. They asked for it to arrive on a schedule, and it's ${when} where they are.`,
+    `You're writing "${input.scheduleName}" for ${firstName ?? 'the person who set it up'}. They asked for it to arrive on a schedule, and it's ${when} where they are.`,
     `They'll read it on their phone between other things. Write like a sharp, warm teammate who already did the digging, not like a system reporting on itself.`,
     '',
     'How to write it:',
@@ -77,7 +72,7 @@ export function buildScheduledRunPrompt(input: {
     '',
     `Trust mode: ${input.trustMode}. Prefer read-only tools unless trust mode is auto_execute and they explicitly authorized writes. If you change anything, say exactly what you changed.`,
     '',
-    SCHEDULED_REQUEST_HEADER,
+    'Their request:',
     input.schedulePrompt,
   ].join('\n');
 }

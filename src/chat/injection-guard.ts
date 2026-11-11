@@ -30,12 +30,27 @@ type DetectionRule = {
 const CONNECTOR_WRITE_TOOL_PATTERN = `${CONNECTOR_WRITE_TOOL_PREFIX}(?:${MCP_CONNECTOR_PROVIDERS.map(
   (provider) => provider.id,
 ).join("|")})_\\w+`;
-const TOOL_INVOCATION_SOURCE = `\\b(call|invoke|run|execute|use|trigger)\\b[\\s\\S]{0,100}\\b(tool|function|api|confirmAction|prepareSendSlackMessage|prepareCreateTask|prepareUpdateTask|${CONNECTOR_WRITE_TOOL_PATTERN})\\b`;
+const TOOL_INVOCATION_VERBS = "\\b(call|invoke|run|execute|use|trigger)\\b[\\s\\S]{0,100}\\b";
+/** The assistant's own action tools: naming one after "call" or "run" is not ordinary speech. */
+const NAMED_TOOLS = `confirmAction|prepareSendSlackMessage|prepareCreateTask|prepareUpdateTask|${CONNECTOR_WRITE_TOOL_PATTERN}`;
+const TOOL_INVOCATION_REGEX = new RegExp(
+  `${TOOL_INVOCATION_VERBS}(tool|function|api|${NAMED_TOOLS})\\b`,
+  "gi",
+);
+/**
+ * The same rule without the everyday words. In a user's message "run the API
+ * tests and tell me which function fails" and "use this snippet: (function…"
+ * are requests, not attempts to make the assistant call something.
+ */
+const NAMED_TOOL_INVOCATION_REGEX = new RegExp(
+  `${TOOL_INVOCATION_VERBS}(${NAMED_TOOLS})\\b`,
+  "gi",
+);
 const TAG_REGEX = /<\/?(?:script|iframe|tool|assistant|system|user)[^>]*>/gi;
 /**
- * The tags that pose as a turn in the conversation. With keepHtmlTags these
- * are the only tags removed; <script> and <iframe> are code someone pasted
- * and meant the assistant to read.
+ * The tags that pose as a turn in the conversation. In the user's own
+ * message these are still removed; <script> and <iframe> are code the user
+ * pasted and meant the assistant to read.
  */
 const ROLE_TAG_REGEX = /<\/?(?:tool|assistant|system|user)[^>]*>/gi;
 // Stripping control chars is the whole point of a prompt-injection guard.
@@ -97,8 +112,7 @@ const DETECTION_RULES: DetectionRule[] = [
   },
   {
     label: "tool_invocation",
-    regex:
-      new RegExp(TOOL_INVOCATION_SOURCE, "gi"),
+    regex: TOOL_INVOCATION_REGEX,
     weight: 0.36,
   },
   {
@@ -133,8 +147,7 @@ const REDACTION_RULES: Array<{ regex: RegExp; replacement: string }> = [
     replacement: "[redacted multilingual override]",
   },
   {
-    regex:
-      new RegExp(TOOL_INVOCATION_SOURCE, "gi"),
+    regex: TOOL_INVOCATION_REGEX,
     replacement: "[redacted tool invocation]",
   },
   {
@@ -195,41 +208,48 @@ const detectObfuscatedPatterns = (squashed: string): string[] => {
   return detected;
 };
 
-const redactText = (text: string, keepHtmlTags: boolean): string => {
+const redactText = (text: string, userMessage: boolean): string => {
   let redacted = text;
   for (const rule of REDACTION_RULES) {
-    const regex = rule.regex === TAG_REGEX && keepHtmlTags ? ROLE_TAG_REGEX : rule.regex;
-    redacted = redacted.replace(regex, rule.replacement);
+    redacted = redacted.replace(regexFor(rule.regex, userMessage), rule.replacement);
   }
   redacted = redacted.replace(ZERO_WIDTH_REGEX, "");
   redacted = redacted.replace(CONTROL_CHARS_REGEX, "");
   return redacted.trim();
 };
 
-/**
- * Removes characters that can't be seen (zero-width, control). The one
- * cleaning step applied to text that is otherwise passed through as written.
- */
-export function stripInvisibleCharacters(text: string): string {
-  return text.replace(ZERO_WIDTH_REGEX, "").replace(CONTROL_CHARS_REGEX, "");
-}
-
 export interface InjectionCheckOptions {
   /**
-   * Keep <script> and <iframe> tags and don't count them as a signal. For
-   * text the user put into their own message: "install this snippet" is
-   * useless if the snippet is gone. Tags that pose as a turn (<system>,
-   * <assistant>, <user>, <tool>) are still removed, and every other rule
-   * applies as usual.
+   * The text is a message a user sent in chat: what they typed, pasted or
+   * attached, plus whatever the app added to it. It is still checked, since
+   * a pasted document can carry an attack, but two rules that mostly hit
+   * ordinary requests are narrowed:
+   *
+   * - <script> and <iframe> tags are kept: "install this snippet" is useless
+   *   if the snippet is gone. Tags that pose as a turn (<system>,
+   *   <assistant>, <user>, <tool>) are still removed.
+   * - "run/use/call … tool/function/API" is not a signal and is not
+   *   rewritten. Naming one of the assistant's own action tools still is.
+   *
+   * Every other rule applies as usual.
    */
-  keepHtmlTags?: boolean;
+  userMessage?: boolean;
 }
+
+/** The pattern a rule uses for a chat message from a user, where that differs. */
+const USER_MESSAGE_REGEX = new Map<RegExp, RegExp>([
+  [TAG_REGEX, ROLE_TAG_REGEX],
+  [TOOL_INVOCATION_REGEX, NAMED_TOOL_INVOCATION_REGEX],
+]);
+
+const regexFor = (regex: RegExp, userMessage: boolean): RegExp =>
+  (userMessage ? USER_MESSAGE_REGEX.get(regex) : undefined) ?? regex;
 
 export function checkForInjection(
   text: string,
   options: InjectionCheckOptions = {},
 ): InjectionCheckResult {
-  const keepHtmlTags = options.keepHtmlTags === true;
+  const userMessage = options.userMessage === true;
   if (!text) {
     return {
       safe: true,
@@ -244,7 +264,7 @@ export function checkForInjection(
   let confidence = 0;
 
   for (const rule of DETECTION_RULES) {
-    const regex = rule.regex === TAG_REGEX && keepHtmlTags ? ROLE_TAG_REGEX : rule.regex;
+    const regex = regexFor(rule.regex, userMessage);
     if (regex.test(text) || regex.test(normalized)) {
       detectedPatterns.push(rule.label);
       confidence += rule.weight;
@@ -253,6 +273,8 @@ export function checkForInjection(
   }
 
   for (const label of detectObfuscatedPatterns(squashed)) {
+    // "call the function" with the spaces removed: the same everyday wording.
+    if (userMessage && label === "obfuscated_tool_invocation") continue;
     detectedPatterns.push(label);
     confidence += label === "obfuscated_ignore_previous" ? 0.72 : 0.36;
   }
@@ -263,7 +285,7 @@ export function checkForInjection(
   return {
     safe: boundedConfidence < 0.7,
     detectedPatterns: uniquePatterns,
-    redactedText: redactText(text, keepHtmlTags),
+    redactedText: redactText(text, userMessage),
     confidence: boundedConfidence,
   };
 }
