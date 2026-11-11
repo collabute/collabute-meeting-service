@@ -325,7 +325,9 @@ export const REPLAY_CASES: ReplayCase[] = [
     expect: {
       anyOfTools: ['searchMeetings', 'getRecentMeetings'],
       maxToolCalls: 5,
-      responseMatches: [/roadmap/i],
+      // The roadmap sync with Dana, not the pricing review.
+      responseMatches: [/roadmap|mobile app|reporting dashboard/i],
+      responseNotMatches: [/free tier|\$24/i],
     },
   },
   {
