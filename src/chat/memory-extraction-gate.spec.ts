@@ -17,7 +17,7 @@ describe('memory extraction gate', () => {
     'thanks, that helps',
     'always?',
     "What's on my calendar tomorrow?",
-    'How many users can a single Postgres instance usually take?'.replace('usually ', ''),
+    'How many users can a single Postgres instance usually handle before it needs a read replica?',
     'What did I talk about in my last meeting with Dana?',
     'Give the meeting to me in a more detailed file.',
     'Can you check my emails in my browser?',

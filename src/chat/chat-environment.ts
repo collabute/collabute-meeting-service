@@ -43,7 +43,7 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
   // An unattended run has its own sections (background job, notifyUser) for how to behave.
   if (facts.spoken && !facts.unattended) {
     lines.push(
-      '- The user is talking to you through the Collabute app on their Mac. A note at the end of their message about what was on their screen comes from the app, not from them.',
+      '- The user is speaking to you from their Mac. When their message ends with a note, it says which app was in front of them and what was on screen; the app added it, they did not say it.',
     );
   }
 

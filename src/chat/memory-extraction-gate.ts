@@ -10,7 +10,7 @@
  * true: a preference, a standing instruction, a decision, who owns what.
  */
 const DURABLE_STATEMENT =
-  /\b(?:prefer|usually|always|never|from now on|going forward|in future|remember(?: that)?|don(?:'|’)t forget|decided|decision|agreed|we use|i use|we chose|owner|owns|assignee|responsible for|my (?:role|team|manager|boss|time ?zone|name)|call me)\b/i;
+  /\b(?:prefer|always|never|from now on|going forward|in future|remember(?: that)?|don(?:'|’)t forget|decided|decision|agreed|we use|i use|we chose|owner|owns|assignee|responsible for|my (?:role|team|manager|boss|time ?zone|name)|call me)\b/i;
 
 /** The note the Mac app adds to a spoken message about what was on screen. */
 const SCREEN_NOTE = /\n\s*\[Spoken request\.[\s\S]*$/;

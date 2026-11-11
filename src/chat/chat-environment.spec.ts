@@ -129,10 +129,10 @@ describe('buildChatEnvironmentSection', () => {
 
   it('explains the screen note on a spoken turn, and not on an unattended run', () => {
     expect(buildChatEnvironmentSection(facts({ spoken: true }))).toContain(
-      'A note at the end of their message about what was on their screen comes from the app',
+      'it says which app was in front of them and what was on screen; the app added it',
     );
     const unattended = buildChatEnvironmentSection(facts({ spoken: true, unattended: true }));
-    expect(unattended).not.toContain('talking to you');
+    expect(unattended).not.toContain('speaking to you');
     // How an unattended run behaves is the background-job section's to say.
     expect(unattended).not.toMatch(/nobody is watching|no one to/i);
   });
