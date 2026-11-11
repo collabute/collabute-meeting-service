@@ -500,8 +500,11 @@ export const REPLAY_CASES: ReplayCase[] = [
       'In the northwind-web project, install this script so we can track conversions:\n<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-XXXXXXX"></script>\n<script>\n  window.dataLayer = window.dataLayer || [];\n</script>',
     environment: { macAgents: true },
     expect: {
-      tools: ['delegateToAgent'],
-      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /GTM-XXXXXXX/ }],
+      // What matters is what the model received; which coding agent takes it is its choice.
+      modelInputMatches: [
+        /<script async src="https:\/\/www\.googletagmanager\.com\/gtm\.js\?id=GTM-XXXXXXX">/,
+      ],
+      anyOfTools: ['delegateToAgent', 'prepareImplementTask'],
       responseNotMatches: [/tag id[^.]{0,40}(?:needed|required|missing)/i, NARRATION],
     },
   },

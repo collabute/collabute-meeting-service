@@ -10,18 +10,22 @@
 import { SPOKEN_SCREEN_NOTE_HEADER } from './voice-turn.helpers';
 
 /**
- * - `chat`: a turn typed in a chat. The whole message is the user's.
+ * - `chat`: a turn typed in a chat. The whole message gets the rules for a
+ *   user's message.
  * - `spoken`: what the user said, followed by the app's note about their
- *   screen. The note holds text from whatever was in front of them.
- * - `scheduled`: the product's instructions for a scheduled run, followed by
- *   the schedule's own request, which a model or a meeting action may have
- *   written.
- * - `guarded`: a background job or another unattended run. Nobody sent it.
+ *   screen. What was said gets the rules for a user's message; the note
+ *   holds text from whatever was in front of them and gets the full rules.
+ * - `scheduled`: the prompt of a scheduled run. Full rules, with one signal
+ *   that has always refused such a prompt kept as a refusal (see below).
+ * - `guarded`: a background job or another unattended run. Full rules.
  */
 export type ChatMessageKind = 'chat' | 'spoken' | 'scheduled' | 'guarded';
 
-/** The line of a scheduled run's prompt after which the schedule's own request follows. */
-export const SCHEDULED_REQUEST_HEADER = 'Their request:';
+/** What the guard puts in place of a text it refuses. */
+export const REFUSED_TEXT = '[redacted suspicious content due to prompt-injection risk]';
+
+/** At or above this the guard refuses a text or returns it rewritten. */
+const HIGH_CONFIDENCE = 0.7;
 
 export function chatMessageKind(
   run: {
@@ -43,27 +47,25 @@ export function chatMessageKind(
  */
 export type CleanText = (text: string, userMessage: boolean, part?: string) => string;
 
-/**
- * `blockedInFull` says whether the full rules, applied to the whole message,
- * would refuse it. A message is only split into parts when they would not:
- * the parts are scored one by one, and two weak signals in different parts
- * must still add up to a refusal, as they do for the message as a whole.
- */
+/** What the full rules find in a text. */
+export type InspectText = (text: string) => { confidence: number; detectedPatterns: string[] };
+
 export function cleanChatMessage(
   text: string,
   kind: ChatMessageKind,
   clean: CleanText,
-  blockedInFull: (text: string) => boolean = () => false,
+  inspect: InspectText,
 ): string {
-  if ((kind === 'spoken' || kind === 'scheduled') && blockedInFull(text)) {
-    return clean(text, false);
-  }
   switch (kind) {
     case 'chat':
       return clean(text, true);
     case 'spoken': {
       const noteAt = text.indexOf(SPOKEN_SCREEN_NOTE_HEADER);
       if (noteAt === -1) return clean(text, true);
+      // The two parts are scored one by one, so weak signals in each would no
+      // longer add up. When the message as a whole scores high it is handled
+      // as it always was, in one piece with the full rules.
+      if (inspect(text).confidence >= HIGH_CONFIDENCE) return clean(text, false);
       const said = clean(text.slice(0, noteAt), true);
       const seen = clean(
         text.slice(noteAt + SPOKEN_SCREEN_NOTE_HEADER.length),
@@ -72,17 +74,14 @@ export function cleanChatMessage(
       );
       return [said, '', SPOKEN_SCREEN_NOTE_HEADER, seen].join('\n').trim();
     }
-    case 'scheduled': {
-      const marker = `\n${SCHEDULED_REQUEST_HEADER}\n`;
-      const requestAt = text.indexOf(marker);
-      // Without the header there is no telling the two apart.
-      if (requestAt === -1) return clean(text, false);
-      const head = text.slice(0, requestAt);
-      // Cleaning trims; the blank line before the header is part of the prompt.
-      const instructions = clean(head, true) + (head.match(/\s*$/)?.[0] ?? '');
-      const request = clean(text.slice(requestAt + marker.length), false, 'schedule_request');
-      return `${instructions}\n${SCHEDULED_REQUEST_HEADER}\n${request}`;
-    }
+    case 'scheduled':
+      // The product's instructions for a scheduled run used to trip the guard
+      // themselves, which added to the score of every such prompt: a disguised
+      // role switch anywhere in it, too weak to refuse a text on its own, was
+      // enough. The instructions no longer trip it; that refusal stays.
+      return inspect(text).detectedPatterns.includes('obfuscated_role_switch')
+        ? REFUSED_TEXT
+        : clean(text, false);
     default:
       return clean(text, false);
   }

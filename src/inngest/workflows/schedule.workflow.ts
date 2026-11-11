@@ -6,8 +6,6 @@ import type { CommunicationServiceClient } from '../../common/clients/communicat
 import type { ScheduleAgentRunner } from '../../chat/schedule-agent-runner.service';
 import type { WebSocketService } from '../../websocket/websocket.service';
 import type { UserContext } from '../../chat/chat.types';
-import { SCHEDULED_REQUEST_HEADER } from '../../chat/chat-message-cleaning';
-import { checkForInjection, shouldBlockInjectionRouting } from '../../chat/injection-guard';
 
 export interface ScheduleWorkflowDeps {
   scheduleClient: GatewayScheduleClient;
@@ -56,19 +54,10 @@ export function buildScheduledRunPrompt(input: {
   now?: Date;
 }): string {
   const firstName = input.readerName?.trim().split(/\s+/)[0] || null;
-  // The name sits above the request header, among the product's own
-  // instructions, which the chat service checks with the lighter rules for a
-  // user's message. It comes from the same place as the request, so it gets
-  // the full rules here. A name the guard would refuse outright is left as
-  // it is: the chat service then refuses the whole prompt, as it always did.
-  const nameCheck = checkForInjection(input.scheduleName);
-  const scheduleName = shouldBlockInjectionRouting(nameCheck)
-    ? input.scheduleName
-    : nameCheck.redactedText;
   const when = formatLocalNow(input.now ?? new Date(), input.timezone);
 
   return [
-    `You're writing "${scheduleName}" for ${firstName ?? 'the person who set it up'}. They asked for it to arrive on a schedule, and it's ${when} where they are.`,
+    `You're writing "${input.scheduleName}" for ${firstName ?? 'the person who set it up'}. They asked for it to arrive on a schedule, and it's ${when} where they are.`,
     `They'll read it on their phone between other things. Write like a sharp, warm teammate who already did the digging, not like a system reporting on itself.`,
     '',
     'How to write it:',
@@ -76,15 +65,17 @@ export function buildScheduledRunPrompt(input: {
     `- Open with one or two plain sentences${firstName ? ` that greet ${firstName} by first name` : ''} and lead with the most important thing.`,
     '- Then cover only what deserves their attention, most important first. Name the people, tasks, and meetings involved, say why each matters, and say what you would do next. Use short paragraphs, and bullets only for three or more parallel items.',
     "- If nothing needs them, say so in two or three warm sentences and stop. Don't pad a quiet day.",
-    '- Don\'t describe your process: no "I checked", "the query returned", "this run", "no tasks were changed", tool or integration names, or lists of what you couldn\'t verify. If a missing connection actually blocks what they asked for, say so once, in one sentence at the end, with what to connect.',
+    // Worded so the injection guard leaves it alone: "run … tool" in one
+    // sentence reads to it as a request to call a tool, and this line was
+    // being rewritten on every run. The spec checks the whole prompt.
+    '- Don\'t describe your process: no "I checked", "the query returned", "this run", "no tasks were changed", names of tools or integrations, or lists of what you couldn\'t verify. If a missing connection actually blocks what they asked for, say so once, in one sentence at the end, with what to connect.',
     '- No section labels like "Summary" or "Coverage gap", no sign-off, and no offers like "Let me know if you want...".',
     '- Aim for under 200 words unless more genuinely needs them.',
     '- If their request below asks for a specific format or tone, follow theirs.',
     '',
     `Trust mode: ${input.trustMode}. Prefer read-only tools unless trust mode is auto_execute and they explicitly authorized writes. If you change anything, say exactly what you changed.`,
     '',
-    // The chat service guards what follows this line in full.
-    SCHEDULED_REQUEST_HEADER,
+    'Their request:',
     input.schedulePrompt,
   ].join('\n');
 }

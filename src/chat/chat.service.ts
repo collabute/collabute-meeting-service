@@ -330,9 +330,8 @@ interface VercelBillingChargeNormalized {
   raw: Record<string, unknown>;
 }
 
-/** Whether the injection guard's full rules refuse a text outright. */
-const blockedByFullRules = (text: string): boolean =>
-  shouldBlockInjectionRouting(checkForInjection(text));
+/** What the injection guard's full rules find in a text. */
+const inspectWithFullRules = (text: string) => checkForInjection(text);
 
 interface RoutedMessagePlan {
   intent: ChatIntent;
@@ -2399,7 +2398,7 @@ export class ChatService {
             userContext,
             traceId: conversationId,
           }),
-        blockedByFullRules,
+        inspectWithFullRules,
       );
     textContent = cleanMessage(textContent, 'user_message');
     routingText = cleanMessage(routingText, 'user_instruction');
@@ -11245,7 +11244,7 @@ ${excerpts.join('\n')}`;
         text,
         messageKind,
         (piece, userMessage) => this.sanitizeUntrustedText(piece, { userMessage }),
-        blockedByFullRules,
+        inspectWithFullRules,
       );
     const cleanPart = (text: string) =>
       this.sanitizeUntrustedText(text, { userMessage: messageKind === 'chat' });
