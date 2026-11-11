@@ -13,8 +13,12 @@ function scriptCheck(script: NonNullable<ReplayExpectation['script']>, reply: st
   const arabic = response.match(ARABIC_SCRIPT)?.length ?? 0;
   const latin = response.match(LATIN_SCRIPT)?.length ?? 0;
   const other = response.match(OTHER_SCRIPT)?.length ?? 0;
+  // A reply in one language still quotes names, titles and file types in another,
+  // so the expected script needs a clear share, not a majority.
   const passed =
-    script === 'arabic' ? arabic > latin && arabic > other : latin > arabic && latin > other;
+    script === 'arabic'
+      ? arabic > other && arabic * 2 >= latin
+      : latin > other && latin * 2 >= arabic;
   return {
     label: `reply is in ${script} script`,
     passed,

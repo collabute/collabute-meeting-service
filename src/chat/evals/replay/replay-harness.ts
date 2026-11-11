@@ -238,8 +238,8 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
   service.macAgents = environment.macAgents
     ? stub('macAgents', {
         available: resolved({
-          agents: ['claude'],
-          projects: [],
+          agents: [{ id: 'claude', version: '2.0.0', signedIn: true }],
+          projects: [{ name: 'northwind-web', repo: 'northwind/web' }],
           computerUse: true,
         }),
       })

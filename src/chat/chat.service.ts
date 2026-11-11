@@ -73,7 +73,11 @@ import {
 } from '../ai/openrouter-provider';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
-import { MacAgentsService, type MacAgentsPresence } from './client-tools/mac-agents.service';
+import {
+  MAC_AGENT_LABELS,
+  MacAgentsService,
+  type MacAgentsPresence,
+} from './client-tools/mac-agents.service';
 import {
   buildMacAgentTools,
   macAgentsPrompt,
@@ -134,6 +138,8 @@ import {
   chatRoutingMode,
   isCoreRoute,
 } from './chat-routing-mode';
+import { buildChatEnvironmentSection } from './chat-environment';
+import { buildCoreCapabilityIndex, buildCoreSystemPromptBase } from './core-system-prompt';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import { MemoryWriteGuard, type MemoryIndexNames } from './memory-write-guard';
@@ -1673,7 +1679,7 @@ export class ChatService {
   private buildDynamicToolingContext(
     allTools: Record<string, ToolDefinition>,
     warmStartNames: string[],
-    options: { restrictToWarmStart?: boolean } = {},
+    options: { restrictToWarmStart?: boolean; coreRoute?: boolean } = {},
   ): {
     tools: Record<string, ToolDefinition>;
     activeTools: string[];
@@ -1694,7 +1700,11 @@ export class ChatService {
         "company brain, product insights, public web search, websites in the user's Chrome). Returns " +
         'matching tool names with one-line descriptions and their domain. Matching tools are ' +
         'activated automatically — call them on your next step. load_tools is optional if you ' +
-        'need extra names. Only tools connected and permitted for this workspace appear.',
+        'need extra names. Only tools connected and permitted for this workspace appear.' +
+        (options.coreRoute
+          ? ' Do not call this to double-check something "Your setup" already rules out ' +
+            '(reading or searching Slack, an app listed as not connected): answer that it is not available.'
+          : ''),
       inputSchema: z.object({
         query: z
           .string()
@@ -1822,11 +1832,11 @@ export class ChatService {
       warmStartTools,
       capabilityIndex: restrictToWarmStart
         ? ''
-        : this.buildCapabilityIndex(registryDomains(registry)),
+        : this.buildCapabilityIndex(registryDomains(registry), options.coreRoute === true),
     };
   }
 
-  private buildCapabilityIndex(domains: ChatIntent[]): string {
+  private buildCapabilityIndex(domains: ChatIntent[], coreRoute = false): string {
     const labels: Record<string, string> = {
       calendar: 'calendar/schedule',
       meeting: 'meetings & transcripts',
@@ -1841,6 +1851,9 @@ export class ChatService {
       insights: 'product feedback & insights',
       general: 'workspace context',
     };
+    if (coreRoute) {
+      return buildCoreCapabilityIndex([...new Set(domains.map((d) => labels[d] ?? d))]);
+    }
     const list = [...new Set(domains.map((d) => labels[d] ?? d))].join(', ');
     return [
       '## Your tools (progressive disclosure)',
@@ -2762,10 +2775,11 @@ export class ChatService {
     const registeredTools = restrictToWarmStart
       ? this.pickToolsByNames(effectiveRoutedPlan.selectedTools, allTools)
       : allTools;
+    const coreRoute = isCoreRoute(effectiveRoutedPlan.routeReason);
     const dynamicTooling = this.buildDynamicToolingContext(
       registeredTools,
       effectiveRoutedPlan.selectedTools,
-      { restrictToWarmStart },
+      { restrictToWarmStart, coreRoute },
     );
     const tools = dynamicTooling.tools;
 
@@ -2773,6 +2787,33 @@ export class ChatService {
       `[Chat] Dynamic tooling: warm-start=${Object.keys(dynamicTooling.warmStartTools).length}, ` +
         `registered=${Object.keys(tools).length} (intent "${effectiveRoutedPlan.intent}", reason=${effectiveRoutedPlan.routeReason})`,
     );
+    // Core turns are told what the user has connected, so they don't spend
+    // tool calls finding out.
+    const environmentSection = coreRoute
+      ? buildChatEnvironmentSection({
+          toolNames: Object.keys(allTools),
+          spoken: replayOptions?.spoken === true,
+          unattended: unattendedRun,
+          browser: chrome ? 'chrome' : browserCapability ? 'app' : null,
+          mac: macAgents
+            ? {
+                agents: macAgents.agents.map((agent) => ({
+                  label: MAC_AGENT_LABELS[agent.id],
+                  signedIn: agent.signedIn,
+                })),
+                projects: macAgents.projects.map((project) => project.name),
+              }
+            : replayOptions?.backgroundJobId || !this.macAgentJobs
+              ? undefined
+              : null,
+          slackConnected: authorizationSettings.hasSlackConnected,
+          vercelConnected: authorizationSettings.hasVercelConnected,
+          posthogConnected: authorizationSettings.hasPosthogConnected,
+          posthogProjectName: authorizationSettings.posthogProjectName,
+          notionConnected: authorizationSettings.hasNotionConnected,
+          bookingProviders: authorizationSettings.bookingProviders ?? [],
+        })
+      : null;
 
     try {
       // Build messages array - use multimodal content for the last user message if present
@@ -2812,11 +2853,15 @@ export class ChatService {
                 }),
             })}`
           : '';
-        const systemPromptBase = `${this.buildSystemPrompt(
-          userContext,
-          dynamicTooling.warmStartTools,
-          evidenceSection,
-        )}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
+        const systemPromptBody = environmentSection
+          ? this.buildCoreSystemPrompt(
+              userContext,
+              dynamicTooling.warmStartTools,
+              environmentSection,
+              evidenceSection,
+            )
+          : this.buildSystemPrompt(userContext, dynamicTooling.warmStartTools, evidenceSection);
+        const systemPromptBase = `${systemPromptBody}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
         }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
           dynamicTooling.tools[NOTIFY_USER_TOOL_NAME]
@@ -9578,14 +9623,11 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     };
   }
 
-  private buildSystemPrompt(
-    userContext: UserContext,
-    tools: Record<string, ToolDefinition>,
-    evidenceSection?: string | null,
-  ): string {
+  /** The date, time and time zone line both system prompts carry. */
+  private currentDateTimeForPrompt(): string {
     const now = new Date();
     const timeZone = userTimeZoneOrUtc();
-    const dateTimeStr = `${now.toLocaleString('en-US', {
+    return `${now.toLocaleString('en-US', {
       timeZone,
       weekday: 'long',
       year: 'numeric',
@@ -9594,6 +9636,32 @@ PostHog tools are read-only and require a PostHog projectId for project data.
       hour: 'numeric',
       minute: '2-digit',
     })} (${timeZone}, ${utcOffsetLabel(timeZone, now)}). The user's time zone is ${timeZone}: read every time they say as local to ${timeZone} unless they name another zone, and pass timeZone "${timeZone}" to calendar and scheduling tools`;
+  }
+
+  /** The core-mode prompt: see core-system-prompt.ts. */
+  private buildCoreSystemPrompt(
+    userContext: UserContext,
+    tools: Record<string, ToolDefinition>,
+    environmentSection: string,
+    evidenceSection?: string | null,
+  ): string {
+    const base = buildCoreSystemPromptBase({
+      userName: userContext.userName || 'the user',
+      userEmail: userContext.userEmail,
+      organizationName: userContext.organizationName || 'their company',
+      currentDateTime: this.currentDateTimeForPrompt(),
+      environment: environmentSection,
+      conditionalSections: this.buildSystemPromptSections(tools).conditionalSections,
+    });
+    return evidenceSection ? `${base}\n\n${evidenceSection}` : base;
+  }
+
+  private buildSystemPrompt(
+    userContext: UserContext,
+    tools: Record<string, ToolDefinition>,
+    evidenceSection?: string | null,
+  ): string {
+    const dateTimeStr = this.currentDateTimeForPrompt();
 
     const sections = this.buildSystemPromptSections(tools);
     let basePrompt = CHAT_SYSTEM_PROMPT.replaceAll('{{userName}}', userContext.userName || 'User')

@@ -168,6 +168,40 @@ describe('VercelAiService idle timeout', () => {
     });
   });
 
+  it('gives the provider longer to start the round that follows a tool', async () => {
+    mockedStreamText.mockImplementation(((options: { tools: GivenTools }) => ({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step' };
+        yield { type: 'tool-call', toolCallId: 'call_1', toolName: 'getRecentMeetings', input: {} };
+        const output = await options.tools.getRecentMeetings.execute({}, { toolCallId: 'call_1' });
+        yield { type: 'tool-result', toolCallId: 'call_1', toolName: 'getRecentMeetings', output };
+        yield { type: 'finish-step', finishReason: 'tool-calls' };
+        // The next round has been requested; the provider is slow to answer.
+        await wait(160);
+        yield { type: 'start-step' };
+        yield { type: 'text-delta', id: 't1', text: 'Two meetings this week.' };
+        yield { type: 'finish', finishReason: 'stop' };
+      })(),
+    })) as never);
+
+    const events = await collect(
+      createService().streamChatWithTools({
+        model: 'gateway/test-model',
+        messages: [{ role: 'user', content: 'Catch me up' }],
+        tools: { getRecentMeetings: slowTool(5) },
+        idleTimeout: { idleMs: 40, firstEventMs: 2_000, exemptTools: [] },
+      }),
+    );
+
+    expect(events.map((event) => event.type)).toEqual([
+      'tool_call',
+      'tool_result',
+      'chunk',
+      'done',
+    ]);
+  });
+
   it('gives a round longer to produce its first event', async () => {
     mockedStreamText.mockReturnValue({
       stream: (async function* () {

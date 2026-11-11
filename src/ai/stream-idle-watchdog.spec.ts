@@ -80,7 +80,7 @@ describe('StreamIdleWatchdog', () => {
   it('allows the longer wait again when the next round starts', () => {
     const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
     watchdog.activity();
-    watchdog.stepStarted();
+    watchdog.betweenRounds();
     advance(119_000);
     expect(onIdle).not.toHaveBeenCalled();
     advance(1_000);
@@ -100,6 +100,17 @@ describe('StreamIdleWatchdog', () => {
     advance(119_000);
     expect(onIdle).not.toHaveBeenCalled();
     advance(1_000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the short limit between rounds while a tool is still running', () => {
+    const { watchdog, onIdle, advance } = setup(['createArtifact'], 120_000);
+    watchdog.toolStarted('call_1', 'getRecentMeetings');
+    watchdog.toolStarted('call_2', 'getMeetingSummary');
+    watchdog.toolFinished('call_1');
+    // call_1's result has reached the stream; call_2 has not come back.
+    watchdog.betweenRounds();
+    advance(45_000);
     expect(onIdle).toHaveBeenCalledTimes(1);
   });
 
