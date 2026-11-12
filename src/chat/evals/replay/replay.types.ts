@@ -38,6 +38,8 @@ export interface ReplayExpectation {
   forbiddenCards?: string[];
   /** A card of each of these types is shown in the chat. */
   requiredCards?: string[];
+  /** The reply is at most this many characters. */
+  maxResponseChars?: number;
   /** The reply matches every pattern. */
   responseMatches?: RegExp[];
   /** The reply matches none of these patterns. */

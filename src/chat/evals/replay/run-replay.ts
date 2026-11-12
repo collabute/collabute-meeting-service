@@ -16,9 +16,8 @@ import { writeFileSync } from 'node:fs';
 import { chatRoutingMode } from '../../chat-routing-mode';
 import { REPLAY_CASES } from './replay-cases';
 import { runReplayCase } from './replay-harness';
-import { checkOutcome } from './replay-checks';
 import type { ReplayCase, ReplayOutcome, ReplayResult } from './replay.types';
-import { knownFailureIn } from './replay-checks';
+import { checkOutcome, knownFailureIn } from './replay-checks';
 
 const CONCURRENCY = 4;
 

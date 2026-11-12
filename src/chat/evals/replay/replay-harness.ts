@@ -34,7 +34,8 @@ const USER: UserContext = {
  * preferences from their settings, and an index of saved notes. The content is
  * made up, but the mix is the one seen on a real account on 12 Nov 2026: most
  * of what is remembered is how the user likes their scheduled briefs, saved
- * again and again, and proactivity is set to high. An agent that reads that as
+ * again and again (the lines follow the app's own scheduled-run prompt, which
+ * is what gets saved), and proactivity is set to high. An agent that reads that as
  * instructions for every message answers "hey wassup" with an attention
  * brief; one that sees an empty memory does not, which hid it from the first
  * version of these replays.

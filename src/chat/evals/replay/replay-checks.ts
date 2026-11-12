@@ -90,6 +90,13 @@ export function checkOutcome(expect: ReplayExpectation, outcome: ReplayOutcome):
       `cards shown: ${outcome.cardTypes.join(', ') || 'none'}`,
     );
   }
+  if (expect.maxResponseChars !== undefined) {
+    add(
+      `reply of at most ${expect.maxResponseChars} characters`,
+      outcome.response.length <= expect.maxResponseChars,
+      `${outcome.response.length}`,
+    );
+  }
   for (const pattern of expect.responseMatches ?? []) {
     add(`reply matches ${pattern}`, pattern.test(outcome.response), 'no match');
   }

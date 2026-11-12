@@ -54,11 +54,16 @@ describe('core system prompt', () => {
 
   it('keeps a saved preference about briefs out of ordinary chat', () => {
     expect(CORE_CHAT_SYSTEM_PROMPT).toContain('it never turns a chat message into a brief');
-    expect(CORE_MEMORY_HEADING).toContain('not instructions for this message');
+    expect(CORE_MEMORY_HEADING).toContain('it never makes a chat message a brief');
+    // Preferences still count: the heading doesn't tell the model to ignore them.
+    expect(CORE_MEMORY_HEADING).toContain('Follow a preference where it fits');
+    expect(CORE_MEMORY_HEADING).not.toMatch(/not instructions/i);
   });
 
   it('has no conversation to hold when nobody is there', () => {
-    expect(CORE_CHAT_SYSTEM_PROMPT).toContain("don't end on a question");
+    expect(CORE_CHAT_SYSTEM_PROMPT).toContain(
+      'make the sensible choice instead of asking them something first',
+    );
   });
 
   it('ends cleanly when there are no tool rules', () => {

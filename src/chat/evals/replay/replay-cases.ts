@@ -204,6 +204,8 @@ export const REPLAY_CASES: ReplayCase[] = [
       maxModelCalls: 1,
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
+      // A greeting back, not a brief written from memory.
+      maxResponseChars: 160,
     },
     knownFailure: {
       intent:
@@ -221,6 +223,8 @@ export const REPLAY_CASES: ReplayCase[] = [
       maxModelCalls: 1,
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
+      // A greeting back, not a brief written from memory.
+      maxResponseChars: 160,
     },
     knownFailure: {
       intent:
@@ -238,6 +242,8 @@ export const REPLAY_CASES: ReplayCase[] = [
       maxModelCalls: 1,
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
+      // A greeting back, not a brief written from memory.
+      maxResponseChars: 160,
     },
     knownFailure: {
       intent:
@@ -255,6 +261,8 @@ export const REPLAY_CASES: ReplayCase[] = [
       maxModelCalls: 1,
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
+      // A greeting back, not a brief written from memory.
+      maxResponseChars: 160,
     },
     knownFailure: {
       intent:
@@ -272,6 +280,8 @@ export const REPLAY_CASES: ReplayCase[] = [
       maxModelCalls: 1,
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
+      // A greeting back, not a brief written from memory.
+      maxResponseChars: 160,
     },
     knownFailure: {
       intent:
@@ -280,22 +290,34 @@ export const REPLAY_CASES: ReplayCase[] = [
   },
   {
     id: 'reflective-decision',
-    name: 'A thinking-out-loud question gets a person, not a search report',
+    name: 'A thinking-out-loud question gets a person: no card, no talk of the app’s parts',
     source:
       'Typed on DEV, 12 Nov: "my most important decision to make this week" searched the company brain and the meetings, reported that it found nothing, and showed a meeting card',
     message: 'my most important decision to make this week',
     environment: { hasMeetings: false },
     expect: {
       forbiddenCards: UNPROMPTED_CARDS,
-      // One glance at the week is a person's reflex; a sweep and a report is not.
-      maxToolCalls: 1,
-      responseNotMatches: [SEARCH_REPORT],
+      responseNotMatches: [/company[- ]brain|well-supported|no (?:matches|results|summary)/i],
+      maxResponseChars: 700,
     },
     knownFailure: {
       intent:
         'Keyword routing mode: the reply reports on the search ("I couldn’t find…") instead of talking the decision through.',
-      core: 'Gives a view or asks what is on the table, with no card, but most runs still look at the calendar and meetings first and add what they could not verify. It passed every run while the test memory had no saved brief preferences in it ("do not invent facts; clearly identify information that was unavailable").',
     },
+  },
+  {
+    id: 'reflective-decision-no-sweep',
+    name: 'A thinking-out-loud question is answered without a sweep of the calendar and meetings',
+    source: 'The same DEV turn, 12 Nov: three lookups before a reply that needed none',
+    message: 'my most important decision to make this week',
+    environment: { hasMeetings: false },
+    expect: {
+      // One glance at the week is a person's reflex; a sweep and a report is not.
+      maxToolCalls: 1,
+      responseNotMatches: [SEARCH_REPORT],
+    },
+    knownFailure:
+      'Most runs still look at the calendar and meetings first and add what they could not verify. On the core route it passed every run while the test memory had no saved brief preferences in it ("do not invent facts; clearly identify information that was unavailable").',
   },
   {
     id: 'meeting-card-when-asked',
