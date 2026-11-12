@@ -71,11 +71,7 @@ import {
 } from '../ai/openrouter-provider';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
-import {
-  MAC_AGENT_LABELS,
-  MacAgentsService,
-  type MacAgentsPresence,
-} from './client-tools/mac-agents.service';
+import { MAC_AGENT_LABELS, MacAgentsService } from './client-tools/mac-agents.service';
 import {
   buildMacAgentTools,
   macAgentsPrompt,
@@ -151,7 +147,7 @@ import {
 } from './core-system-prompt';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
-import { MemoryWriteGuard, type MemoryIndexNames } from './memory-write-guard';
+import { MemoryWriteGuard } from './memory-write-guard';
 import type { EvidenceItem } from './evidence.types';
 import { checkForInjection } from './injection-guard';
 import {
@@ -206,7 +202,6 @@ import {
   redactBrowserTracePayload,
   type BrowserCapability,
   type BrowserToolName,
-  type ClientToolCallStreamEvent,
   type ToolSideEvent,
 } from './client-tools';
 import { ArtifactGenerationService } from './artifacts/artifact-generation.service';
@@ -227,7 +222,6 @@ import { WebSocketService } from '../websocket/websocket.service';
 import {
   CHAT_ARTIFACT_KINDS,
   toArtifactToolModelOutput,
-  type ArtifactStreamEvent,
   type ChatArtifactSummary,
 } from './artifacts/artifact.types';
 import { RunService } from './run.service';
@@ -262,7 +256,6 @@ import {
   type PendingUpdateNotionPage,
   type PendingIngestCompanyBrain,
   type PendingCorrectCompanyBrain,
-  type PendingRemoveCompanyBrain,
   PENDING_ACTION_EXECUTION_KEY_PREFIX,
   PENDING_ACTION_EXECUTION_TTL_SECONDS,
   PENDING_ACTION_LOCK_KEY_PREFIX,
@@ -332,6 +325,20 @@ import {
   executeCalendarDateTool,
   executeMeetingTranscriptTool,
 } from './chat-read-tools';
+import {
+  redactCompanyBrainToolCalls,
+  redactCompanyBrainTracePayload,
+  companyBrainReadUnavailable,
+  executePrepareCompanyBrainCorrection,
+  executePrepareCompanyBrainRemoval,
+  executePrepareCompanyBrainIngestion,
+  COMPANY_BRAIN_TOOL_NAMES,
+} from './chat-company-brain';
+import type {
+  ChatToolSessionContext,
+  ChatArtifactToolContext,
+  ChatClientToolContext,
+} from './chat-service.types';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -415,66 +422,6 @@ type IntegrationMentionProvider =
   | 'github'
   | 'posthog'
   | 'notion';
-
-/** Per-request wiring for tools that run on the client (browser agent). */
-interface ChatClientToolContext {
-  browser: BrowserCapability;
-  conversationId: string;
-  emit: (event: ClientToolCallStreamEvent) => void;
-  abortSignal?: AbortSignal;
-  /**
-   * True only for browser-intent runs, which get the long stream timeouts.
-   * Other runs keep the default timeouts, so they get read-only browser tools
-   * with waits short enough to finish before the 45s chunk timer.
-   */
-  longRunning: boolean;
-}
-
-/** Per-request wiring for createArtifact: where its progress events go. */
-interface ChatArtifactToolContext {
-  conversationId: string;
-  emit: (event: ArtifactStreamEvent) => void;
-  abortSignal?: AbortSignal;
-}
-
-interface ChatToolSessionContext {
-  clientTools?: ChatClientToolContext;
-  /** The chat this turn belongs to; recorded on background jobs it starts. */
-  conversationId?: string;
-  /** Set when the turn runs inside a background job: jobs don't start jobs. */
-  backgroundJobId?: string;
-  /** Nobody is watching the run (background job, scheduled routine): no memory writes. */
-  unattended?: boolean;
-  /**
-   * Outside content the turn's input carries besides the user's own message
-   * (documents, attached files, pasted text); it taints the turn for memory writes.
-   */
-  untrustedInput?: string | null;
-  /** Every follow-up carries `untrustedInput` too (a Slack or Teams thread's history). */
-  untrustedInputPersists?: boolean;
-  /** Memory names from the turn's memory index, for the memory-write guard. */
-  memoryIndexNames?: MemoryIndexNames | null;
-  /** The user's Mac, when it's online with a signed-in coding agent (Codex, Claude, Grok). */
-  macAgents?: MacAgentsPresence | null;
-  /** Set only for runs whose stream timeouts leave room for a 3-minute generation. */
-  artifacts?: ChatArtifactToolContext;
-  /** See ReplayChatOptions.letterSurfaces. */
-  letterSurfaces?: boolean;
-  /**
-   * Flow may message the user's inbox (notifyUser): background jobs and
-   * scheduled runs only, never a live chat. See offersNotifyUser.
-   */
-  notifyUser?: boolean;
-  meetingId?: string;
-  scheduleId?: string;
-  posthogProjectId?: string;
-  userMessage?: string;
-  pastedTexts?: Array<{
-    index: number;
-    label: string;
-    text: string;
-  }>;
-}
 
 /** Tool steps a background job's round may take; chat routes allow far fewer. */
 const BACKGROUND_JOB_MAX_STEPS = 20;
@@ -595,15 +542,6 @@ const POSTHOG_PROJECT_SCOPED_TOOL_NAMES = new Set<string>([
   'posthogLlmCostSummary',
 ]);
 const CALENDAR_TOOL_NAMES = new Set<string>(TOOL_GROUPS.calendar);
-const COMPANY_BRAIN_TOOL_NAMES = new Set<string>([
-  'searchCompanyBrain',
-  'getCompanyBrainSource',
-  'listCompanyBrainImports',
-  'getCompanyBrainIngestionStatus',
-  'prepareCompanyBrainIngestion',
-  'prepareCompanyBrainCorrection',
-  'prepareCompanyBrainRemoval',
-]);
 
 /** A connector write preview with its arguments, or null for any other result. */
 function connectorPreviewRecord(value: unknown): Record<string, unknown> | null {
@@ -715,10 +653,10 @@ export class ChatService {
     readonly gmailService: GmailService,
     readonly meetingsService: MeetingsService,
     private readonly fileProcessing: FileProcessingService,
-    private readonly redis: RedisService,
+    readonly redis: RedisService,
     readonly transcriptStore: TranscriptStoreService,
     readonly communicationService: CommunicationServiceClient,
-    private readonly gatewayMemory: GatewayMemoryClient,
+    readonly gatewayMemory: GatewayMemoryClient,
     private readonly scheduleClient: GatewayScheduleClient,
     readonly vercelMcp: VercelMcpClient,
     private readonly mcpToolBridge: McpToolBridgeClient,
@@ -774,27 +712,6 @@ export class ChatService {
       toolName,
       unauthorized: true,
       error: reason ?? `You are not authorized to use ${toolName}.`,
-    };
-  }
-
-  /**
-   * Company-brain reads are context, not the answer: a slow or failed lookup
-   * is returned as an empty result the model can work around, without an
-   * `error` field, so the step and run are not marked as failed.
-   */
-  private companyBrainReadUnavailable(
-    type: string,
-    error: unknown,
-    empty: Record<string, unknown>,
-  ): Record<string, unknown> {
-    this.logger.warn(
-      `[Chat] Company brain read unavailable (${type}): ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return {
-      type,
-      ...empty,
-      unavailable: true,
-      message: 'The company brain did not respond in time. Continue with the other context you have.',
     };
   }
 
@@ -2897,7 +2814,7 @@ export class ChatService {
       );
 
       const finalizeSuccessfulResponse = async (): Promise<void> => {
-        const observableToolCalls = this.redactCompanyBrainToolCalls(toolCalls);
+        const observableToolCalls = redactCompanyBrainToolCalls(toolCalls);
         generation?.end({
           output: fullResponse,
           metadata: { toolCalls: observableToolCalls, retryCount, unavailableToolName },
@@ -3314,47 +3231,6 @@ export class ChatService {
     return out;
   }
 
-  /**
-   * Build tools for AI to use
-   */
-  private redactCompanyBrainTracePayload(value: unknown): unknown {
-    if (Array.isArray(value)) {
-      return value.map((item) => this.redactCompanyBrainTracePayload(item));
-    }
-    if (!value || typeof value !== 'object') return value;
-
-    const redacted: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      if (typeof item === 'string' && ['content', 'excerpt', 'preview', 'query'].includes(key)) {
-        redacted[key] = `[redacted ${item.length} characters]`;
-      } else {
-        redacted[key] = this.redactCompanyBrainTracePayload(item);
-      }
-    }
-    return redacted;
-  }
-
-  private redactCompanyBrainToolCalls(toolCalls: ToolCallData[]): ToolCallData[] {
-    return toolCalls.map((toolCall) =>
-      COMPANY_BRAIN_TOOL_NAMES.has(toolCall.toolName)
-        ? {
-            ...toolCall,
-            arguments: this.redactCompanyBrainTracePayload(toolCall.arguments) as Record<
-              string,
-              unknown
-            >,
-            result: this.redactCompanyBrainTracePayload(toolCall.result) as Record<string, unknown>,
-          }
-        : BROWSER_TOOL_NAME_SET.has(toolCall.toolName)
-          ? {
-              ...toolCall,
-              arguments: redactBrowserTracePayload(toolCall.arguments) as Record<string, unknown>,
-              result: redactBrowserTracePayload(toolCall.result) as Record<string, unknown>,
-            }
-          : toolCall,
-    );
-  }
-
   private buildTools(
     userContext: UserContext,
     trace?: ReturnType<PosthogAnalyticsService['createTrace']>,
@@ -3364,7 +3240,7 @@ export class ChatService {
     // Helper to wrap tool execution with PostHog span
     const redactTracePayload = (toolName: string, payload: unknown): unknown =>
       COMPANY_BRAIN_TOOL_NAMES.has(toolName)
-        ? this.redactCompanyBrainTracePayload(payload)
+        ? redactCompanyBrainTracePayload(payload)
         : BROWSER_TOOL_NAME_SET.has(toolName)
           ? redactBrowserTracePayload(payload)
           : payload;
@@ -3586,7 +3462,7 @@ export class ChatService {
             });
             return { type: 'company_brain_search', ...result };
           } catch (error) {
-            return this.companyBrainReadUnavailable('company_brain_search', error, { results: [] });
+            return companyBrainReadUnavailable(this, 'company_brain_search', error, { results: [] });
           }
         }),
       },
@@ -3610,7 +3486,7 @@ export class ChatService {
               })),
             };
           } catch (error) {
-            return this.companyBrainReadUnavailable('company_brain_source', error, { chunks: [] });
+            return companyBrainReadUnavailable(this, 'company_brain_source', error, { chunks: [] });
           }
         }),
       },
@@ -3668,7 +3544,8 @@ export class ChatService {
           tags: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
         }),
         execute: wrapWithSpan('prepareCompanyBrainCorrection', (args: unknown) =>
-          this.executePrepareCompanyBrainCorrection(
+          executePrepareCompanyBrainCorrection(
+            this,
             userContext,
             args as Record<string, unknown>,
             sessionContext,
@@ -3683,7 +3560,8 @@ export class ChatService {
           sourceId: z.string().trim().min(1),
         }),
         execute: wrapWithSpan('prepareCompanyBrainRemoval', (args: unknown) =>
-          this.executePrepareCompanyBrainRemoval(
+          executePrepareCompanyBrainRemoval(
+            this,
             userContext,
             String((args as Record<string, unknown>).sourceId ?? ''),
           ),
@@ -6675,247 +6553,12 @@ export class ChatService {
     }
   }
 
-  private resolveCompanyBrainContent(
-    args: Record<string, unknown>,
-    sessionContext?: ChatToolSessionContext,
-  ): { content?: string; sourcePartIndex?: number; sourceLabel?: string; error?: string } {
-    if (typeof args.sourcePartIndex === 'number') {
-      const source = sessionContext?.pastedTexts?.find(
-        (item) => item.index === args.sourcePartIndex,
-      );
-      if (!source) {
-        return {
-          error: `Pasted-text source ${args.sourcePartIndex} is unavailable in this request.`,
-        };
-      }
-      return {
-        content: source.text,
-        sourcePartIndex: source.index,
-        sourceLabel: source.label,
-      };
-    }
-
-    const content = typeof args.content === 'string' ? args.content : '';
-    if (!content.trim()) {
-      return {
-        error:
-          'Source content is required. Use sourcePartIndex for a pasted-text card or provide content.',
-      };
-    }
-    return { content };
-  }
-
-  private async savePendingCompanyBrainAction(
-    pendingId: string,
-    pending: PendingIngestCompanyBrain | PendingCorrectCompanyBrain | PendingRemoveCompanyBrain,
-  ): Promise<boolean> {
-    if (!this.redis.isAvailable()) return false;
-    await this.redis.setJSON(
-      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
-      pending,
-      PENDING_ACTION_TTL_SECONDS,
-    );
-    return true;
-  }
-
-  private async executePrepareCompanyBrainIngestion(
+  private executePrepareCompanyBrainIngestion(
     userContext: UserContext,
     args: Record<string, unknown>,
     sessionContext?: ChatToolSessionContext,
   ): Promise<Record<string, unknown>> {
-    const resolved = this.resolveCompanyBrainContent(args, sessionContext);
-    if (!resolved.content) {
-      return { type: 'company_brain_preview', error: resolved.error };
-    }
-
-    const title = String(args.title ?? resolved.sourceLabel ?? '').trim();
-    if (!title) {
-      return { type: 'company_brain_preview', error: 'A source title is required.' };
-    }
-
-    const sourceType = ['meeting_transcript', 'document', 'notes', 'pasted_text'].includes(
-      String(args.sourceType),
-    )
-      ? (String(args.sourceType) as PendingIngestCompanyBrain['payload']['sourceType'])
-      : 'pasted_text';
-    const pendingId = createId();
-    const pending: PendingIngestCompanyBrain = {
-      action: 'ingest_company_brain',
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      createdAt: new Date().toISOString(),
-      payload: {
-        title: title.slice(0, 300),
-        content: resolved.content,
-        sourceType,
-        sourceRef:
-          typeof args.sourceRef === 'string' ? args.sourceRef.trim().slice(0, 1000) : undefined,
-        meetingId:
-          (typeof args.meetingId === 'string' && args.meetingId.trim()) ||
-          sessionContext?.meetingId ||
-          undefined,
-        tags: Array.isArray(args.tags)
-          ? args.tags
-              .map(String)
-              .map((tag) => tag.trim())
-              .filter(Boolean)
-              .slice(0, 20)
-          : undefined,
-        idempotencyKey:
-          typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : undefined,
-      },
-    };
-    if (!(await this.savePendingCompanyBrainAction(pendingId, pending))) {
-      return {
-        type: 'company_brain_preview',
-        error: 'Confirmation service is unavailable. Nothing was stored.',
-      };
-    }
-
-    return {
-      type: 'company_brain_preview',
-      action: 'ingest',
-      pendingId,
-      source: {
-        title: pending.payload.title,
-        sourceType: pending.payload.sourceType,
-        sourceRef: pending.payload.sourceRef,
-        meetingId: pending.payload.meetingId,
-        tags: pending.payload.tags ?? [],
-        characterCount: pending.payload.content.length,
-        wordCount: pending.payload.content.trim().split(/\s+/).length,
-        preview: pending.payload.content.replace(/\s+/g, ' ').slice(0, 280),
-      },
-      requiresConfirmation: true,
-    };
-  }
-
-  private async executePrepareCompanyBrainCorrection(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-    sessionContext?: ChatToolSessionContext,
-  ): Promise<Record<string, unknown>> {
-    const sourceId = String(args.sourceId ?? '').trim();
-    if (!sourceId) {
-      return { type: 'company_brain_preview', error: 'sourceId is required.' };
-    }
-    const resolved = this.resolveCompanyBrainContent(args, sessionContext);
-    if (!resolved.content) {
-      return { type: 'company_brain_preview', error: resolved.error };
-    }
-
-    const current = await this.gatewayMemory
-      .getCompanyBrainSource({
-        organizationId: userContext.organizationId,
-        sourceId,
-        offset: 0,
-        limit: 1,
-      })
-      .catch(() => null);
-    if (!current || current.status !== 'ready') {
-      return { type: 'company_brain_preview', error: 'Company brain source was not found.' };
-    }
-
-    const pendingId = createId();
-    const pending: PendingCorrectCompanyBrain = {
-      action: 'correct_company_brain',
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      createdAt: new Date().toISOString(),
-      payload: {
-        sourceId,
-        currentTitle: current.title,
-        title:
-          typeof args.title === 'string' && args.title.trim()
-            ? args.title.trim().slice(0, 300)
-            : current.title,
-        content: resolved.content,
-        sourceType: current.sourceType,
-        sourceRef: current.sourceRef,
-        meetingId: current.meetingId,
-        tags: Array.isArray(args.tags)
-          ? args.tags
-              .map(String)
-              .map((tag) => tag.trim())
-              .filter(Boolean)
-              .slice(0, 20)
-          : current.tags,
-      },
-    };
-    if (!(await this.savePendingCompanyBrainAction(pendingId, pending))) {
-      return {
-        type: 'company_brain_preview',
-        error: 'Confirmation service is unavailable. Nothing was changed.',
-      };
-    }
-
-    return {
-      type: 'company_brain_preview',
-      action: 'correct',
-      pendingId,
-      current: {
-        sourceId,
-        title: current.title,
-        version: current.version,
-        characterCount: current.characterCount,
-      },
-      proposed: {
-        title: pending.payload.title,
-        characterCount: pending.payload.content.length,
-        nextVersion: current.version + 1,
-        preview: pending.payload.content.replace(/\s+/g, ' ').slice(0, 280),
-      },
-      requiresConfirmation: true,
-    };
-  }
-
-  private async executePrepareCompanyBrainRemoval(
-    userContext: UserContext,
-    sourceIdValue: string,
-  ): Promise<Record<string, unknown>> {
-    const sourceId = sourceIdValue.trim();
-    if (!sourceId) {
-      return { type: 'company_brain_preview', error: 'sourceId is required.' };
-    }
-    const source = await this.gatewayMemory
-      .getCompanyBrainSource({
-        organizationId: userContext.organizationId,
-        sourceId,
-        offset: 0,
-        limit: 1,
-      })
-      .catch(() => null);
-    if (!source || source.status !== 'ready') {
-      return { type: 'company_brain_preview', error: 'Company brain source was not found.' };
-    }
-
-    const pendingId = createId();
-    const pending: PendingRemoveCompanyBrain = {
-      action: 'remove_company_brain',
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      createdAt: new Date().toISOString(),
-      payload: {
-        sourceId,
-        title: source.title,
-        characterCount: source.characterCount,
-        chunkCount: source.chunkCount,
-      },
-    };
-    if (!(await this.savePendingCompanyBrainAction(pendingId, pending))) {
-      return {
-        type: 'company_brain_preview',
-        error: 'Confirmation service is unavailable. Nothing was removed.',
-      };
-    }
-    return {
-      type: 'company_brain_preview',
-      action: 'remove',
-      pendingId,
-      source: pending.payload,
-      destructive: true,
-      requiresConfirmation: true,
-    };
+    return executePrepareCompanyBrainIngestion(this, userContext, args, sessionContext);
   }
 
   /**
