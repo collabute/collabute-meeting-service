@@ -76,7 +76,6 @@ import {
   TOOL_GROUPS,
 } from './chat.types';
 import {
-  CONVERSATION_SCOPE_KEY_PREFIX,
   PENDING_DISAMBIGUATION_KEY_PREFIX,
   PENDING_DISAMBIGUATION_TTL_SECONDS,
   type DisambiguationPromptResult,
@@ -118,12 +117,7 @@ import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import type { EvidenceItem } from './evidence.types';
 import { checkForInjection } from './injection-guard';
-import {
-  CONVERSATION_SCOPE_TTL_SECONDS,
-  extractScopeTopics,
-  getScopedIntentHints,
-  mergeConversationScope,
-} from './scope-memory';
+import { getScopedIntentHints } from './scope-memory';
 import {
   CONVERSATION_SUMMARY_KEY_PREFIX,
   CONVERSATION_SUMMARY_TTL_SECONDS,
@@ -202,7 +196,7 @@ import {
   sanitizePublicOutput,
   sanitizeMemoryInjectionResponse,
 } from './chat-sanitize';
-import { asRecord, safeString, toValidDate } from './chat-record-utils';
+import { safeString, toValidDate } from './chat-record-utils';
 import {
   checkSlackConnection,
   checkVercelConnection,
@@ -242,6 +236,13 @@ import { recordTrustOutcomeForPending } from './chat-trust-outcome';
 import { executeConfirmAction, finalizeConfirmedPendingAction } from './chat-pending-actions';
 import { createProgressStep, getToolProgressLabel } from './chat-progress-steps';
 import { buildTools } from './chat-tools';
+import {
+  buildRouteScopePatch,
+  buildScopePatchFromToolResult,
+  getConversationScopeKey,
+  getConversationScopeMemory,
+  mergeAndSaveConversationScope,
+} from './chat-conversation-scope';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -1887,7 +1888,7 @@ export class ChatService {
     conversationScope = await this.mergeAndSaveConversationScope(
       conversationId,
       conversationScope,
-      this.buildRouteScopePatch(
+      buildRouteScopePatch(
         routingText,
         effectiveRoutedPlan.primaryIntent,
         effectiveRoutedPlan.selectedTools,
@@ -2603,7 +2604,7 @@ export class ChatService {
             conversationScope = await this.mergeAndSaveConversationScope(
               conversationId,
               conversationScope,
-              this.buildScopePatchFromToolResult(toolName, result),
+              buildScopePatchFromToolResult(toolName, result),
             );
             yield createProgressStep(
               this,
@@ -3220,7 +3221,7 @@ export class ChatService {
     conversationScope = await this.mergeAndSaveConversationScope(
       conversationId,
       conversationScope,
-      this.buildRouteScopePatch(safeMessage, routedPlan.primaryIntent, routedPlan.selectedTools),
+      buildRouteScopePatch(safeMessage, routedPlan.primaryIntent, routedPlan.selectedTools),
     );
     systemPrompt = this.appendConversationSummaryToSystemPrompt(systemPrompt, conversationSummary);
     systemPrompt = this.appendScopeContextToSystemPrompt(systemPrompt, conversationScope);
@@ -3396,7 +3397,7 @@ export class ChatService {
             conversationScope = await this.mergeAndSaveConversationScope(
               conversationId,
               conversationScope,
-              this.buildScopePatchFromToolResult(toolName, result),
+              buildScopePatchFromToolResult(toolName, result),
             );
             yield {
               type: 'tool_result',
@@ -3928,67 +3929,10 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
   }
 
-  private getConversationScopeKey(conversationId: string): string {
-    return `${CONVERSATION_SCOPE_KEY_PREFIX}${conversationId}`;
-  }
-
-  private async getConversationScopeMemory(
+  private getConversationScopeMemory(
     conversationId: string,
   ): Promise<ConversationScopeMemory> {
-    if (!this.redis.isAvailable()) return {};
-    try {
-      const data = await this.redis.get(this.getConversationScopeKey(conversationId));
-      if (!data) return {};
-      const parsed = JSON.parse(data) as ConversationScopeMemory;
-      return parsed ?? {};
-    } catch {
-      return {};
-    }
-  }
-
-  private async saveConversationScopeMemory(
-    conversationId: string,
-    scope: ConversationScopeMemory,
-  ): Promise<void> {
-    if (!this.redis.isAvailable()) return;
-    try {
-      await this.redis.set(
-        this.getConversationScopeKey(conversationId),
-        JSON.stringify(scope),
-        CONVERSATION_SCOPE_TTL_SECONDS,
-      );
-    } catch (error) {
-      this.logger.warn(`Failed to save conversation scope memory: ${String(error)}`);
-    }
-  }
-
-  private hasScopePatch(patch: Partial<ConversationScopeMemory>): boolean {
-    return Object.values(patch).some((value) => {
-      if (value === undefined || value === null) {
-        return false;
-      }
-      if (Array.isArray(value)) {
-        return value.length > 0;
-      }
-      if (typeof value === 'object') {
-        return Object.values(value).some(
-          (nestedValue) => nestedValue !== undefined && nestedValue !== null && nestedValue !== '',
-        );
-      }
-      return true;
-    });
-  }
-
-  private buildRouteScopePatch(
-    message: string,
-    primaryIntent: ChatIntent,
-    selectedTools: string[],
-  ): Partial<ConversationScopeMemory> {
-    return {
-      lastIntent: primaryIntent,
-      lastToolCalls: selectedTools.slice(0, 8),
-      topics: extractScopeTopics(message, primaryIntent),
-    };
+    return getConversationScopeMemory(this, conversationId);
   }
 
   private applyReplayIntentOverride(
@@ -4016,196 +3960,12 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     };
   }
 
-  private async mergeAndSaveConversationScope(
+  private mergeAndSaveConversationScope(
     conversationId: string,
     currentScope: ConversationScopeMemory,
     patch: Partial<ConversationScopeMemory>,
   ): Promise<ConversationScopeMemory> {
-    if (!this.hasScopePatch(patch)) {
-      return currentScope;
-    }
-
-    const nextScope = mergeConversationScope(currentScope, patch);
-    await this.saveConversationScopeMemory(conversationId, nextScope);
-    return nextScope;
-  }
-
-  private extractMeetingScope(value: unknown): ConversationScopeMemory['meeting'] | undefined {
-    const meeting = asRecord(value);
-    if (!meeting) {
-      return undefined;
-    }
-
-    const meetingId = safeString(meeting.id);
-    const meetingTitle = safeString(meeting.title);
-    const meetingDate =
-      safeString(meeting.actualStart) ??
-      safeString(meeting.scheduledStart) ??
-      safeString(meeting.createdAt) ??
-      safeString(meeting.date);
-
-    if (!meetingId && !meetingTitle && !meetingDate) {
-      return undefined;
-    }
-
-    return {
-      meetingId: meetingId ?? undefined,
-      meetingTitle: meetingTitle ?? undefined,
-      meetingDate: meetingDate ?? undefined,
-    };
-  }
-
-  private extractCalendarScope(value: unknown): ConversationScopeMemory['calendar'] | undefined {
-    const event = asRecord(value);
-    if (!event) {
-      return undefined;
-    }
-
-    const eventId =
-      safeString(event.id) ??
-      safeString(event.eventId) ??
-      safeString(event.externalEventId);
-    const eventTitle = safeString(event.title);
-    const eventDate = safeString(event.startTime) ?? safeString(event.date);
-
-    if (!eventId && !eventTitle && !eventDate) {
-      return undefined;
-    }
-
-    return {
-      eventId: eventId ?? undefined,
-      eventTitle: eventTitle ?? undefined,
-      eventDate: eventDate ?? undefined,
-    };
-  }
-
-  private buildScopePatchFromToolResult(
-    toolName: string,
-    result: Record<string, unknown>,
-  ): Partial<ConversationScopeMemory> {
-    const resultType = safeString(result.type) ?? 'unknown';
-
-    if (resultType === 'calendar_events') {
-      const events = Array.isArray(result.events) ? result.events : [];
-      return { calendar: this.extractCalendarScope(events[0]) };
-    }
-
-    if (resultType === 'calendar_event_preview') {
-      return {
-        calendar:
-          this.extractCalendarScope(result.event) ??
-          this.extractCalendarScope(asRecord(result.currentValues)),
-      };
-    }
-
-    if (resultType === 'meetings' || resultType === 'meeting_search') {
-      const meetings = Array.isArray(result.meetings) ? result.meetings : [];
-      return { meeting: this.extractMeetingScope(meetings[0]) };
-    }
-
-    if (resultType === 'meeting_summary') {
-      return { meeting: this.extractMeetingScope(result.meeting) };
-    }
-
-    if (resultType === 'slack_message_preview') {
-      const message = asRecord(result.message);
-      return {
-        slack: {
-          channelId:
-            safeString(message?.channelId) ?? safeString(result.channelId) ?? undefined,
-          threadTs: safeString(message?.threadTs) ?? undefined,
-        },
-      };
-    }
-
-    if (resultType === 'slack_message_sent' || resultType === 'slack_send_message') {
-      return {
-        slack: {
-          channelId: safeString(result.channelId) ?? undefined,
-          threadTs: safeString(result.messageTs) ?? undefined,
-        },
-      };
-    }
-
-    if (resultType === 'vercel_project_selection') {
-      const selectionKind = safeString(result.selectionKind);
-      const project = asRecord(result.project);
-      if (selectionKind === 'project_detail' && project) {
-        return {
-          vercel: {
-            teamId: safeString(result.teamId) ?? undefined,
-            projectId: safeString(project.id) ?? undefined,
-            projectName: safeString(project.name) ?? undefined,
-            deploymentUrl: safeString(project.latestDeploymentUrl) ?? undefined,
-          },
-        };
-      }
-
-      const projects = Array.isArray(result.projects) ? result.projects : [];
-      if (selectionKind === 'project' && projects.length === 1) {
-        const firstProject = asRecord(projects[0]);
-        return {
-          vercel: {
-            teamId: safeString(result.teamId) ?? undefined,
-            projectId: safeString(firstProject?.id) ?? undefined,
-            projectName: safeString(firstProject?.name) ?? undefined,
-            deploymentUrl: safeString(firstProject?.latestDeploymentUrl) ?? undefined,
-          },
-        };
-      }
-    }
-
-    if (resultType === 'vercel_deployment_status') {
-      const deployment = asRecord(result.deployment) ?? asRecord(result.latestDeployment);
-      return {
-        vercel: {
-          teamId: safeString(result.teamId) ?? undefined,
-          projectId:
-            safeString(result.projectId) ??
-            safeString(deployment?.projectId) ??
-            undefined,
-          deploymentId: safeString(deployment?.id) ?? undefined,
-          deploymentUrl: safeString(deployment?.url) ?? undefined,
-        },
-      };
-    }
-
-    if (resultType === 'vercel_build_log_summary') {
-      const idOrUrl = safeString(result.idOrUrl);
-      return {
-        vercel: {
-          teamId: safeString(result.teamId) ?? undefined,
-          deploymentId: idOrUrl && !idOrUrl.includes('.') ? idOrUrl : undefined,
-          deploymentUrl: idOrUrl && idOrUrl.includes('.') ? idOrUrl : undefined,
-          logType: 'build',
-        },
-      };
-    }
-
-    if (resultType === 'vercel_runtime_incident_summary') {
-      const filters = asRecord(result.filters);
-      return {
-        vercel: {
-          teamId: safeString(result.teamId) ?? undefined,
-          projectId: safeString(result.projectId) ?? undefined,
-          deploymentId: safeString(filters?.deploymentId) ?? undefined,
-          logType: 'runtime',
-        },
-      };
-    }
-
-    if (toolName === 'fetchWorkspaceContext') {
-      return {
-        topics: Array.isArray(result.sources)
-          ? (result.sources as unknown[])
-              .map((source) => (typeof source === 'string' ? source.trim() : ''))
-              .filter(Boolean)
-              .slice(0, 5)
-          : undefined,
-      };
-    }
-
-    return {};
+    return mergeAndSaveConversationScope(this, conversationId, currentScope, patch);
   }
 
   private appendScopeContextToSystemPrompt(
@@ -5759,7 +5519,7 @@ ${excerpts.join('\n')}`;
       const keys = [
         `chat:history:${conversationId}`,
         `${CONVERSATION_SUMMARY_KEY_PREFIX}${conversationId}`,
-        this.getConversationScopeKey(conversationId),
+        getConversationScopeKey(conversationId),
         runIndexKey,
         ...runIds.map((entry) => `${RUN_KEY_PREFIX}${this.parseRunIndexEntry(entry)}`),
       ];
