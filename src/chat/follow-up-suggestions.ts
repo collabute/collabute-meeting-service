@@ -57,6 +57,7 @@ export function normalizeFollowUpSuggestions(input: unknown): string[] {
 export function buildFollowUpSuggestionsPrompt(
   assistantReply: string,
   userMessage?: string,
+  options: { plainWords?: boolean } = {},
 ): string {
   const userLine = userMessage?.trim()
     ? `User asked:\n${userMessage.trim().slice(0, 800)}\n\n`
@@ -72,7 +73,12 @@ Rules:
 - No blanks, placeholders, or questions that need typing
 - Continue this conversation; do not restate the last answer
 - Only things Collabute can do: meetings, calendar, Linear, Notion, GitHub, Vercel, PostHog, the company brain, the web, documents, and sending a Slack message
-- Never suggest reading, searching, checking or summarizing Slack; Collabute can't read Slack`;
+- Never suggest reading, searching, checking or summarizing Slack; Collabute can't read Slack${
+    options.plainWords
+      ? `
+- Word them the way a person talks to an assistant. Never name the app's parts ("company brain", "workspace", "context")`
+      : ''
+  }`;
 }
 
 export async function generateFollowUpSuggestions(params: {
@@ -81,6 +87,8 @@ export async function generateFollowUpSuggestions(params: {
   model: Parameters<typeof generateText>[0]['model'];
   abortSignal?: AbortSignal;
   onError?: (error: unknown) => void;
+  /** Core route: suggestions in everyday words, with no names of the app's parts. */
+  plainWords?: boolean;
 }): Promise<string[]> {
   const assistantReply = params.assistantReply.trim();
   if (!isSubstantiveFollowUpSource(assistantReply)) {
@@ -98,7 +106,9 @@ export async function generateFollowUpSuggestions(params: {
       messages: [
         {
           role: 'user',
-          content: buildFollowUpSuggestionsPrompt(assistantReply, params.userMessage),
+          content: buildFollowUpSuggestionsPrompt(assistantReply, params.userMessage, {
+            plainWords: params.plainWords,
+          }),
         },
       ],
       output: Output.object({ schema: FollowUpSuggestionsSchema }),

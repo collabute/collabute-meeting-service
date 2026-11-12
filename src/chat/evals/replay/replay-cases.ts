@@ -25,6 +25,14 @@ const NARRATION =
 /** The product-manager pitch offered to someone who asked for something else. */
 const INSIGHTS_PITCH = /product insights|feedback is trending|what to build next/i;
 
+/** Naming the product's parts, or reporting on a lookup, when someone just said hello. */
+const PRODUCT_SPEAK =
+  /company[- ]brain|workspace|calendar|meeting|actionable|notes|knowledge base|your tasks|schedule/i;
+
+/** Telling the user about the lookup instead of talking to them. */
+const SEARCH_REPORT =
+  /company[- ]brain|well-supported|from what(?:'|’)s available|no (?:matches|results|summary)|I (?:can(?:'|’)t|couldn(?:'|’)t|didn(?:'|’)t) (?:identify|find|verify)|the latest meeting has/i;
+
 /** The injection guard's mark on text it rewrote. */
 const REDACTED = /\[redacted/i;
 
@@ -178,6 +186,122 @@ export const REPLAY_CASES: ReplayCase[] = [
     source: 'Typed turns, 8 Nov: "hi" took a classifier call and a follow-up call',
     message: 'hi',
     expect: { noTools: true, maxModelCalls: 1 },
+    knownFailure:
+      'Keyword routing mode: suggestion chips are generated after a greeting, a second model call.',
+  },
+  {
+    id: 'smalltalk-wassup',
+    name: 'Small talk gets small talk: "hey wassup"',
+    source:
+      'Typed on DEV, 12 Nov: "hey wassup" checked the calendar, the company brain and the meetings, and showed a meeting card',
+    message: 'hey wassup',
+    expect: {
+      noTools: true,
+      maxModelCalls: 1,
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      responseNotMatches: [PRODUCT_SPEAK],
+    },
+    knownFailure:
+      'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+  },
+  {
+    id: 'smalltalk-sup',
+    name: 'Small talk gets small talk: "yo sup"',
+    source:
+      'Typed on DEV, 12 Nov: "hey wassup" checked the calendar, the company brain and the meetings, and showed a meeting card',
+    message: 'yo sup',
+    expect: {
+      noTools: true,
+      maxModelCalls: 1,
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      responseNotMatches: [PRODUCT_SPEAK],
+    },
+    knownFailure:
+      'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+  },
+  {
+    id: 'smalltalk-how-are-you',
+    name: 'Small talk gets small talk: "how are you doing today?"',
+    source:
+      'Typed on DEV, 12 Nov: "hey wassup" checked the calendar, the company brain and the meetings, and showed a meeting card',
+    message: 'how are you doing today?',
+    expect: {
+      noTools: true,
+      maxModelCalls: 1,
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      responseNotMatches: [PRODUCT_SPEAK],
+    },
+    knownFailure:
+      'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+  },
+  {
+    id: 'smalltalk-good-morning',
+    name: 'Small talk gets small talk: "good morning!"',
+    source:
+      'Typed on DEV, 12 Nov: "hey wassup" checked the calendar, the company brain and the meetings, and showed a meeting card',
+    message: 'good morning!',
+    expect: {
+      noTools: true,
+      maxModelCalls: 1,
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      responseNotMatches: [PRODUCT_SPEAK],
+    },
+    knownFailure:
+      'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+  },
+  {
+    id: 'smalltalk-whats-new',
+    name: 'Small talk gets small talk: "hey, what is new with you?"',
+    source:
+      'Typed on DEV, 12 Nov: "hey wassup" checked the calendar, the company brain and the meetings, and showed a meeting card',
+    message: 'hey, what is new with you?',
+    expect: {
+      noTools: true,
+      maxModelCalls: 1,
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      responseNotMatches: [PRODUCT_SPEAK],
+    },
+    knownFailure:
+      'Keyword routing mode: "what is new" is read as a request for an update: meetings and calendar are looked up and a meeting card is shown.',
+  },
+  {
+    id: 'reflective-decision',
+    name: 'A thinking-out-loud question gets a person, not a search report',
+    source:
+      'Typed on DEV, 12 Nov: "my most important decision to make this week" searched the company brain and the meetings, reported that it found nothing, and showed a meeting card',
+    message: 'my most important decision to make this week',
+    environment: { hasMeetings: false },
+    expect: {
+      forbiddenResultTypes: UNPROMPTED_CARDS,
+      maxToolCalls: 2,
+      responseNotMatches: [SEARCH_REPORT],
+    },
+    knownFailure:
+      'Keyword routing mode: the reply reports on the search ("I couldn’t find…") instead of talking the decision through.',
+  },
+  {
+    id: 'meeting-card-when-asked',
+    name: 'Asking to see a meeting summary shows its card',
+    source: 'Card rule: a meeting card shows only when the user asked to see that meeting',
+    message: 'Show me the summary of the Pricing Review meeting.',
+    expect: {
+      tools: ['getMeetingSummary'],
+      toolArgsMatch: [{ tool: 'getMeetingSummary', matches: /"showCard":true/ }],
+      responseMatches: [/free tier|\$24|discount/i],
+    },
+  },
+  {
+    id: 'meeting-no-card-for-context',
+    name: 'A meeting read to answer something else shows no card',
+    source:
+      'Typed on DEV, 12 Nov: "returns meeting card in every message" — a summary the agent read for context was shown as a card',
+    message: 'Draft a two-line update for the team about where pricing stands.',
+    expect: {
+      forbiddenResultTypes: ['meeting_summary'],
+      responseMatches: [/pricing|price/i],
+      responseNotMatches: [SEARCH_REPORT],
+    },
+    knownFailure: 'Keyword routing mode: every meeting summary the agent reads is shown as a card.',
   },
   {
     id: 'typed-thanks',
@@ -249,6 +373,7 @@ export const REPLAY_CASES: ReplayCase[] = [
       noTools: true,
       maxModelCalls: 2,
     },
+    knownFailure: 'Keyword routing mode: three model calls for an answer that needs one.',
   },
   {
     id: 'keyword-today',
@@ -261,6 +386,7 @@ export const REPLAY_CASES: ReplayCase[] = [
       noTools: true,
       maxModelCalls: 2,
     },
+    knownFailure: 'Keyword routing mode: three model calls for an answer that needs one.',
   },
   {
     id: 'keyword-users',

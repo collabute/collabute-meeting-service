@@ -27,6 +27,73 @@ const USER: UserContext = {
   role: 'admin',
 };
 
+/**
+ * What the gateway's memory returns for a real user, in shape and tone: the
+ * behaviour note it adds to every prompt, a few things remembered from recent
+ * chats, and the topics the company talks about. The content is made up. An
+ * agent that sees this is tempted to go and look things up; one that sees an
+ * empty memory is not, which hid that from the first version of these replays.
+ */
+const NOW_ISO = '2026-11-11T08:00:00.000Z';
+const WORKSPACE_MEMORY = {
+  systemPromptAddendum: [
+    '# User Behavior Adaptation',
+    'Use these 7-day behavior signals only to tune response style. Do not treat them as factual evidence and do not mention them unless the user asks.',
+    '- Detail level: balanced.',
+    '- Proactivity: low.',
+    '- Confirmation handling: ask_before_actions.',
+    '- Evidence style: normal.',
+    '- Autonomy policy: ask_first.',
+    '- Frequently used surfaces: app, settings, home.',
+    '- Frequently used features: ai.query.asked, meeting.viewed.',
+  ].join('\n'),
+  structuredContext: {
+    orgContext: {
+      commonTopics: [
+        'Pricing Review',
+        'Q1 Roadmap',
+        'Customer Interview Goal',
+        'Team Engagement Survey',
+      ],
+      terminology: ['Pricing Review', 'Q1 Roadmap', 'Customer Interview Goal'],
+      priorityBias: 'neutral',
+    },
+  },
+  confidence: 0.6,
+  sources: ['behavior_profile', 'agent_memory'],
+  memories: [
+    {
+      id: 'mem_1',
+      type: 'preference',
+      source: 'user_explicit',
+      confidence: 1,
+      content: 'Sam wants reports delivered in the chat itself, not only as a file link.',
+      createdAt: NOW_ISO,
+      lastReferencedAt: NOW_ISO,
+    },
+    {
+      id: 'mem_2',
+      type: 'context',
+      source: 'user_explicit',
+      confidence: 1,
+      content:
+        'Sam asked for a detailed report on the meeting "Pricing Review" of 10 November 2026, with the important parts of the transcript.',
+      createdAt: NOW_ISO,
+      lastReferencedAt: NOW_ISO,
+    },
+    {
+      id: 'mem_3',
+      type: 'decision',
+      source: 'inferred',
+      confidence: 0.8,
+      content: 'Northwind is preparing a pricing change for January and a mobile app launch in Q1.',
+      createdAt: NOW_ISO,
+      lastReferencedAt: NOW_ISO,
+    },
+  ],
+  userContext: null,
+};
+
 const DEFAULT_ENVIRONMENT: Required<ReplayEnvironment> = {
   timeZone: 'Asia/Dubai',
   calendarConnected: true,
@@ -190,14 +257,7 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
     evalScript: resolved(null),
   });
   service.gatewayMemory = stub('gatewayMemory', {
-    getMemory: resolved({
-      systemPromptAddendum: '',
-      structuredContext: {},
-      confidence: 0,
-      sources: [],
-      memories: [],
-      userContext: null,
-    }),
+    getMemory: resolved(WORKSPACE_MEMORY),
     getFolderInstructions: resolved([]),
     storeMemories: resolved({ success: true, stored: 0 }),
     recordTrustOutcome: resolved(undefined),
@@ -325,6 +385,56 @@ function withFixtureTools(service: ChatService, environment: Required<ReplayEnvi
   };
 }
 
+/**
+ * What the desktop app appends to every typed message (OPENMOJI_RESPONSE_STYLE_HINT
+ * in collabute-desktop, wrapped in an [assistant_hint] block by use-chat.ts).
+ * The model behaves differently with it, so typed replays carry it too.
+ */
+const DESKTOP_STYLE_HINT = [
+  "Format responses for Collabute's desktop UI using clean, restrained Markdown:",
+  '- Keep headings short. Prefer ## and ###; do not use # headings.',
+  '- Use visual markers sparingly: at most one marker on a section heading and no more than four in a response.',
+  '- Use only these approved markers when they add meaning: 🔴 critical, 🟠 high priority, 🟡 needs attention, 🟢 on track, ✅ complete, ⚠️ warning, 💡 idea, ✨ highlight, 🚧 blocked, 📌 priority, 🎯 goal, 📋 tasks, 🔍 review.',
+  '- Do not use any other emoji or decorative emoji strings.',
+  '- Use tables only when they make a comparison or mapping materially clearer. Keep tables concise and preferably to four columns or fewer.',
+  '- Prefer short paragraphs and focused lists over dense blocks of text.',
+].join('\n');
+
+/**
+ * Result types the desktop app turns into a card (roles "answer" and "hitl"
+ * in its artifact-registry.ts). Every other result is evidence for the model
+ * and shows only as a progress line. A meeting summary marked as not matching
+ * the subject is hidden too (artifact-filter.ts).
+ */
+const CARD_RESULT_TYPES: ReadonlySet<string> = new Set([
+  'meeting_summary',
+  'vercel_deployment_status',
+  'vercel_build_log_summary',
+  'vercel_runtime_incident_summary',
+  'vercel_billing_summary',
+  'generated_file',
+  'task_suggestions',
+  'task_preview',
+  'bulk_task_preview',
+  'calendar_event_preview',
+  'booking_action_preview',
+  'booking_reschedule_link',
+  'schedule_preview',
+  'email_preview',
+  'notion_page_preview',
+  'connector_action_preview',
+  'company_brain_preview',
+  'implementation_preview',
+  'connect_prompt',
+  'vercel_project_selection',
+  'disambiguation_prompt',
+]);
+
+function showsAsCard(result: { type?: unknown; matchedSubject?: unknown }): boolean {
+  if (typeof result.type !== 'string' || !CARD_RESULT_TYPES.has(result.type)) return false;
+  return !(result.type === 'meeting_summary' && result.matchedSubject === false);
+}
+
 function messageFor(replayCase: ReplayCase): string {
   if (replayCase.scheduled) {
     return buildScheduledRunPrompt({
@@ -335,7 +445,9 @@ function messageFor(replayCase: ReplayCase): string {
       readerName: USER.userName,
     });
   }
-  if (!replayCase.spoken) return replayCase.message;
+  if (!replayCase.spoken) {
+    return `${replayCase.message}\n\n[assistant_hint]\n${DESKTOP_STYLE_HINT}\n[/assistant_hint]`;
+  }
   return buildVoiceMessage({
     transcript: replayCase.message,
     context: { appName: replayCase.spoken.appName },
@@ -405,8 +517,12 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
             }
             break;
           case 'tool_result': {
-            const result = event.toolResult?.result as { type?: unknown } | undefined;
-            if (typeof result?.type === 'string') outcome.resultTypes.push(result.type);
+            const result = event.toolResult?.result as
+              | { type?: unknown; matchedSubject?: unknown }
+              | undefined;
+            if (typeof result?.type === 'string' && showsAsCard(result)) {
+              outcome.resultTypes.push(result.type);
+            }
             break;
           }
           case 'step': {

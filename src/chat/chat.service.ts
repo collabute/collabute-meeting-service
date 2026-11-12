@@ -330,6 +330,21 @@ interface VercelBillingChargeNormalized {
   raw: Record<string, unknown>;
 }
 
+/**
+ * Whether a meeting summary result should stay out of the chat as a card:
+ * the agent didn't say the user asked to see it, or there is no summary to
+ * show. Only used on the core route.
+ */
+export function hidesMeetingSummaryCard(
+  uiResult: Record<string, unknown>,
+  toolArgs: Record<string, unknown> | undefined,
+): boolean {
+  if (uiResult.type !== 'meeting_summary') return false;
+  const meeting = uiResult.meeting as { brief?: unknown } | null | undefined;
+  const hasSummary = typeof meeting?.brief === 'string' && meeting.brief.trim().length > 0;
+  return toolArgs?.showCard !== true || !hasSummary;
+}
+
 /** What the injection guard's full rules find in a text. */
 const inspectWithFullRules = (text: string) => checkForInjection(text);
 
@@ -3192,6 +3207,14 @@ export class ChatService {
             const result = event.toolResult.result as Record<string, unknown>;
             const toolName = event.toolResult.name || 'unknown';
             const uiResult = this.buildUiToolResult(toolName, result);
+            // On the core route a meeting the agent read to answer something
+            // else is not a card. The app hides a summary marked this way.
+            if (
+              coreRoute &&
+              hidesMeetingSummaryCard(uiResult, pendingToolArgs.get(event.toolResult.id))
+            ) {
+              uiResult.matchedSubject = false;
+            }
             const artifactPart = this.toGeneratedArtifactDisplayPart(toolName, result);
             if (artifactPart) generatedArtifactParts.push(artifactPart);
             toolCalls.push({
@@ -3374,15 +3397,19 @@ export class ChatService {
             );
             this.schedulePostStreamFinalization('response', finalizeSuccessfulResponse);
 
-            const followUps = replayOptions?.spoken
-              ? []
-              : await this.tryGenerateFollowUpSuggestions(
-                  fullResponse,
-                  textContent,
-                  userContext,
-                  conversationId,
-                  abortSignal,
-                );
+            // On the core route, suggestions follow work that was done. After
+            // plain conversation there is nothing to suggest: the user talks.
+            const followUps =
+              replayOptions?.spoken || (coreRoute && toolCalls.length === 0)
+                ? []
+                : await this.tryGenerateFollowUpSuggestions(
+                    fullResponse,
+                    textContent,
+                    userContext,
+                    conversationId,
+                    abortSignal,
+                    coreRoute,
+                  );
             if (followUps.length > 0) {
               yield { type: 'follow_up_suggestions', suggestions: followUps };
             }
@@ -3893,6 +3920,12 @@ export class ChatService {
             .optional()
             .describe(
               'Meeting ID already resolved for the named subject. Omit only when the user asked for their latest meeting and did not name a different event.',
+            ),
+          showCard: z
+            .boolean()
+            .optional()
+            .describe(
+              "true only when the user asked to see this meeting's summary: the app then shows it as a card next to your answer. Leave it out when you are reading the meeting to answer something else.",
             ),
         }),
         execute: wrapWithSpan('getMeetingSummary', async (args: unknown) => {
@@ -7259,6 +7292,7 @@ export class ChatService {
     userContext: UserContext,
     conversationId: string,
     abortSignal?: AbortSignal,
+    plainWords = false,
   ): Promise<string[]> {
     if (!assistantReply.trim() || abortSignal?.aborted || !this.aiService.isAvailable()) {
       return [];
@@ -7277,6 +7311,7 @@ export class ChatService {
         userMessage,
         model,
         abortSignal,
+        plainWords,
         onError: (error) => {
           const message = error instanceof Error ? error.message : String(error);
           this.logger.warn(`Follow-up suggestion generation failed: ${message}`);
