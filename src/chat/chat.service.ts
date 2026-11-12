@@ -48,12 +48,8 @@ import {
   FLOW_MEMORY_READ_TOOL_NAME,
   FLOW_MEMORY_TOOL_NAMES,
 } from '../common/clients/mcp-memory-tools';
-import { DEFAULT_CHAT_MODEL, FAST_CLASSIFY_MODEL } from '../common/constants';
-import {
-  chatTurnReasoningEffort,
-  FAST_REASONING_OPTIONS,
-  PROMPT_CACHE_BREAKPOINT,
-} from '../ai/openrouter-provider';
+import { DEFAULT_CHAT_MODEL } from '../common/constants';
+import { chatTurnReasoningEffort, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { MAC_AGENT_LABELS, MacAgentsService } from './client-tools/mac-agents.service';
@@ -85,16 +81,8 @@ import {
   generateFollowUpSuggestions,
 } from './follow-up-suggestions';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
-import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
-import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
-import {
-  CORE_IDLE_TIMEOUT,
-  CORE_MAX_STEPS,
-  CORE_ROUTE_REASON,
-  CORE_WARM_START_TOOLS,
-  chatRoutingMode,
-  isCoreRoute,
-} from './chat-routing-mode';
+import { hasUngatedMutations } from './tool-risk';
+import { CORE_IDLE_TIMEOUT, isCoreRoute } from './chat-routing-mode';
 import { buildChatEnvironmentSection } from './chat-environment';
 import { turnMayHoldMemory } from './memory-extraction-gate';
 import { hidesMeetingSummaryCard, skipsFollowUpSuggestions } from './core-turn-display';
@@ -112,7 +100,6 @@ import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import type { EvidenceItem } from './evidence.types';
 import { checkForInjection } from './injection-guard';
-import { getScopedIntentHints } from './scope-memory';
 import {
   CONVERSATION_SUMMARY_KEY_PREFIX,
   CONVERSATION_SUMMARY_TTL_SECONDS,
@@ -144,14 +131,12 @@ import {
   buildBrowserAgentPromptSection,
   getSupportedBrowserCapability,
   isBrowserToolName,
-  matchBrowserIntent,
   mergeClientToolEvents,
   type BrowserCapability,
   type ToolSideEvent,
 } from './client-tools';
 import { ArtifactGenerationService } from './artifacts/artifact-generation.service';
 import { ChatArtifactsService } from './artifacts/chat-artifacts.service';
-import { isArtifactRequest, mayBeArtifactRequest } from './artifacts/artifact-intent';
 import {
   NOTIFY_USER_TOOL_NAME,
   type NotifyUserRunKind,
@@ -244,6 +229,17 @@ import {
   maybeBuildPosthogProjectDisambiguationPrompt,
 } from './chat-disambiguation';
 import type { IntegrationMentionProvider, RoutedMessagePlan } from './chat-service.types';
+import {
+  applyReplayIntentOverride,
+  getUnavailableToolName,
+  pickToolsByNames,
+  shouldRequireToolCallForPlan,
+  shouldRestrictToWarmStart,
+  planToolsForMessage,
+  resolveMaxStepsForMessage,
+  BROWSER_INTENT_MAX_STEPS,
+  CONFIRMATION_REQUIRED_TOOLS,
+} from './chat-routing';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -258,24 +254,6 @@ const CLIENT_HISTORY_MAX_MESSAGE_LENGTH = 4000;
 
 /** What the injection guard's full rules find in a text. */
 const inspectWithFullRules = (text: string) => checkForInjection(text);
-
-interface IntentSignalSet {
-  hasVercel: boolean;
-  hasGithub: boolean;
-  hasPosthog: boolean;
-  hasNotion: boolean;
-  hasCalendar: boolean;
-  hasTask: boolean;
-  hasTaskMutation: boolean;
-  hasCodeWork: boolean;
-  hasTicketWrite: boolean;
-  hasSlack: boolean;
-  hasInsights: boolean;
-  hasMeeting: boolean;
-  hasOrgOverview: boolean;
-  hasEventPrep: boolean;
-  hasArtifact: boolean;
-}
 
 /** Tool steps a background job's round may take; chat routes allow far fewer. */
 const BACKGROUND_JOB_MAX_STEPS = 20;
@@ -326,55 +304,13 @@ interface ReplayChatOptions {
   letterSurfaces?: boolean;
 }
 
-const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
-  'prepareImplementTask',
-  'prepareCreateSchedule',
-  'prepareCreateCalendarEvent',
-  'prepareUpdateCalendarEvent',
-  'prepareDeleteCalendarEvent',
-  'prepareCreateSchedulingLink',
-  'prepareBookMeeting',
-  'prepareCancelBooking',
-  'prepareRescheduleBooking',
-  'prepareSendSlackMessage',
-  'prepareCreateNotionPage',
-  'prepareUpdateNotionPage',
-  'prepareCompanyBrainIngestion',
-  'prepareCompanyBrainCorrection',
-  'prepareCompanyBrainRemoval',
-  'confirmAction',
-]);
-
 const SLACK_TOOL_NAMES = new Set<string>(TOOL_GROUPS.slack);
 
 // Extra step budget for dynamic tool loading: a search_tools -> load_tools -> call
 // sequence costs ~2 steps beyond what the warm-start request would have needed.
 const DYNAMIC_TOOLING_STEP_HEADROOM = 2;
-// A form run is snapshot -> context lookups -> fill -> next, page after page.
-const BROWSER_INTENT_MAX_STEPS = 30;
 // Default chat reasoning is 'high' (openrouter-provider.ts); browser runs only.
 const BROWSER_REASONING_EFFORT = 'low';
-const EVENT_PREP_WARM_START_TOOLS = [
-  'searchMeetings',
-  'getRecentMeetings',
-  'getMeetingSummary',
-  'getMeetingTranscript',
-  'getUpcomingCalendarEvents',
-  'getCalendarEventsForDate',
-] as const;
-/**
- * Read tools most open questions start with. An open "general" turn (no domain
- * signal) warm-starts only these, plus search_tools for the rest: it used to put
- * every tool's schema in the prompt, which made each model round slower to its
- * first token.
- */
-const CORE_READ_WARM_START_TOOLS = [
-  'searchMeetings',
-  'getRecentMeetings',
-  'getMeetingSummary',
-  'getUpcomingCalendarEvents',
-  'searchCompanyBrain',
-] as const;
 const MEETING_TOOL_NAMES = new Set<string>(TOOL_GROUPS.meeting);
 const INSIGHTS_TOOL_NAMES = new Set<string>(TOOL_GROUPS.insights);
 const VERCEL_TOOL_NAMES = new Set<string>(TOOL_GROUPS.vercel);
@@ -546,281 +482,11 @@ export class ChatService {
     return getToolProgressLabel(this, toolName, args);
   }
 
-  private getIntentSignals(
-    message: string,
-    conversationScope: ConversationScopeMemory,
-  ): IntentSignalSet {
-    const normalized = message.toLowerCase();
-    const has = (pattern: RegExp) => pattern.test(normalized);
-    const hasTaskIdentifier = /\b[a-z][a-z0-9]+-\d+\b/i.test(message);
-    const scopedHints = getScopedIntentHints(message, conversationScope);
-
-    const hasSlackContext =
-      has(/\bslack\b|\bchannel\b|\bthread\b|\bdm\b|#[a-z0-9_-]+/) ||
-      (has(/\b(send|post|reply|search|check|look)\b/) &&
-        has(/\bmessage(?:s)?\b|\bconversation(?:s)?\b/));
-
-    return {
-      hasVercel:
-        conversationScope.vercel?.projectId !== undefined ||
-        conversationScope.vercel?.teamId !== undefined ||
-        conversationScope.vercel?.deploymentId !== undefined ||
-        conversationScope.vercel?.logType !== undefined ||
-        scopedHints.hasVercel ||
-        has(
-          /\bvercel\b|\bdeploy(?:ment)?s?\b|\bruntime\b|\bbuild logs?\b|\bbilling\b|\bcosts?\b|\bspend\b/,
-        ),
-      hasGithub:
-        has(
-          /\bgithub\b|\bgh\b|\bpull request\b|\bpull requests\b|\bprs?\b|\brepo(?:sitory|sitories)?\b|\bworkflow runs?\b|\bgithub actions\b/,
-        ),
-      hasPosthog:
-        scopedHints.hasPosthog ||
-        has(
-          /\bposthog\b|\banalytics\b|\bfunnel\b|\bfunnels\b|\bdashboard\b|\bdashboards\b|\bhogql\b|\binsight\b|\binsights\b|\bweb analytics\b|\bllm costs?\b|\bsignup drop\b|\bsign\s*up drop\b|\bconversion\b|\bretention\b|\bcohort\b|\berror tracking\b/,
-        ),
-      // Negative lookahead avoids the common English "the notion of ..."
-      hasNotion: has(/\bnotion\b(?!\s+(?:of|that)\b)|\bwiki page\b/),
-      hasCalendar:
-        scopedHints.hasCalendar ||
-        has(
-          /\bcalendar\b|\bschedule\b|\bupcoming\b|\bfree time\b|\bavailability\b|\btoday\b|\btomorrow\b|\byesterday\b|\bcalendly\b|\bcal\.com\b|\bicloud calendar\b|\bscheduling link\b|\bbooking link\b|\bbook (?:a|the) (?:meeting|call)\b/,
-        ),
-      hasTask:
-        hasTaskIdentifier ||
-        scopedHints.hasTask ||
-        has(
-          /\btask\b|\btasks\b|\btodo\b|\bissue\b|\blinear\b|\boverdue\b|\bpriority\b|\bassignee(?:s)?\b|\bproject status\b/,
-        ),
-      hasTaskMutation: has(
-        /\b(create|add|update|assign|reassign|make|set up|build|implement|mark|close|complete|done|finish|move|rename|edit|change|status|fix|refactor|ship|typecheck|type-check)\b/,
-      ),
-      hasCodeWork: has(
-        /\b(?:implement|refactor|typecheck|type-check|type check|open a pr|submit a pr|pull request|ship (?:it|this)|fix the|fix a|add (?:a |the )?(?:typecheck|ci|test)|write (?:the |a )?(?:pr|patch|fix))\b/,
-      ),
-      hasTicketWrite:
-        has(/\b(?:create|update|assign|reassign|mark|close|bulk create)\b/) &&
-        has(/\b(?:task|tasks|ticket|issue|todo|todos)\b/),
-      hasSlack: hasSlackContext || scopedHints.hasSlack,
-      hasInsights:
-        scopedHints.hasInsights ||
-        has(
-          /\bfeedback\b|\binsights?\b|\busers?\b|\bcustomers?\b|\brecommend(?:ation|ations)?\b|\bwhat should we build\b/,
-        ),
-      hasMeeting:
-        scopedHints.hasMeeting ||
-        has(
-          /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b|\bdecid(?:e|ed|ing)\b|\bdecisions?\b|\bagreed\b|\bdiscussed\b|\btalked about\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b|\borganizational memory\b|\b(?:my|our)\s+memory\b/,
-        ),
-      hasOrgOverview: has(
-        /\bwhat(?:'s|s| is)?\s+going\s+on\b|\bcatch\s+me\s+up\b|\bat\s+my\s+org\b|\bin\s+my\s+org\b|\bat\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bin\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bwork\s+today\b|\bstatus\s+of\s+(?:the\s+)?(?:org|organization|workspace|company)\b|\borg(?:anization)?\s+(?:status|overview|update)\b/,
-      ),
-      hasEventPrep: this.isEventPrepQuery(message),
-      hasArtifact: isArtifactRequest(message),
-    };
-  }
-
-  private async inferIntentFromMessage(
-    message: string,
-    conversationScope: ConversationScopeMemory,
-  ): Promise<{
-    intent: ChatIntent;
-    primaryIntent: ChatIntent;
-    candidateIntents: ChatIntent[];
-    maxSteps: number;
-    routeReason: string;
-    detail: string;
-  }> {
-    const signals = this.getIntentSignals(message, conversationScope);
-    const candidates: ChatIntent[] = [];
-    const addCandidate = (intent: ChatIntent) => {
-      if (!candidates.includes(intent)) {
-        candidates.push(intent);
-      }
-    };
-
-    if (signals.hasVercel) addCandidate('vercel');
-    if (signals.hasGithub) addCandidate('github');
-    if (signals.hasPosthog) addCandidate('posthog');
-    if (signals.hasNotion) addCandidate('notion');
-    if (signals.hasCalendar) addCandidate('calendar');
-    if (signals.hasTask || signals.hasCodeWork) addCandidate('task');
-    if (signals.hasSlack) addCandidate('slack');
-    if (signals.hasInsights) addCandidate('insights');
-    if (signals.hasMeeting) addCandidate('meeting');
-    // Last, so a named domain stays the fallback primary: "PDF of the pricing
-    // meeting" warm-starts meeting tools and createArtifact together.
-    if (signals.hasArtifact) addCandidate('artifact');
-
-    // Broad org/workplace status questions should warm-start across domains
-    // instead of collapsing into a single task-tool path.
-    if (signals.hasOrgOverview) {
-      addCandidate('meeting');
-      addCandidate('calendar');
-      addCandidate('task');
-    }
-
-    // "Prep me for 'Event Name'" never says meeting/calendar, so the LLM
-    // classifier used to pick calendar CRUD and force serial search_tools.
-    // Skip when a stronger domain already owns the query — otherwise
-    // "Prep me for creating these Linear tasks" loses mutation tools.
-    const eventPrepIsPrimary =
-      signals.hasEventPrep && !this.hasExclusiveIntentThatBeatsEventPrep(signals, message);
-    if (eventPrepIsPrimary) {
-      addCandidate('meeting');
-      addCandidate('calendar');
-      addCandidate('task');
-    }
-
-    // Discover / meeting-card "try now" (follow-up reminder, pre-meeting brief)
-    // used to hit the full 80-tool chat agent, then hang after getMeetingSummary
-    // until the 4-minute stream abort. Keep it on the same briefing toolset as
-    // event-prep and skip the classifier.
-    const routinePreviewIsPrimary =
-      this.isRoutinePreviewQuery(message) && !eventPrepIsPrimary;
-    if (routinePreviewIsPrimary) {
-      addCandidate('meeting');
-      addCandidate('calendar');
-      addCandidate('task');
-    }
-
-    let classified: { intent: ChatIntent } | undefined;
-    const classify = async () => (classified ??= await this.classifyMessage(message));
-
-    // "Make a document of this meeting" isn't a sure file request, and the
-    // meeting candidate alone used to skip the classifier, so in-meeting chats
-    // never got createArtifact. Ask the classifier for these, but not for
-    // task mutations ("create a task to write the report"): the task rule
-    // decides those.
-    if (
-      candidates.length > 0 &&
-      !signals.hasArtifact &&
-      !(signals.hasTask && signals.hasTaskMutation) &&
-      !eventPrepIsPrimary &&
-      !routinePreviewIsPrimary &&
-      mayBeArtifactRequest(message) &&
-      (await classify()).intent === 'artifact'
-    ) {
-      addCandidate('artifact');
-    }
-
-    let primaryIntent: ChatIntent = 'general';
-    let routeReason = 'fallback:general';
-
-    if (eventPrepIsPrimary) {
-      primaryIntent = 'meeting';
-      routeReason = 'rule:event_prep';
-    } else if (routinePreviewIsPrimary) {
-      primaryIntent = 'meeting';
-      routeReason = 'rule:routine_preview';
-    } else if (signals.hasOrgOverview && candidates.length > 0) {
-      primaryIntent = 'general';
-      routeReason = 'rule:org_overview';
-    } else if (signals.hasCodeWork && !signals.hasTicketWrite && candidates.includes('task')) {
-      primaryIntent = 'task';
-      routeReason = 'rule:code_work';
-    } else if (
-      candidates.length === 0 &&
-      (getInstantCasualResponse(message, null) !== null || isShortAcknowledgmentMessage(message))
-    ) {
-      // "hi", "thanks", "ok": nothing to route, so don't wait ~0.8 s on the
-      // classifier to learn that.
-      primaryIntent = 'general';
-      routeReason = 'rule:casual';
-    } else if (candidates.length === 0) {
-      primaryIntent = (await classify()).intent;
-      routeReason = `llm_classifier:${primaryIntent}`;
-    } else if (candidates.length === 1) {
-      primaryIntent = candidates[0];
-      routeReason = `rule:single_candidate:${primaryIntent}`;
-      if (primaryIntent === 'task' && signals.hasTaskMutation) {
-        routeReason = 'rule:task_mutation';
-      }
-    } else {
-      const { intent: classifiedIntent } = await classify();
-      const fallbackIntent =
-        signals.hasTask && signals.hasTaskMutation && candidates.includes('task')
-          ? 'task'
-          : candidates[0];
-      primaryIntent = candidates.includes(classifiedIntent) ? classifiedIntent : fallbackIntent;
-      routeReason = `llm_classifier:${primaryIntent}`;
-    }
-
-    const intent = primaryIntent;
-    const maxSteps = routinePreviewIsPrimary
-      ? 3
-      : intent === 'task'
-        ? 5
-        : intent === 'slack' ||
-            intent === 'general' ||
-            intent === 'vercel' ||
-            intent === 'github' ||
-            intent === 'posthog' ||
-            intent === 'notion' ||
-            intent === 'web' ||
-            intent === 'artifact' ||
-            candidates.length > 1
-          ? 4
-          : 2;
-    const detail =
-      `intent=${intent}, primaryIntent=${primaryIntent}, routeReason=${routeReason}, ` +
-      `candidates=${candidates.join('|') || 'none'}, maxSteps=${maxSteps}`;
-
-    return {
-      intent,
-      primaryIntent,
-      candidateIntents: candidates,
-      maxSteps,
-      routeReason,
-      detail,
-    };
-  }
-
-  private pickToolsByNames(
+  pickToolsByNames(
     toolNames: string[],
     allTools: Record<string, ToolDefinition>,
   ): Record<string, ToolDefinition> {
-    const picked: Record<string, ToolDefinition> = {};
-    for (const toolName of toolNames) {
-      const tool = allTools[toolName];
-      if (tool) {
-        picked[toolName] = tool;
-      }
-    }
-
-    return picked;
-  }
-
-  private getToolsForCandidateIntents(
-    candidateIntents: ChatIntent[],
-    primaryIntent: ChatIntent,
-    allTools: Record<string, ToolDefinition>,
-  ): Record<string, ToolDefinition> {
-    // createArtifact forces long stream timeouts on the whole run, so only
-    // artifact-intent runs get it. General runs keep the short stall timeouts.
-    if (primaryIntent !== 'artifact' && !candidateIntents.includes('artifact')) {
-      const { createArtifact: _artifactTool, ...rest } = allTools;
-      allTools = rest;
-    }
-    if (candidateIntents.length <= 1) {
-      return this.getToolsForIntent(primaryIntent, allTools);
-    }
-
-    const eligibleToolNames = new Set<string>();
-    for (const candidateIntent of candidateIntents) {
-      const toolNames = TOOL_GROUPS[candidateIntent];
-      if (!toolNames || toolNames.length === 0) {
-        return allTools;
-      }
-      for (const toolName of toolNames) {
-        eligibleToolNames.add(toolName);
-      }
-      if (candidateIntent === 'task') {
-        for (const toolName of this.connectorToolNames(allTools)) eligibleToolNames.add(toolName);
-      }
-    }
-
-    return this.pickToolsByNames([...eligibleToolNames], allTools);
+    return pickToolsByNames(toolNames, allTools);
   }
 
   private shouldRequireToolCallForPlan(
@@ -828,353 +494,22 @@ export class ChatService {
     plan: Pick<RoutedMessagePlan, 'candidateIntents' | 'selectedTools'>,
     tools: Record<string, ToolDefinition>,
   ): boolean {
-    if (/search slack,\s*meetings,\s*and tasks for/i.test(message)) {
-      return true;
-    }
-
-    if (
-      this.isCompanyBrainMutationQuery(message) &&
-      plan.selectedTools.some(
-        (toolName) =>
-          toolName in tools &&
-          [
-            'prepareCompanyBrainIngestion',
-            'prepareCompanyBrainCorrection',
-            'prepareCompanyBrainRemoval',
-          ].includes(toolName),
-      )
-    ) {
-      return true;
-    }
-
-    if (!plan.candidateIntents.includes('task')) {
-      return false;
-    }
-
-    const signals = this.getIntentSignals(message, {});
-    if (!signals.hasTaskMutation) {
-      return false;
-    }
-
-    // Without a Linear write tool, the only write left is prepareImplementTask,
-    // which files a task for a coding agent. Force it only for code work.
-    const hasConnectorWrite = plan.selectedTools.some(
-      (toolName) => toolName in tools && isConnectorWriteToolName(toolName),
-    );
-    if (!hasConnectorWrite && !signals.hasCodeWork) {
-      return false;
-    }
-
-    return plan.selectedTools.some(
-      (toolName) => toolName in tools && CONFIRMATION_REQUIRED_TOOLS.has(toolName),
-    );
-  }
-
-  private isCompanyBrainMutationQuery(message: string): boolean {
-    const normalized = message.toLowerCase();
-    return (/\b(company brain|company memory|workspace brain|organizational memory|my memory|our memory)\b/.test(
-      normalized,
-    ) && /\b(add|attach|remember|store|save|ingest|import|correct|replace|remove|delete|forget)\b/.test(
-      normalized,
-    ));
-  }
-
-  private isCompanyBrainIngestionQuery(message: string): boolean {
-    const normalized = message.toLowerCase();
-    return (/\b(company brain|company memory|workspace brain|organizational memory|my memory|our memory)\b/.test(
-      normalized,
-    ) && /\b(add|attach|remember|store|save|ingest|import)\b/.test(normalized));
-  }
-
-  private isEventPrepQuery(message: string): boolean {
-    return /\b(?:prep(?:are)? me for|brief me for|get me ready for)\b/i.test(message);
-  }
-
-  private isRoutinePreviewQuery(message: string): boolean {
-    const normalized = message.toLowerCase();
-    const isTryNow =
-      /\brun this once now\b/.test(normalized) &&
-      /\bdo not create a schedule or routine\b/.test(normalized);
-    return isTryNow || /\bthis is a follow-up reminder\b/.test(normalized);
+    return shouldRequireToolCallForPlan(message, plan, tools);
   }
 
   private shouldRestrictToWarmStart(_message: string, routeReason: string): boolean {
-    return routeReason.startsWith('rule:routine_preview');
+    return shouldRestrictToWarmStart(_message, routeReason);
   }
 
-  private hasExclusiveIntentThatBeatsEventPrep(
-    signals: IntentSignalSet,
-    message: string,
-  ): boolean {
-    return (
-      signals.hasVercel ||
-      signals.hasGithub ||
-      signals.hasPosthog ||
-      signals.hasNotion ||
-      signals.hasSlack ||
-      signals.hasCodeWork ||
-      signals.hasTaskMutation ||
-      signals.hasOrgOverview ||
-      signals.hasTicketWrite ||
-      /\b(?:creating|adding|updating|assigning|implementing)\b/i.test(message) ||
-      this.isCompanyBrainIngestionQuery(message)
-    );
-  }
-
-  private async planToolsForMessage(
+  private planToolsForMessage(
     message: string,
     conversationScope: ConversationScopeMemory,
     allTools: Record<string, ToolDefinition>,
-    mentionedIntegrations: IntegrationMentionProvider[] = [],
+    mentionedIntegrations?: IntegrationMentionProvider[],
     browserCapability?: BrowserCapability,
-    options: { coreRoutingAllowed?: boolean } = {},
+    options?: { coreRoutingAllowed?: boolean },
   ): Promise<RoutedMessagePlan> {
-    const browserPlan = browserCapability
-      ? this.planBrowserRoute(
-          message,
-          conversationScope,
-          allTools,
-          browserCapability,
-          mentionedIntegrations,
-        )
-      : null;
-    if (browserPlan) {
-      return this.withNotifyUserWarmStart(browserPlan, allTools);
-    }
-
-    // Briefings keep their fixed toolsets; every other turn starts from the
-    // core set when the model is trusted to pick its own tools.
-    if (
-      options.coreRoutingAllowed &&
-      chatRoutingMode() === 'core' &&
-      !this.isBriefingQuery(message, conversationScope)
-    ) {
-      return this.withNotifyUserWarmStart(
-        this.planCoreRoute(allTools, mentionedIntegrations),
-        allTools,
-      );
-    }
-
-    let { intent, primaryIntent, candidateIntents, maxSteps, routeReason, detail } =
-      await this.inferIntentFromMessage(message, conversationScope);
-    const mentionedIntents = this.getMentionedIntents(mentionedIntegrations);
-
-    if (mentionedIntents.length > 0) {
-      const baseCandidates =
-        candidateIntents.length > 0
-          ? candidateIntents
-          : primaryIntent !== 'general'
-            ? [primaryIntent]
-            : [];
-      candidateIntents = this.mergeIntentCandidates(baseCandidates, mentionedIntents);
-      if (primaryIntent === 'general' || baseCandidates.length === 0) {
-        primaryIntent = mentionedIntents[0];
-        intent = primaryIntent;
-      }
-      if (
-        candidateIntents.length > 1 ||
-        primaryIntent === 'vercel' ||
-        primaryIntent === 'posthog'
-      ) {
-        maxSteps = Math.max(maxSteps, 4);
-      }
-      routeReason = `${routeReason}+provider_mentions:${mentionedIntegrations.join('|')}`;
-      detail = `${detail}, mentionedIntegrations=${mentionedIntegrations.join('|')}`;
-    }
-
-    const eligibleTools = this.getToolsForCandidateIntents(
-      candidateIntents,
-      primaryIntent,
-      allTools,
-    );
-    // Dynamic tool loading: the warm-start set is simply the candidate intents'
-    // tool groups. We intentionally no longer run the LLM tool-picker or the
-    // per-domain regex routing to pre-prune within a domain — the model expands
-    // beyond the warm-start on demand via the search_tools/load_tools meta-tools,
-    // so over-pruning here can no longer make a capability unreachable.
-    const tools =
-      this.isCompanyBrainIngestionQuery(message) && eligibleTools.prepareCompanyBrainIngestion
-        ? this.pickToolsByNames(['prepareCompanyBrainIngestion'], eligibleTools)
-        : routeReason.startsWith('rule:event_prep') ||
-            routeReason.startsWith('rule:routine_preview')
-          ? this.pickToolsByNames(
-              [
-                ...EVENT_PREP_WARM_START_TOOLS,
-                // Briefs read the user's Linear issues; they never change them.
-                ...this.connectorToolNames(eligibleTools).filter(
-                  (name) => !isConnectorWriteToolName(name),
-                ),
-              ],
-              eligibleTools,
-            )
-          : eligibleTools;
-    const eligibleToolNames = Object.keys(tools);
-    const openGeneral = primaryIntent === 'general' && candidateIntents.length === 0;
-    const coreReadTools = CORE_READ_WARM_START_TOOLS.filter((name) => name in allTools);
-    const selectedTools = openGeneral ? coreReadTools.filter((name) => name in tools) : eligibleToolNames;
-
-    const mutationRiskSummary = getMutationToolsInPlan(selectedTools);
-
-    return this.withNotifyUserWarmStart(
-      {
-        intent,
-        primaryIntent,
-        candidateIntents,
-        maxSteps,
-        routeReason,
-        retryMode: 'none',
-        eligibleToolNames,
-        selectedTools,
-        tools,
-        detail:
-          `${detail}, eligibleToolCount=${eligibleToolNames.length}, ` +
-          `eligibleTools=${eligibleToolNames.join('|')}, ` +
-          `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
-        mutationRiskSummary,
-      },
-      allTools,
-    );
-  }
-
-  /**
-   * Event prep ("prep me for <event>") and routine previews, the two requests
-   * that keep a fixed briefing toolset in every routing mode. Same test as the
-   * rule:event_prep and rule:routine_preview routes in inferIntentFromMessage.
-   */
-  private isBriefingQuery(message: string, conversationScope: ConversationScopeMemory): boolean {
-    if (this.isRoutinePreviewQuery(message)) return true;
-    const signals = this.getIntentSignals(message, conversationScope);
-    return signals.hasEventPrep && !this.hasExclusiveIntentThatBeatsEventPrep(signals, message);
-  }
-
-  /**
-   * The plan for a turn in `core` routing mode: the same starting tools for
-   * every message, plus the tools of any integration the user @-mentioned.
-   * The message text is not read.
-   */
-  private planCoreRoute(
-    allTools: Record<string, ToolDefinition>,
-    mentionedIntegrations: IntegrationMentionProvider[],
-  ): RoutedMessagePlan {
-    const mentionedIntents = this.getMentionedIntents(mentionedIntegrations);
-    const warmStart = new Set<string>(CORE_WARM_START_TOOLS);
-    for (const intent of mentionedIntents) {
-      for (const name of TOOL_GROUPS[intent] ?? []) warmStart.add(name);
-      if (intent === 'task') {
-        for (const name of this.connectorToolNames(allTools)) warmStart.add(name);
-      }
-    }
-    // Runs that may message the user must not have to look for the tool
-    // (withNotifyUserWarmStart leaves a plan alone once its tools include it).
-    warmStart.add(NOTIFY_USER_TOOL_NAME);
-    const selectedTools = [...warmStart].filter((name) => name in allTools);
-    const eligibleToolNames = Object.keys(allTools);
-    const routeReason =
-      mentionedIntegrations.length > 0
-        ? `${CORE_ROUTE_REASON}+provider_mentions:${mentionedIntegrations.join('|')}`
-        : CORE_ROUTE_REASON;
-
-    return {
-      intent: 'general',
-      primaryIntent: 'general',
-      candidateIntents: mentionedIntents,
-      maxSteps: CORE_MAX_STEPS,
-      routeReason,
-      retryMode: 'none',
-      eligibleToolNames,
-      selectedTools,
-      tools: allTools,
-      detail:
-        `intent=general, primaryIntent=general, routeReason=${routeReason}, ` +
-        `candidates=${mentionedIntents.join('|') || 'none'}, maxSteps=${CORE_MAX_STEPS}, ` +
-        `eligibleToolCount=${eligibleToolNames.length}, ` +
-        `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
-      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
-    };
-  }
-
-  /**
-   * notifyUser is only built for runs that may message the user (see
-   * offersNotifyUser); when it is, it must not wait behind load_tools, on any
-   * route, so its prompt section always comes with it.
-   */
-  private withNotifyUserWarmStart(
-    plan: RoutedMessagePlan,
-    allTools: Record<string, ToolDefinition>,
-  ): RoutedMessagePlan {
-    const notifyUserTool = allTools[NOTIFY_USER_TOOL_NAME];
-    if (!notifyUserTool || plan.tools[NOTIFY_USER_TOOL_NAME]) return plan;
-    const tools = { ...plan.tools, [NOTIFY_USER_TOOL_NAME]: notifyUserTool };
-    const selectedTools = Object.keys(tools);
-    return {
-      ...plan,
-      routeReason: `${plan.routeReason}+rule:notify_user`,
-      eligibleToolNames: selectedTools,
-      selectedTools,
-      tools,
-      detail: `${plan.detail}, notifyUser=warm_start`,
-      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
-    };
-  }
-
-  /**
-   * Browser agent routing. Runs before the regex/LLM router: when the desktop
-   * has a browser and the message is about a page, form, or URL, the turn gets
-   * the browser tools plus the context tools that answer form questions.
-   * @-mentions and other integrations win unless the page is named explicitly.
-   */
-  private planBrowserRoute(
-    message: string,
-    conversationScope: ConversationScopeMemory,
-    allTools: Record<string, ToolDefinition>,
-    browserCapability: BrowserCapability,
-    mentionedIntegrations: IntegrationMentionProvider[],
-  ): RoutedMessagePlan | null {
-    // Message text only: scoped hints from earlier turns must not veto a
-    // browser follow-up.
-    const signals = this.getIntentSignals(message, {});
-    const hasOtherDomainSignal =
-      signals.hasVercel ||
-      signals.hasGithub ||
-      signals.hasPosthog ||
-      signals.hasNotion ||
-      signals.hasCalendar ||
-      signals.hasTask ||
-      signals.hasSlack ||
-      signals.hasMeeting ||
-      signals.hasOrgOverview ||
-      signals.hasEventPrep;
-    const routeReason = matchBrowserIntent(message, browserCapability, {
-      hasOtherDomainSignal,
-      hasIntegrationMention: mentionedIntegrations.length > 0,
-      lastIntentWasBrowser: conversationScope.lastIntent === 'browser',
-    });
-    if (!routeReason) {
-      return null;
-    }
-
-    const tools = this.pickToolsByNames(TOOL_GROUPS.browser, allTools);
-    if (!Object.keys(tools).some((name) => BROWSER_TOOL_NAME_SET.has(name))) {
-      return null;
-    }
-    const selectedTools = Object.keys(tools);
-    return {
-      intent: 'browser',
-      primaryIntent: 'browser',
-      candidateIntents: ['browser'],
-      maxSteps: BROWSER_INTENT_MAX_STEPS,
-      routeReason,
-      retryMode: 'none',
-      eligibleToolNames: selectedTools,
-      selectedTools,
-      tools,
-      detail:
-        `intent=browser, primaryIntent=browser, routeReason=${routeReason}, candidates=browser, ` +
-        `maxSteps=${BROWSER_INTENT_MAX_STEPS}, eligibleToolCount=${selectedTools.length}, ` +
-        `eligibleTools=${selectedTools.join('|')}, toolCount=${selectedTools.length}, ` +
-        `selectedTools=${selectedTools.join('|')}`,
-      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
-    };
+    return planToolsForMessage(this, message, conversationScope, allTools, mentionedIntegrations, browserCapability, options);
   }
 
   /**
@@ -1383,52 +718,6 @@ export class ChatService {
         'Never tell the user a capability is unavailable without calling `search_tools` first. ' +
         'Only connected, permitted tools are discoverable.',
     ].join('\n');
-  }
-
-  private getMentionedIntents(mentions: IntegrationMentionProvider[]): ChatIntent[] {
-    const intents: ChatIntent[] = [];
-    const add = (intent: ChatIntent) => {
-      if (!intents.includes(intent)) intents.push(intent);
-    };
-
-    for (const mention of mentions) {
-      switch (mention) {
-        case 'google_calendar':
-        case 'outlook_calendar':
-          add('calendar');
-          break;
-        case 'linear':
-          add('task');
-          break;
-        case 'slack':
-          add('slack');
-          break;
-        case 'vercel':
-          add('vercel');
-          break;
-        case 'posthog':
-          add('posthog');
-          break;
-        case 'notion':
-          add('notion');
-          break;
-        case 'github':
-          add('github');
-          break;
-      }
-    }
-
-    return intents;
-  }
-
-  private mergeIntentCandidates(base: ChatIntent[], additions: ChatIntent[]): ChatIntent[] {
-    const merged: ChatIntent[] = [];
-    for (const intent of [...base, ...additions]) {
-      if (intent !== 'general' && !merged.includes(intent)) {
-        merged.push(intent);
-      }
-    }
-    return merged;
   }
 
   public buildUiToolResult(toolName: string, result: unknown): Record<string, unknown> {
@@ -1847,7 +1136,7 @@ export class ChatService {
       { coreRoutingAllowed: true },
     );
     const effectiveRoutedPlan = replayOptions?.intent
-      ? this.applyReplayIntentOverride(routedPlan, replayOptions.intent, allToolsForRouting)
+      ? applyReplayIntentOverride(this, routedPlan, replayOptions.intent, allToolsForRouting)
       : routedPlan;
     conversationScope = await this.mergeAndSaveConversationScope(
       conversationId,
@@ -2556,7 +1845,7 @@ export class ChatService {
               success: !result.error,
             });
             unavailableToolName =
-              unavailableToolName || this.getUnavailableToolName(result.error, toolName);
+              unavailableToolName || getUnavailableToolName(result.error, toolName);
             pendingToolArgs.delete(event.toolResult.id);
             // Record the tool result as evidence on the run
             await this.appendEvidenceItemsToRun(
@@ -3355,7 +2644,7 @@ export class ChatService {
               success: !result.error,
             });
             unavailableToolName =
-              unavailableToolName || this.getUnavailableToolName(result.error, toolName);
+              unavailableToolName || getUnavailableToolName(result.error, toolName);
             pendingToolArgs.delete(event.toolResult.id);
             // Update the conversation scope from the tool result
             conversationScope = await this.mergeAndSaveConversationScope(
@@ -3892,31 +3181,6 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     conversationId: string,
   ): Promise<ConversationScopeMemory> {
     return getConversationScopeMemory(this, conversationId);
-  }
-
-  private applyReplayIntentOverride(
-    plan: RoutedMessagePlan,
-    forcedIntent: ChatIntent,
-    allTools: Record<string, ToolDefinition>,
-  ): RoutedMessagePlan {
-    const forcedTools = this.getToolsForIntent(forcedIntent, allTools);
-    const selectedTools = Object.keys(forcedTools);
-
-    return {
-      ...plan,
-      intent: forcedIntent,
-      primaryIntent: forcedIntent,
-      candidateIntents: [forcedIntent],
-      routeReason: `replay_intent_override:${forcedIntent}`,
-      eligibleToolNames: selectedTools,
-      selectedTools,
-      tools: forcedTools,
-      detail:
-        `intent=${forcedIntent}, primaryIntent=${forcedIntent}, routeReason=replay_intent_override:${forcedIntent}, ` +
-        `eligibleToolCount=${selectedTools.length}, eligibleTools=${selectedTools.join('|')}, ` +
-        `toolCount=${selectedTools.length}, selectedTools=${selectedTools.join('|')}`,
-      mutationRiskSummary: getMutationToolsInPlan(selectedTools),
-    };
   }
 
   mergeAndSaveConversationScope(
@@ -4994,171 +4258,8 @@ ${entries.join('\n')}`;
     return formatSlackConnectionError(error);
   }
 
-  /**
-   * Intent Classification
-   * Uses Fast LLM (GPT-5.4 Mini) to:
-   * - Classify intent (calendar, meeting, task, slack, insights, general)
-   * - Determine maxSteps based on complexity
-   * Returns: { isCasual, intent, maxSteps }
-   */
-  private async classifyMessage(
-    message: string,
-  ): Promise<{ isCasual: boolean; intent: ChatIntent; maxSteps: number }> {
-    const classifyPrompt = `Analyze this user message and respond with JSON:
-{
-  "isCasual": true/false,
-  "intent": "calendar" | "meeting" | "task" | "slack" | "vercel" | "posthog" | "notion" | "web" | "artifact" | "insights" | "general"
-}
-
-Rules:
-- isCasual: true if it's a greeting (hey, hi, hello, wassup, what's up), acknowledgment (thanks, ok, sure), or casual chat (no work-related question)
-- intent: Only classify if NOT casual. Categories:
-  - calendar: Schedule, meetings today, upcoming events, free time, creating/changing calendar events, Calendly/Cal.com scheduling links and bookings
-  - meeting: Meeting notes, transcripts, summaries, what was discussed, company-brain imports/search
-  - task: Explicit tasks, todos, Linear issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign/implement tasks, fix code, add CI/typecheck, refactor, ship a change, or open a PR. Do NOT use task for broad org/workplace catch-up questions.
-  - slack: Slack messages, channels, conversations
-  - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
-  - posthog: Product analytics, funnels, dashboards, insights, HogQL, web analytics, error tracking, LLM costs in PostHog
-  - notion: Notion pages, docs, wikis, Notion databases; reading, creating, or updating Notion content
-  - web: Current events, news, public documentation, prices, or anything on the public internet outside the user's workspace
-  - artifact: The user wants a file made: a PDF, Word document, HTML page, one-pager, report to download or print, poster, or an image/picture/illustration.
-  - insights: Product feedback, user feedback, what to build, recommendations
-  - general: Unclear, multiple categories, or broad org/workplace status questions such as "what's going on at my org", "catch me up", or "status of the workspace"
-- Broad org overview / catch-me-up questions that could span meetings, calendar, and tasks must be classified as general, not task.
-- If the user is explicitly asking to create, update, assign, or confirm a task, classify as task even when the task title or description mentions another domain such as Vercel, Slack, meetings, billing, deployments, APIs, or logs.
-- Mentions of another domain inside task content describe what the task is about. They do not automatically make the request belong to that domain.
-- If the user asks for a file or image to be made ("make me a PDF of…", "turn this into a doc", "draw…"), classify as artifact even when the content comes from meetings, tasks, or other domains.
-
-Message: "${message}"
-
-Respond with ONLY valid JSON:`;
-
-    try {
-      const response = await this.aiService.generateChatText({
-        model: FAST_CLASSIFY_MODEL,
-        messages: [{ role: 'user', content: classifyPrompt }],
-        // A one-word label needs no thinking; at the default effort this call
-        // alone took ~3s before every unmatched request.
-        providerOptions: FAST_REASONING_OPTIONS,
-      });
-
-      // Parse JSON response - handle markdown code blocks if present
-      const trimmed = response.trim();
-      // Extract JSON if wrapped in markdown code blocks
-      const jsonMatch =
-        trimmed.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/) || trimmed.match(/(\{[\s\S]*\})/);
-      const jsonStr = jsonMatch ? jsonMatch[1] : trimmed;
-
-      const parsed = JSON.parse(jsonStr) as {
-        isCasual?: boolean;
-        intent?: string;
-      };
-
-      const isCasual = parsed.isCasual === true;
-      const intentStr = (parsed.intent || 'general').toLowerCase() as ChatIntent;
-      const validIntents: ChatIntent[] = [
-        'calendar',
-        'meeting',
-        'task',
-        'slack',
-        'vercel',
-        'github',
-        'posthog',
-        'notion',
-        'web',
-        'artifact',
-        'insights',
-        'general',
-      ];
-
-      const intent = validIntents.includes(intentStr) ? intentStr : 'general';
-      const maxSteps =
-        intent === 'task'
-          ? 5
-          : intent === 'general' ||
-              intent === 'artifact' ||
-              intent === 'vercel' ||
-              intent === 'github' ||
-              intent === 'posthog' ||
-              intent === 'notion' ||
-              intent === 'web'
-            ? 4
-            : 2;
-
-      this.logger.debug(
-        `[Chat] Classification: isCasual=${isCasual}, intent=${intent}, maxSteps=${maxSteps}`,
-      );
-
-      return { isCasual, intent, maxSteps };
-    } catch (error) {
-      this.logger.warn(`Message classification failed: ${error}, falling back to general`);
-      const isCasual = getInstantCasualResponse(message, null) !== null;
-      return {
-        isCasual,
-        intent: 'general',
-        maxSteps: 4,
-      };
-    }
-  }
-
-  /**
-   * Step 3: Filter Tools by Intent Type
-   * Routes to specific tool groups based on intent:
-   * - calendar: 2 tools
-   * - meeting: 4 tools
-   * - task: task/list/create/update flows
-   * - slack: 8 tools
-   * - insights: 6 tools
-   * - general: all available tools
-   */
-  private connectorToolNames(allTools: Record<string, ToolDefinition>): string[] {
-    return Object.keys(allTools).filter((name) => isConnectorToolName(name));
-  }
-
-  private getToolsForIntent(
-    intent: ChatIntent,
-    allTools: Record<string, ToolDefinition>,
-  ): Record<string, ToolDefinition> {
-    const toolNames = TOOL_GROUPS[intent];
-
-    // If general or empty, return all tools
-    if (!toolNames || toolNames.length === 0) {
-      this.logger.log(`[Chat] Intent: ${intent}, using all ${Object.keys(allTools).length} tools`);
-      return allTools;
-    }
-
-    const filtered: Record<string, ToolDefinition> = {};
-    for (const name of toolNames) {
-      if (allTools[name]) {
-        filtered[name] = allTools[name];
-      }
-    }
-    // Tasks live in the user's Linear connector, so a task turn starts with its tools.
-    if (intent === 'task') {
-      for (const name of this.connectorToolNames(allTools)) filtered[name] = allTools[name];
-    }
-
-    this.logger.log(
-      `[Chat] Intent: ${intent}, using ${Object.keys(filtered).length} tools (${toolNames.join(', ')})`,
-    );
-    return filtered;
-  }
-
   private buildRetrySystemNote(unavailableToolName: string): string {
     return `\n\nRETRY INSTRUCTION:\nThe previous routing was too narrow and excluded the tool "${unavailableToolName}". Use only the tools currently available in this request. Do not reference or call tools that are not present in the tool list.`;
-  }
-
-  private getUnavailableToolName(errorValue: unknown, toolName?: string): string | undefined {
-    if (typeof errorValue !== 'string') {
-      return undefined;
-    }
-
-    if (!/unavailable tool/i.test(errorValue)) {
-      return undefined;
-    }
-
-    const matchedTool = errorValue.match(/unavailable tool ['"]([^'"]+)['"]/i)?.[1];
-    return matchedTool || toolName;
   }
 
   private resolveMaxStepsForMessage(
@@ -5167,35 +4268,7 @@ Respond with ONLY valid JSON:`;
     defaultMaxSteps: number,
     tools: Record<string, ToolDefinition>,
   ): number {
-    if (intent === 'posthog') {
-      return Math.max(defaultMaxSteps, 4);
-    }
-
-    if (intent !== 'vercel') {
-      return defaultMaxSteps;
-    }
-
-    const selectedToolNames = Object.keys(tools);
-    const billingOnly =
-      selectedToolNames.length > 0 &&
-      selectedToolNames.every(
-        (name) =>
-          name === 'getVercelBillingCharges' ||
-          name === 'summarizeVercelBilling' ||
-          name === 'findVercelBillingOptimizationGaps',
-      );
-
-    if (billingOnly || this.isVercelBillingQuery(message)) {
-      return Math.min(defaultMaxSteps, 3);
-    }
-
-    return defaultMaxSteps;
-  }
-
-  private isVercelBillingQuery(message: string): boolean {
-    return /billing|cost|usage|spend|charge|finops|invoice|cost\s+driver|primary\s+driver|optimi[sz]e\s+cost|cost\s+breakdown|reduce\s+spend|billing\s+gap|map\s+.*cost/i.test(
-      message.toLowerCase(),
-    );
+    return resolveMaxStepsForMessage(message, intent, defaultMaxSteps, tools);
   }
 
   /**
