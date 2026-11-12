@@ -4,6 +4,8 @@
  * to discover it with tool calls or guess. Built only from facts the service
  * already holds for the request; anything it can't know is left out.
  */
+import { STOP_OR_STEER_RULE } from './mac-agent-rules';
+
 export interface ChatEnvironmentFacts {
   /** Every tool registered for this request, active or not. */
   toolNames: readonly string[];
@@ -87,7 +89,7 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
     lines.push(
       `- Mac: online${agents ? `, with ${agents}` : ''}. Work in an app on the Mac, or in code, goes to delegateToAgent.` +
         (projects ? ` Projects there: ${projects}.` : '') +
-        ' While a job runs there, "stop", "cancel" or "drop it" ends the job (stopAgentJob). When the user wants one part of the work stopped or changed ("stop looking for X", "no, I meant Y"), that is a correction: pass it on with steerAgentJob, in their words plus what they meant if their words alone would not be clear to the agent, so it carries on with the task.',
+        ` While a job runs there: ${STOP_OR_STEER_RULE}`,
     );
   } else if (facts.mac === null) {
     // Offline, or online with no agent signed in: the service can't tell which.
@@ -127,7 +129,9 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
     lines.push('- GitHub: its tools say whether the user has connected it.');
   }
   lines.push(
-    '- Slack can never be read or searched from here, connected or not: only a message can be sent. When they ask you to check, read or search Slack, say so in one sentence straight away, with no tool call and no search for a Slack tool, and offer to work from messages they paste.',
+    `- Slack can never be read or searched from here, connected or not: only a message can be sent. When asked to check, read or search Slack, say so in one sentence straight away, with no tool call and no search for a Slack tool${
+      facts.unattended ? '.' : ', and offer to work from messages they paste.'
+    }`,
     '- Meetings recorded in Collabute, the calendar and the company brain are always reachable through their tools; a tool says so when a calendar or app still needs connecting.',
   );
 

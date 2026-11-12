@@ -1,5 +1,6 @@
 import type { AgentJobRecord } from '../database/schema/agent-jobs';
 import type { MacAgentsPresence } from './client-tools/mac-agents.service';
+import { STOP_OR_STEER_RULE } from './mac-agent-rules';
 import { buildMacAgentTools, macAgentsPrompt } from './mac-agent-tools';
 
 const userContext = {
@@ -176,11 +177,16 @@ describe('macAgentsPrompt', () => {
     expect(prompt).toContain('steerAgentJob');
   });
 
-  it('sends a correction that says "stop" to the running agent, not to stopAgentJob', () => {
+  it('tells a plain stop from a correction that says "stop"', () => {
     const prompt = macAgentsPrompt([record({ id: 'job-1', status: 'running', title: 'Install' })]);
-    expect(prompt).toContain('A correction is steering, even when it says "stop"');
-    expect(prompt).toContain('carry on with the original task');
-    expect(prompt).not.toContain('"stop" or "cancel" to stopAgentJob');
+    expect(prompt).toContain(STOP_OR_STEER_RULE);
+    // Plain stops end the run; a correction that says what to do instead steers it.
+    expect(STOP_OR_STEER_RULE).toMatch(/"stop it", "cancel".*that is stopAgentJob/);
+    expect(STOP_OR_STEER_RULE).toMatch(/"stop the search, opus 5\.5 is the model".*steerAgentJob/);
+    expect(STOP_OR_STEER_RULE).toContain(
+      'if the message also says what is meant or what to do instead',
+    );
+    expect(STOP_OR_STEER_RULE).toContain('carry on with the original task');
   });
 });
 

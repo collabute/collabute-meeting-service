@@ -53,6 +53,13 @@ describe('buildChatEnvironmentSection', () => {
     );
   });
 
+  it('offers to read pasted Slack messages only when someone is there to paste them', () => {
+    expect(buildChatEnvironmentSection(facts({}))).toContain('messages they paste');
+    expect(buildChatEnvironmentSection(facts({ unattended: true }))).not.toContain(
+      'messages they paste',
+    );
+  });
+
   it('describes the browser the model can drive', () => {
     expect(buildChatEnvironmentSection(facts({ browser: 'chrome' }))).toContain(
       "the user's own Chrome is connected",

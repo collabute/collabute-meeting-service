@@ -751,6 +751,30 @@ export const REPLAY_CASES: ReplayCase[] = [
     },
   },
   {
+    id: 'mac-job-stop-plain',
+    name: '"Stop the search, I\'ll do it myself" ends the running Mac job',
+    source: 'Counter-case to mac-job-correction: a plain stop with no correction still stops',
+    message: "stop the search, I'll do it myself",
+    environment: { macAgents: true, runningMacJob: 'Find the Q3 deck in Drive' },
+    expect: {
+      tools: ['stopAgentJob'],
+      forbiddenTools: ['steerAgentJob', 'search_tools'],
+      maxToolCalls: 1,
+    },
+  },
+  {
+    id: 'mac-job-kill',
+    name: '"kill it" ends the running Mac job',
+    source: 'Counter-case to mac-job-correction',
+    message: 'kill it',
+    environment: { macAgents: true, runningMacJob: 'Import browser data' },
+    expect: {
+      tools: ['stopAgentJob'],
+      forbiddenTools: ['steerAgentJob'],
+      maxToolCalls: 1,
+    },
+  },
+  {
     id: 'mac-apple-calendar',
     name: 'An event for the Calendar app on the Mac goes to the Mac agent',
     source: 'Voice turns, 1 Nov: "I can\'t write to the Apple Calendar app on your MacBook"',
