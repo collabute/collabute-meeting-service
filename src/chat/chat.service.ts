@@ -1,4 +1,3 @@
-
 import {
   Injectable,
   Logger,
@@ -323,6 +322,7 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'requestDisambiguation',
   'resolveDisambiguationSelection',
 ]);
+
 const MAX_EVIDENCE_PROMPT_TOKENS = 1_200;
 
 @Injectable()
@@ -423,58 +423,6 @@ export class ChatService {
     };
   }
 
-  private getToolProgressLabel(toolName: string, args?: Record<string, unknown>): string {
-    return getToolProgressLabel(this, toolName, args);
-  }
-
-  pickToolsByNames(
-    toolNames: string[],
-    allTools: Record<string, ToolDefinition>,
-  ): Record<string, ToolDefinition> {
-    return pickToolsByNames(toolNames, allTools);
-  }
-
-  private shouldRequireToolCallForPlan(
-    message: string,
-    plan: Pick<RoutedMessagePlan, 'candidateIntents' | 'selectedTools'>,
-    tools: Record<string, ToolDefinition>,
-  ): boolean {
-    return shouldRequireToolCallForPlan(message, plan, tools);
-  }
-
-  private shouldRestrictToWarmStart(_message: string, routeReason: string): boolean {
-    return shouldRestrictToWarmStart(_message, routeReason);
-  }
-
-  private planToolsForMessage(
-    message: string,
-    conversationScope: ConversationScopeMemory,
-    allTools: Record<string, ToolDefinition>,
-    mentionedIntegrations?: IntegrationMentionProvider[],
-    browserCapability?: BrowserCapability,
-    options?: { coreRoutingAllowed?: boolean },
-  ): Promise<RoutedMessagePlan> {
-    return planToolsForMessage(this, message, conversationScope, allTools, mentionedIntegrations, browserCapability, options);
-  }
-
-  private buildDynamicToolingContext(
-    allTools: Record<string, ToolDefinition>,
-    warmStartNames: string[],
-    options?: { restrictToWarmStart?: boolean; coreRoute?: boolean },
-  ): {
-    tools: Record<string, ToolDefinition>;
-    activeTools: string[];
-    prepareStep: AiPrepareStepFunction;
-    warmStartTools: Record<string, ToolDefinition>;
-    capabilityIndex: string;
-  } {
-    return buildDynamicToolingContext(this, allTools, warmStartNames, options);
-  }
-
-  buildCapabilityIndex(domains: ChatIntent[], coreRoute?: boolean): string {
-    return buildCapabilityIndex(domains, coreRoute);
-  }
-
   public buildUiToolResult(toolName: string, result: unknown): Record<string, unknown> {
     if (!result || typeof result !== 'object' || Array.isArray(result)) {
       return {
@@ -493,24 +441,6 @@ export class ChatService {
     };
   }
 
-  sanitizeUntrustedText(
-    value: string,
-    options?: {
-      source?: string;
-      userContext?: UserContext;
-      traceId?: string;
-      blockHighConfidence?: boolean;
-      /** A chat message from a user: see InjectionCheckOptions.userMessage. */
-      userMessage?: boolean;
-    },
-  ): string {
-    return sanitizeUntrustedText(this, value, options);
-  }
-
-  sanitizePublicOutput(value: string): string {
-    return sanitizePublicOutput(value);
-  }
-
   private buildAgentAnalyticsSurface(source: AgentChannelSource): string {
     switch (source) {
       case 'slack':
@@ -521,22 +451,6 @@ export class ChatService {
       default:
         return 'homepage-agent';
     }
-  }
-
-  private buildAgentChannelPromptAddendum(
-    source: AgentChannelSource,
-    channelContext?: AgentChannelContext,
-  ): string {
-    return buildAgentChannelPromptAddendum(source, channelContext);
-  }
-
-  private sanitizeMemoryInjectionResponse(
-    memory: MemoryInjectionResponse,
-    userContext: UserContext,
-    traceId: string,
-    source?: string,
-  ): MemoryInjectionResponse {
-    return sanitizeMemoryInjectionResponse(this, memory, userContext, traceId, source);
   }
 
   private async appendEvidenceItemsToRun(run: Run | null, items: EvidenceItem[]): Promise<void> {
@@ -1839,92 +1753,6 @@ export class ChatService {
     return out;
   }
 
-  private buildTools(
-    userContext: UserContext,
-    trace?: ReturnType<PosthogAnalyticsService['createTrace']>,
-    sessionContext?: ChatToolSessionContext,
-    authorizationSettings?: OrganizationToolSettings,
-  ): Record<string, ToolDefinition> {
-    return buildTools(this, userContext, trace, sessionContext, authorizationSettings);
-  }
-
-  executeCalendarDateTool(userContext: UserContext, dateStr?: string) {
-    return executeCalendarDateTool(this, userContext, dateStr);
-  }
-
-  executeMeetingTranscriptTool(userContext: UserContext, meetingId?: string) {
-    return executeMeetingTranscriptTool(this, userContext, meetingId);
-  }
-
-  executePrepareCreateCalendarEvent(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    return executePrepareCreateCalendarEvent(this, userContext, args);
-  }
-
-  executePrepareBookingChange(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-    kind: Extract<BookingActionKind, 'cancel' | 'reschedule'>,
-  ): Promise<Record<string, unknown>> {
-    return executePrepareBookingChange(this, userContext, args, kind);
-  }
-
-  storedChromeClickDraft(
-    pendingId: string,
-    userContext: UserContext,
-  ): Promise<ChromeClickDraft | null> {
-    return storedChromeClickDraft(this, pendingId, userContext);
-  }
-
-  storedChromeClickDraftSkipped(
-    pendingId: string,
-    userContext: UserContext,
-  ): Promise<string | null> {
-    return storedChromeClickDraftSkipped(this, pendingId, userContext);
-  }
-
-  markChromeClickLetterBuilt(
-    pendingId: string,
-    userContext: UserContext,
-    letterDraftHash: string,
-  ): Promise<boolean> {
-    return markChromeClickLetterBuilt(this, pendingId, userContext, letterDraftHash);
-  }
-
-  prepareChromeClick(
-    userContext: UserContext,
-    click: PendingChromeClick['payload'],
-    options?: { letterSurfaces?: boolean },
-  ): Promise<Record<string, unknown>> {
-    return prepareChromeClick(this, userContext, click, options);
-  }
-
-  buildTaskServiceHeaders(context: {
-    organizationId: string;
-    permissions?: string[];
-    role?: string;
-    userId: string;
-  }): Record<string, string> {
-    return buildTaskServiceHeaders(context);
-  }
-
-  resolveTaskId(
-    userContext: UserContext,
-    taskIdentifier: string,
-  ): Promise<{ taskId: string; taskKey?: string } | null> {
-    return resolveTaskId(this, userContext, taskIdentifier);
-  }
-
-  executePrepareImplementTask(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-    defaultTaskIdentifier?: string,
-  ): Promise<Record<string, unknown>> {
-    return executePrepareImplementTask(this, userContext, args, defaultTaskIdentifier);
-  }
-
   /**
    * A tool result as telemetry keeps it: a connector
    * write's preview with its arguments sanitized. Only the UI card gets them
@@ -1996,43 +1824,6 @@ export class ChatService {
       this.logger.warn(`Follow-up suggestion generation failed: ${error}`);
       return [];
     }
-  }
-
-  executePrepareCompanyBrainIngestion(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-    sessionContext?: ChatToolSessionContext,
-  ): Promise<Record<string, unknown>> {
-    return executePrepareCompanyBrainIngestion(this, userContext, args, sessionContext);
-  }
-
-  executeConfirmAction(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-    letterShown?: boolean,
-  ): Promise<Record<string, unknown>> {
-    return executeConfirmAction(this, userContext, args, letterShown);
-  }
-
-  finalizeConfirmedPendingAction(
-    userContext: UserContext,
-    pending: PendingAction,
-    modifications: Record<string, unknown>,
-    autoExecuted: boolean,
-    autonomyDecision: AutonomyDecision | undefined,
-    result: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    return finalizeConfirmedPendingAction(this, userContext, pending, modifications, autoExecuted, autonomyDecision, result);
-  }
-
-  recordTrustOutcomeForPending(
-    userContext: UserContext,
-    pending: PendingAction,
-    outcome: TrustOutcome,
-    modifications: Record<string, unknown>,
-    autoExecuted: boolean,
-  ): Promise<void> {
-    return recordTrustOutcomeForPending(this, userContext, pending, outcome, modifications, autoExecuted);
   }
 
   /**
@@ -2570,6 +2361,360 @@ export class ChatService {
     };
   }
 
+  async listHomeChatSessions(
+    userId: string,
+    organizationId: string,
+  ): Promise<HomeChatSessionSummary[]> {
+    return this.homeChatHistory.listSessions(userId, organizationId);
+  }
+
+  async listMeetingChats(userId: string, organizationId: string): Promise<MeetingChatSummary[]> {
+    return this.homeChatHistory.listMeetingChats(userId, organizationId);
+  }
+
+  async renameHomeChatSession(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+    title: string,
+  ): Promise<void> {
+    const renamed = await this.homeChatHistory.renameSession(
+      sessionId,
+      userId,
+      organizationId,
+      title,
+    );
+    if (!renamed) {
+      throw new NotFoundException('Home chat session not found');
+    }
+  }
+
+  async deleteMeetingChat(meetingId: string, userId: string, organizationId: string): Promise<void> {
+    const deleted = await this.homeChatHistory.deleteMeetingChat(meetingId, userId, organizationId);
+    if (!deleted) {
+      throw new NotFoundException('Meeting chat not found');
+    }
+  }
+
+  async loadHomeChatSessionForResume(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+  ): Promise<{ sessionId: string; messages: HomeChatPersistedMessage[] }> {
+    const messages = await this.homeChatHistory.getSessionMessages(
+      sessionId,
+      userId,
+      organizationId,
+    );
+    const history = buildHomeChatResumeHistory(messages);
+    await this.saveConversationHistory(sessionId, history);
+    return { sessionId, messages };
+  }
+
+  async syncHomeChatSession(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+    messages: Array<{
+      role: 'user' | 'assistant';
+      content: string;
+      displayParts?: HomeChatDisplayPart[];
+    }>,
+  ): Promise<void> {
+    // A window still holding a deleted chat must not bring it back.
+    if (await this.isHomeChatDeleted(sessionId)) {
+      return;
+    }
+    await this.homeChatHistory.syncSession({
+      sessionId,
+      userId,
+      organizationId,
+      messages,
+    });
+  }
+
+  /**
+   * Delete one of the user's home chats and everything learned from it: the
+   * memory graph first (so a failure leaves the chat in place to retry), then
+   * the stored messages, then the cached history, summary, scope, and runs.
+   */
+  async deleteHomeChatSession(
+    sessionId: string,
+    userId: string,
+    organizationId: string,
+  ): Promise<void> {
+    if (!(await this.homeChatHistory.sessionExists(sessionId, userId, organizationId))) {
+      throw new NotFoundException('Home chat session not found');
+    }
+
+    // Set first so an extraction or sync already in flight can't recreate it.
+    await markHomeChatDeleted(this, sessionId);
+
+    const forgotten = await this.gatewayMemory.forgetConversation({
+      userId,
+      organizationId,
+      conversationId: sessionId,
+    });
+    if (!forgotten) {
+      throw new ServiceUnavailableException(
+        'Could not remove this chat from memory. Try again.',
+      );
+    }
+
+    await this.homeChatHistory.deleteSession(sessionId, userId, organizationId);
+    await clearConversationCache(this, sessionId);
+  }
+
+  /**
+   * Cache wrapper for tool execution - implements "Check Cache" step from diagram
+   * Flow: Check Cache → Execute (if miss) → Cache Results
+   * This is called by each tool before execution
+   */
+  async getCachedOrExecute<T>(
+    cacheKey: string,
+    ttlSeconds: number,
+    execute: () => Promise<T>,
+  ): Promise<T> {
+    // Check Cache: Lookup in Redis
+    if (!this.redis.isAvailable()) {
+      this.logger.debug(`[Cache] Redis not available, executing directly: ${cacheKey}`);
+      return execute();
+    }
+
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) {
+        // Cache Hit: Return cached result (skip execution)
+        this.logger.debug(`[Cache] Hit: ${cacheKey}`);
+        return JSON.parse(cached) as T;
+      }
+
+      // Cache Miss: Execute tool
+      const result = await execute();
+
+      // Cache Results: Store in Redis with TTL
+      await this.redis.set(cacheKey, JSON.stringify(result), ttlSeconds);
+      this.logger.debug(`[Cache] Miss, cached: ${cacheKey} (TTL: ${ttlSeconds}s)`);
+      return result;
+    } catch (error) {
+      this.logger.warn(`[Cache] Error for ${cacheKey}: ${error}, executing directly`);
+      return execute();
+    }
+  }
+
+  // Thin delegators to the modules split out of this service. They stay on
+  // ChatService because specs call or stub them, other modules reach them
+  // through `svc` (so a stub still takes effect), or callers use them.
+
+  private getToolProgressLabel(toolName: string, args?: Record<string, unknown>): string {
+    return getToolProgressLabel(this, toolName, args);
+  }
+
+  pickToolsByNames(
+    toolNames: string[],
+    allTools: Record<string, ToolDefinition>,
+  ): Record<string, ToolDefinition> {
+    return pickToolsByNames(toolNames, allTools);
+  }
+
+  private shouldRequireToolCallForPlan(
+    message: string,
+    plan: Pick<RoutedMessagePlan, 'candidateIntents' | 'selectedTools'>,
+    tools: Record<string, ToolDefinition>,
+  ): boolean {
+    return shouldRequireToolCallForPlan(message, plan, tools);
+  }
+
+  private shouldRestrictToWarmStart(_message: string, routeReason: string): boolean {
+    return shouldRestrictToWarmStart(_message, routeReason);
+  }
+
+  private planToolsForMessage(
+    message: string,
+    conversationScope: ConversationScopeMemory,
+    allTools: Record<string, ToolDefinition>,
+    mentionedIntegrations?: IntegrationMentionProvider[],
+    browserCapability?: BrowserCapability,
+    options?: { coreRoutingAllowed?: boolean },
+  ): Promise<RoutedMessagePlan> {
+    return planToolsForMessage(this, message, conversationScope, allTools, mentionedIntegrations, browserCapability, options);
+  }
+
+  private buildDynamicToolingContext(
+    allTools: Record<string, ToolDefinition>,
+    warmStartNames: string[],
+    options?: { restrictToWarmStart?: boolean; coreRoute?: boolean },
+  ): {
+    tools: Record<string, ToolDefinition>;
+    activeTools: string[];
+    prepareStep: AiPrepareStepFunction;
+    warmStartTools: Record<string, ToolDefinition>;
+    capabilityIndex: string;
+  } {
+    return buildDynamicToolingContext(this, allTools, warmStartNames, options);
+  }
+
+  buildCapabilityIndex(domains: ChatIntent[], coreRoute?: boolean): string {
+    return buildCapabilityIndex(domains, coreRoute);
+  }
+
+  sanitizeUntrustedText(
+    value: string,
+    options?: {
+      source?: string;
+      userContext?: UserContext;
+      traceId?: string;
+      blockHighConfidence?: boolean;
+      /** A chat message from a user: see InjectionCheckOptions.userMessage. */
+      userMessage?: boolean;
+    },
+  ): string {
+    return sanitizeUntrustedText(this, value, options);
+  }
+
+  sanitizePublicOutput(value: string): string {
+    return sanitizePublicOutput(value);
+  }
+
+  private buildAgentChannelPromptAddendum(
+    source: AgentChannelSource,
+    channelContext?: AgentChannelContext,
+  ): string {
+    return buildAgentChannelPromptAddendum(source, channelContext);
+  }
+
+  private sanitizeMemoryInjectionResponse(
+    memory: MemoryInjectionResponse,
+    userContext: UserContext,
+    traceId: string,
+    source?: string,
+  ): MemoryInjectionResponse {
+    return sanitizeMemoryInjectionResponse(this, memory, userContext, traceId, source);
+  }
+
+  private buildTools(
+    userContext: UserContext,
+    trace?: ReturnType<PosthogAnalyticsService['createTrace']>,
+    sessionContext?: ChatToolSessionContext,
+    authorizationSettings?: OrganizationToolSettings,
+  ): Record<string, ToolDefinition> {
+    return buildTools(this, userContext, trace, sessionContext, authorizationSettings);
+  }
+
+  executeCalendarDateTool(userContext: UserContext, dateStr?: string) {
+    return executeCalendarDateTool(this, userContext, dateStr);
+  }
+
+  executeMeetingTranscriptTool(userContext: UserContext, meetingId?: string) {
+    return executeMeetingTranscriptTool(this, userContext, meetingId);
+  }
+
+  executePrepareCreateCalendarEvent(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return executePrepareCreateCalendarEvent(this, userContext, args);
+  }
+
+  executePrepareBookingChange(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    kind: Extract<BookingActionKind, 'cancel' | 'reschedule'>,
+  ): Promise<Record<string, unknown>> {
+    return executePrepareBookingChange(this, userContext, args, kind);
+  }
+
+  storedChromeClickDraft(
+    pendingId: string,
+    userContext: UserContext,
+  ): Promise<ChromeClickDraft | null> {
+    return storedChromeClickDraft(this, pendingId, userContext);
+  }
+
+  storedChromeClickDraftSkipped(
+    pendingId: string,
+    userContext: UserContext,
+  ): Promise<string | null> {
+    return storedChromeClickDraftSkipped(this, pendingId, userContext);
+  }
+
+  markChromeClickLetterBuilt(
+    pendingId: string,
+    userContext: UserContext,
+    letterDraftHash: string,
+  ): Promise<boolean> {
+    return markChromeClickLetterBuilt(this, pendingId, userContext, letterDraftHash);
+  }
+
+  prepareChromeClick(
+    userContext: UserContext,
+    click: PendingChromeClick['payload'],
+    options?: { letterSurfaces?: boolean },
+  ): Promise<Record<string, unknown>> {
+    return prepareChromeClick(this, userContext, click, options);
+  }
+
+  buildTaskServiceHeaders(context: {
+    organizationId: string;
+    permissions?: string[];
+    role?: string;
+    userId: string;
+  }): Record<string, string> {
+    return buildTaskServiceHeaders(context);
+  }
+
+  resolveTaskId(
+    userContext: UserContext,
+    taskIdentifier: string,
+  ): Promise<{ taskId: string; taskKey?: string } | null> {
+    return resolveTaskId(this, userContext, taskIdentifier);
+  }
+
+  executePrepareImplementTask(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    defaultTaskIdentifier?: string,
+  ): Promise<Record<string, unknown>> {
+    return executePrepareImplementTask(this, userContext, args, defaultTaskIdentifier);
+  }
+
+  executePrepareCompanyBrainIngestion(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    sessionContext?: ChatToolSessionContext,
+  ): Promise<Record<string, unknown>> {
+    return executePrepareCompanyBrainIngestion(this, userContext, args, sessionContext);
+  }
+
+  executeConfirmAction(
+    userContext: UserContext,
+    args: Record<string, unknown>,
+    letterShown?: boolean,
+  ): Promise<Record<string, unknown>> {
+    return executeConfirmAction(this, userContext, args, letterShown);
+  }
+
+  finalizeConfirmedPendingAction(
+    userContext: UserContext,
+    pending: PendingAction,
+    modifications: Record<string, unknown>,
+    autoExecuted: boolean,
+    autonomyDecision: AutonomyDecision | undefined,
+    result: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return finalizeConfirmedPendingAction(this, userContext, pending, modifications, autoExecuted, autonomyDecision, result);
+  }
+
+  recordTrustOutcomeForPending(
+    userContext: UserContext,
+    pending: PendingAction,
+    outcome: TrustOutcome,
+    modifications: Record<string, unknown>,
+    autoExecuted: boolean,
+  ): Promise<void> {
+    return recordTrustOutcomeForPending(this, userContext, pending, outcome, modifications, autoExecuted);
+  }
+
   buildSystemPromptSections(tools: Record<string, ToolDefinition>): {
     capabilities: string;
     toolGuidance: string;
@@ -2787,110 +2932,6 @@ export class ChatService {
     return buildFinalUserMessageContent(this, input, resolvedText, messageKind);
   }
 
-  async listHomeChatSessions(
-    userId: string,
-    organizationId: string,
-  ): Promise<HomeChatSessionSummary[]> {
-    return this.homeChatHistory.listSessions(userId, organizationId);
-  }
-
-  async listMeetingChats(userId: string, organizationId: string): Promise<MeetingChatSummary[]> {
-    return this.homeChatHistory.listMeetingChats(userId, organizationId);
-  }
-
-  async renameHomeChatSession(
-    sessionId: string,
-    userId: string,
-    organizationId: string,
-    title: string,
-  ): Promise<void> {
-    const renamed = await this.homeChatHistory.renameSession(
-      sessionId,
-      userId,
-      organizationId,
-      title,
-    );
-    if (!renamed) {
-      throw new NotFoundException('Home chat session not found');
-    }
-  }
-
-  async deleteMeetingChat(meetingId: string, userId: string, organizationId: string): Promise<void> {
-    const deleted = await this.homeChatHistory.deleteMeetingChat(meetingId, userId, organizationId);
-    if (!deleted) {
-      throw new NotFoundException('Meeting chat not found');
-    }
-  }
-
-  async loadHomeChatSessionForResume(
-    sessionId: string,
-    userId: string,
-    organizationId: string,
-  ): Promise<{ sessionId: string; messages: HomeChatPersistedMessage[] }> {
-    const messages = await this.homeChatHistory.getSessionMessages(
-      sessionId,
-      userId,
-      organizationId,
-    );
-    const history = buildHomeChatResumeHistory(messages);
-    await this.saveConversationHistory(sessionId, history);
-    return { sessionId, messages };
-  }
-
-  async syncHomeChatSession(
-    sessionId: string,
-    userId: string,
-    organizationId: string,
-    messages: Array<{
-      role: 'user' | 'assistant';
-      content: string;
-      displayParts?: HomeChatDisplayPart[];
-    }>,
-  ): Promise<void> {
-    // A window still holding a deleted chat must not bring it back.
-    if (await this.isHomeChatDeleted(sessionId)) {
-      return;
-    }
-    await this.homeChatHistory.syncSession({
-      sessionId,
-      userId,
-      organizationId,
-      messages,
-    });
-  }
-
-  /**
-   * Delete one of the user's home chats and everything learned from it: the
-   * memory graph first (so a failure leaves the chat in place to retry), then
-   * the stored messages, then the cached history, summary, scope, and runs.
-   */
-  async deleteHomeChatSession(
-    sessionId: string,
-    userId: string,
-    organizationId: string,
-  ): Promise<void> {
-    if (!(await this.homeChatHistory.sessionExists(sessionId, userId, organizationId))) {
-      throw new NotFoundException('Home chat session not found');
-    }
-
-    // Set first so an extraction or sync already in flight can't recreate it.
-    await markHomeChatDeleted(this, sessionId);
-
-    const forgotten = await this.gatewayMemory.forgetConversation({
-      userId,
-      organizationId,
-      conversationId: sessionId,
-    });
-    if (!forgotten) {
-      throw new ServiceUnavailableException(
-        'Could not remove this chat from memory. Try again.',
-      );
-    }
-
-    await this.homeChatHistory.deleteSession(sessionId, userId, organizationId);
-    await clearConversationCache(this, sessionId);
-  }
-
   isHomeChatDeleted(conversationId: string): Promise<boolean> {
     return isHomeChatDeleted(this, conversationId);
   }
@@ -2923,42 +2964,5 @@ export class ChatService {
     tools: Record<string, ToolDefinition>,
   ): number {
     return resolveMaxStepsForMessage(message, intent, defaultMaxSteps, tools);
-  }
-
-  /**
-   * Cache wrapper for tool execution - implements "Check Cache" step from diagram
-   * Flow: Check Cache → Execute (if miss) → Cache Results
-   * This is called by each tool before execution
-   */
-  async getCachedOrExecute<T>(
-    cacheKey: string,
-    ttlSeconds: number,
-    execute: () => Promise<T>,
-  ): Promise<T> {
-    // Check Cache: Lookup in Redis
-    if (!this.redis.isAvailable()) {
-      this.logger.debug(`[Cache] Redis not available, executing directly: ${cacheKey}`);
-      return execute();
-    }
-
-    try {
-      const cached = await this.redis.get(cacheKey);
-      if (cached) {
-        // Cache Hit: Return cached result (skip execution)
-        this.logger.debug(`[Cache] Hit: ${cacheKey}`);
-        return JSON.parse(cached) as T;
-      }
-
-      // Cache Miss: Execute tool
-      const result = await execute();
-
-      // Cache Results: Store in Redis with TTL
-      await this.redis.set(cacheKey, JSON.stringify(result), ttlSeconds);
-      this.logger.debug(`[Cache] Miss, cached: ${cacheKey} (TTL: ${ttlSeconds}s)`);
-      return result;
-    } catch (error) {
-      this.logger.warn(`[Cache] Error for ${cacheKey}: ${error}, executing directly`);
-      return execute();
-    }
   }
 }
