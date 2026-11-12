@@ -80,6 +80,13 @@ export function checkOutcome(expect: ReplayExpectation, outcome: ReplayOutcome):
     const match = outcome.response.match(pattern);
     add(`reply avoids ${pattern.source.slice(0, 40)}…`, !match, `found "${match?.[0]}"`);
   }
+  for (const pattern of expect.modelInputMatches ?? []) {
+    add(`model received ${pattern}`, pattern.test(outcome.modelInput), outcome.modelInput);
+  }
+  for (const pattern of expect.modelInputNotMatches ?? []) {
+    const match = outcome.modelInput.match(pattern);
+    add(`model input avoids ${pattern.source.slice(0, 40)}…`, !match, `found "${match?.[0]}"`);
+  }
   for (const { tool, matches } of expect.toolArgsMatch ?? []) {
     const args = outcome.toolCalls
       .map((name, index) => (name === tool ? outcome.toolArgs[index] : null))

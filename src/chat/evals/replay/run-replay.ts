@@ -36,6 +36,7 @@ async function runCase(replayCase: ReplayCase): Promise<ReplayResult> {
       modelCalls: 0,
       modelCallKinds: [],
       logs: [],
+      modelInput: '',
       timeline: [],
       durationMs: 0,
       error: error instanceof Error ? (error.stack ?? error.message) : String(error),

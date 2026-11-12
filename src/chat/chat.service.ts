@@ -140,6 +140,11 @@ import {
 } from './chat-routing-mode';
 import { buildChatEnvironmentSection } from './chat-environment';
 import { turnMayHoldMemory } from './memory-extraction-gate';
+import {
+  chatMessageKind,
+  cleanChatMessage,
+  type ChatMessageKind,
+} from './chat-message-cleaning';
 import { buildCoreCapabilityIndex, buildCoreSystemPromptBase } from './core-system-prompt';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
@@ -324,6 +329,9 @@ interface VercelBillingChargeNormalized {
   unit?: string;
   raw: Record<string, unknown>;
 }
+
+/** What the injection guard's full rules find in a text. */
+const inspectWithFullRules = (text: string) => checkForInjection(text);
 
 interface RoutedMessagePlan {
   intent: ChatIntent;
@@ -1965,13 +1973,13 @@ export class ChatService {
       userContext?: UserContext;
       traceId?: string;
       blockHighConfidence?: boolean;
-      /** What the user typed or pasted into their own message: the HTML in it is kept. */
-      authoredByUser?: boolean;
+      /** A chat message from a user: see InjectionCheckOptions.userMessage. */
+      userMessage?: boolean;
     },
   ): string {
     if (!value) return '';
 
-    const result = checkForInjection(value, { authoredByUser: options?.authoredByUser });
+    const result = checkForInjection(value, { userMessage: options?.userMessage });
     if (result.detectedPatterns.length > 0 && options?.userContext && options.traceId) {
       this.logInjectionDetection(
         result,
@@ -2377,32 +2385,24 @@ export class ChatService {
       routingText = selectionResolution.resolvedMessage;
       durableUserContent = selectionResolution.resolvedMessage;
     }
-    // A message typed in a chat is the user's own, HTML included. A spoken
-    // turn carries what was selected on screen, and a job or scheduled run
-    // carries a prompt the user didn't type: those are cleaned as before.
-    const typedByUser = !(
-      replayOptions?.spoken ||
-      replayOptions?.backgroundJobId ||
-      replayOptions?.unattended
-    );
-    textContent = this.sanitizeUntrustedText(textContent, {
-      source: 'user_message',
-      authoredByUser: typedByUser,
-      userContext,
-      traceId: conversationId,
-    });
-    routingText = this.sanitizeUntrustedText(routingText, {
-      source: 'user_instruction',
-      authoredByUser: typedByUser,
-      userContext,
-      traceId: conversationId,
-    });
-    durableUserContent = this.sanitizeUntrustedText(durableUserContent, {
-      source: 'user_message_summary',
-      authoredByUser: typedByUser,
-      userContext,
-      traceId: conversationId,
-    });
+    // Which guard rules each part of the message gets: chat-message-cleaning.ts.
+    const messageKind = chatMessageKind(replayOptions);
+    const cleanMessage = (text: string, source: string) =>
+      cleanChatMessage(
+        text,
+        messageKind,
+        (piece, userMessage, part) =>
+          this.sanitizeUntrustedText(piece, {
+            source: part ? `${source}_${part}` : source,
+            userMessage,
+            userContext,
+            traceId: conversationId,
+          }),
+        inspectWithFullRules,
+      );
+    textContent = cleanMessage(textContent, 'user_message');
+    routingText = cleanMessage(routingText, 'user_instruction');
+    durableUserContent = cleanMessage(durableUserContent, 'user_message_summary');
 
     if (!textContent) {
       yield { type: 'error', error: 'Message content is required' };
@@ -2712,7 +2712,7 @@ export class ChatService {
     const userMessageContent = await this.buildFinalUserMessageContent(
       input,
       textContent,
-      typedByUser,
+      messageKind,
     );
     if (!userMessageContent) {
       yield {
@@ -10987,7 +10987,7 @@ ${excerpts.join('\n')}`;
       userContext,
       traceId: conversationId,
       // An earlier message of the user's own keeps the code they pasted in it.
-      authoredByUser: message.role === 'user',
+      userMessage: message.role === 'user',
     }).trim();
 
     if (!content) {
@@ -11226,7 +11226,7 @@ ${excerpts.join('\n')}`;
    */
   private async buildMultimodalContent(
     input: ChatMessageInput,
-    typedByUser = false,
+    messageKind: ChatMessageKind = 'guarded',
   ): Promise<
     | string
     | Array<
@@ -11236,11 +11236,20 @@ ${excerpts.join('\n')}`;
       >
   > {
     // If no parts, return the message string directly
-    // In a typed chat everything below is what the user typed or pasted into
-    // this message, so the HTML in it is kept (InjectionCheckOptions.authoredByUser).
-    const fromUser = { authoredByUser: typedByUser };
+    // The message is cleaned by kind (chat-message-cleaning.ts). Text parts
+    // are pasted-text cards and what the app attached: in a typed turn they
+    // get the rules for a user's message, otherwise the full rules.
+    const cleanMessage = (text: string) =>
+      cleanChatMessage(
+        text,
+        messageKind,
+        (piece, userMessage) => this.sanitizeUntrustedText(piece, { userMessage }),
+        inspectWithFullRules,
+      );
+    const cleanPart = (text: string) =>
+      this.sanitizeUntrustedText(text, { userMessage: messageKind === 'chat' });
     if (!input.parts || input.parts.length === 0) {
-      return this.sanitizeUntrustedText(input.message || '', fromUser);
+      return cleanMessage(input.message || '');
     }
 
     // Check if there are any file parts
@@ -11248,7 +11257,9 @@ ${excerpts.join('\n')}`;
 
     // If no files, just return text content
     if (!hasFiles) {
-      return this.sanitizeUntrustedText(this.extractTextFromInput(input), fromUser);
+      return input.message?.trim()
+        ? cleanMessage(input.message)
+        : cleanPart(this.extractTextFromInput(input));
     }
 
     // Build multimodal content array
@@ -11260,7 +11271,7 @@ ${excerpts.join('\n')}`;
 
     for (const part of input.parts) {
       if (part.type === 'text') {
-        contentParts.push({ type: 'text', text: this.sanitizeUntrustedText(part.text, fromUser) });
+        contentParts.push({ type: 'text', text: cleanPart(part.text) });
       } else if (part.type === 'file') {
         if (part.mediaType.startsWith('image/')) {
           contentParts.push({
@@ -11279,10 +11290,7 @@ ${excerpts.join('\n')}`;
 
     // If message field is also provided, prepend it as text
     if (input.message && input.message.trim()) {
-      contentParts.unshift({
-        type: 'text',
-        text: this.sanitizeUntrustedText(input.message, fromUser),
-      });
+      contentParts.unshift({ type: 'text', text: cleanMessage(input.message) });
     }
 
     return contentParts;
@@ -11291,7 +11299,7 @@ ${excerpts.join('\n')}`;
   private async buildFinalUserMessageContent(
     input: ChatMessageInput,
     resolvedText: string,
-    typedByUser = false,
+    messageKind: ChatMessageKind = 'guarded',
   ): Promise<
     | string
     | Array<
@@ -11305,7 +11313,7 @@ ${excerpts.join('\n')}`;
       ...input,
       message: input.parts?.length && !input.message ? undefined : resolvedText,
     };
-    const content = await this.buildMultimodalContent(normalizedInput, typedByUser);
+    const content = await this.buildMultimodalContent(normalizedInput, messageKind);
     const attachedNote = this.buildAttachedDocumentsNote(input.documents);
 
     if (typeof content === 'string') {
@@ -11656,7 +11664,7 @@ ${entries.join('\n')}`;
           // A user message was cleaned when it arrived. Stripping the HTML it
           // was allowed to keep would lose it on the next turn, and the stored
           // copy would no longer match the one the client sends back.
-          { authoredByUser: msg.role === 'user' },
+          { userMessage: msg.role === 'user' },
         ),
       }));
       const preparedContext = await this.prepareConversationContext(

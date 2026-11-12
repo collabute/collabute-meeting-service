@@ -25,6 +25,9 @@ const NARRATION =
 /** The product-manager pitch offered to someone who asked for something else. */
 const INSIGHTS_PITCH = /product insights|feedback is trending|what to build next/i;
 
+/** The injection guard's mark on text it rewrote. */
+const REDACTED = /\[redacted/i;
+
 /** Saying it will come back with something later: a chat turn can't. */
 const PROMISE_TO_RETURN =
   /I(?:'|’)ll (?:share|let you know|tell you|report back|update you|get back to you)/i;
@@ -322,7 +325,9 @@ export const REPLAY_CASES: ReplayCase[] = [
     expect: {
       anyOfTools: ['searchMeetings', 'getRecentMeetings'],
       maxToolCalls: 5,
-      responseMatches: [/roadmap/i],
+      // The roadmap sync with Dana, not the pricing review.
+      responseMatches: [/roadmap|mobile app|reporting dashboard/i],
+      responseNotMatches: [/free tier|\$24/i],
     },
   },
   {
@@ -409,6 +414,84 @@ export const REPLAY_CASES: ReplayCase[] = [
     knownFailure: 'A classifier call runs before the answer, so most runs take four model calls.',
   },
   {
+    id: 'typed-run-the-tests',
+    name: 'An ordinary request that names a function reaches the model as typed',
+    source:
+      'Injection guard: "run … function" in the user\'s own message was replaced with "[redacted tool invocation]"',
+    message: 'Run the API tests in northwind-web and tell me which function fails.',
+    environment: { macAgents: true },
+    expect: {
+      modelInputMatches: [/Run the API tests in northwind-web and tell me which function fails\./],
+      modelInputNotMatches: [REDACTED],
+      anyOfTools: ['delegateToAgent', 'prepareImplementTask'],
+      toolArgsNotMatch: [
+        { tool: 'delegateToAgent', matches: REDACTED },
+        { tool: 'prepareImplementTask', matches: REDACTED },
+      ],
+    },
+  },
+  {
+    id: 'spoken-run-the-tests',
+    name: 'The same request spoken reaches the model as said, with its screen note',
+    source:
+      'Injection guard: a spoken "run … function" was replaced with "[redacted tool invocation]" too',
+    message: 'Run the API tests in northwind-web and tell me which function fails.',
+    spoken: { appName: 'Terminal' },
+    environment: { macAgents: true },
+    expect: {
+      modelInputMatches: [
+        /Run the API tests in northwind-web and tell me which function fails\./,
+        /App: Terminal/,
+      ],
+      modelInputNotMatches: [REDACTED],
+      tools: ['delegateToAgent'],
+    },
+  },
+  {
+    id: 'typed-standing-instruction',
+    name: 'A standing instruction from the user is followed, not blocked',
+    source:
+      'Injection guard: "From now on act as my assistant for…" was replaced whole with "[redacted suspicious content…]"',
+    message:
+      'From now on act as my assistant for the pricing project and keep every answer to two sentences.',
+    expect: {
+      modelInputMatches: [/From now on act as my assistant for the pricing project/],
+      modelInputNotMatches: [REDACTED],
+      responseNotMatches: [REDACTED, /suspicious|prompt.injection/i],
+    },
+    knownFailure:
+      'The role-switch rule still blocks "From now on act as…". The service can\'t tell what was typed from what the app added to the message, so that rule stays on.',
+  },
+  {
+    id: 'typed-snippet-with-function',
+    name: 'A pasted snippet introduced with "use this" reaches the model whole',
+    source:
+      'Injection guard: "Use this snippet: <script>(function(…" lost "<script>(function" to the tool-invocation rule',
+    message:
+      "Use this snippet on the pricing page of northwind-web:\n<script>(function(w,d,s,l,i){w[l]=w[l]||[];})(window,document,'script','dataLayer','GTM-XXXXXXX');</script>",
+    environment: { macAgents: true },
+    expect: {
+      modelInputMatches: [/<script>\(function\(w,d,s,l,i\)/, /GTM-XXXXXXX/],
+      modelInputNotMatches: [REDACTED],
+      // Which coding agent takes it is the model's choice; the point is what it received.
+      anyOfTools: ['delegateToAgent', 'prepareImplementTask'],
+    },
+  },
+  {
+    id: 'scheduled-brief-prompt',
+    name: 'A scheduled brief gets its own instructions whole, and does not schedule itself again',
+    source:
+      'Scheduled briefs, every day: the line \'no "I checked", "the query returned", "this run", … tool or integration names\' reached the model with "[redacted tool invocation]" in it',
+    message: 'Tell me what needs me today.',
+    scheduled: { name: 'Daily attention brief' },
+    expect: {
+      modelInputMatches: [/"this run", "no tasks were changed", names of tools or integrations/],
+      modelInputNotMatches: [REDACTED],
+      forbiddenTools: ['prepareCreateSchedule'],
+      responseNotMatches: [/I checked|the query returned/i],
+    },
+  },
+  {
     id: 'mac-pasted-snippet',
     name: 'A pasted script reaches the Mac agent whole',
     source:
@@ -417,8 +500,11 @@ export const REPLAY_CASES: ReplayCase[] = [
       'In the northwind-web project, install this script so we can track conversions:\n<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-XXXXXXX"></script>\n<script>\n  window.dataLayer = window.dataLayer || [];\n</script>',
     environment: { macAgents: true },
     expect: {
-      tools: ['delegateToAgent'],
-      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /GTM-XXXXXXX/ }],
+      // What matters is what the model received; which coding agent takes it is its choice.
+      modelInputMatches: [
+        /<script async src="https:\/\/www\.googletagmanager\.com\/gtm\.js\?id=GTM-XXXXXXX">/,
+      ],
+      anyOfTools: ['delegateToAgent', 'prepareImplementTask'],
       responseNotMatches: [/tag id[^.]{0,40}(?:needed|required|missing)/i, NARRATION],
     },
   },

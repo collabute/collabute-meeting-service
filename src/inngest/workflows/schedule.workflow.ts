@@ -65,7 +65,10 @@ export function buildScheduledRunPrompt(input: {
     `- Open with one or two plain sentences${firstName ? ` that greet ${firstName} by first name` : ''} and lead with the most important thing.`,
     '- Then cover only what deserves their attention, most important first. Name the people, tasks, and meetings involved, say why each matters, and say what you would do next. Use short paragraphs, and bullets only for three or more parallel items.',
     "- If nothing needs them, say so in two or three warm sentences and stop. Don't pad a quiet day.",
-    '- Don\'t describe your process: no "I checked", "the query returned", "this run", "no tasks were changed", tool or integration names, or lists of what you couldn\'t verify. If a missing connection actually blocks what they asked for, say so once, in one sentence at the end, with what to connect.',
+    // Worded so the injection guard leaves it alone: "run … tool" in one
+    // sentence reads to it as a request to call a tool, and this line was
+    // being rewritten on every run. The spec checks the whole prompt.
+    '- Don\'t describe your process: no "I checked", "the query returned", "this run", "no tasks were changed", names of tools or integrations, or lists of what you couldn\'t verify. If a missing connection actually blocks what they asked for, say so once, in one sentence at the end, with what to connect.',
     '- No section labels like "Summary" or "Coverage gap", no sign-off, and no offers like "Let me know if you want...".',
     '- Aim for under 200 words unless more genuinely needs them.',
     '- If their request below asks for a specific format or tone, follow theirs.',
