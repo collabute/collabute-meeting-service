@@ -1,3 +1,4 @@
+import { createToolAuthorizationErrorResult, createToolRateLimitErrorResult } from './chat-tools';
 import {
   type PendingAction,
   PENDING_ACTION_RESULT_KEY_PREFIX,
@@ -639,7 +640,7 @@ export async function executePendingActionOnce(
         );
   if (!authorization.allowed) {
     return withOptionalAutonomyMetadata(
-      svc.createToolAuthorizationErrorResult(requiredToolName, authorization.reason),
+      createToolAuthorizationErrorResult(requiredToolName, authorization.reason),
       autonomyDecision,
       false,
     );
@@ -647,7 +648,7 @@ export async function executePendingActionOnce(
   const rateLimit = await checkToolRateLimit(rateLimitedToolName, userContext.userId, svc.redis);
   if (!rateLimit.allowed) {
     return withOptionalAutonomyMetadata(
-      svc.createToolRateLimitErrorResult(rateLimitedToolName, rateLimit.retryAfterMs),
+      createToolRateLimitErrorResult(rateLimitedToolName, rateLimit.retryAfterMs),
       autonomyDecision,
       false,
     );
