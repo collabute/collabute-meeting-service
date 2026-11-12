@@ -1,3 +1,4 @@
+import { messageNeedsPosthog, isPosthogReconnectStatus } from './chat-disambiguation';
 import type { UserContext } from './chat.types';
 import {
   selectCalendarWriteTarget,
@@ -183,7 +184,7 @@ export async function executePrepareCreateSchedule(
 
   // Block schedule preview when the automation clearly needs PostHog but
   // the integration is missing / needs reconnect / has no project.
-  if (svc.messageNeedsPosthog(prompt) || svc.messageNeedsPosthog(name)) {
+  if (messageNeedsPosthog(prompt) || messageNeedsPosthog(name)) {
     const status = await svc.mcpToolBridge
       .getPosthogStatus(userContext.organizationId)
       .catch(() => ({
@@ -192,7 +193,7 @@ export async function executePrepareCreateSchedule(
         error: undefined as string | undefined,
         projectId: null as string | null,
       }));
-    const needsReconnect = svc.isPosthogReconnectStatus(status);
+    const needsReconnect = isPosthogReconnectStatus(status);
     if (!status.isConnected || needsReconnect) {
       return {
         type: 'connect_prompt',

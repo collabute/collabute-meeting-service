@@ -1,3 +1,5 @@
+import type { ChatIntent } from './chat.types';
+import type { ToolDefinition } from '../ai';
 import type { MemoryIndexNames } from './memory-write-guard';
 import type { MacAgentsPresence } from './client-tools/mac-agents.service';
 import type { ArtifactStreamEvent } from './artifacts/artifact.types';
@@ -63,4 +65,28 @@ export interface ChatClientToolContext {
    * with waits short enough to finish before the 45s chunk timer.
    */
   longRunning: boolean;
+}
+
+export type IntegrationMentionProvider =
+  | 'google_calendar'
+  | 'outlook_calendar'
+  | 'linear'
+  | 'slack'
+  | 'vercel'
+  | 'github'
+  | 'posthog'
+  | 'notion';
+
+export interface RoutedMessagePlan {
+  intent: ChatIntent;
+  primaryIntent: ChatIntent;
+  candidateIntents: ChatIntent[];
+  maxSteps: number;
+  routeReason: string;
+  retryMode: 'none' | 'broaden-on-unavailable-tool';
+  eligibleToolNames: string[];
+  selectedTools: string[];
+  tools: Record<string, ToolDefinition>;
+  detail: string;
+  mutationRiskSummary: ReturnType<typeof import('./tool-risk').getMutationToolsInPlan>;
 }
