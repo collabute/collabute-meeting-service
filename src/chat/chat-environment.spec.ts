@@ -47,6 +47,28 @@ describe('buildChatEnvironmentSection', () => {
     }
   });
 
+  it('answers a request to read Slack without looking for a tool', () => {
+    expect(buildChatEnvironmentSection(facts({ slackConnected: true }))).toContain(
+      'with no tool call and no search for a Slack tool',
+    );
+  });
+
+  it('repeats the stop-or-steer rule for the Mac, which keeps corrections steering on this route', () => {
+    const section = buildChatEnvironmentSection(
+      facts({ mac: { agents: [{ label: 'Claude', signedIn: true }], projects: [] } }),
+    );
+    expect(section).toContain(
+      'While a job runs there: ask whether the user still wants this agent',
+    );
+  });
+
+  it('offers to read pasted Slack messages only when someone is there to paste them', () => {
+    expect(buildChatEnvironmentSection(facts({}))).toContain('messages they paste');
+    expect(buildChatEnvironmentSection(facts({ unattended: true }))).not.toContain(
+      'messages they paste',
+    );
+  });
+
   it('describes the browser the model can drive', () => {
     expect(buildChatEnvironmentSection(facts({ browser: 'chrome' }))).toContain(
       "the user's own Chrome is connected",
