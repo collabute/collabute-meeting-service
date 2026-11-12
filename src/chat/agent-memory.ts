@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { VercelAiService } from '../ai';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
 import type { ChatIntent } from './chat.types';
+import { withoutAppHint } from './memory-extraction-gate';
 import type {
   AgentMemory,
   AgentMemorySource,
@@ -139,8 +140,13 @@ export async function extractAgentMemoriesFromConversation(options: {
   messages: AgentMemoryConversationMessage[];
   kind?: AgentMemoryExtractionKind;
 }): Promise<AgentMemory[]> {
-  const { aiService, userId, organizationId, messages } = options;
+  const { aiService, userId, organizationId } = options;
   const report = options.kind === 'report';
+  // The desktop's formatting hint rides on every typed message; it is not
+  // something the user said, so it is never read as a memory.
+  const messages = options.messages
+    .map((message) => ({ ...message, content: withoutAppHint(message.content) }))
+    .filter((message) => message.content.length > 0);
   if (messages.length < (report ? 1 : 2)) {
     return [];
   }
