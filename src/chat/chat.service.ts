@@ -343,6 +343,12 @@ import {
   executePrepareImplementTask,
   connectorPreviewRecord,
 } from './chat-prepare-actions';
+import {
+  withOptionalAutonomyMetadata,
+  recordTrustOutcomeForPendingBestEffort,
+  getTrustOutcomeForPending,
+  recordTrustOutcomeForPending,
+} from './chat-trust-outcome';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -5343,7 +5349,7 @@ export class ChatService {
 
     if (RETIRED_PENDING_ACTIONS.has(pending.action)) {
       await this.redis.del(`${PENDING_ACTION_KEY_PREFIX}${pendingId}`).catch(() => undefined);
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         { type: 'task_cancelled', message: RETIRED_PENDING_ACTION_MESSAGE },
         autonomyDecision,
         false,
@@ -5357,14 +5363,15 @@ export class ChatService {
       pending.action === 'connector_tool_call' ? {} : requestedModifications;
 
     if (!confirmed) {
-      await this.recordTrustOutcomeForPendingBestEffort(
+      await recordTrustOutcomeForPendingBestEffort(
+        this,
         userContext,
         pending,
         'dismissed',
         modifications,
         autoExecuted,
       );
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         { type: 'task_cancelled', message: 'Action cancelled by user' },
         autonomyDecision,
         false,
@@ -5385,7 +5392,7 @@ export class ChatService {
             await this.resolveOrganizationToolSettings(userContext),
           );
     if (!authorization.allowed) {
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         this.createToolAuthorizationErrorResult(requiredToolName, authorization.reason),
         autonomyDecision,
         false,
@@ -5393,7 +5400,7 @@ export class ChatService {
     }
     const rateLimit = await checkToolRateLimit(rateLimitedToolName, userContext.userId, this.redis);
     if (!rateLimit.allowed) {
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         this.createToolRateLimitErrorResult(rateLimitedToolName, rateLimit.retryAfterMs),
         autonomyDecision,
         false,
@@ -5405,10 +5412,10 @@ export class ChatService {
       // the action isn't used up, so a stray confirm (the model's, in the
       // same voice turn) doesn't spoil the user's yes on the Letter.
       const leftToUser = chromeClickSendLeftToUser(pending.payload, letterShown);
-      if (leftToUser) return this.withOptionalAutonomyMetadata(leftToUser, autonomyDecision, false);
+      if (leftToUser) return withOptionalAutonomyMetadata(leftToUser, autonomyDecision, false);
       await onBeforeMutation?.();
       const result = await executeChromeClick(this, userContext, pending.payload, letterShown);
-      return this.withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
+      return withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
     }
     if (pending.action === 'cloud_browser_click') {
       if (!this.cloudBrowser) {
@@ -5419,7 +5426,7 @@ export class ChatService {
         ...pending.payload,
         userId: userContext.userId,
       });
-      return this.withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
+      return withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
     }
     if (pending.action === 'create_calendar_event' && pending.payload.provider === 'caldav') {
       const payload = pending.payload;
@@ -5446,7 +5453,7 @@ export class ChatService {
           attendees: payload.attendees,
         },
       );
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         this.caldavExecutedResult('create', written, payload.calendarName),
         autonomyDecision,
         written.ok,
@@ -5458,7 +5465,7 @@ export class ChatService {
         ...pending.payload,
         provider: 'outlook',
       });
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         {
           type: 'calendar_executed',
           action: 'create',
@@ -5477,7 +5484,7 @@ export class ChatService {
         organizationId: userContext.organizationId,
         ...pending.payload,
       });
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         {
           type: 'schedule_executed',
           action: 'create',
@@ -5524,7 +5531,7 @@ export class ChatService {
           },
         },
       );
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         this.caldavExecutedResult('update', written, payload.calendarName),
         autonomyDecision,
         written.ok,
@@ -5551,7 +5558,7 @@ export class ChatService {
         userContext.organizationId,
         { event, applyToSeries: payload.applyToSeries },
       );
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         this.caldavExecutedResult('delete', written, payload.calendarName),
         autonomyDecision,
         written.ok,
@@ -5560,7 +5567,7 @@ export class ChatService {
     if (pending.action === 'booking_action') {
       await onBeforeMutation?.();
       const result = await this.executeBookingAction(userContext, pending.payload);
-      if (result.error) return this.withOptionalAutonomyMetadata(result, autonomyDecision, false);
+      if (result.error) return withOptionalAutonomyMetadata(result, autonomyDecision, false);
       return this.finalizeConfirmedPendingAction(
         userContext,
         pending,
@@ -5591,7 +5598,7 @@ export class ChatService {
         } as UpdateCalendarEventPayload,
       );
 
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         {
           type: 'calendar_executed',
           action: 'update',
@@ -5831,14 +5838,14 @@ export class ChatService {
         );
       }
 
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         { type: 'task_cancelled', message: 'Unknown action' },
         autonomyDecision,
         false,
       );
     } catch (error) {
       this.logger.error(`Confirm action error: ${error}`);
-      return this.withOptionalAutonomyMetadata(
+      return withOptionalAutonomyMetadata(
         {
           type: 'task_executed',
           error: toUserFacingStreamError(error),
@@ -5858,93 +5865,27 @@ export class ChatService {
     result: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     if (!result.error) {
-      await this.recordTrustOutcomeForPendingBestEffort(
+      await recordTrustOutcomeForPendingBestEffort(
+        this,
         userContext,
         pending,
-        this.getTrustOutcomeForPending(pending, modifications),
+        getTrustOutcomeForPending(pending, modifications),
         modifications,
         autoExecuted,
       );
     }
 
-    return this.withOptionalAutonomyMetadata(result, autonomyDecision, false);
+    return withOptionalAutonomyMetadata(result, autonomyDecision, false);
   }
 
-  private async recordTrustOutcomeForPendingBestEffort(
+  recordTrustOutcomeForPending(
     userContext: UserContext,
     pending: PendingAction,
     outcome: TrustOutcome,
     modifications: Record<string, unknown>,
     autoExecuted: boolean,
   ): Promise<void> {
-    try {
-      await this.recordTrustOutcomeForPending(
-        userContext,
-        pending,
-        outcome,
-        modifications,
-        autoExecuted,
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Trust outcome bookkeeping failed after confirmation ${pending.action}: ${error}`,
-      );
-    }
-  }
-
-  private getTrustOutcomeForPending(
-    pending: PendingAction,
-    modifications: Record<string, unknown>,
-  ): TrustOutcome {
-    return this.countMeaningfulModificationFields(pending, modifications) > 0
-      ? 'edited'
-      : 'accepted';
-  }
-
-  private async recordTrustOutcomeForPending(
-    userContext: UserContext,
-    pending: PendingAction,
-    outcome: TrustOutcome,
-    modifications: Record<string, unknown>,
-    autoExecuted: boolean,
-  ): Promise<void> {
-    await this.gatewayMemory.recordTrustOutcome({
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      outcome,
-      actionKind: this.getTrustActionKind(pending),
-      surface: 'meeting_chat',
-      toolRisk: this.getTrustToolRisk(pending),
-      provider: this.getTrustProvider(pending),
-      targetType: this.getTrustTargetType(pending),
-      autoExecuted,
-      metadata: {
-        modificationCount: this.countMeaningfulModificationFields(pending, modifications),
-        isBulkAction: false,
-        itemCount: 1,
-      },
-    });
-  }
-
-  private withAutonomyMetadata(
-    result: Record<string, unknown>,
-    decision: AutonomyDecision,
-    requiresConfirmation: boolean,
-  ): Record<string, unknown> {
-    return {
-      ...result,
-      autonomyDecision: decision,
-      trustLevel: decision.trust.level,
-      requiresConfirmation,
-    };
-  }
-
-  private withOptionalAutonomyMetadata(
-    result: Record<string, unknown>,
-    decision: AutonomyDecision | undefined,
-    requiresConfirmation: boolean,
-  ): Record<string, unknown> {
-    return decision ? this.withAutonomyMetadata(result, decision, requiresConfirmation) : result;
+    return recordTrustOutcomeForPending(this, userContext, pending, outcome, modifications, autoExecuted);
   }
 
   private caldavExecutedResult(
@@ -6056,141 +5997,6 @@ export class ChatService {
         };
       }
     }
-  }
-
-  private getTrustActionKind(pending: PendingAction): string {
-    switch (pending.action) {
-      case 'implement':
-        return 'task.implement';
-      case 'create_calendar_event':
-        return 'calendar.create_event';
-      case 'create_schedule':
-        return 'schedule.create';
-      case 'update_calendar_event':
-        return 'calendar.update_event';
-      case 'delete_calendar_event':
-        return 'calendar.delete_event';
-      case 'booking_action':
-        return `booking.${(pending as PendingBookingAction).payload.kind}`;
-      case 'create_email':
-        return 'email.create_draft';
-      case 'send_slack_message':
-        return 'slack.send_message';
-      case 'connector_tool_call':
-        return pending.payload.mcpName;
-      case 'create_notion_page':
-        return 'notion.create_page';
-      case 'update_notion_page':
-        // Distinguish content appends from property/archive changes so trust
-        // learning tracks the real underlying operations.
-        return (pending as PendingUpdateNotionPage).payload.mode === 'append'
-          ? 'notion.append_to_page'
-          : 'notion.update_page_properties';
-      case 'ingest_company_brain':
-        return 'company_brain.ingest';
-      case 'correct_company_brain':
-        return 'company_brain.correct';
-      case 'remove_company_brain':
-        return 'company_brain.remove';
-      case 'cloud_browser_click':
-        return 'cloud_browser.click';
-      case 'chrome_click':
-        return 'chrome.click';
-    }
-  }
-
-  private getTrustProvider(pending: PendingAction): string {
-    switch (pending.action) {
-      case 'implement':
-        return pending.payload.suggestedProvider ?? 'coding_agent';
-      case 'create_calendar_event':
-        return pending.payload.provider === 'caldav' ? 'caldav_calendar' : 'outlook_calendar';
-      case 'create_schedule':
-        return 'collabute';
-      case 'update_calendar_event':
-        return pending.payload.provider === 'outlook'
-          ? 'outlook_calendar'
-          : pending.payload.provider === 'caldav'
-            ? 'caldav_calendar'
-            : 'google_calendar';
-      case 'delete_calendar_event':
-        return 'caldav_calendar';
-      case 'booking_action':
-        return pending.payload.provider;
-      case 'create_email':
-        return 'gmail';
-      case 'send_slack_message':
-        return 'slack';
-      case 'connector_tool_call':
-        return pending.payload.providerId;
-      case 'create_notion_page':
-      case 'update_notion_page':
-        return 'notion';
-      case 'ingest_company_brain':
-      case 'correct_company_brain':
-      case 'remove_company_brain':
-        return 'collabute';
-      case 'cloud_browser_click':
-        return 'cloud_browser';
-      case 'chrome_click':
-        return 'chrome';
-    }
-  }
-
-  private getTrustToolRisk(
-    pending: PendingAction,
-  ): 'read' | 'mutate_internal' | 'mutate_external' | 'destructive' {
-    switch (pending.action) {
-      case 'create_schedule':
-      case 'ingest_company_brain':
-      case 'correct_company_brain':
-        return 'mutate_internal';
-      case 'remove_company_brain':
-      case 'delete_calendar_event':
-        return 'destructive';
-      case 'booking_action':
-        return pending.payload.kind === 'cancel' ? 'destructive' : 'mutate_external';
-      default:
-        return 'mutate_external';
-    }
-  }
-
-  private getTrustTargetType(pending: PendingAction): string {
-    switch (pending.action) {
-      case 'implement':
-        return 'task';
-      case 'create_schedule':
-        return 'schedule';
-      case 'create_calendar_event':
-      case 'update_calendar_event':
-      case 'delete_calendar_event':
-        return 'calendar_event';
-      case 'booking_action':
-        return pending.payload.kind === 'create_scheduling_link' ? 'scheduling_link' : 'booking';
-      case 'create_email':
-        return 'email';
-      case 'send_slack_message':
-        return 'slack_message';
-      case 'connector_tool_call':
-        return 'connector_action';
-      case 'create_notion_page':
-      case 'update_notion_page':
-        return 'notion_page';
-      case 'ingest_company_brain':
-      case 'correct_company_brain':
-      case 'remove_company_brain':
-        return 'company_brain_source';
-      case 'cloud_browser_click':
-      case 'chrome_click':
-        return 'web_page';
-    }
-  }
-
-  private countMeaningfulModificationFields(
-    _pending: PendingAction,
-    modifications: Record<string, unknown>,
-  ): number {
-    return Object.values(modifications).filter((value) => value !== undefined).length;
   }
 
   /**
