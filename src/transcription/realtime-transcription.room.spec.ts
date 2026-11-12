@@ -52,10 +52,9 @@ describe('RealtimeTranscriptionService meeting-room handling', () => {
     expect(store.nextRoomSpeakerIndex).toHaveBeenCalledTimes(3);
   });
 
-  it('falls back to a local counter when Redis cannot answer', async () => {
+  it('leaves a voice unlabeled when the shared counter cannot answer', async () => {
     const { service } = setup(async () => null);
-    expect(await service.roomSpeakerIndex(session(), 0)).toBe(0);
-    expect(await service.roomSpeakerIndex(session(), 0)).toBe(1);
+    expect(await service.roomSpeakerIndex(session(), 0)).toBeNull();
   });
 
   it('keeps room audio on the socket clock: first chunk time plus samples sent', () => {

@@ -68,8 +68,6 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   private readonly pendingTranscriptStores = new Map<string, Set<Promise<void>>>();
   /** Per-meeting capture mode. Absent => STANDARD. */
   private readonly meetingModes = new Map<string, MeetingMode>();
-  /** Fallback meeting-room voice counters for when Redis can't answer. */
-  private readonly roomSpeakerCounters = new Map<string, number>();
   private cleanupInterval: NodeJS.Timeout | null = null;
 
   constructor(
@@ -258,7 +256,6 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     await this.roomAudio?.flush(meetingId);
     this.unregisterCallback(meetingId, generation);
     this.meetingModes.delete(this.getCaptureKey(meetingId, generation));
-    this.roomSpeakerCounters.delete(this.getCaptureKey(meetingId, generation));
   }
 
   /**
@@ -268,15 +265,16 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
    * name, to someone else. Results on one socket are handled in order, so
    * each raw speaker is looked up once.
    */
-  private async roomSpeakerIndex(session: LiveSession, rawSpeaker: number): Promise<number> {
+  private async roomSpeakerIndex(
+    session: LiveSession,
+    rawSpeaker: number,
+  ): Promise<number | null> {
     const existing = session.roomSpeakerIndexes.get(rawSpeaker);
     if (existing !== undefined) return existing;
-    let index = await this.transcriptStore.nextRoomSpeakerIndex(session.meetingId);
-    if (index === null) {
-      const captureKey = this.getCaptureKey(session.meetingId, session.generation);
-      index = this.roomSpeakerCounters.get(captureKey) ?? 0;
-      this.roomSpeakerCounters.set(captureKey, index + 1);
-    }
+    const index = await this.transcriptStore.nextRoomSpeakerIndex(session.meetingId);
+    // Without the shared counter a local number could repeat one already handed
+    // out (and named), so the line stays unlabeled rather than risk a wrong name.
+    if (index === null) return null;
     session.roomSpeakerIndexes.set(rawSpeaker, index);
     return index;
   }
@@ -456,10 +454,12 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
           for (const unit of units) {
             let speaker: SpeakerLabel = 'unknown';
             if (mode === 'MEETING_ROOM' && source === 'microphone') {
-              speaker =
-                unit.speaker !== undefined
-                  ? `them-${await this.roomSpeakerIndex(session, unit.speaker)}`
-                  : 'room';
+              // Interim results are never shown, so only final ones take a voice number.
+              const index =
+                isFinal && unit.speaker !== undefined
+                  ? await this.roomSpeakerIndex(session, unit.speaker)
+                  : null;
+              speaker = index !== null ? `them-${index}` : 'room';
             } else if (source === 'microphone') {
               speaker = 'me';
             } else if (unit.speaker !== undefined) {
