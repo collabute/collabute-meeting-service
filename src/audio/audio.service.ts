@@ -274,7 +274,16 @@ export class AudioService {
 
     await Promise.all(chunks.map((chunk) => this.storage.deleteChunk(chunk.storageUrl)));
     if (this.storage.isEnabled()) {
-      await this.storage.deletePrefix(RoomAudioRecorderService.prefix(meetingId));
+      // Room audio is a temporary copy; failing to list or delete it must not block the delete.
+      await this.storage
+        .deletePrefix(RoomAudioRecorderService.prefix(meetingId))
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Room audio cleanup failed for meeting ${meetingId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          ),
+        );
     }
     await this.drizzle.db.delete(audioChunks).where(eq(audioChunks.meetingId, meetingId));
 

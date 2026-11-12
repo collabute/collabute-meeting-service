@@ -11,7 +11,6 @@ import type {
   RealtimeTranscriptPersistenceFence,
 } from './transcription.types';
 import { SonioxRealtimeTranscriptionService } from './soniox-realtime-transcription.service';
-import { RoomAudioRecorderService } from '../audio/room-audio-recorder.service';
 
 interface ProviderRoute {
   provider: LiveTranscriptionProvider;
@@ -48,8 +47,6 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
     private readonly soniox: SonioxRealtimeTranscriptionService,
     @Optional()
     private readonly posthogLogs?: PosthogLogsService,
-    @Optional()
-    private readonly roomAudio?: RoomAudioRecorderService,
   ) {}
 
   isAvailable(): boolean {
@@ -109,7 +106,6 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
         transcriptionLanguageHints: route.languageHints,
       });
       route.audioAccepted = true;
-      this.keepRoomAudio(route, chunk);
     } catch (error) {
       if (
         route.provider.providerName === 'soniox' &&
@@ -138,7 +134,6 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
           transcriptionLanguageHints: undefined,
         });
         route.audioAccepted = true;
-        this.keepRoomAudio(route, chunk);
         return;
       }
       throw error;
@@ -159,7 +154,6 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
     try {
       await route?.provider.closeAllSessions(meetingId, generation);
     } finally {
-      await this.roomAudio?.flush(meetingId);
       this.routes.delete(captureKey);
       this.routeStarts.delete(captureKey);
       this.callbacks.delete(captureKey);
@@ -177,14 +171,6 @@ export class OrganizationAwareRealtimeTranscriptionService implements LiveTransc
     if (failed > 0) {
       this.logger.warn(`Failed to flush ${failed} live transcription route(s) during drain`);
     }
-  }
-
-  /** Keeps a temporary copy of room microphone audio for the end-of-meeting speaker pass. */
-  private keepRoomAudio(route: ProviderRoute, chunk: AudioChunkPayload): void {
-    if (!this.roomAudio?.isEnabled() || chunk.source !== 'microphone') return;
-    if (route.language === 'fa') return;
-    if (this.getMeetingMode(chunk.meetingId, route.generation) !== 'MEETING_ROOM') return;
-    this.roomAudio.append(chunk);
   }
 
   getProviderName(meetingId: string, generation = 0): 'deepgram' | 'xai' | 'soniox' | 'pending' {

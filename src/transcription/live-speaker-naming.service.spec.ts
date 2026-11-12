@@ -13,8 +13,10 @@ function setup() {
   const redis = {
     isAvailable: () => true,
     hgetall: jest.fn(async () => Object.fromEntries(hash)),
-    hset: jest.fn(async (_key: string, field: string, value: string) => {
-      hash.set(field, value);
+    evalScript: jest.fn(async (_script: string, _keys: string[], [field, value]: string[]) => {
+      if (hash.has(field!)) return 0;
+      hash.set(field!, value!);
+      return 1;
     }),
     expire: jest.fn(async () => undefined),
   } as unknown as RedisService;
@@ -91,6 +93,19 @@ describe('LiveSpeakerNamingService', () => {
     expect(chunks[0].speakerDisplayName).toBe('Sara');
     expect(emit).toHaveBeenCalledWith({ 'them-0': 'Sara', 'them-1': 'Omid' });
     expect(hash.get('them-0')).toBe('Sara');
+  });
+
+  it('keeps the name another instance stored first', async () => {
+    const { service, naming, hash } = setup();
+    (naming.nameSpeakers as jest.Mock).mockImplementationOnce(async () => {
+      hash.set('them-1', 'Omid'); // another instance wins the race
+      return new Map([['them-1', 'Someone Else']]);
+    });
+    const emit = jest.fn();
+    service.noteRoomVoice('m1', 'org1', emit);
+    await advance(LIVE_NAMING_FIRST_DELAY_MS);
+    expect(hash.get('them-1')).toBe('Omid');
+    expect(emit).toHaveBeenCalledWith({ 'them-1': 'Omid' });
   });
 
   it('does not emit when nothing new was named', async () => {

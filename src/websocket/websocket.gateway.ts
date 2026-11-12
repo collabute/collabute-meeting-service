@@ -587,6 +587,7 @@ export class AppWebSocketGateway
         });
       }
 
+      this.liveSpeakerNaming?.forget(meetingId);
       this.logger.log(`Audio stream ended for meeting ${meetingId}`);
       return { success: true };
     } catch (error) {

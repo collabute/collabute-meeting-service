@@ -66,6 +66,7 @@ export class TranscriptionService {
     if (!rawTranscript || rawTranscript.trim().length === 0) {
       const existing = await this.findExistingTranscriptionForGeneration(fence);
       if (existing) {
+        await this.roomSpeakerRelabel?.cleanup(meetingId);
         return existing;
       }
 

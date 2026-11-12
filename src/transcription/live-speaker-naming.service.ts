@@ -11,6 +11,7 @@ export const LIVE_NAMING_INTERVAL_MS = 45_000;
 export const LIVE_NAMING_FIRST_DELAY_MS = 20_000;
 /** Most naming runs one meeting can trigger. */
 export const LIVE_NAMING_MAX_RUNS = 40;
+const SET_IF_ABSENT = "return redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2])";
 /** Meetings with no new room voice for this long are forgotten. */
 const STATE_IDLE_MS = 30 * 60 * 1000;
 
@@ -118,10 +119,12 @@ export class LiveSpeakerNamingService implements OnModuleDestroy {
 
       const key = TRANSCRIPT_KEYS.speakerNames(meetingId);
       for (const [label, name] of added) {
-        await this.redis.hset(key, label, name);
+        // HSETNX: a voice keeps the first name any instance gave it.
+        await this.redis.evalScript(SET_IF_ABSENT, [key], [label, name]);
       }
       await this.redis.expire(key, TRANSCRIPT_TTL);
-      const names = { ...Object.fromEntries(added), ...known };
+      const names = await this.getNames(meetingId);
+      if (Object.keys(names).length === Object.keys(known).length) return;
       this.logger.log(`Named ${added.length} room voice(s) live for meeting ${meetingId}`);
       state.emit(names);
     } catch (error) {

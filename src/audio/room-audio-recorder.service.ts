@@ -2,40 +2,35 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AudioStorageService } from './audio-storage.service';
 
-/** Room audio is stored as 16 kHz mono 16-bit PCM, the same format live transcription uses. */
+/** Room audio is stored as 16 kHz mono 16-bit PCM, the same format live transcription sends. */
 export const ROOM_AUDIO_SAMPLE_RATE = 16_000;
-const BYTES_PER_MS = (ROOM_AUDIO_SAMPLE_RATE * 2) / 1000;
+export const ROOM_AUDIO_BYTES_PER_SECOND = ROOM_AUDIO_SAMPLE_RATE * 2;
 /** Upload a segment once it holds this much audio. */
 const SEGMENT_MAX_MS = 60_000;
-/** Jitter between a chunk's timestamp and the previous chunk's end that still counts as continuous. */
-const CONTINUOUS_TOLERANCE_MS = 750;
-/**
- * Deepgram closes a live socket after roughly 10 s without audio, and the next
- * chunk opens a new session timed from that chunk's wall-clock timestamp.
- * Shorter gaps stay inside one session, whose transcript times count samples
- * and ignore the gap, so the recorder does the same to stay aligned with it.
- */
-const SESSION_BREAK_GAP_MS = 10_000;
+/** Rounding slack when deciding whether audio follows on from the open segment. */
+const CONTINUOUS_TOLERANCE_MS = 5;
 
 interface OpenSegment {
   /** Transcript-timeline time (epoch ms) of the segment's first sample. */
   startMs: number;
   /** Transcript-timeline time (epoch ms) just after the last sample. */
   endMs: number;
-  /** Wall-clock timestamp the next chunk is expected at. */
-  nextWallMs: number;
   parts: Buffer[];
 }
 
 export interface RoomAudioSegmentRef {
   key: string;
   startMs: number;
+  /** Stored size in bytes, when listed from storage. */
+  bytes?: number;
 }
 
 /**
  * Keeps a temporary copy of meeting-room microphone audio in S3, so the
  * meeting's speakers can be separated again from the whole recording after it
- * ends. The copy is deleted once the transcript is saved.
+ * ends. Each piece of audio is stored at its time on the live transcript's
+ * timeline, which the live provider passes in. The copy is deleted once the
+ * transcript is saved.
  */
 @Injectable()
 export class RoomAudioRecorderService {
@@ -69,42 +64,31 @@ export class RoomAudioRecorderService {
     return match ? { key, startMs: Number(match[1]) } : null;
   }
 
-  append(input: {
-    meetingId: string;
-    timestamp: number;
-    sampleRate: number;
-    channels: number;
-    data: string;
-  }): void {
-    if (!this.enabled) return;
-    if (input.sampleRate !== ROOM_AUDIO_SAMPLE_RATE || input.channels !== 1) return;
-    const pcm = float32Base64ToPcm16(input.data);
-    if (pcm.length === 0) return;
-    const durationMs = pcm.length / BYTES_PER_MS;
+  /**
+   * Adds 16 kHz mono 16-bit PCM that starts at `timelineMs` on the live
+   * transcript's timeline. Audio that doesn't follow on from the open segment
+   * (a new live session, a gap) starts a new segment.
+   */
+  append(meetingId: string, timelineMs: number, pcm: Buffer): void {
+    if (!this.enabled || pcm.length === 0) return;
+    const durationMs = (pcm.length / ROOM_AUDIO_BYTES_PER_SECOND) * 1000;
 
-    let segment = this.segments.get(input.meetingId);
-    let startMs = input.timestamp;
+    const segment = this.segments.get(meetingId);
     if (segment) {
-      const gap = input.timestamp - segment.nextWallMs;
-      const continuous = Math.abs(gap) <= CONTINUOUS_TOLERANCE_MS;
+      const followsOn = Math.abs(timelineMs - segment.endMs) <= CONTINUOUS_TOLERANCE_MS;
       const full = segment.endMs - segment.startMs >= SEGMENT_MAX_MS;
-      if (continuous && !full) {
+      if (followsOn && !full) {
         segment.parts.push(pcm);
         segment.endMs += durationMs;
-        segment.nextWallMs = input.timestamp + durationMs;
         return;
       }
-      // A short pause stays on the live session's sample-counted timeline.
-      startMs = gap < SESSION_BREAK_GAP_MS ? segment.endMs : input.timestamp;
-      this.upload(input.meetingId, segment);
+      this.upload(meetingId, segment);
     }
-    segment = {
-      startMs,
-      endMs: startMs + durationMs,
-      nextWallMs: input.timestamp + durationMs,
+    this.segments.set(meetingId, {
+      startMs: timelineMs,
+      endMs: timelineMs + durationMs,
       parts: [pcm],
-    };
-    this.segments.set(input.meetingId, segment);
+    });
   }
 
   /** Uploads the open segment and waits for every pending upload of the meeting. */
@@ -117,10 +101,12 @@ export class RoomAudioRecorderService {
 
   async listSegments(meetingId: string): Promise<RoomAudioSegmentRef[]> {
     if (!this.storage.isEnabled()) return [];
-    const keys = await this.storage.listKeys(RoomAudioRecorderService.prefix(meetingId));
-    return keys
-      .map((key) => RoomAudioRecorderService.parseKey(key))
-      .filter((ref): ref is RoomAudioSegmentRef => ref !== null)
+    const objects = await this.storage.listObjects(RoomAudioRecorderService.prefix(meetingId));
+    return objects
+      .flatMap(({ key, size }): RoomAudioSegmentRef[] => {
+        const ref = RoomAudioRecorderService.parseKey(key);
+        return ref ? [{ ...ref, bytes: size }] : [];
+      })
       .sort((left, right) => left.startMs - right.startMs);
   }
 
@@ -162,32 +148,23 @@ export class RoomAudioRecorderService {
   }
 }
 
-export function float32Base64ToPcm16(data: string): Buffer {
-  const raw = Buffer.from(data, 'base64');
-  const sampleCount = Math.floor(raw.length / 4);
-  const out = Buffer.alloc(sampleCount * 2);
-  for (let i = 0; i < sampleCount; i++) {
-    const sample = Math.max(-1, Math.min(1, raw.readFloatLE(i * 4)));
-    out.writeInt16LE(Math.round(sample * 32767), i * 2);
-  }
-  return out;
+const WAV_HEADER_BYTES = 44;
+
+/** Writes a 16 kHz mono 16-bit WAV header for `dataBytes` of PCM into the start of `target`. */
+export function writeWavHeader(target: Buffer, dataBytes: number): void {
+  target.write('RIFF', 0, 'ascii');
+  target.writeUInt32LE(36 + dataBytes, 4);
+  target.write('WAVE', 8, 'ascii');
+  target.write('fmt ', 12, 'ascii');
+  target.writeUInt32LE(16, 16);
+  target.writeUInt16LE(1, 20);
+  target.writeUInt16LE(1, 22);
+  target.writeUInt32LE(ROOM_AUDIO_SAMPLE_RATE, 24);
+  target.writeUInt32LE(ROOM_AUDIO_BYTES_PER_SECOND, 28);
+  target.writeUInt16LE(2, 32);
+  target.writeUInt16LE(16, 34);
+  target.write('data', 36, 'ascii');
+  target.writeUInt32LE(dataBytes, 40);
 }
 
-/** Builds a 16 kHz mono 16-bit WAV file from PCM. */
-export function pcm16ToWav(pcm: Buffer): Buffer {
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0, 'ascii');
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write('WAVE', 8, 'ascii');
-  header.write('fmt ', 12, 'ascii');
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(ROOM_AUDIO_SAMPLE_RATE, 24);
-  header.writeUInt32LE(ROOM_AUDIO_SAMPLE_RATE * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36, 'ascii');
-  header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]);
-}
+export { WAV_HEADER_BYTES };

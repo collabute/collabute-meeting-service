@@ -28,9 +28,7 @@ export class AudioStorageService {
         endpoint,
         region: this.configService.get<string>('S3_REGION') || 'auto',
         // Without static keys the SDK uses its default chain (the ECS task or EC2 instance role).
-        ...(accessKeyId && secretAccessKey
-          ? { credentials: { accessKeyId, secretAccessKey } }
-          : {}),
+        ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
         forcePathStyle: true,
       });
       this.enabled = true;
@@ -100,11 +98,11 @@ export class AudioStorageService {
     return key;
   }
 
-  async listKeys(prefix: string): Promise<string[]> {
+  async listObjects(prefix: string): Promise<Array<{ key: string; size: number }>> {
     if (!this.s3Client) {
       throw new Error('S3 storage not configured');
     }
-    const keys: string[] = [];
+    const objects: Array<{ key: string; size: number }> = [];
     let continuationToken: string | undefined;
     do {
       const page = await this.s3Client.send(
@@ -115,11 +113,11 @@ export class AudioStorageService {
         }),
       );
       for (const item of page.Contents ?? []) {
-        if (item.Key) keys.push(item.Key);
+        if (item.Key) objects.push({ key: item.Key, size: item.Size ?? 0 });
       }
       continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
     } while (continuationToken);
-    return keys;
+    return objects;
   }
 
   async getObject(key: string): Promise<Buffer> {
@@ -128,7 +126,7 @@ export class AudioStorageService {
 
   /** Deletes every object under a prefix; returns how many were deleted. */
   async deletePrefix(prefix: string): Promise<number> {
-    const keys = await this.listKeys(prefix);
+    const keys = (await this.listObjects(prefix)).map((object) => object.key);
     await Promise.all(
       keys.map((key) =>
         this.s3Client!.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key })),

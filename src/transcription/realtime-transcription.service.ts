@@ -5,6 +5,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { TranscriptStoreService } from '../transcript-store';
 import { PosthogAnalyticsService, PosthogLogsService } from '../ai';
 import { DEEPGRAM_STREAMING_DIARIZATION_QUERY } from './deepgram-diarization-options';
+import { RoomAudioRecorderService } from '../audio/room-audio-recorder.service';
 import {
   resolveDominantSpeaker,
   splitConsecutiveDiarizedWords,
@@ -43,6 +44,8 @@ interface LiveSession {
   processingTail: Promise<void>;
   /** Meeting-room only: Deepgram's speaker number in this socket -> stable meeting index. */
   roomSpeakerIndexes: Map<number, number>;
+  /** 16 kHz samples sent on this socket; Deepgram's result times count from these. */
+  samplesSent: number;
 }
 
 type TranscriptCallback = (payload: RealtimeTranscriptPayload) => void;
@@ -65,11 +68,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   private readonly pendingTranscriptStores = new Map<string, Set<Promise<void>>>();
   /** Per-meeting capture mode. Absent => STANDARD. */
   private readonly meetingModes = new Map<string, MeetingMode>();
-  /**
-   * Meeting-room voices numbered across the whole capture. Deepgram restarts
-   * its speaker numbers on every new socket, so a reconnect would otherwise
-   * hand an earlier voice's label (and its live name) to someone else.
-   */
+  /** Fallback meeting-room voice counters for when Redis can't answer. */
   private readonly roomSpeakerCounters = new Map<string, number>();
   private cleanupInterval: NodeJS.Timeout | null = null;
 
@@ -81,6 +80,8 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     @Optional()
     @Inject(BROWSER_SPEAKER_ATTRIBUTION)
     private readonly browserSpeakerAttribution?: BrowserSpeakerAttribution,
+    @Optional()
+    private readonly roomAudio?: RoomAudioRecorderService,
   ) {
     const apiKey = this.configService.get<string>('DEEPGRAM_API_KEY');
     if (!apiKey) {
@@ -183,6 +184,8 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         audioBuffer.byteLength,
       );
       session.connection.sendMedia(pcmPayload);
+      this.keepRoomAudio(session, chunk, audioBuffer);
+      session.samplesSent += audioBuffer.length / 2;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Failed to send audio to Deepgram: ${message}`);
@@ -252,19 +255,44 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.gracefullyCloseSession(meetingId, 'microphone', generation),
     ]);
     await this.waitForTranscriptStores(meetingId);
+    await this.roomAudio?.flush(meetingId);
     this.unregisterCallback(meetingId, generation);
     this.meetingModes.delete(this.getCaptureKey(meetingId, generation));
     this.roomSpeakerCounters.delete(this.getCaptureKey(meetingId, generation));
   }
 
-  private roomSpeakerIndex(session: LiveSession, rawSpeaker: number): number {
+  /**
+   * Numbers meeting-room voices across the whole meeting. Deepgram restarts
+   * its speaker numbers on every new socket, so a reconnect (on this instance
+   * or another) would otherwise hand an earlier voice's label, and its live
+   * name, to someone else. Results on one socket are handled in order, so
+   * each raw speaker is looked up once.
+   */
+  private async roomSpeakerIndex(session: LiveSession, rawSpeaker: number): Promise<number> {
     const existing = session.roomSpeakerIndexes.get(rawSpeaker);
     if (existing !== undefined) return existing;
-    const captureKey = this.getCaptureKey(session.meetingId, session.generation);
-    const index = this.roomSpeakerCounters.get(captureKey) ?? 0;
-    this.roomSpeakerCounters.set(captureKey, index + 1);
+    let index = await this.transcriptStore.nextRoomSpeakerIndex(session.meetingId);
+    if (index === null) {
+      const captureKey = this.getCaptureKey(session.meetingId, session.generation);
+      index = this.roomSpeakerCounters.get(captureKey) ?? 0;
+      this.roomSpeakerCounters.set(captureKey, index + 1);
+    }
     session.roomSpeakerIndexes.set(rawSpeaker, index);
     return index;
+  }
+
+  /**
+   * Keeps meeting-room mic audio for the end-of-meeting speaker pass, timed on
+   * this socket's own clock (first chunk's timestamp plus samples sent), which
+   * is exactly how the live transcript lines are timed.
+   */
+  private keepRoomAudio(session: LiveSession, chunk: AudioChunkPayload, pcm: Buffer): void {
+    if (!this.roomAudio?.isEnabled()) return;
+    if (session.source !== 'microphone' || session.language === 'fa') return;
+    if (this.getMeetingMode(session.meetingId, session.generation) !== 'MEETING_ROOM') return;
+    if (chunk.sampleRate !== 16_000 || chunk.channels !== 1 || session.startTime === null) return;
+    const timelineMs = session.startTime + (session.samplesSent / 16_000) * 1000;
+    this.roomAudio.append(session.meetingId, timelineMs, pcm);
   }
 
   /** Resolves when the socket's 'close' event fires, or after a timeout. */
@@ -350,6 +378,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         lastActivityAt: Date.now(),
         processingTail: Promise.resolve(),
         roomSpeakerIndexes: new Map(),
+        samplesSent: 0,
       };
 
       this.setupConnectionHandlers(session);
@@ -429,7 +458,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
             if (mode === 'MEETING_ROOM' && source === 'microphone') {
               speaker =
                 unit.speaker !== undefined
-                  ? `them-${this.roomSpeakerIndex(session, unit.speaker)}`
+                  ? `them-${await this.roomSpeakerIndex(session, unit.speaker)}`
                   : 'room';
             } else if (source === 'microphone') {
               speaker = 'me';

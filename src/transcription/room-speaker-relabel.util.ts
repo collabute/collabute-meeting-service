@@ -36,11 +36,17 @@ export function audioTimeToEpoch(pieces: AudioPiece[], audioTime: number): numbe
   return null;
 }
 
+/** Below this share of room-voice lines matched to stored audio, the live labels are kept. */
+export const MIN_RELABEL_COVERAGE = 0.6;
+
 /**
  * Gives each room-voice chunk the speaker of the whole-recording span it
- * overlaps most. Speakers are numbered by first appearance. Text, times and
- * every other field stay as they were. Returns null when there's nothing to
- * relabel with.
+ * overlaps most (or the nearest span within 5 s). Speakers are numbered by
+ * first appearance. A line with no stored audio near it (a lost upload) takes
+ * the whole-recording speaker its live label matched most often, so a correct
+ * live label is never just wiped. Text, times and every other field stay as
+ * they were. Returns null when there's nothing to relabel with, or when too
+ * little of the transcript lines up with the stored audio to trust it.
  */
 export function relabelRoomChunks(
   chunks: StoredTranscriptChunk[],
@@ -56,12 +62,34 @@ export function relabelRoomChunks(
     if (!labels.has(span.speaker)) labels.set(span.speaker, `them-${labels.size}`);
   }
 
-  return chunks.map((chunk) => {
+  const picks = chunks.map((chunk) =>
+    isRoomVoiceChunk(chunk) ? pickSpeaker(chunk, ordered) : null,
+  );
+  const roomCount = chunks.filter(isRoomVoiceChunk).length;
+  const matched = picks.filter((pick) => pick !== null).length;
+  if (roomCount === 0 || matched / roomCount < MIN_RELABEL_COVERAGE) return null;
+
+  // How often each live label lined up with each whole-recording speaker.
+  const liveVotes = new Map<string, Map<string, number>>();
+  chunks.forEach((chunk, index) => {
+    const pick = picks[index];
+    if (!pick || !chunk.speaker.startsWith('them-')) return;
+    const votes = liveVotes.get(chunk.speaker) ?? new Map<string, number>();
+    votes.set(pick, (votes.get(pick) ?? 0) + 1);
+    liveVotes.set(chunk.speaker, votes);
+  });
+
+  return chunks.map((chunk, index) => {
     if (!isRoomVoiceChunk(chunk)) return chunk;
-    const speaker = pickSpeaker(chunk, ordered);
+    const speaker = picks[index] ?? topVote(liveVotes.get(chunk.speaker));
     const label: SpeakerLabel = speaker ? labels.get(speaker)! : 'room';
     return label === chunk.speaker ? chunk : { ...chunk, speaker: label };
   });
+}
+
+function topVote(votes: Map<string, number> | undefined): string | null {
+  if (!votes || votes.size === 0) return null;
+  return [...votes.entries()].sort((left, right) => right[1] - left[1])[0]![0];
 }
 
 function pickSpeaker(chunk: StoredTranscriptChunk, spans: SpeakerSpan[]): string | null {

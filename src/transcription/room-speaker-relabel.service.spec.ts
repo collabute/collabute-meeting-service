@@ -18,7 +18,9 @@ function setup(
   ];
   const recorder = {
     isEnabled: () => true,
-    listSegments: jest.fn(async () => segments.map(({ key, startMs }) => ({ key, startMs }))),
+    listSegments: jest.fn(async () =>
+      segments.map(({ key, startMs, seconds }) => ({ key, startMs, bytes: seconds * SECOND })),
+    ),
     readSegment: jest.fn(async (key: string) =>
       Buffer.alloc(segments.find((segment) => segment.key === key)!.seconds * SECOND),
     ),
@@ -49,8 +51,13 @@ describe('RoomSpeakerRelabelService', () => {
 
     const result = await service.relabel('m1', chunks);
 
-    const wav = (deepgram.transcribe as jest.Mock).mock.calls[0][0] as Buffer;
+    const [wav, options] = (deepgram.transcribe as jest.Mock).mock.calls[0] as [
+      Buffer,
+      { timeoutSeconds: number; abortSignal: AbortSignal },
+    ];
     expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(options.timeoutSeconds).toBeGreaterThan(60);
+    expect(options.abortSignal).toBeInstanceOf(AbortSignal);
     expect(wav.length).toBe(44 + 21 * SECOND); // two 10 s pieces + 1 s padding
     expect(result.map((c) => c.speaker)).toEqual(['them-0', 'them-1']);
   });
@@ -60,6 +67,17 @@ describe('RoomSpeakerRelabelService', () => {
     const chunks = [chunk('them-0', 1001, 1005)];
     expect(await service.relabel('m1', chunks)).toBe(chunks);
     expect(deepgram.transcribe).not.toHaveBeenCalled();
+  });
+
+  it('keeps live labels when too little of the transcript lines up with stored audio', async () => {
+    const { service } = setup();
+    // Two of three lines are far from any stored audio.
+    const chunks = [
+      chunk('them-0', 1001, 1005),
+      chunk('them-0', 5000, 5002),
+      chunk('them-1', 6000, 6002),
+    ];
+    expect(await service.relabel('m1', chunks)).toBe(chunks);
   });
 
   it('keeps live labels when Deepgram fails', async () => {

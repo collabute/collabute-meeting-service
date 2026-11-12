@@ -1,20 +1,13 @@
 import type { ConfigService } from '@nestjs/config';
 import type { AudioStorageService } from './audio-storage.service';
-import {
-  RoomAudioRecorderService,
-  float32Base64ToPcm16,
-  pcm16ToWav,
-} from './room-audio-recorder.service';
+import { RoomAudioRecorderService, writeWavHeader } from './room-audio-recorder.service';
 
-/** Base64 float32 audio of the given length at 16 kHz. */
-function audio(ms: number, value = 0.5): string {
-  const samples = (ms * 16_000) / 1000;
-  const buffer = Buffer.alloc(samples * 4);
-  for (let i = 0; i < samples; i++) buffer.writeFloatLE(value, i * 4);
-  return buffer.toString('base64');
+/** 16-bit mono PCM of the given length at 16 kHz. */
+function pcm(ms: number): Buffer {
+  return Buffer.alloc((ms * 16_000 * 2) / 1000);
 }
 
-function setup(flag: string | undefined = 'true', storageEnabled = true) {
+function setup(flag = 'true', storageEnabled = true) {
   const puts: Array<{ key: string; bytes: number }> = [];
   const storage = {
     isEnabled: () => storageEnabled,
@@ -22,16 +15,16 @@ function setup(flag: string | undefined = 'true', storageEnabled = true) {
       puts.push({ key, bytes: body.length });
       return key;
     }),
-    listKeys: jest.fn(),
+    listObjects: jest.fn(async () => [
+      { key: 'meetings/m1/room-audio/2000-b.pcm', size: 64 },
+      { key: 'meetings/m1/room-audio/1000-a.pcm', size: 32 },
+      { key: 'meetings/m1/room-audio/notes.txt', size: 1 },
+    ]),
     getObject: jest.fn(),
     deletePrefix: jest.fn(async () => 2),
   } as unknown as AudioStorageService;
   const config = { get: () => flag } as unknown as ConfigService;
   return { recorder: new RoomAudioRecorderService(config, storage), puts, storage };
-}
-
-function chunk(timestamp: number, ms: number, extra: Partial<{ sampleRate: number }> = {}) {
-  return { meetingId: 'm1', timestamp, sampleRate: 16_000, channels: 1, data: audio(ms), ...extra };
 }
 
 const startOf = (key: string) => RoomAudioRecorderService.parseKey(key)!.startMs;
@@ -43,41 +36,48 @@ describe('RoomAudioRecorderService', () => {
     expect(setup('true').recorder.isEnabled()).toBe(true);
   });
 
-  it('joins continuous chunks into one segment and uploads it on flush', async () => {
+  it('joins audio that follows on into one segment and uploads it on flush', async () => {
     const { recorder, puts } = setup();
-    recorder.append(chunk(1_000_000, 500));
-    recorder.append(chunk(1_000_520, 500)); // 20 ms jitter still counts as continuous
+    recorder.append('m1', 1_000_000, pcm(500));
+    recorder.append('m1', 1_000_500, pcm(500));
     await recorder.flush('m1');
 
     expect(puts).toHaveLength(1);
-    expect(puts[0]!.bytes).toBe(2 * 16_000); // 1 s of 16-bit mono
+    expect(puts[0]!.bytes).toBe(32_000);
     expect(startOf(puts[0]!.key)).toBe(1_000_000);
     expect(puts[0]!.key.startsWith('meetings/m1/room-audio/')).toBe(true);
   });
 
-  it('keeps a short pause on the live session timeline and a long one on the wall clock', async () => {
+  it('starts a new segment when the timeline jumps (a new live session)', async () => {
     const { recorder, puts } = setup();
-    recorder.append(chunk(1_000_000, 1000));
-    recorder.append(chunk(1_004_000, 1000)); // 3 s pause: same Deepgram session
-    recorder.append(chunk(1_100_000, 1000)); // long pause: Deepgram reconnects
+    recorder.append('m1', 1_000_000, pcm(1000));
+    recorder.append('m1', 1_007_000, pcm(1000));
     await recorder.flush('m1');
 
-    expect(puts.map((put) => startOf(put.key))).toEqual([1_000_000, 1_001_000, 1_100_000]);
+    expect(puts.map((put) => startOf(put.key))).toEqual([1_000_000, 1_007_000]);
   });
 
   it('starts a new segment every 60 s of audio', async () => {
     const { recorder, puts } = setup();
-    for (let i = 0; i < 61; i++) recorder.append(chunk(1_000_000 + i * 1000, 1000));
+    for (let i = 0; i < 61; i++) recorder.append('m1', 1_000_000 + i * 1000, pcm(1000));
     await recorder.flush('m1');
 
     expect(puts.map((put) => startOf(put.key))).toEqual([1_000_000, 1_060_000]);
   });
 
-  it('ignores audio it cannot line up with the transcript', async () => {
-    const { recorder, puts } = setup();
-    recorder.append(chunk(1_000_000, 500, { sampleRate: 48_000 }));
+  it('does nothing when off', async () => {
+    const { recorder, puts } = setup('false');
+    recorder.append('m1', 1_000_000, pcm(500));
     await recorder.flush('m1');
     expect(puts).toHaveLength(0);
+  });
+
+  it('lists stored segments in time order with their sizes', async () => {
+    const { recorder } = setup();
+    await expect(recorder.listSegments('m1')).resolves.toEqual([
+      { key: 'meetings/m1/room-audio/1000-a.pcm', startMs: 1000, bytes: 32 },
+      { key: 'meetings/m1/room-audio/2000-b.pcm', startMs: 2000, bytes: 64 },
+    ]);
   });
 
   it('deletes everything under the meeting prefix', async () => {
@@ -87,23 +87,14 @@ describe('RoomAudioRecorderService', () => {
   });
 });
 
-describe('audio helpers', () => {
-  it('converts float32 to clamped 16-bit PCM', () => {
-    const raw = Buffer.alloc(12);
-    raw.writeFloatLE(1.5, 0);
-    raw.writeFloatLE(-1, 4);
-    raw.writeFloatLE(0, 8);
-    const pcm = float32Base64ToPcm16(raw.toString('base64'));
-    expect([pcm.readInt16LE(0), pcm.readInt16LE(2), pcm.readInt16LE(4)]).toEqual([
-      32767, -32767, 0,
-    ]);
-  });
-
-  it('wraps PCM as a 16 kHz mono WAV', () => {
-    const wav = pcm16ToWav(Buffer.alloc(320));
+describe('writeWavHeader', () => {
+  it('describes 16 kHz mono 16-bit PCM', () => {
+    const wav = Buffer.alloc(44 + 320);
+    writeWavHeader(wav, 320);
     expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(wav.readUInt16LE(22)).toBe(1);
     expect(wav.readUInt32LE(24)).toBe(16_000);
+    expect(wav.readUInt16LE(34)).toBe(16);
     expect(wav.readUInt32LE(40)).toBe(320);
-    expect(wav.length).toBe(364);
   });
 });

@@ -30,11 +30,43 @@ describe('relabelRoomChunks', () => {
     expect(result.map((c) => c.startTime)).toEqual([100, 104, 110]);
   });
 
-  it('uses the nearest span within 5 s and leaves a chunk unlabeled past that', () => {
-    const chunks = [chunk('them-0', 120, 121), chunk('them-0', 200, 201)];
+  it('uses the nearest span within 5 s', () => {
+    const chunks = [chunk('them-4', 110, 111), chunk('them-4', 120, 121)];
     const spans = [{ start: 100, end: 118, speaker: 'Speaker 1' }];
 
-    expect(relabelRoomChunks(chunks, spans)!.map((c) => c.speaker)).toEqual(['them-0', 'room']);
+    expect(relabelRoomChunks(chunks, spans)!.map((c) => c.speaker)).toEqual(['them-0', 'them-0']);
+  });
+
+  it('gives a line with no stored audio the speaker its live label matched most', () => {
+    const chunks = [
+      chunk('them-0', 100, 101),
+      chunk('them-1', 102, 103),
+      chunk('them-0', 104, 105),
+      chunk('them-1', 300, 301), // its audio segment was lost
+      chunk('room', 400, 401), // no live label to go on
+    ];
+    const spans = [
+      { start: 100, end: 101.5, speaker: 'A' },
+      { start: 101.5, end: 103.5, speaker: 'B' },
+      { start: 103.5, end: 106, speaker: 'A' },
+    ];
+
+    expect(relabelRoomChunks(chunks, spans)!.map((c) => c.speaker)).toEqual([
+      'them-0',
+      'them-1',
+      'them-0',
+      'them-1',
+      'room',
+    ]);
+  });
+
+  it('returns null when too few lines line up with stored audio', () => {
+    const chunks = [
+      chunk('them-0', 100, 101),
+      chunk('them-0', 300, 301),
+      chunk('them-0', 400, 401),
+    ];
+    expect(relabelRoomChunks(chunks, [{ start: 100, end: 101, speaker: 'A' }])).toBeNull();
   });
 
   it('leaves non-room chunks alone and keeps the same object when nothing changed', () => {

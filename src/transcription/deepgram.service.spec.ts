@@ -57,6 +57,7 @@ describe('DeepgramService', () => {
         diarize_model: 'latest',
         mip_opt_out: true,
       }),
+      {},
     );
     expect(result.text).toBe('Hello team');
     expect(result.speakerCount).toBe(1);

@@ -4,7 +4,10 @@ import {
   parseXaiOrganizationLanguages,
   XAI_TRANSCRIPTION_LANGUAGES,
 } from './xai-transcription.config';
-import { DEFAULT_INNGEST_SERVE_PATH, isSafeInngestServePath } from '../inngest/inngest-config';
+import {
+  DEFAULT_INNGEST_SERVE_PATH,
+  isSafeInngestServePath,
+} from '../inngest/inngest-config';
 loadEnv();
 
 // Zod v4: Use z.url() for URL validation (returns ZodURL, coerce to string)

@@ -1,8 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
   RoomAudioRecorderService,
-  pcm16ToWav,
-  ROOM_AUDIO_SAMPLE_RATE,
+  ROOM_AUDIO_BYTES_PER_SECOND,
+  WAV_HEADER_BYTES,
+  writeWavHeader,
 } from '../audio/room-audio-recorder.service';
 import type { StoredTranscriptChunk } from '../transcript-store/transcript-store.types';
 import { DeepgramService } from './deepgram.service';
@@ -14,13 +15,15 @@ import {
   relabelRoomChunks,
 } from './room-speaker-relabel.util';
 
-const BYTES_PER_SECOND = ROOM_AUDIO_SAMPLE_RATE * 2;
+const BYTES_PER_SECOND = ROOM_AUDIO_BYTES_PER_SECOND;
 /** Silence placed between pieces that don't follow on from each other, seconds. */
 const PIECE_GAP_SECONDS = 1;
-/** Longest stored audio the pass will send, seconds (about 230 MB of PCM). */
-const MAX_AUDIO_SECONDS = 4 * 60 * 60;
+/** Longest stored audio the pass will send: 2 h is about 230 MB of PCM, held once in memory. */
+const MAX_AUDIO_SECONDS = 2 * 60 * 60;
 /** Time budget for the whole pass, so a slow provider never holds up the transcript. */
-const RELABEL_TIMEOUT_MS = 120_000;
+const RELABEL_TIMEOUT_MS = 180_000;
+/** Deepgram request timeout, inside the budget (the SDK default is 60 s). */
+const DEEPGRAM_TIMEOUT_SECONDS = 150;
 
 /**
  * Separates the speakers of a meeting-room recording again from the whole
@@ -47,28 +50,24 @@ export class RoomSpeakerRelabelService {
     chunks: StoredTranscriptChunk[],
   ): Promise<StoredTranscriptChunk[]> {
     if (!this.isEnabled() || !chunks.some(isRoomVoiceChunk)) return chunks;
-    let timer: NodeJS.Timeout | undefined;
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), RELABEL_TIMEOUT_MS);
     try {
-      const timeout = new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), RELABEL_TIMEOUT_MS);
-      });
-      const result = await Promise.race([this.run(meetingId, chunks), timeout]);
-      if (!result) {
-        this.logger.warn(
-          `Room speaker relabel skipped for meeting ${meetingId}: no result in time`,
-        );
-        return chunks;
-      }
-      return result;
+      const result = await this.run(meetingId, chunks, abort.signal);
+      return result ?? chunks;
     } catch (error) {
       this.logger.warn(
         `Room speaker relabel skipped for meeting ${meetingId}: ${
-          error instanceof Error ? error.message : String(error)
+          abort.signal.aborted
+            ? 'out of time'
+            : error instanceof Error
+              ? error.message
+              : String(error)
         }`,
       );
       return chunks;
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
     }
   }
 
@@ -88,33 +87,51 @@ export class RoomSpeakerRelabelService {
   private async run(
     meetingId: string,
     chunks: StoredTranscriptChunk[],
+    signal: AbortSignal,
   ): Promise<StoredTranscriptChunk[] | null> {
     const segments = await this.recorder.listSegments(meetingId);
     if (segments.length === 0) return null;
 
-    const parts: Buffer[] = [];
+    // Lay the pieces out from their stored sizes, then read each one straight
+    // into a single WAV buffer, so the audio is held in memory once.
     const pieces: AudioPiece[] = [];
+    const placements: Array<{ key: string; offset: number; bytes: number }> = [];
     let audioSeconds = 0;
+    let totalBytes = 0;
     let previousEnd: number | null = null;
     for (const segment of segments) {
-      const pcm = await this.recorder.readSegment(segment.key);
-      const duration = pcm.length / BYTES_PER_SECOND;
+      const bytes = segment.bytes ?? 0;
+      if (bytes <= 0) continue;
+      const duration = bytes / BYTES_PER_SECOND;
       const epochStart = segment.startMs / 1000;
       if (previousEnd !== null && Math.abs(epochStart - previousEnd) > 0.05) {
-        parts.push(Buffer.alloc(PIECE_GAP_SECONDS * BYTES_PER_SECOND));
         audioSeconds += PIECE_GAP_SECONDS;
+        totalBytes += PIECE_GAP_SECONDS * BYTES_PER_SECOND;
       }
       if (audioSeconds + duration > MAX_AUDIO_SECONDS) {
         this.logger.warn(`Room audio for meeting ${meetingId} is too long to relabel`);
         return null;
       }
-      parts.push(pcm);
+      placements.push({ key: segment.key, offset: totalBytes, bytes });
       pieces.push({ audioStart: audioSeconds, epochStart, duration });
       audioSeconds += duration;
+      totalBytes += bytes;
       previousEnd = epochStart + duration;
     }
+    if (placements.length === 0) return null;
 
-    const result = await this.deepgram.transcribe(pcm16ToWav(Buffer.concat(parts)));
+    const wav = Buffer.alloc(WAV_HEADER_BYTES + totalBytes);
+    writeWavHeader(wav, totalBytes);
+    for (const placement of placements) {
+      if (signal.aborted) throw new Error('aborted');
+      const pcm = await this.recorder.readSegment(placement.key);
+      pcm.copy(wav, WAV_HEADER_BYTES + placement.offset, 0, Math.min(pcm.length, placement.bytes));
+    }
+
+    const result = await this.deepgram.transcribe(wav, {
+      timeoutSeconds: DEEPGRAM_TIMEOUT_SECONDS,
+      abortSignal: signal,
+    });
     const spans: SpeakerSpan[] = [];
     for (const segment of result.segments) {
       const start = audioTimeToEpoch(pieces, segment.startTime);
@@ -124,7 +141,12 @@ export class RoomSpeakerRelabelService {
     }
 
     const relabeled = relabelRoomChunks(chunks, spans);
-    if (!relabeled) return null;
+    if (!relabeled) {
+      this.logger.warn(
+        `Room speaker relabel skipped for meeting ${meetingId}: stored audio doesn't line up with enough of the transcript`,
+      );
+      return null;
+    }
     const changed = relabeled.filter((chunk, index) => chunk !== chunks[index]).length;
     this.logger.log(
       `Relabeled room speakers for meeting ${meetingId}: ${result.speakerCount} speaker(s), ${changed}/${chunks.length} chunk(s) changed`,

@@ -46,6 +46,9 @@ interface DeepgramResponse {
 
 interface TranscriptionOptions {
   language?: string;
+  /** Per-request timeout; the SDK default is 60 s. */
+  timeoutSeconds?: number;
+  abortSignal?: AbortSignal;
 }
 
 @Injectable()
@@ -78,16 +81,23 @@ export class DeepgramService {
     this.logger.log('Starting Deepgram transcription with diarization');
 
     try {
-      const response = await this.client.listen.v1.media.transcribeFile(audioBuffer, {
-        model: 'nova-3',
-        language: options?.language ?? 'multi',
-        smart_format: true,
-        ...DEEPGRAM_PRERECORDED_DIARIZATION,
-        punctuate: true,
-        utterances: true,
-        // Keep customer meeting audio out of Deepgram's Model Improvement Program.
-        mip_opt_out: true,
-      });
+      const response = await this.client.listen.v1.media.transcribeFile(
+        audioBuffer,
+        {
+          model: 'nova-3',
+          language: options?.language ?? 'multi',
+          smart_format: true,
+          ...DEEPGRAM_PRERECORDED_DIARIZATION,
+          punctuate: true,
+          utterances: true,
+          // Keep customer meeting audio out of Deepgram's Model Improvement Program.
+          mip_opt_out: true,
+        },
+        {
+          ...(options?.timeoutSeconds ? { timeoutInSeconds: options.timeoutSeconds } : {}),
+          ...(options?.abortSignal ? { abortSignal: options.abortSignal } : {}),
+        },
+      );
 
       return this.parseResponse(response as DeepgramResponse);
     } catch (error) {
