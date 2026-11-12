@@ -84,14 +84,7 @@ import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import type { EvidenceItem } from './evidence.types';
 import { checkForInjection } from './injection-guard';
-import {
-  CONVERSATION_SUMMARY_KEY_PREFIX,
-  CONVERSATION_SUMMARY_TTL_SECONDS,
-  SUMMARY_TRIGGER_MESSAGE_COUNT,
-  type ConversationSummary,
-  splitHistoryForSummary,
-  summarizeHistory,
-} from './conversation-summary';
+import { type ConversationSummary } from './conversation-summary';
 import {
   type AgentMemoryExtractionKind,
   extractAgentMemoriesFromConversation,
@@ -122,7 +115,6 @@ import {
 } from './notify-user-tool';
 import { InboxClient } from '../common/clients/inbox.client';
 import { WebSocketService } from '../websocket/websocket.service';
-import { CHAT_ARTIFACT_KINDS } from './artifacts/artifact.types';
 import { RunService } from './run.service';
 import {
   buildHomeChatResumeHistory,
@@ -136,7 +128,6 @@ import type {
   HomeChatGeneratedArtifactDisplayPart,
 } from '../database/schema/home-chat';
 import type { ReplayRunResult, Run } from './run.types';
-import { RUN_CONVERSATION_KEY_PREFIX, RUN_KEY_PREFIX } from './run.types';
 import {
   type PendingAction,
   type BookingActionKind,
@@ -195,7 +186,6 @@ import { buildTools } from './chat-tools';
 import {
   buildRouteScopePatch,
   buildScopePatchFromToolResult,
-  getConversationScopeKey,
   getConversationScopeMemory,
   mergeAndSaveConversationScope,
 } from './chat-conversation-scope';
@@ -231,17 +221,19 @@ import {
   buildFolderInstructionsPromptSection,
   buildRetrySystemNote,
 } from './chat-system-prompt';
-
-interface ConversationMessage {
-  role: 'user' | 'assistant';
-  content: string;
-}
-
-const CLIENT_HISTORY_MAX_MESSAGES = 20;
-// Marks a home chat the user deleted, so late syncs and memory extraction skip it.
-const DELETED_HOME_CHAT_KEY_PREFIX = 'chat:deleted:';
-const DELETED_HOME_CHAT_TTL_SECONDS = 7 * 24 * 60 * 60;
-const CLIENT_HISTORY_MAX_MESSAGE_LENGTH = 4000;
+import {
+  getConversationHistory,
+  persistHomeChatTurnIfNeeded,
+  toGeneratedArtifactDisplayPart,
+  markHomeChatDeleted,
+  clearConversationCache,
+  normalizeClientHistoryMessage,
+  mergeClientHistory,
+  prepareConversationContext,
+  saveConversationHistory,
+  isHomeChatDeleted,
+  type ConversationMessage,
+} from './chat-conversation-history';
 
 /** What the injection guard's full rules find in a text. */
 const inspectWithFullRules = (text: string) => checkForInjection(text);
@@ -355,7 +347,7 @@ export class ChatService {
     readonly mcpToolBridge: McpToolBridgeClient,
     readonly webSearchClient: WebSearchClient,
     private readonly runService: RunService,
-    private readonly homeChatHistory: HomeChatHistoryService,
+    readonly homeChatHistory: HomeChatHistoryService,
     readonly prepReports: MeetingPrepReportService,
     readonly clientToolBridge: ClientToolBridge,
     private readonly browserProfile: BrowserProfileService,
@@ -656,7 +648,7 @@ export class ChatService {
       'started',
       'system',
     );
-    let history = await this.getConversationHistory(conversationId);
+    let history = await getConversationHistory(this, conversationId);
     history = this.mergeClientHistory(
       history,
       input.history ?? [],
@@ -1447,7 +1439,8 @@ export class ChatService {
         if (fullResponse) {
           history.push({ role: 'assistant', content: fullResponse });
           await this.saveConversationHistory(conversationId, history);
-          await this.persistHomeChatTurnIfNeeded(
+          await persistHomeChatTurnIfNeeded(
+            this,
             input,
             conversationId,
             userContext,
@@ -1464,7 +1457,8 @@ export class ChatService {
           );
         } else if (generatedArtifactParts.length > 0) {
           // The model stopped without its closing line; keep the file in history.
-          await this.persistHomeChatTurnIfNeeded(
+          await persistHomeChatTurnIfNeeded(
+            this,
             input,
             conversationId,
             userContext,
@@ -1569,7 +1563,7 @@ export class ChatService {
             ) {
               uiResult.matchedSubject = false;
             }
-            const artifactPart = this.toGeneratedArtifactDisplayPart(toolName, result);
+            const artifactPart = toGeneratedArtifactDisplayPart(toolName, result);
             if (artifactPart) generatedArtifactParts.push(artifactPart);
             toolCalls.push({
               id: event.toolResult.id,
@@ -2817,64 +2811,12 @@ export class ChatService {
     return maybeBuildPosthogProjectDisambiguationPrompt(this, message, userContext, conversationId, routedPlan, scopeMemory, orgSettings);
   }
 
-  private async getConversationHistory(conversationId: string): Promise<ConversationMessage[]> {
-    // Check if Redis is available before attempting to retrieve history
-    if (!this.redis.isAvailable()) {
-      this.logger.warn(
-        `[ConversationHistory] Redis not available, cannot retrieve history for ${conversationId}`,
-      );
-      return [];
-    }
-
-    try {
-      const key = `chat:history:${conversationId}`;
-      const data = await this.redis.get(key);
-      if (data) {
-        const history = JSON.parse(data) as ConversationMessage[];
-        this.logger.debug(
-          `[ConversationHistory] Retrieved ${history.length} messages for ${conversationId}`,
-        );
-        return history;
-      }
-      this.logger.debug(
-        `[ConversationHistory] No existing history for ${conversationId} (new conversation)`,
-      );
-    } catch (error) {
-      this.logger.error(
-        `[ConversationHistory] Failed to retrieve history for ${conversationId}: ${error}`,
-      );
-    }
-    return [];
-  }
-
-  private normalizeClientHistoryMessage(
+  normalizeClientHistoryMessage(
     message: ConversationMessage,
     userContext: UserContext,
     conversationId: string,
   ): ConversationMessage | null {
-    if (message.role !== 'user' && message.role !== 'assistant') {
-      return null;
-    }
-
-    const content = this.sanitizeUntrustedText(String(message.content ?? ''), {
-      source: 'conversation_history',
-      userContext,
-      traceId: conversationId,
-      // An earlier message of the user's own keeps the code they pasted in it.
-      userMessage: message.role === 'user',
-    }).trim();
-
-    if (!content) {
-      return null;
-    }
-
-    return {
-      role: message.role,
-      content:
-        content.length > CLIENT_HISTORY_MAX_MESSAGE_LENGTH
-          ? `${content.slice(0, CLIENT_HISTORY_MAX_MESSAGE_LENGTH)}...`
-          : content,
-    };
+    return normalizeClientHistoryMessage(this, message, userContext, conversationId);
   }
 
   private mergeClientHistory(
@@ -2884,123 +2826,14 @@ export class ChatService {
     userContext: UserContext,
     conversationId: string,
   ): ConversationMessage[] {
-    const normalizedClientHistory = clientHistory
-      .slice(-CLIENT_HISTORY_MAX_MESSAGES)
-      .map((message) => this.normalizeClientHistoryMessage(message, userContext, conversationId))
-      .filter((message): message is ConversationMessage => message !== null)
-      .filter(
-        (message, index, messages) =>
-          index !== messages.length - 1 ||
-          message.role !== 'user' ||
-          message.content.trim() !== currentMessage.trim(),
-      );
-
-    if (normalizedClientHistory.length === 0) {
-      return serverHistory;
-    }
-
-    if (serverHistory.length === 0) {
-      this.logger.warn(
-        `[ConversationHistory] Using ${normalizedClientHistory.length} client-provided messages for ${conversationId} because stored history is empty`,
-      );
-      return normalizedClientHistory;
-    }
-
-    const merged = [...serverHistory];
-    const seen = new Set(serverHistory.map((message) => `${message.role}\u0000${message.content}`));
-    let appended = 0;
-
-    for (const message of normalizedClientHistory) {
-      const key = `${message.role}\u0000${message.content}`;
-      if (seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      merged.push(message);
-      appended += 1;
-    }
-
-    if (appended > 0) {
-      this.logger.warn(
-        `[ConversationHistory] Appended ${appended} client-provided messages for ${conversationId} because stored history was stale`,
-      );
-    }
-
-    return merged;
+    return mergeClientHistory(this, serverHistory, clientHistory, currentMessage, userContext, conversationId);
   }
 
-  private async getConversationSummary(
-    conversationId: string,
-  ): Promise<ConversationSummary | null> {
-    if (!this.redis.isAvailable()) {
-      return null;
-    }
-
-    try {
-      const data = await this.redis.get(`${CONVERSATION_SUMMARY_KEY_PREFIX}${conversationId}`);
-      return data ? (JSON.parse(data) as ConversationSummary) : null;
-    } catch (error) {
-      this.logger.error(
-        `[ConversationSummary] Failed to retrieve summary for ${conversationId}: ${error}`,
-      );
-      return null;
-    }
-  }
-
-  private async saveConversationSummary(
-    conversationId: string,
-    summary: ConversationSummary,
-  ): Promise<void> {
-    if (!this.redis.isAvailable()) {
-      return;
-    }
-
-    try {
-      await this.redis.set(
-        `${CONVERSATION_SUMMARY_KEY_PREFIX}${conversationId}`,
-        JSON.stringify(summary),
-        CONVERSATION_SUMMARY_TTL_SECONDS,
-      );
-    } catch (error) {
-      this.logger.error(
-        `[ConversationSummary] Failed to save summary for ${conversationId}: ${error}`,
-      );
-    }
-  }
-
-  private async prepareConversationContext(
+  prepareConversationContext(
     conversationId: string,
     history: ConversationMessage[],
   ): Promise<{ history: ConversationMessage[]; summary: ConversationSummary | null }> {
-    const existingSummary = await this.getConversationSummary(conversationId);
-
-    if (history.length <= SUMMARY_TRIGGER_MESSAGE_COUNT) {
-      return {
-        history,
-        summary: existingSummary,
-      };
-    }
-
-    const { messagesToSummarize, verbatimMessages } = splitHistoryForSummary(history);
-    if (messagesToSummarize.length === 0) {
-      return {
-        history: verbatimMessages,
-        summary: existingSummary,
-      };
-    }
-
-    const summary = await summarizeHistory({
-      messages: messagesToSummarize,
-      aiService: this.aiService,
-      existingSummary,
-    });
-
-    await this.saveConversationSummary(conversationId, summary);
-
-    return {
-      history: verbatimMessages,
-      summary,
-    };
+    return prepareConversationContext(this, conversationId, history);
   }
 
   toValidDate(value: unknown): Date | null {
@@ -3345,7 +3178,7 @@ export class ChatService {
     }
 
     // Set first so an extraction or sync already in flight can't recreate it.
-    await this.markHomeChatDeleted(sessionId);
+    await markHomeChatDeleted(this, sessionId);
 
     const forgotten = await this.gatewayMemory.forgetConversation({
       userId,
@@ -3359,168 +3192,18 @@ export class ChatService {
     }
 
     await this.homeChatHistory.deleteSession(sessionId, userId, organizationId);
-    await this.clearConversationCache(sessionId);
+    await clearConversationCache(this, sessionId);
   }
 
-  private async markHomeChatDeleted(conversationId: string): Promise<void> {
-    if (!this.redis.isAvailable()) return;
-    try {
-      await this.redis.set(
-        `${DELETED_HOME_CHAT_KEY_PREFIX}${conversationId}`,
-        '1',
-        DELETED_HOME_CHAT_TTL_SECONDS,
-      );
-    } catch (error) {
-      this.logger.warn(`[HomeChatHistory] Failed to mark ${conversationId} deleted: ${error}`);
-    }
+  isHomeChatDeleted(conversationId: string): Promise<boolean> {
+    return isHomeChatDeleted(this, conversationId);
   }
 
-  private async isHomeChatDeleted(conversationId: string): Promise<boolean> {
-    if (!this.redis.isAvailable()) return false;
-    try {
-      return await this.redis.exists(`${DELETED_HOME_CHAT_KEY_PREFIX}${conversationId}`);
-    } catch {
-      return false;
-    }
-  }
-
-  private async clearConversationCache(conversationId: string): Promise<void> {
-    if (!this.redis.isAvailable()) return;
-    try {
-      const runIndexKey = `${RUN_CONVERSATION_KEY_PREFIX}${conversationId}`;
-      const runIds = await this.redis.lrange(runIndexKey, 0, -1);
-      const keys = [
-        `chat:history:${conversationId}`,
-        `${CONVERSATION_SUMMARY_KEY_PREFIX}${conversationId}`,
-        getConversationScopeKey(conversationId),
-        runIndexKey,
-        ...runIds.map((entry) => `${RUN_KEY_PREFIX}${this.parseRunIndexEntry(entry)}`),
-      ];
-      await Promise.all(keys.map((key) => this.redis.del(key)));
-    } catch (error) {
-      this.logger.warn(`[HomeChatHistory] Failed to clear cache for ${conversationId}: ${error}`);
-    }
-  }
-
-  /** Run index entries are written with lpushJSON, so ids may be JSON strings. */
-  private parseRunIndexEntry(entry: string): string {
-    try {
-      const parsed: unknown = JSON.parse(entry);
-      return typeof parsed === 'string' ? parsed : entry;
-    } catch {
-      return entry;
-    }
-  }
-
-  private resolveHomeChatUserContent(input: ChatMessageInput, textContent: string): string {
-    if (textContent.trim()) {
-      return textContent;
-    }
-
-    const hasAttachments = input.parts?.some((part) => part.type === 'file') ?? false;
-    if (hasAttachments) {
-      return '[Message with attachments]';
-    }
-
-    return textContent;
-  }
-
-  /** History display part for a file createArtifact made this turn. */
-  private toGeneratedArtifactDisplayPart(
-    toolName: string,
-    result: Record<string, unknown>,
-  ): HomeChatGeneratedArtifactDisplayPart | null {
-    if (toolName !== 'createArtifact' || result.status !== 'ready') return null;
-    const { artifactId, kind, title, version, mimeType } = result;
-    if (
-      typeof artifactId !== 'string' ||
-      typeof kind !== 'string' ||
-      !(CHAT_ARTIFACT_KINDS as readonly string[]).includes(kind) ||
-      typeof title !== 'string' ||
-      typeof version !== 'number' ||
-      typeof mimeType !== 'string'
-    ) {
-      return null;
-    }
-    return {
-      type: 'generated_artifact',
-      artifactId,
-      kind: kind as HomeChatGeneratedArtifactDisplayPart['kind'],
-      title,
-      version,
-      mimeType,
-    };
-  }
-
-  private async persistHomeChatTurnIfNeeded(
-    input: ChatMessageInput,
-    conversationId: string,
-    userContext: UserContext,
-    userContent: string,
-    assistantContent: string,
-    assistantDisplayParts: HomeChatDisplayPart[] = [],
-  ): Promise<void> {
-    if (input.meetingId) {
-      return;
-    }
-
-    const resolvedUserContent = this.resolveHomeChatUserContent(input, userContent);
-    try {
-      if (await this.isHomeChatDeleted(conversationId)) {
-        return;
-      }
-      await this.homeChatHistory.appendTurn({
-        sessionId: conversationId,
-        userId: userContext.userId,
-        organizationId: userContext.organizationId,
-        userContent: resolvedUserContent,
-        assistantContent,
-        ...(assistantDisplayParts.length > 0 ? { assistantDisplayParts } : {}),
-      });
-    } catch (error) {
-      this.logger.warn(`[HomeChatHistory] Failed to persist turn for ${conversationId}: ${error}`);
-    }
-  }
-
-  private async saveConversationHistory(
+  private saveConversationHistory(
     conversationId: string,
     history: ConversationMessage[],
   ): Promise<void> {
-    if (!this.redis.isAvailable()) {
-      this.logger.warn(
-        `[ConversationHistory] Redis not available, cannot save history for ${conversationId}`,
-      );
-      return;
-    }
-
-    try {
-      const key = `chat:history:${conversationId}`;
-      const MAX_MESSAGE_LENGTH = 4000;
-      const sanitizedHistory = history.map((msg) => ({
-        ...msg,
-        content: this.sanitizeUntrustedText(
-          msg.content.length > MAX_MESSAGE_LENGTH
-            ? msg.content.slice(0, MAX_MESSAGE_LENGTH) + '...'
-            : msg.content,
-          // A user message was cleaned when it arrived. Stripping the HTML it
-          // was allowed to keep would lose it on the next turn, and the stored
-          // copy would no longer match the one the client sends back.
-          { userMessage: msg.role === 'user' },
-        ),
-      }));
-      const preparedContext = await this.prepareConversationContext(
-        conversationId,
-        sanitizedHistory,
-      );
-      await this.redis.set(key, JSON.stringify(preparedContext.history), 86400);
-      this.logger.debug(
-        `[ConversationHistory] Saved ${preparedContext.history.length} messages for ${conversationId}`,
-      );
-    } catch (error) {
-      this.logger.error(
-        `[ConversationHistory] Failed to save history for ${conversationId}: ${error}`,
-      );
-    }
+    return saveConversationHistory(this, conversationId, history);
   }
 
   checkOutlookCalendarConnection(
