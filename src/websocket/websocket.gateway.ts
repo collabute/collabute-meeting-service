@@ -60,6 +60,7 @@ const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
 export const CLOSE_LIVE_SESSIONS_EVENT = 'meeting-service:close-live-sessions';
 const REMOTE_CLOSE_TIMEOUT_MS = 12_000;
+const INTERIM_FENCE_REUSE_MS = 1_000;
 
 interface CloseLiveSessionsRequest {
   meetingId: string;
@@ -806,6 +807,13 @@ export class AppWebSocketGateway
         );
       }
     };
+    // Interim and final results for one line share an id, so they must reach
+    // clients in the order they were produced: each fenced delivery waits for
+    // the one before it. Finals always re-check the fence; an interim trusts a
+    // check that passed in the last second, so interim updates don't each cost
+    // a database round trip.
+    let deliveryTail: Promise<void> = Promise.resolve();
+    let fencePassedAt = 0;
     this.realtimeTranscription.registerCallback(
       meetingId,
       (payload) => {
@@ -816,10 +824,17 @@ export class AppWebSocketGateway
         // A provider may deliver a final result after its old socket was
         // flushed. Verify the captured generation/token again before exposing
         // it to clients; replacement ownership cannot receive stale output.
-        void this.ownership
-          .assertLocalFence(fence)
-          .then(() => deliver(payload))
-          .catch(() => undefined);
+        deliveryTail = deliveryTail.then(async () => {
+          try {
+            if (payload.isFinal || Date.now() - fencePassedAt >= INTERIM_FENCE_REUSE_MS) {
+              await this.ownership.assertLocalFence(fence);
+              fencePassedAt = Date.now();
+            }
+            deliver(payload);
+          } catch {
+            fencePassedAt = 0;
+          }
+        });
       },
       generation,
       fence

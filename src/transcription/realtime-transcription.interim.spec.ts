@@ -48,7 +48,7 @@ function setup(mode?: 'MEETING_ROOM') {
     });
     await session.processingTail;
   };
-  return { sent, result, store, session };
+  return { sent, result, store, session, handlers };
 }
 
 describe('RealtimeTranscriptionService interim results', () => {
@@ -92,5 +92,17 @@ describe('RealtimeTranscriptionService interim results', () => {
 
     expect(sent.map((p) => p.speaker)).toEqual(['room', 'them-0', 'them-0']);
     expect(store.nextRoomSpeakerIndex).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RealtimeTranscriptionService socket close', () => {
+  it('clears an interim line when the socket closes before its final', async () => {
+    const { sent, result, session, handlers } = setup();
+    await result('cut off mid', false);
+    handlers.get('close')!(undefined);
+    await session.processingTail;
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({ id: sent[0].id, text: '', isFinal: true });
+    expect(session.liveLineId).toBeNull();
   });
 });

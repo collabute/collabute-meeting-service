@@ -236,6 +236,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         `Graceful Deepgram close failed for meeting ${meetingId} (${source}): ${message}`,
       );
     } finally {
+      this.clearLiveLine(session);
       // If Deepgram already closed the socket, the 'close' handler removed it
       // from the map. Otherwise (timeout / flush failure) force a hard close.
       if (this.sessions.delete(sessionKey)) {
@@ -557,6 +558,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     connection.on('close', () => {
       const sessionKey = this.getSessionKey(meetingId, source, session.generation);
       this.sessions.delete(sessionKey);
+      // A socket that closes mid-utterance never sends the final for the
+      // interim line on screen; clear it once queued results are handled.
+      session.processingTail = session.processingTail.then(() => this.clearLiveLine(session));
       this.closeWaiters.get(sessionKey)?.();
       this.captureDeepgramEvent(meetingId, 'deepgram_session_closed', {
         source,

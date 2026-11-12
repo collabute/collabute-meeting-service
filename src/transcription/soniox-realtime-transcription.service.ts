@@ -133,6 +133,8 @@ interface SonioxSession {
    * it reuses the id, so clients replace the line in place.
    */
   liveLineId: string | null;
+  /** Text and speaker last sent on liveLineId, so unchanged interims aren't resent. */
+  lastInterimKey: string | null;
   recentSegments: RecentSegment[];
   finalTokenKeys: Set<string>;
   speakerIndexes: Map<string, number>;
@@ -406,6 +408,7 @@ export class SonioxRealtimeTranscriptionService
       frames: [],
       pending: null,
       liveLineId: null,
+      lastInterimKey: null,
       recentSegments: [],
       finalTokenKeys: new Set(),
       speakerIndexes: new Map(),
@@ -617,12 +620,16 @@ export class SonioxRealtimeTranscriptionService
       session.pending?.startTime ?? toSeconds(first?.start_ms ?? first?.end_ms ?? lastMs);
     const endTime = Math.max(session.pending?.endTime ?? startTime, toSeconds(lastMs), startTime);
 
+    const speaker = session.pending?.speaker ?? this.peekSpeakerLabel(session, first?.speaker);
     session.liveLineId ??= createId();
+    const key = `${session.liveLineId}\u0000${speaker}\u0000${text}`;
+    if (key === session.lastInterimKey) return;
+    session.lastInterimKey = key;
     callback({
       id: session.liveLineId,
       meetingId: session.meetingId,
       text,
-      speaker: session.pending?.speaker ?? this.peekSpeakerLabel(session, first?.speaker),
+      speaker,
       startTime,
       endTime,
       confidence: 0,
