@@ -4,6 +4,8 @@
  * to discover it with tool calls or guess. Built only from facts the service
  * already holds for the request; anything it can't know is left out.
  */
+import { STOP_OR_STEER_RULE } from './mac-agent-rules';
+
 export interface ChatEnvironmentFacts {
   /** Every tool registered for this request, active or not. */
   toolNames: readonly string[];
@@ -87,7 +89,7 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
     lines.push(
       `- Mac: online${agents ? `, with ${agents}` : ''}. Work in an app on the Mac, or in code, goes to delegateToAgent.` +
         (projects ? ` Projects there: ${projects}.` : '') +
-        ' While a job runs there, the section on agents on the Mac says how to steer or stop it.',
+        ` While a job runs there: ${STOP_OR_STEER_RULE.replace(/^Stop or steer: a/, 'a')}`,
     );
   } else if (facts.mac === null) {
     // Offline, or online with no agent signed in: the service can't tell which.

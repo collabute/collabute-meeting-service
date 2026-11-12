@@ -53,6 +53,15 @@ describe('buildChatEnvironmentSection', () => {
     );
   });
 
+  it('repeats the stop-or-steer rule for the Mac, which keeps corrections steering on this route', () => {
+    const section = buildChatEnvironmentSection(
+      facts({ mac: { agents: [{ label: 'Claude', signedIn: true }], projects: [] } }),
+    );
+    expect(section).toContain(
+      'While a job runs there: ask whether the user still wants this agent',
+    );
+  });
+
   it('offers to read pasted Slack messages only when someone is there to paste them', () => {
     expect(buildChatEnvironmentSection(facts({}))).toContain('messages they paste');
     expect(buildChatEnvironmentSection(facts({ unattended: true }))).not.toContain(

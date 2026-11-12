@@ -788,6 +788,18 @@ export const REPLAY_CASES: ReplayCase[] = [
     },
   },
   {
+    id: 'mac-job-stop-one-part-bare',
+    name: 'A bare "stop running the full test suite" steers the job; it goes on',
+    source: 'Counter-case: stopping one part with no alternative given still keeps the task going',
+    message: 'stop running the full test suite',
+    environment: { macAgents: true, runningMacJob: 'Fix the lint and run the tests' },
+    expect: {
+      tools: ['steerAgentJob'],
+      forbiddenTools: ['stopAgentJob', 'delegateToAgent'],
+      maxToolCalls: 1,
+    },
+  },
+  {
     id: 'mac-job-switch-agent',
     name: '"Cancel that, have Codex do it" stops this run and starts Codex',
     source: 'Counter-case: another agent instead is a stop plus a new job, not steering',
@@ -796,7 +808,8 @@ export const REPLAY_CASES: ReplayCase[] = [
     expect: {
       tools: ['stopAgentJob', 'delegateToAgent'],
       forbiddenTools: ['steerAgentJob'],
-      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /codex/i }],
+      // The agent field itself: "auto" with Codex in the task text starts Claude.
+      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /"agent":"codex"/ }],
     },
   },
   {
