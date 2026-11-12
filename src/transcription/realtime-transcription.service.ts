@@ -41,6 +41,8 @@ interface LiveSession {
   startTime: number | null;
   lastActivityAt: number;
   processingTail: Promise<void>;
+  /** Meeting-room only: Deepgram's speaker number in this socket -> stable meeting index. */
+  roomSpeakerIndexes: Map<number, number>;
 }
 
 type TranscriptCallback = (payload: RealtimeTranscriptPayload) => void;
@@ -63,6 +65,12 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
   private readonly pendingTranscriptStores = new Map<string, Set<Promise<void>>>();
   /** Per-meeting capture mode. Absent => STANDARD. */
   private readonly meetingModes = new Map<string, MeetingMode>();
+  /**
+   * Meeting-room voices numbered across the whole capture. Deepgram restarts
+   * its speaker numbers on every new socket, so a reconnect would otherwise
+   * hand an earlier voice's label (and its live name) to someone else.
+   */
+  private readonly roomSpeakerCounters = new Map<string, number>();
   private cleanupInterval: NodeJS.Timeout | null = null;
 
   constructor(
@@ -246,6 +254,17 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     await this.waitForTranscriptStores(meetingId);
     this.unregisterCallback(meetingId, generation);
     this.meetingModes.delete(this.getCaptureKey(meetingId, generation));
+    this.roomSpeakerCounters.delete(this.getCaptureKey(meetingId, generation));
+  }
+
+  private roomSpeakerIndex(session: LiveSession, rawSpeaker: number): number {
+    const existing = session.roomSpeakerIndexes.get(rawSpeaker);
+    if (existing !== undefined) return existing;
+    const captureKey = this.getCaptureKey(session.meetingId, session.generation);
+    const index = this.roomSpeakerCounters.get(captureKey) ?? 0;
+    this.roomSpeakerCounters.set(captureKey, index + 1);
+    session.roomSpeakerIndexes.set(rawSpeaker, index);
+    return index;
   }
 
   /** Resolves when the socket's 'close' event fires, or after a timeout. */
@@ -330,6 +349,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         startTime: null,
         lastActivityAt: Date.now(),
         processingTail: Promise.resolve(),
+        roomSpeakerIndexes: new Map(),
       };
 
       this.setupConnectionHandlers(session);
@@ -407,7 +427,10 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
           for (const unit of units) {
             let speaker: SpeakerLabel = 'unknown';
             if (mode === 'MEETING_ROOM' && source === 'microphone') {
-              speaker = unit.speaker !== undefined ? `them-${unit.speaker}` : 'room';
+              speaker =
+                unit.speaker !== undefined
+                  ? `them-${this.roomSpeakerIndex(session, unit.speaker)}`
+                  : 'room';
             } else if (source === 'microphone') {
               speaker = 'me';
             } else if (unit.speaker !== undefined) {

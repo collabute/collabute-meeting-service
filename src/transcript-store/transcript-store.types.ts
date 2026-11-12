@@ -49,4 +49,6 @@ export const TRANSCRIPT_KEYS = {
   text: (meetingId: string) => `transcript:${meetingId}:text`,
   meta: (meetingId: string) => `transcript:${meetingId}:meta`,
   chunks: (meetingId: string) => `transcript:${meetingId}:chunks`,
+  /** Live meeting-room speaker names: hash of speaker label -> name. */
+  speakerNames: (meetingId: string) => `transcript:${meetingId}:speaker-names`,
 } as const;

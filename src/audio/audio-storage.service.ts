@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -27,7 +28,9 @@ export class AudioStorageService {
         endpoint,
         region: this.configService.get<string>('S3_REGION') || 'auto',
         // Without static keys the SDK uses its default chain (the ECS task or EC2 instance role).
-        ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
+        ...(accessKeyId && secretAccessKey
+          ? { credentials: { accessKeyId, secretAccessKey } }
+          : {}),
         forcePathStyle: true,
       });
       this.enabled = true;
@@ -84,6 +87,54 @@ export class AudioStorageService {
         Key: storageUrl.slice(prefix.length),
       }),
     );
+  }
+
+  /** Stores an object under a meeting-scoped key and returns its key. */
+  async putObject(key: string, body: Buffer, contentType: string): Promise<string> {
+    if (!this.s3Client) {
+      throw new Error('S3 storage not configured');
+    }
+    await this.s3Client.send(
+      new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: body, ContentType: contentType }),
+    );
+    return key;
+  }
+
+  async listKeys(prefix: string): Promise<string[]> {
+    if (!this.s3Client) {
+      throw new Error('S3 storage not configured');
+    }
+    const keys: string[] = [];
+    let continuationToken: string | undefined;
+    do {
+      const page = await this.s3Client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+      for (const item of page.Contents ?? []) {
+        if (item.Key) keys.push(item.Key);
+      }
+      continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (continuationToken);
+    return keys;
+  }
+
+  async getObject(key: string): Promise<Buffer> {
+    return this.downloadChunk(`s3://${this.bucket}/${key}`);
+  }
+
+  /** Deletes every object under a prefix; returns how many were deleted. */
+  async deletePrefix(prefix: string): Promise<number> {
+    const keys = await this.listKeys(prefix);
+    await Promise.all(
+      keys.map((key) =>
+        this.s3Client!.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key })),
+      ),
+    );
+    return keys.length;
   }
 
   private extensionForMimeType(mimeType: string): string {

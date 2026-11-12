@@ -4,10 +4,7 @@ import {
   parseXaiOrganizationLanguages,
   XAI_TRANSCRIPTION_LANGUAGES,
 } from './xai-transcription.config';
-import {
-  DEFAULT_INNGEST_SERVE_PATH,
-  isSafeInngestServePath,
-} from '../inngest/inngest-config';
+import { DEFAULT_INNGEST_SERVE_PATH, isSafeInngestServePath } from '../inngest/inngest-config';
 loadEnv();
 
 // Zod v4: Use z.url() for URL validation (returns ZodURL, coerce to string)
@@ -138,6 +135,12 @@ export const EnvSchema = z
     S3_ACCESS_KEY: z.string().optional(),
     S3_SECRET_KEY: z.string().optional(),
     S3_REGION: z.string().default('auto'),
+    /**
+     * Keep a temporary copy of meeting-room mic audio in S3 so speakers can be
+     * separated again from the whole recording when the meeting ends. The copy
+     * is deleted once the transcript is saved. Needs S3 and Deepgram.
+     */
+    ROOM_AUDIO_RELABEL_ENABLED: z.enum(['true', 'false']).default('false'),
     // Chat artifacts (files the agent creates). Each S3_ARTIFACTS_* falls back
     // to the matching S3_* value, so artifacts can use a different store than
     // audio (e.g. the gateway's documents bucket).

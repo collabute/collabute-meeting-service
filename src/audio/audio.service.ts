@@ -8,6 +8,7 @@ import {
 import { and, eq, isNull, lt, or } from 'drizzle-orm';
 import { DrizzleService, audioChunks, meetings } from '../database';
 import { AudioStorageService } from './audio-storage.service';
+import { RoomAudioRecorderService } from './room-audio-recorder.service';
 import type { AudioChunkUpload } from './audio.types';
 
 @Injectable()
@@ -272,6 +273,9 @@ export class AudioService {
       .where(eq(audioChunks.meetingId, meetingId));
 
     await Promise.all(chunks.map((chunk) => this.storage.deleteChunk(chunk.storageUrl)));
+    if (this.storage.isEnabled()) {
+      await this.storage.deletePrefix(RoomAudioRecorderService.prefix(meetingId));
+    }
     await this.drizzle.db.delete(audioChunks).where(eq(audioChunks.meetingId, meetingId));
 
     this.logger.log(`Deleted ${chunks.length} audio chunks for meeting ${meetingId}`);

@@ -11,6 +11,7 @@ import { TranscriptStoreService } from '../transcript-store';
 import type { TranscriptionResult } from './transcription.types';
 import { resolveSpeakerUserId } from './speaker-attribution.util';
 import { SpeakerNamingService } from './speaker-naming.service';
+import { RoomSpeakerRelabelService } from './room-speaker-relabel.service';
 import { applySpeakerNames } from './speaker-naming.util';
 import type { StoredTranscriptChunk } from '../transcript-store/transcript-store.types';
 import {
@@ -45,6 +46,8 @@ export class TranscriptionService {
     private readonly browserSpeakerAttribution?: BrowserSpeakerAttribution,
     @Optional()
     private readonly speakerNaming?: SpeakerNamingService,
+    @Optional()
+    private readonly roomSpeakerRelabel?: RoomSpeakerRelabelService,
   ) {}
 
   async processMeeting(
@@ -79,6 +82,7 @@ export class TranscriptionService {
         },
         chunks: [],
       });
+      await this.roomSpeakerRelabel?.cleanup(meetingId);
 
       return {
         id: transcription.id,
@@ -98,8 +102,9 @@ export class TranscriptionService {
       throw new TranscriptSnapshotChangedError();
     }
 
+    const speakerChunks = await this.relabelRoomSpeakers(meetingId, structuredChunks);
     const browserAttributedChunks = await Promise.all(
-      structuredChunks.map(async (chunk) => ({
+      speakerChunks.map(async (chunk) => ({
         ...chunk,
         speakerDisplayName:
           (await this.browserSpeakerAttribution?.resolveDisplayName({
@@ -162,6 +167,7 @@ export class TranscriptionService {
     if (shouldClearRedis) {
       await this.clearPersistedTranscriptForGeneration(fence, transcription, rawTranscript);
     }
+    await this.roomSpeakerRelabel?.cleanup(meetingId);
 
     this.logger.log(
       `Transcription saved for meeting ${meetingId}: ${wordCount} words, ${rawTranscript.length} chars`,
@@ -182,6 +188,25 @@ export class TranscriptionService {
       durationSeconds: transcription.durationSeconds,
       segments: [],
     };
+  }
+
+  /**
+   * Meeting-room recordings get their speakers separated again from the whole
+   * stored audio. Any failure keeps the live labels.
+   */
+  private async relabelRoomSpeakers(
+    meetingId: string,
+    chunks: StoredTranscriptChunk[],
+  ): Promise<StoredTranscriptChunk[]> {
+    if (!this.roomSpeakerRelabel?.isEnabled()) return chunks;
+    if (chunks.some((chunk) => chunk.provider === 'xai')) return chunks;
+    const [meeting] = await this.drizzle.db
+      .select({ mode: meetings.mode })
+      .from(meetings)
+      .where(eq(meetings.id, meetingId))
+      .limit(1);
+    if (meeting?.mode !== 'MEETING_ROOM') return chunks;
+    return this.roomSpeakerRelabel.relabel(meetingId, chunks);
   }
 
   private async persistTranscriptionForGeneration(
