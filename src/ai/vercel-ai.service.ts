@@ -28,6 +28,7 @@ import {
   serializeToolCompletionContext,
   type ToolCompletionRecord,
 } from './tool-completion';
+import { StreamIdleWatchdog, type StreamIdleTimeout } from './stream-idle-watchdog';
 
 // Content part types for multimodal messages
 export type TextContentPart = { type: 'text'; text: string };
@@ -143,6 +144,12 @@ export interface ChatWithToolsRequest extends ChatCompletionRequest {
    * wait on the user for minutes inside one step, which the defaults would abort.
    */
   timeout?: StreamTimeoutConfig;
+  /**
+   * Stops the run when the stream has been silent this long, unless one of
+   * the exempt tools is running. For runs whose `timeout` is long because a
+   * tool may take minutes: a stalled model is still noticed quickly.
+   */
+  idleTimeout?: StreamIdleTimeout;
 }
 
 export interface StreamEvent {
@@ -160,6 +167,37 @@ export interface StreamEvent {
     result: unknown;
   };
   error?: string;
+}
+
+/**
+ * Stream parts that mark the gap between two model rounds rather than output
+ * from one: after them the next thing to arrive is the provider's first chunk.
+ * The SDK emits finish-step once a round's tools have all reported. Tool
+ * results and errors are not in this set: an invalid tool call reports its
+ * error while the model is still streaming.
+ */
+const BETWEEN_ROUNDS_PARTS: ReadonlySet<string> = new Set(['start', 'start-step', 'finish-step']);
+
+/**
+ * Whether a stream part is output from the model, by the SDK's own test for
+ * its chunk timer (isOutputChunk in stream-text.ts). Parts that only open or
+ * close a block (text-start, response metadata) are not: a provider can send
+ * those and then take its time over the first word.
+ */
+function isModelOutputPart(part: { type: string; text?: unknown; delta?: unknown }): boolean {
+  switch (part.type) {
+    case 'text-delta':
+    case 'reasoning-delta':
+      return typeof part.text === 'string' && part.text.length > 0;
+    case 'tool-input-delta':
+      return typeof part.delta === 'string' && part.delta.length > 0;
+    case 'tool-call':
+    case 'file':
+    case 'reasoning-file':
+      return true;
+    default:
+      return false;
+  }
 }
 
 const OPENROUTER_STREAM_TIMEOUT = {
@@ -196,6 +234,13 @@ export const ARTIFACT_STREAM_TIMEOUT: StreamTimeoutConfig = {
   totalMs: 8 * 60 * 1000,
   stepMs: 5 * 60 * 1000,
   chunkMs: 4.5 * 60 * 1000,
+};
+
+/** A background job that can also create a file: the longer of each limit. */
+export const ARTIFACT_JOB_STREAM_TIMEOUT: StreamTimeoutConfig = {
+  totalMs: Math.max(BACKGROUND_JOB_STREAM_TIMEOUT.totalMs, ARTIFACT_STREAM_TIMEOUT.totalMs),
+  stepMs: Math.max(BACKGROUND_JOB_STREAM_TIMEOUT.stepMs, ARTIFACT_STREAM_TIMEOUT.stepMs),
+  chunkMs: Math.max(BACKGROUND_JOB_STREAM_TIMEOUT.chunkMs, ARTIFACT_STREAM_TIMEOUT.chunkMs),
 };
 
 @Injectable()
@@ -467,6 +512,19 @@ export class VercelAiService implements OnModuleDestroy {
 
     const model = this.getLanguageModel(request.model, request.analytics);
 
+    // Stops the SDK run from outside when the stream goes quiet.
+    const idleAbort = new AbortController();
+    const watchdog = request.idleTimeout
+      ? new StreamIdleWatchdog(request.idleTimeout, () => idleAbort.abort())
+      : null;
+    const abortSignal = watchdog
+      ? AbortSignal.any(
+          [request.abortSignal, idleAbort.signal].filter(
+            (signal): signal is AbortSignal => signal !== undefined,
+          ),
+        )
+      : request.abortSignal;
+
     // Build tools object for streamText
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const aiTools: Record<string, any> = {};
@@ -477,10 +535,16 @@ export class VercelAiService implements OnModuleDestroy {
         inputSchema: toolDef.inputSchema,
         execute: async (args: unknown, options?: ToolExecuteOptions) => {
           this.logger.debug(`Executing tool: ${name}, args: ${JSON.stringify(args)}`);
-          return toolDef.execute(args, {
-            toolCallId: options?.toolCallId,
-            abortSignal: options?.abortSignal,
-          });
+          const watchKey = options?.toolCallId ?? `${name}:${Date.now()}`;
+          watchdog?.toolStarted(watchKey, name);
+          try {
+            return await toolDef.execute(args, {
+              toolCallId: options?.toolCallId,
+              abortSignal: options?.abortSignal,
+            });
+          } finally {
+            watchdog?.toolFinished(watchKey);
+          }
         },
         ...(toolDef.toModelOutput || toolDef.toModelContent
           ? {
@@ -533,9 +597,11 @@ export class VercelAiService implements OnModuleDestroy {
         // re-expands the visible set on later steps (e.g. after load_tools runs).
         ...(request.activeTools ? { activeTools: request.activeTools } : {}),
         prepareStep: prepareStep as PrepareStepFunction<typeof aiTools>,
-        abortSignal: request.abortSignal,
+        abortSignal,
         timeout: request.timeout ?? OPENROUTER_STREAM_TIMEOUT,
       });
+      // Checked often enough that a stall is caught within a quarter of the limit.
+      watchdog?.start(Math.max(10, Math.min(1000, (request.idleTimeout?.idleMs ?? 0) / 4)));
 
       // Stream fullStream events using AI SDK v6 TextStreamPart types
       let eventCount = 0;
@@ -545,6 +611,13 @@ export class VercelAiService implements OnModuleDestroy {
       for await (const part of result.stream) {
         eventCount++;
         this.logger.log(`fullStream event #${eventCount}: type=${part.type}`);
+        if (part.type === 'tool-input-start') watchdog?.toolInputStarted(part.id, part.toolName);
+        else if (part.type === 'tool-input-end') watchdog?.toolInputFinished(part.id);
+        else if (BETWEEN_ROUNDS_PARTS.has(part.type)) watchdog?.betweenRounds();
+        else {
+          if (part.type === 'tool-call') watchdog?.toolInputFinished(part.toolCallId);
+          if (isModelOutputPart(part)) watchdog?.activity();
+        }
 
         switch (part.type) {
           case 'text-delta':
@@ -622,7 +695,11 @@ export class VercelAiService implements OnModuleDestroy {
             return;
 
           case 'abort':
-            this.logger.warn('Stream aborted before completion');
+            this.logger.warn(
+              watchdog?.hasFired()
+                ? 'Stream stopped: the model went quiet'
+                : 'Stream aborted before completion',
+            );
             if (!request.abortSignal?.aborted) {
               yield { type: 'error', error: 'The AI response timed out before it finished.' };
             }
@@ -675,9 +752,16 @@ export class VercelAiService implements OnModuleDestroy {
         this.logger.debug('Stream stopped after the downstream client disconnected');
         return;
       }
+      if (watchdog?.hasFired()) {
+        this.logger.warn('Stream stopped: the model went quiet');
+        yield { type: 'error', error: 'The AI response timed out before it finished.' };
+        return;
+      }
       this.logger.error(`Stream with tools error: ${message}`);
       this.logger.error(`Stream error stack: ${stack}`);
       yield { type: 'error', error: message };
+    } finally {
+      watchdog?.stop();
     }
   }
 

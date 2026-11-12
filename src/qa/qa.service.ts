@@ -1,3 +1,4 @@
+import { chatTurnReasoningEffort } from '../ai/openrouter-provider';
 import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { eq, and, asc } from 'drizzle-orm';
 import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
@@ -304,6 +305,8 @@ export class QaService {
           tools,
           maxOutputTokens: 2048,
           maxSteps: 3,
+          // Answer without extended thinking, like Home chat.
+          providerOptions: { openrouter: { reasoning: { effort: chatTurnReasoningEffort() } } },
           analytics: this.buildMeetingDetailsAnalyticsContext(
             meetingId,
             userId,
@@ -397,6 +400,7 @@ export class QaService {
           model: DEFAULT_CHAT_MODEL,
           messages,
           maxOutputTokens: 2048,
+          providerOptions: { openrouter: { reasoning: { effort: chatTurnReasoningEffort() } } },
           analytics: this.buildMeetingDetailsAnalyticsContext(
             meetingId,
             userId,

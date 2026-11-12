@@ -2,6 +2,7 @@ export { AiModule } from './ai.module';
 export {
   VercelAiService,
   CLIENT_TOOL_STREAM_TIMEOUT,
+  ARTIFACT_JOB_STREAM_TIMEOUT,
   ARTIFACT_STREAM_TIMEOUT,
   BACKGROUND_JOB_STREAM_TIMEOUT,
 } from './vercel-ai.service';

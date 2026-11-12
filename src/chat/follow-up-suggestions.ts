@@ -18,6 +18,18 @@ export function isSubstantiveFollowUpSource(assistantReply: string): boolean {
   return assistantReply.trim().split(/\s+/).filter(Boolean).length >= 12;
 }
 
+/**
+ * Collabute can send Slack messages but can't read Slack (the Slack read tools
+ * were retired with the communication service). A chip like "Check Slack for
+ * decisions" would only get "I can't read Slack", so drop any Slack chip that
+ * isn't about sending.
+ */
+export function isUnsupportedFollowUp(suggestion: string): boolean {
+  const text = suggestion.toLowerCase();
+  if (!/\bslack\b/.test(text)) return false;
+  return !/\b(send|post|message|dm|share|notify|tell|ping)\b/.test(text);
+}
+
 export function normalizeFollowUpSuggestions(input: unknown): string[] {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return [];
@@ -33,7 +45,7 @@ export function normalizeFollowUpSuggestions(input: unknown): string[] {
   for (const item of raw) {
     if (typeof item !== 'string') continue;
     const text = item.replace(/\s+/g, ' ').trim().slice(0, FOLLOW_UP_SUGGESTION_MAX_CHARS);
-    if (!text || seen.has(text.toLowerCase())) continue;
+    if (!text || seen.has(text.toLowerCase()) || isUnsupportedFollowUp(text)) continue;
     seen.add(text.toLowerCase());
     cleaned.push(text);
     if (cleaned.length === FOLLOW_UP_SUGGESTION_MAX) break;
@@ -45,6 +57,7 @@ export function normalizeFollowUpSuggestions(input: unknown): string[] {
 export function buildFollowUpSuggestionsPrompt(
   assistantReply: string,
   userMessage?: string,
+  options: { plainWords?: boolean } = {},
 ): string {
   const userLine = userMessage?.trim()
     ? `User asked:\n${userMessage.trim().slice(0, 800)}\n\n`
@@ -58,7 +71,16 @@ Rules:
 - First-person, as if the user is typing
 - Max ${FOLLOW_UP_SUGGESTION_MAX_CHARS} characters each
 - No blanks, placeholders, or questions that need typing
-- Continue this conversation; do not restate the last answer`;
+- Continue this conversation; do not restate the last answer
+- Only things Collabute can do: meetings, calendar, Linear, Notion, GitHub, Vercel, PostHog, ${
+    options.plainWords ? "the company's saved knowledge" : 'the company brain'
+  }, the web, documents, and sending a Slack message
+- Never suggest reading, searching, checking or summarizing Slack; Collabute can't read Slack${
+    options.plainWords
+      ? `
+- Word them the way a person talks to an assistant. Never name the app's parts ("company brain", "workspace", "context")`
+      : ''
+  }`;
 }
 
 export async function generateFollowUpSuggestions(params: {
@@ -67,6 +89,8 @@ export async function generateFollowUpSuggestions(params: {
   model: Parameters<typeof generateText>[0]['model'];
   abortSignal?: AbortSignal;
   onError?: (error: unknown) => void;
+  /** Core route: suggestions in everyday words, with no names of the app's parts. */
+  plainWords?: boolean;
 }): Promise<string[]> {
   const assistantReply = params.assistantReply.trim();
   if (!isSubstantiveFollowUpSource(assistantReply)) {
@@ -84,7 +108,9 @@ export async function generateFollowUpSuggestions(params: {
       messages: [
         {
           role: 'user',
-          content: buildFollowUpSuggestionsPrompt(assistantReply, params.userMessage),
+          content: buildFollowUpSuggestionsPrompt(assistantReply, params.userMessage, {
+            plainWords: params.plainWords,
+          }),
         },
       ],
       output: Output.object({ schema: FollowUpSuggestionsSchema }),

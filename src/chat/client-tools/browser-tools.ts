@@ -959,7 +959,7 @@ export function buildBrowserAgentPromptSection(
     '- Never ask clarifying questions before filling. Note ambiguities briefly in your final message.',
     'Fill in as few steps as possible, per page:',
     '1. browserSnapshot, unless the last browserOpen or browserClick result already has the snapshot.',
-    '2. One round of context tools, called in parallel (fetchWorkspaceContext, searchCompanyBrain, searchMeetings, getMeetingSummary).',
+    '2. One round of context tools, called in parallel (searchCompanyBrain, searchMeetings, getMeetingSummary).',
     "3. One browserFill with every field you can answer, including selects, radios, and checkboxes when context supports them (use exact option labels). Respect maxlength and word limits. Write in the user's voice, first person for founder questions. Set `source` on each field.",
     '   Open-ended questions (what the company does or makes, product, progress, users, why this idea, competitors and insight, how you make money) get a substantive draft built from the context: meetings, documents, decisions and the company brain all count as evidence. The user reviews and edits every answer before anything is typed, so a grounded draft beats a blank.',
     "   Describe the user's own company. Meetings and documents can be about clients, partners or other projects; use one only when it is clearly about the user's company and product. The company website line above is the authority for what the company does.",

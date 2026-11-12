@@ -3,6 +3,7 @@ import {
   formatScheduleRunImessage,
   splitScheduleReport,
 } from './schedule.workflow';
+import { checkForInjection } from '../../chat/injection-guard';
 
 describe('splitScheduleReport', () => {
   it('lifts the leading headline into the title', () => {
@@ -35,6 +36,25 @@ describe('buildScheduledRunPrompt', () => {
     expect(prompt).toContain('greet Sam by first name');
     expect(prompt.endsWith('Tell me what needs me today.')).toBe(true);
   });
+
+  it.each(['ask_first', 'auto_execute'])(
+    'is left as written by the injection guard (trust mode %s)',
+    (trustMode) => {
+      // The chat service runs the prompt through the guard. A line that reads
+      // to it as a request to call a tool gets rewritten on every run.
+      const prompt = buildScheduledRunPrompt({
+        scheduleName: 'Daily brief',
+        schedulePrompt: 'Tell me what needs me today.',
+        trustMode,
+        timezone: 'UTC',
+        readerName: 'Sam Rivera',
+      });
+      const checked = checkForInjection(prompt);
+
+      expect(checked.detectedPatterns).toEqual([]);
+      expect(checked.redactedText).toBe(prompt);
+    },
+  );
 
   it('survives an unknown timezone and a missing name', () => {
     const prompt = buildScheduledRunPrompt({

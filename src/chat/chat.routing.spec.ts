@@ -1738,6 +1738,54 @@ describe('ChatService smart routing', () => {
     });
   });
 
+  it('routes decision questions to meeting tools by rule', async () => {
+    const plan = await (
+      service as unknown as {
+        planToolsForMessage: (
+          message: string,
+          scope: object,
+          tools: typeof allTools,
+        ) => Promise<{ primaryIntent: string; routeReason: string; selectedTools: string[] }>;
+      }
+    ).planToolsForMessage('What did we decide this week?', {}, allTools);
+    expect(plan.primaryIntent).toBe('meeting');
+    expect(plan.routeReason).toBe('rule:single_candidate:meeting');
+    expect(plan.selectedTools).toEqual(expect.arrayContaining(['getRecentMeetings', 'searchMeetings']));
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
+  it('warm-starts only the core read tools for an open general turn', async () => {
+    const plan = await (
+      service as unknown as {
+        planToolsForMessage: (
+          message: string,
+          scope: object,
+          tools: typeof allTools,
+        ) => Promise<{ primaryIntent: string; selectedTools: string[]; eligibleToolNames: string[] }>;
+      }
+    ).planToolsForMessage('hi', {}, allTools);
+    expect(plan.primaryIntent).toBe('general');
+    expect(plan.selectedTools.length).toBeLessThanOrEqual(5);
+    expect(plan.selectedTools).toEqual(expect.arrayContaining(['getRecentMeetings']));
+    expect(plan.eligibleToolNames.length).toBeGreaterThan(plan.selectedTools.length);
+  });
+
+  it('routes greetings and acknowledgments without the classifier', async () => {
+    const planner = service as unknown as {
+      planToolsForMessage: (
+        message: string,
+        scope: object,
+        tools: typeof allTools,
+      ) => Promise<{ primaryIntent: string; routeReason: string }>;
+    };
+    for (const message of ['hi', 'hey there!', 'thanks', 'ok']) {
+      const plan = await planner.planToolsForMessage(message, {}, allTools);
+      expect(plan.primaryIntent).toBe('general');
+      expect(plan.routeReason).toContain('rule:casual');
+    }
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+
   it('routes broad org overview questions across meeting, calendar, and task tools', async () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }
@@ -1749,13 +1797,10 @@ describe('ChatService smart routing', () => {
       expect.arrayContaining(['meeting', 'calendar', 'task']),
     );
     expect(plan.eligibleToolNames).toEqual(
-      expect.arrayContaining([
-        'fetchWorkspaceContext',
-        'getRecentMeetings',
-        'getUpcomingCalendarEvents',
-        'linear_list_issues',
-      ]),
+      expect.arrayContaining(['getRecentMeetings', 'getUpcomingCalendarEvents', 'linear_list_issues']),
     );
+    // Workspace context is in the prompt already: no tool round for it.
+    expect(plan.eligibleToolNames).not.toContain('fetchWorkspaceContext');
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
@@ -2163,6 +2208,38 @@ describe('ChatService smart routing', () => {
     expect(serialized.match(/Speaker A: exact pasted body/g)).toHaveLength(1);
   });
 
+  it('starts the memory lookup for an agent chat before the conversation scope loads', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Hi.' }, { type: 'done' }]),
+    );
+    const order: string[] = [];
+    let releaseScope: (value: unknown) => void = () => undefined;
+    service.getConversationScopeMemory = jest.fn(() => {
+      order.push('scope');
+      return new Promise((resolve) => {
+        releaseScope = resolve;
+      });
+    });
+    const getMemory = service.gatewayMemory.getMemory as jest.Mock;
+    const realGetMemory = getMemory.getMockImplementation();
+    getMemory.mockImplementation((...args: unknown[]) => {
+      order.push('memory');
+      return realGetMemory ? realGetMemory(...args) : Promise.resolve(undefined);
+    });
+
+    const run = (async () => {
+      for await (const _event of service.streamAgentChat('hey', [], userContext)) {
+        // Drain the stream.
+      }
+    })();
+    await new Promise((resolve) => setImmediate(resolve));
+    // The memory lookup is already in flight while the scope is still loading.
+    expect(order).toEqual(['memory', 'scope']);
+    releaseScope({});
+    await run;
+    expect(getMemory).toHaveBeenCalledTimes(1);
+  });
+
   it('streams deterministic task routes without buffering for retry', async () => {
     service.aiService.streamChatWithTools.mockReturnValueOnce(
       makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the tasks.' }, { type: 'done' }]),
@@ -2361,6 +2438,40 @@ describe('ChatService smart routing', () => {
     for (const [, , session] of service.buildTools.mock.calls) {
       expect(session).toMatchObject(expected);
     }
+  });
+
+  it.each([
+    ['a scheduled run', { unattended: true, scheduledRun: { inboxDelivery: true } }, true],
+    [
+      'a scheduled run with inbox delivery off',
+      { unattended: true, scheduledRun: { inboxDelivery: false } },
+      true,
+    ],
+    ['a live chat', undefined, false],
+    ['a voice turn', { spoken: true }, false],
+    ['a background job round', { backgroundJobId: 'job-1' }, false],
+    ['an admin replay', { replayOfRunId: 'run-1' }, false],
+  ])('remembers %s as a report only when it is a scheduled run', async (_label, replayOptions, report) => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Done.' }, { type: 'done' }]),
+    );
+    const extract = jest
+      .spyOn(
+        service as unknown as { extractAndStoreAgentMemories: (...args: unknown[]) => void },
+        'extractAndStoreAgentMemories',
+      )
+      .mockImplementation(() => undefined);
+
+    for await (const _event of service.streamChat(
+      { message: 'Summarize my week' },
+      userContext,
+      replayOptions,
+    )) {
+      // Drain the stream.
+    }
+
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect(extract.mock.calls[0][4]).toBe(report);
   });
 
   it.each([
