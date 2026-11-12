@@ -23,7 +23,7 @@ describe('EvidenceBuilder.buildPromptSection', () => {
     const section = new EvidenceBuilder()
       .addFromMemory(memory)
       .buildPromptSection({ heading: CORE_MEMORY_HEADING });
-    expect(section.split('\n')[0]).toBe(CORE_MEMORY_HEADING);
+    expect(section.startsWith(`${CORE_MEMORY_HEADING}\n`)).toBe(true);
     expect(section).not.toContain('## Evidence');
     expect(section).toContain('- For the daily attention brief');
   });

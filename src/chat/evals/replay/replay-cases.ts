@@ -294,6 +294,7 @@ export const REPLAY_CASES: ReplayCase[] = [
     knownFailure: {
       intent:
         'Keyword routing mode: the reply reports on the search ("I couldn’t find…") instead of talking the decision through.',
+      core: 'Gives a view or asks what is on the table, with no card, but most runs still look at the calendar and meetings first and add what they could not verify. It passed every run while the test memory had no saved brief preferences in it ("do not invent facts; clearly identify information that was unavailable").',
     },
   },
   {
