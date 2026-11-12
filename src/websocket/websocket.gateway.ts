@@ -9,7 +9,7 @@ import {
   ConnectedSocket,
   MessageBody,
 } from '@nestjs/websockets';
-import { Logger, Inject, forwardRef } from '@nestjs/common';
+import { Logger, Inject, Optional, forwardRef } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import type { Namespace } from 'socket.io';
 import { eq } from 'drizzle-orm';
@@ -28,11 +28,14 @@ import {
   SpeechInputStartSchema,
   SpeechInputChunkSchema,
   SpeechInputStopSchema,
+  ServerEvents,
 } from './websocket.types';
 import { SpeechInputTranscriptionService } from '../transcription/speech-input-transcription.service';
+import { LiveSpeakerNamingService } from '../transcription/live-speaker-naming.service';
 import {
   REALTIME_TRANSCRIPTION_ACTIVE,
   type LiveTranscriptionProvider,
+  type RealtimeTranscriptPayload,
 } from '../transcription/transcription.types';
 import { WebSocketService } from './websocket.service';
 import { MeetingsService } from '../meetings/meetings.service';
@@ -234,6 +237,8 @@ export class AppWebSocketGateway
     private readonly clientToolBridge: ClientToolBridge,
     private readonly browserExtension: BrowserExtensionService,
     private readonly macAgents: MacAgentsService,
+    @Optional()
+    private readonly liveSpeakerNaming?: LiveSpeakerNamingService,
   ) {}
 
   afterInit(server: Namespace): void {
@@ -375,8 +380,11 @@ export class AppWebSocketGateway
       }
 
       await client.join(`meeting:${meetingId}`);
-      this.ensureCallbackRegistered(meetingId);
+      this.ensureCallbackRegistered(meetingId, meeting.organizationId);
       this.logger.log(`Client ${client.id} joined meeting ${meetingId}`);
+      if (meeting.status === 'IN_PROGRESS') {
+        await this.replaySpeakerNames(client, meetingId);
+      }
 
       return { success: true };
     } catch {
@@ -449,6 +457,7 @@ export class AppWebSocketGateway
 
       this.ensureCallbackRegistered(
         chunk.meetingId,
+        meeting.organizationId,
         chunk.ownership?.generation ?? 0,
         meeting.captureOccurrenceId && client.data.captureProvenance && chunk.ownership
           ? {
@@ -578,6 +587,7 @@ export class AppWebSocketGateway
         });
       }
 
+      this.liveSpeakerNaming?.forget(meetingId);
       this.logger.log(`Audio stream ended for meeting ${meetingId}`);
       return { success: true };
     } catch (error) {
@@ -757,8 +767,21 @@ export class AppWebSocketGateway
     }
   }
 
+  /** Sends a client joining mid-meeting the room voices named so far. */
+  private async replaySpeakerNames(client: AuthenticatedSocket, meetingId: string): Promise<void> {
+    try {
+      const names = (await this.liveSpeakerNaming?.getNames(meetingId)) ?? {};
+      if (Object.keys(names).length > 0) {
+        client.emit(ServerEvents.SPEAKER_NAMES, { meetingId, names });
+      }
+    } catch {
+      // Names are a live nicety; the transcript itself doesn't depend on them.
+    }
+  }
+
   private ensureCallbackRegistered(
     meetingId: string,
+    organizationId: string,
     generation = 0,
     fence?: {
       provenance: NonNullable<AuthenticatedSocket['data']['captureProvenance']>;
@@ -771,11 +794,23 @@ export class AppWebSocketGateway
       return;
     }
 
+    const deliver = (payload: RealtimeTranscriptPayload): void => {
+      this.wsService.emitRealtimeTranscript(meetingId, payload);
+      if (
+        payload.isFinal &&
+        payload.source === 'microphone' &&
+        payload.speaker.startsWith('them-')
+      ) {
+        this.liveSpeakerNaming?.noteRoomVoice(meetingId, organizationId, (names) =>
+          this.wsService.emitSpeakerNames(meetingId, { meetingId, names }),
+        );
+      }
+    };
     this.realtimeTranscription.registerCallback(
       meetingId,
       (payload) => {
         if (!fence) {
-          this.wsService.emitRealtimeTranscript(meetingId, payload);
+          deliver(payload);
           return;
         }
         // A provider may deliver a final result after its old socket was
@@ -783,7 +818,7 @@ export class AppWebSocketGateway
         // it to clients; replacement ownership cannot receive stale output.
         void this.ownership
           .assertLocalFence(fence)
-          .then(() => this.wsService.emitRealtimeTranscript(meetingId, payload))
+          .then(() => deliver(payload))
           .catch(() => undefined);
       },
       generation,

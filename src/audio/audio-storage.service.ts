@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -84,6 +85,54 @@ export class AudioStorageService {
         Key: storageUrl.slice(prefix.length),
       }),
     );
+  }
+
+  /** Stores an object under a meeting-scoped key and returns its key. */
+  async putObject(key: string, body: Buffer, contentType: string): Promise<string> {
+    if (!this.s3Client) {
+      throw new Error('S3 storage not configured');
+    }
+    await this.s3Client.send(
+      new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: body, ContentType: contentType }),
+    );
+    return key;
+  }
+
+  async listObjects(prefix: string): Promise<Array<{ key: string; size: number }>> {
+    if (!this.s3Client) {
+      throw new Error('S3 storage not configured');
+    }
+    const objects: Array<{ key: string; size: number }> = [];
+    let continuationToken: string | undefined;
+    do {
+      const page = await this.s3Client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+      for (const item of page.Contents ?? []) {
+        if (item.Key) objects.push({ key: item.Key, size: item.Size ?? 0 });
+      }
+      continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (continuationToken);
+    return objects;
+  }
+
+  async getObject(key: string): Promise<Buffer> {
+    return this.downloadChunk(`s3://${this.bucket}/${key}`);
+  }
+
+  /** Deletes every object under a prefix; returns how many were deleted. */
+  async deletePrefix(prefix: string): Promise<number> {
+    const keys = (await this.listObjects(prefix)).map((object) => object.key);
+    await Promise.all(
+      keys.map((key) =>
+        this.s3Client!.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key })),
+      ),
+    );
+    return keys.length;
   }
 
   private extensionForMimeType(mimeType: string): string {

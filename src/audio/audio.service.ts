@@ -8,6 +8,7 @@ import {
 import { and, eq, isNull, lt, or } from 'drizzle-orm';
 import { DrizzleService, audioChunks, meetings } from '../database';
 import { AudioStorageService } from './audio-storage.service';
+import { RoomAudioRecorderService } from './room-audio-recorder.service';
 import type { AudioChunkUpload } from './audio.types';
 
 @Injectable()
@@ -272,6 +273,18 @@ export class AudioService {
       .where(eq(audioChunks.meetingId, meetingId));
 
     await Promise.all(chunks.map((chunk) => this.storage.deleteChunk(chunk.storageUrl)));
+    if (this.storage.isEnabled()) {
+      // Room audio is a temporary copy; failing to list or delete it must not block the delete.
+      await this.storage
+        .deletePrefix(RoomAudioRecorderService.prefix(meetingId))
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Room audio cleanup failed for meeting ${meetingId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          ),
+        );
+    }
     await this.drizzle.db.delete(audioChunks).where(eq(audioChunks.meetingId, meetingId));
 
     this.logger.log(`Deleted ${chunks.length} audio chunks for meeting ${meetingId}`);
