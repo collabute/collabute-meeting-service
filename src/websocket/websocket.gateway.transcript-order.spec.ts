@@ -72,3 +72,21 @@ describe('AppWebSocketGateway fenced transcript delivery', () => {
     expect(emitted).toEqual([{ text: 'new', isFinal: true }]);
   });
 });
+
+describe('AppWebSocketGateway fenced transcript delivery timeout', () => {
+  it('drops a payload whose check hangs, so later lines still arrive', async () => {
+    jest.useFakeTimers();
+    try {
+      const { send, emitted, checks } = setup();
+      send('stuck', true);
+      send('next', true);
+      await jest.advanceTimersByTimeAsync(5_000);
+      checks.shift(); // the hung one never settles
+      checks.shift()?.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(emitted).toEqual([{ text: 'next', isFinal: true }]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

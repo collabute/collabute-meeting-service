@@ -61,6 +61,7 @@ const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
 export const CLOSE_LIVE_SESSIONS_EVENT = 'meeting-service:close-live-sessions';
 const REMOTE_CLOSE_TIMEOUT_MS = 12_000;
 const INTERIM_FENCE_REUSE_MS = 1_000;
+const FENCE_CHECK_TIMEOUT_MS = 5_000;
 
 interface CloseLiveSessionsRequest {
   meetingId: string;
@@ -827,7 +828,18 @@ export class AppWebSocketGateway
         deliveryTail = deliveryTail.then(async () => {
           try {
             if (payload.isFinal || Date.now() - fencePassedAt >= INTERIM_FENCE_REUSE_MS) {
-              await this.ownership.assertLocalFence(fence);
+              // Deliveries wait on each other, so a hung check must not stall
+              // the meeting's transcript: give up on this payload instead.
+              let timer: NodeJS.Timeout | undefined;
+              await Promise.race([
+                this.ownership.assertLocalFence(fence),
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(
+                    () => reject(new Error('fence check timed out')),
+                    FENCE_CHECK_TIMEOUT_MS,
+                  );
+                }),
+              ]).finally(() => clearTimeout(timer));
               fencePassedAt = Date.now();
             }
             deliver(payload);
