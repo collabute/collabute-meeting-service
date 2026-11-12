@@ -71,7 +71,6 @@ import { toUserFacingStreamError } from '../common/utils/stream-error';
 import { hasUngatedMutations } from './tool-risk';
 import { CORE_IDLE_TIMEOUT, isCoreRoute } from './chat-routing-mode';
 import { buildChatEnvironmentSection } from './chat-environment';
-import { turnMayHoldMemory } from './memory-extraction-gate';
 import { hidesMeetingSummaryCard, skipsFollowUpSuggestions } from './core-turn-display';
 import {
   chatMessageKind,
@@ -83,11 +82,6 @@ import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import type { EvidenceItem } from './evidence.types';
 import { type ConversationSummary } from './conversation-summary';
-import {
-  type AgentMemoryExtractionKind,
-  extractAgentMemoriesFromConversation,
-  scheduledReportOf,
-} from './agent-memory';
 import { type OrganizationToolSettings } from './tool-authorization';
 import { BrowserProfileService } from './client-tools/browser-profile.service';
 import {
@@ -242,6 +236,7 @@ import {
   buildFinalUserMessageContent,
   inspectWithFullRules,
 } from './chat-input-content';
+import { extractAndStoreAgentMemories } from './chat-memory-extraction';
 
 /** Tool steps a background job's round may take; chat routes allow far fewer. */
 const BACKGROUND_JOB_MAX_STEPS = 20;
@@ -2648,86 +2643,14 @@ export class ChatService {
     return appendConversationSummaryToSystemPrompt(basePrompt, summary);
   }
 
-  private shouldAttemptAgentMemoryExtraction(
-    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
-  ): boolean {
-    const combined = messages.map((message) => message.content).join('\n');
-    if (combined.length < 120) {
-      return false;
-    }
-
-    return /\b(prefer|usually|always|never|decided|decision|task|project|channel|deploy|meeting|owner|assignee)\b/i.test(
-      combined,
-    );
-  }
-
   private extractAndStoreAgentMemories(
     userContext: UserContext,
     conversationId: string,
     messages: Array<{ role: 'user' | 'assistant'; content: string }>,
-    coreRoute = false,
-    scheduledRun = false,
+    coreRoute?: boolean,
+    scheduledRun?: boolean,
   ): void {
-    // A scheduled run's "user" message is the app's writing instructions plus
-    // the schedule's request, both stored on the schedule already. Saved as
-    // memories, they came back as the user's preferences on every run, so only
-    // what the report found is read.
-    if (scheduledRun) {
-      const report = scheduledReportOf(messages);
-      if (report) this.storeExtractedAgentMemories(userContext, conversationId, report, 'report');
-      return;
-    }
-    // Core turns look at this turn's exchange, not the whole window; see memory-extraction-gate.ts.
-    const worthLooking = coreRoute
-      ? turnMayHoldMemory(messages)
-      : this.shouldAttemptAgentMemoryExtraction(messages);
-    if (!worthLooking) {
-      return;
-    }
-    this.storeExtractedAgentMemories(userContext, conversationId, messages, 'conversation');
-  }
-
-  private storeExtractedAgentMemories(
-    userContext: UserContext,
-    conversationId: string,
-    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
-    kind: AgentMemoryExtractionKind,
-  ): void {
-    void (async () => {
-      if (await this.isHomeChatDeleted(conversationId)) {
-        return;
-      }
-
-      const memories = await extractAgentMemoriesFromConversation({
-        aiService: this.aiService,
-        userId: userContext.userId,
-        organizationId: userContext.organizationId,
-        messages,
-        kind,
-      });
-
-      // The user may have deleted the chat while extraction ran.
-      if (memories.length === 0 || (await this.isHomeChatDeleted(conversationId))) {
-        return;
-      }
-
-      const result = await this.gatewayMemory.storeMemories({
-        userId: userContext.userId,
-        organizationId: userContext.organizationId,
-        conversationId,
-        memories,
-      });
-
-      if (!result.success) {
-        this.logger.warn(
-          `[AgentMemory] Failed to store extracted memories for conversation ${conversationId}`,
-        );
-      }
-    })().catch((error) => {
-      this.logger.warn(
-        `[AgentMemory] Memory extraction failed for conversation ${conversationId}: ${error}`,
-      );
-    });
+    return extractAndStoreAgentMemories(this, userContext, conversationId, messages, coreRoute, scheduledRun);
   }
 
   private maybeBuildPosthogIntegrationPreflight(
