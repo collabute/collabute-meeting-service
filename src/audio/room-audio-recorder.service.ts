@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AudioStorageService } from './audio-storage.service';
+import { RoomAudioStorageService } from './room-audio-storage.service';
 
 /** Room audio is stored as 16 kHz mono 16-bit PCM, the same format live transcription sends. */
 export const ROOM_AUDIO_SAMPLE_RATE = 16_000;
@@ -41,7 +41,7 @@ export class RoomAudioRecorderService {
 
   constructor(
     configService: ConfigService,
-    private readonly storage: AudioStorageService,
+    private readonly storage: RoomAudioStorageService,
   ) {
     const flag = configService.get<string | boolean>('ROOM_AUDIO_RELABEL_ENABLED');
     this.enabled = (flag === true || flag === 'true') && storage.isEnabled();
@@ -54,13 +54,14 @@ export class RoomAudioRecorderService {
     return this.enabled;
   }
 
+  /** Everything stored for a meeting. `room-audio/` is what the bucket's lifecycle rule expires. */
   static prefix(meetingId: string): string {
-    return `meetings/${meetingId}/room-audio/`;
+    return `room-audio/${meetingId}/`;
   }
 
   /** Parses a segment key back into its start time. */
   static parseKey(key: string): RoomAudioSegmentRef | null {
-    const match = /\/room-audio\/(\d+)-[a-z0-9]+\.pcm$/u.exec(key);
+    const match = /^room-audio\/[^/]+\/(\d+)-[a-z0-9]+\.pcm$/u.exec(key);
     return match ? { key, startMs: Number(match[1]) } : null;
   }
 

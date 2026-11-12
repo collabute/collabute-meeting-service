@@ -1,5 +1,5 @@
 import type { ConfigService } from '@nestjs/config';
-import type { AudioStorageService } from './audio-storage.service';
+import type { RoomAudioStorageService } from './room-audio-storage.service';
 import { RoomAudioRecorderService, writeWavHeader } from './room-audio-recorder.service';
 
 /** 16-bit mono PCM of the given length at 16 kHz. */
@@ -16,13 +16,14 @@ function setup(flag = 'true', storageEnabled = true) {
       return key;
     }),
     listObjects: jest.fn(async () => [
-      { key: 'meetings/m1/room-audio/2000-b.pcm', size: 64 },
-      { key: 'meetings/m1/room-audio/1000-a.pcm', size: 32 },
-      { key: 'meetings/m1/room-audio/notes.txt', size: 1 },
+      { key: 'room-audio/m1/2000-b.pcm', size: 64 },
+      { key: 'room-audio/m1/1000-a.pcm', size: 32 },
+      { key: 'room-audio/m1/notes.txt', size: 1 },
+      { key: 'room-audio/m1/nested/3000-c.pcm', size: 1 },
     ]),
     getObject: jest.fn(),
     deletePrefix: jest.fn(async () => 2),
-  } as unknown as AudioStorageService;
+  } as unknown as RoomAudioStorageService;
   const config = { get: () => flag } as unknown as ConfigService;
   return { recorder: new RoomAudioRecorderService(config, storage), puts, storage };
 }
@@ -45,7 +46,7 @@ describe('RoomAudioRecorderService', () => {
     expect(puts).toHaveLength(1);
     expect(puts[0]!.bytes).toBe(32_000);
     expect(startOf(puts[0]!.key)).toBe(1_000_000);
-    expect(puts[0]!.key.startsWith('meetings/m1/room-audio/')).toBe(true);
+    expect(puts[0]!.key.startsWith('room-audio/m1/')).toBe(true);
   });
 
   it('starts a new segment when the timeline jumps (a new live session)', async () => {
@@ -75,15 +76,15 @@ describe('RoomAudioRecorderService', () => {
   it('lists stored segments in time order with their sizes', async () => {
     const { recorder } = setup();
     await expect(recorder.listSegments('m1')).resolves.toEqual([
-      { key: 'meetings/m1/room-audio/1000-a.pcm', startMs: 1000, bytes: 32 },
-      { key: 'meetings/m1/room-audio/2000-b.pcm', startMs: 2000, bytes: 64 },
+      { key: 'room-audio/m1/1000-a.pcm', startMs: 1000, bytes: 32 },
+      { key: 'room-audio/m1/2000-b.pcm', startMs: 2000, bytes: 64 },
     ]);
   });
 
   it('deletes everything under the meeting prefix', async () => {
     const { recorder, storage } = setup();
     await recorder.deleteAll('m1');
-    expect(storage.deletePrefix).toHaveBeenCalledWith('meetings/m1/room-audio/');
+    expect(storage.deletePrefix).toHaveBeenCalledWith('room-audio/m1/');
   });
 });
 
