@@ -1871,6 +1871,17 @@ export class ChatService {
         userContext,
         traceId: conversationId,
       }) || message.trim();
+    // Memory only needs the message, so it loads while the scope, the trace
+    // and the history are prepared, instead of after them: the gateway may
+    // spend up to its embedding budget ranking memories by meaning.
+    const memoryPromise = this.gatewayMemory.getMemory({
+      userId: userContext.userId,
+      organizationId: userContext.organizationId,
+      intentType: 'chat',
+      query: safeMessage,
+    });
+    // Early returns below never await it.
+    memoryPromise.catch(() => undefined);
     let conversationScope = await this.getConversationScopeMemory(conversationId);
     // Create PostHog trace
     const trace = this.analytics.createTrace({
@@ -1896,13 +1907,8 @@ export class ChatService {
     ({ history: preparedHistory, summary: conversationSummary } =
       await this.prepareConversationContext(conversationId, history));
 
-    // Fetch memory-enriched context
-    const rawMemory = await this.gatewayMemory.getMemory({
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      intentType: 'chat',
-      query: safeMessage,
-    });
+    // Memory-enriched context, started above.
+    const rawMemory = await memoryPromise;
     const memory = this.sanitizeMemoryInjectionResponse(rawMemory, userContext, conversationId);
 
     // Use provided history + new message
