@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { and, eq, isNull, lt, or } from 'drizzle-orm';
 import { DrizzleService, audioChunks, meetings } from '../database';
@@ -19,6 +20,8 @@ export class AudioService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly storage: AudioStorageService,
+    @Optional()
+    private readonly roomAudio?: RoomAudioRecorderService,
   ) {}
 
   async uploadChunk(
@@ -273,10 +276,10 @@ export class AudioService {
       .where(eq(audioChunks.meetingId, meetingId));
 
     await Promise.all(chunks.map((chunk) => this.storage.deleteChunk(chunk.storageUrl)));
-    if (this.storage.isEnabled()) {
+    if (this.roomAudio) {
       // Room audio is a temporary copy; failing to list or delete it must not block the delete.
-      await this.storage
-        .deletePrefix(RoomAudioRecorderService.prefix(meetingId))
+      await this.roomAudio
+        .deleteAll(meetingId)
         .catch((error: unknown) =>
           this.logger.warn(
             `Room audio cleanup failed for meeting ${meetingId}: ${

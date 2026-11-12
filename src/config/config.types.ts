@@ -139,9 +139,10 @@ export const EnvSchema = z
     S3_SECRET_KEY: z.string().optional(),
     S3_REGION: z.string().default('auto'),
     /**
-     * Keep a temporary copy of meeting-room mic audio in S3 so speakers can be
-     * separated again from the whole recording when the meeting ends. The copy
-     * is deleted once the transcript is saved. Needs S3 and Deepgram.
+     * Keep a temporary copy of meeting-room mic audio so speakers can be
+     * separated again from the whole recording when the meeting ends. Stored in
+     * the files bucket (S3_ARTIFACTS_*) under room-audio/, deleted once the
+     * transcript is saved. Needs that bucket and Deepgram.
      */
     ROOM_AUDIO_RELABEL_ENABLED: z.enum(['true', 'false']).default('false'),
     // Chat artifacts (files the agent creates). Each S3_ARTIFACTS_* falls back
