@@ -30,6 +30,15 @@ const OTHER_LETTERS = /[^\P{L}A-Za-z]/gu;
 const SCREEN_NOTE = /\n\s*\[Spoken request\.[\s\S]*$/;
 const ASSISTANT_HINT = /\[assistant_hint\][\s\S]*?\[\/assistant_hint\]/gi;
 
+/**
+ * A message without the formatting hint the desktop app appends to every
+ * typed message. The hint is the app's, not the user's: read as part of what
+ * they said, it was saved as their preference.
+ */
+export function withoutAppHint(message: string): string {
+  return message.replace(ASSISTANT_HINT, '').trim();
+}
+
 /** What the user themselves said: the message without what the app attached to it. */
 export function userWordsOf(message: string): string {
   return message.replace(ASSISTANT_HINT, '').replace(SCREEN_NOTE, '').trim();

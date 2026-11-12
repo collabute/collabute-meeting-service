@@ -158,6 +158,42 @@ describe('extractAgentMemoriesFromConversation', () => {
     expect(request.messages[1].content).toMatch(/^Report:\n1\. ASSISTANT: # One prospect/);
   });
 
+  it("never reads the desktop's formatting hint as something the user said", async () => {
+    const ai = aiService();
+    const hint =
+      "[assistant_hint]\nFormat responses for Collabute's desktop UI using clean, restrained Markdown.\n[/assistant_hint]";
+    await extractAgentMemoriesFromConversation({
+      aiService: ai,
+      userId: 'user_1',
+      organizationId: 'org_1',
+      messages: [
+        { role: 'user', content: `Always cc Dana on pricing emails.\n\n${hint}` },
+        { role: 'assistant', content: 'Will do.' },
+      ],
+    });
+
+    const [request] = ai.generateChatText.mock.calls[0];
+    const transcript = request.messages[1].content as string;
+    expect(transcript).toContain('USER: Always cc Dana on pricing emails.');
+    expect(transcript).not.toMatch(/assistant_hint|restrained Markdown/);
+  });
+
+  it('skips a turn whose user message was only the hint', async () => {
+    const ai = aiService();
+    const memories = await extractAgentMemoriesFromConversation({
+      aiService: ai,
+      userId: 'user_1',
+      organizationId: 'org_1',
+      messages: [
+        { role: 'user', content: '[assistant_hint]\nUse restrained Markdown.\n[/assistant_hint]' },
+        { role: 'assistant', content: 'Hi!' },
+      ],
+    });
+
+    expect(memories).toEqual([]);
+    expect(ai.generateChatText).not.toHaveBeenCalled();
+  });
+
   it('needs two messages for a conversation but one for a report', async () => {
     const ai = aiService();
     const base = { aiService: ai, userId: 'user_1', organizationId: 'org_1', messages: report };
