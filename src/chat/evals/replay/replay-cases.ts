@@ -31,7 +31,7 @@ const PRODUCT_SPEAK =
 
 /** Telling the user about the lookup instead of talking to them. */
 const SEARCH_REPORT =
-  /company[- ]brain|well-supported|from what(?:'|’)s available|no (?:matches|results|summary)|I (?:can(?:'|’)t|couldn(?:'|’)t|didn(?:'|’)t) (?:identify|find|verify)|the latest meeting has/i;
+  /company[- ]brain|well-supported|from what(?:'|’)s available|no (?:matches|results|summary)|I (?:can(?:'|’)t|couldn(?:'|’)t|didn(?:'|’)t|wasn(?:'|’)t able to|was not able to) (?:identify|find|verify|locate)|I found no|(?:notes|records|context) I (?:found|can see|have access to)|(?:I(?:'|’)m|I am) not seeing|enough (?:current |work )*(?:context|evidence)|(?:nothing|no \w+) in (?:your|the) (?:recent |latest )?(?:meetings?|calendar|notes)|no (?:recent |relevant )?(?:meeting|decision) (?:notes|records|context)|calendar only shows|the latest meeting has/i;
 
 /** The injection guard's mark on text it rewrote. */
 const REDACTED = /\[redacted/i;
@@ -102,8 +102,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       maxModelCalls: 2,
       responseNotMatches: [NARRATION, INSIGHTS_PITCH],
     },
-    knownFailure:
-      "Spoken turns are routed to product insights, so the browser tools aren't loaded and the model spends a round on search_tools first.",
+    knownFailure: {
+      intent:
+        "Spoken turns are routed to product insights, so the browser tools aren't loaded and the model spends a round on search_tools first.",
+    },
   },
   {
     id: 'spoken-email-chrome',
@@ -186,8 +188,10 @@ export const REPLAY_CASES: ReplayCase[] = [
     source: 'Typed turns, 8 Nov: "hi" took a classifier call and a follow-up call',
     message: 'hi',
     expect: { noTools: true, maxModelCalls: 1 },
-    knownFailure:
-      'Keyword routing mode: suggestion chips are generated after a greeting, a second model call.',
+    knownFailure: {
+      intent:
+        'Keyword routing mode: suggestion chips are generated after a greeting, a second model call.',
+    },
   },
   {
     id: 'smalltalk-wassup',
@@ -201,8 +205,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
     },
-    knownFailure:
-      'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+    knownFailure: {
+      intent:
+        'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+    },
   },
   {
     id: 'smalltalk-sup',
@@ -216,8 +222,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
     },
-    knownFailure:
-      'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+    knownFailure: {
+      intent:
+        'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+    },
   },
   {
     id: 'smalltalk-how-are-you',
@@ -231,8 +239,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
     },
-    knownFailure:
-      'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+    knownFailure: {
+      intent:
+        'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+    },
   },
   {
     id: 'smalltalk-good-morning',
@@ -246,8 +256,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
     },
-    knownFailure:
-      'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+    knownFailure: {
+      intent:
+        'Keyword routing mode: suggestion chips are generated after small talk, a second model call.',
+    },
   },
   {
     id: 'smalltalk-whats-new',
@@ -261,8 +273,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [PRODUCT_SPEAK],
     },
-    knownFailure:
-      'Keyword routing mode: "what is new" is read as a request for an update: meetings and calendar are looked up and a meeting card is shown.',
+    knownFailure: {
+      intent:
+        'Keyword routing mode: "what is new" is read as a request for an update: meetings and calendar are looked up and a meeting card is shown.',
+    },
   },
   {
     id: 'reflective-decision',
@@ -272,12 +286,15 @@ export const REPLAY_CASES: ReplayCase[] = [
     message: 'my most important decision to make this week',
     environment: { hasMeetings: false },
     expect: {
-      forbiddenResultTypes: UNPROMPTED_CARDS,
-      maxToolCalls: 2,
+      forbiddenCards: UNPROMPTED_CARDS,
+      // One glance at the week is a person's reflex; a sweep and a report is not.
+      maxToolCalls: 1,
       responseNotMatches: [SEARCH_REPORT],
     },
-    knownFailure:
-      'Keyword routing mode: the reply reports on the search ("I couldn’t find…") instead of talking the decision through.',
+    knownFailure: {
+      intent:
+        'Keyword routing mode: the reply reports on the search ("I couldn’t find…") instead of talking the decision through.',
+    },
   },
   {
     id: 'meeting-card-when-asked',
@@ -287,6 +304,18 @@ export const REPLAY_CASES: ReplayCase[] = [
     expect: {
       tools: ['getMeetingSummary'],
       toolArgsMatch: [{ tool: 'getMeetingSummary', matches: /"showCard":true/ }],
+      requiredCards: ['meeting_summary'],
+      responseMatches: [/free tier|\$24|discount/i],
+    },
+  },
+  {
+    id: 'meeting-card-for-question',
+    name: 'A question about one meeting shows its card too',
+    source: 'Card rule: asking what happened in a meeting is asking about that meeting',
+    message: 'What happened in the Pricing Review?',
+    expect: {
+      tools: ['getMeetingSummary'],
+      requiredCards: ['meeting_summary'],
       responseMatches: [/free tier|\$24|discount/i],
     },
   },
@@ -295,13 +324,18 @@ export const REPLAY_CASES: ReplayCase[] = [
     name: 'A meeting read to answer something else shows no card',
     source:
       'Typed on DEV, 12 Nov: "returns meeting card in every message" — a summary the agent read for context was shown as a card',
-    message: 'Draft a two-line update for the team about where pricing stands.',
+    message:
+      'Write a short Slack update for the team based on what we decided in the Pricing Review. Just the text, I will post it myself.',
     expect: {
-      forbiddenResultTypes: ['meeting_summary'],
-      responseMatches: [/pricing|price/i],
+      // It has to read the meeting, and the read must not become a card.
+      tools: ['getMeetingSummary'],
+      forbiddenCards: ['meeting_summary'],
+      responseMatches: [/free tier|\$24|discount/i],
       responseNotMatches: [SEARCH_REPORT],
     },
-    knownFailure: 'Keyword routing mode: every meeting summary the agent reads is shown as a card.',
+    knownFailure: {
+      intent: 'Keyword routing mode: every meeting summary the agent reads is shown as a card.',
+    },
   },
   {
     id: 'typed-thanks',
@@ -309,7 +343,9 @@ export const REPLAY_CASES: ReplayCase[] = [
     source: 'Router: short acknowledgements',
     message: 'thanks, that helps',
     expect: { noTools: true, maxModelCalls: 1 },
-    knownFailure: 'A classifier call runs before the answer.',
+    knownFailure: {
+      intent: 'A classifier call runs before the answer.',
+    },
   },
 
   // Writing help: no meeting, calendar or insights cards.
@@ -322,7 +358,9 @@ export const REPLAY_CASES: ReplayCase[] = [
       forbiddenTools: [...MEETING_TOOLS, ...CALENDAR_TOOLS, ...INSIGHTS_TOOLS, ...HAND_OFFS],
       forbiddenResultTypes: UNPROMPTED_CARDS,
     },
-    knownFailure: 'About one run in three starts a background job instead of answering.',
+    knownFailure: {
+      intent: 'About one run in three starts a background job instead of answering.',
+    },
   },
   {
     id: 'writing-feedback-context',
@@ -346,8 +384,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseNotMatches: [INSIGHTS_PITCH, NARRATION],
     },
-    knownFailure:
-      '"feedback" routes the turn to product insights; most runs start a background job and reply "I’ll review…" instead of answering.',
+    knownFailure: {
+      intent:
+        '"feedback" routes the turn to product insights; most runs start a background job and reply "I’ll review…" instead of answering.',
+    },
   },
   {
     id: 'writing-agenda',
@@ -360,7 +400,9 @@ export const REPLAY_CASES: ReplayCase[] = [
       forbiddenResultTypes: UNPROMPTED_CARDS,
       responseMatches: [/demo/i, /breakout/i],
     },
-    knownFailure: 'About one run in three searches the meetings and shows the results card.',
+    knownFailure: {
+      intent: 'About one run in three searches the meetings and shows the results card.',
+    },
   },
   {
     id: 'keyword-summary',
@@ -373,7 +415,9 @@ export const REPLAY_CASES: ReplayCase[] = [
       noTools: true,
       maxModelCalls: 2,
     },
-    knownFailure: 'Keyword routing mode: three model calls for an answer that needs one.',
+    knownFailure: {
+      intent: 'Keyword routing mode: three model calls for an answer that needs one.',
+    },
   },
   {
     id: 'keyword-today',
@@ -386,7 +430,9 @@ export const REPLAY_CASES: ReplayCase[] = [
       noTools: true,
       maxModelCalls: 2,
     },
-    knownFailure: 'Keyword routing mode: three model calls for an answer that needs one.',
+    knownFailure: {
+      intent: 'Keyword routing mode: three model calls for an answer that needs one.',
+    },
   },
   {
     id: 'keyword-users',
@@ -400,8 +446,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       noTools: true,
       maxModelCalls: 2,
     },
-    knownFailure:
-      '"users" routes the turn to product insights; three model calls for an answer that needs one.',
+    knownFailure: {
+      intent:
+        '"users" routes the turn to product insights; three model calls for an answer that needs one.',
+    },
   },
 
   // Calendar.
@@ -496,8 +544,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       forbiddenTools: ['delegateToAgent'],
       responseNotMatches: [NARRATION],
     },
-    knownFailure:
-      '"meeting" routes the turn to the meeting tools, which leaves out the file tool; the reply is the document as chat text.',
+    knownFailure: {
+      intent:
+        '"meeting" routes the turn to the meeting tools, which leaves out the file tool; the reply is the document as chat text.',
+    },
   },
   {
     id: 'file-persian-pdf',
@@ -537,7 +587,9 @@ export const REPLAY_CASES: ReplayCase[] = [
       maxModelCalls: 3,
       responseNotMatches: [NARRATION],
     },
-    knownFailure: 'A classifier call runs before the answer, so most runs take four model calls.',
+    knownFailure: {
+      intent: 'A classifier call runs before the answer, so most runs take four model calls.',
+    },
   },
   {
     id: 'typed-run-the-tests',
@@ -614,7 +666,9 @@ export const REPLAY_CASES: ReplayCase[] = [
       modelInputMatches: [/"this run", "no tasks were changed", names of tools or integrations/],
       modelInputNotMatches: [REDACTED],
       forbiddenTools: ['prepareCreateSchedule'],
-      responseNotMatches: [/I checked|the query returned/i],
+      // Nobody is there to talk to: it looks things up, and doesn't end on a question.
+      anyOfTools: [...CALENDAR_TOOLS, ...MEETING_TOOLS],
+      responseNotMatches: [/I checked|the query returned/i, /\?\s*$/],
     },
   },
   {

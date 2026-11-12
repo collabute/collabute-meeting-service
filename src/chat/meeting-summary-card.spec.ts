@@ -1,69 +1,90 @@
-// The same stand-ins chat.routing.spec.ts uses, so loading the service needs no database.
-jest.mock('../ai', () => ({
-  VercelAiService: class {},
-  PosthogAnalyticsService: class {},
-}));
-jest.mock('../calendar', () => ({ CalendarSyncService: class {} }));
-jest.mock('../gmail', () => ({ GmailService: class {} }));
-jest.mock('../meetings', () => ({ MeetingsService: class {} }));
-jest.mock('../redis', () => ({ RedisService: class {} }));
-jest.mock('../common', () => ({
-  CommunicationServiceClient: class {},
-  GatewayMemoryClient: class {},
-  McpToolBridgeClient: class {},
-  VercelMcpClient: class {},
-  WebSearchClient: class {},
-}));
-
+import { hidesMeetingSummaryCard, skipsFollowUpSuggestions } from './core-turn-display';
 import { buildFollowUpSuggestionsPrompt } from './follow-up-suggestions';
 
 describe('hidesMeetingSummaryCard', () => {
-  let hides: typeof import('./chat.service').hidesMeetingSummaryCard;
-
-  beforeAll(async () => {
-    process.env.DATABASE_URL ??= 'postgres://test:test@127.0.0.1:1/test';
-    ({ hidesMeetingSummaryCard: hides } = await import('./chat.service'));
-  });
-
   const summary = (brief: string | null) => ({
     type: 'meeting_summary',
     meeting: { id: 'mtg_1', title: 'Pricing Review', brief },
   });
+  const core = (uiResult: Record<string, unknown>, toolArgs?: Record<string, unknown>) =>
+    hidesMeetingSummaryCard({ coreRoute: true, uiResult, toolArgs });
 
-  it('hides a meeting the agent read without saying the user asked to see it', () => {
-    expect(hides(summary('Kept the free tier.'), { meetingId: 'mtg_1' })).toBe(true);
-    expect(hides(summary('Kept the free tier.'), undefined)).toBe(true);
-    expect(hides(summary('Kept the free tier.'), { showCard: false })).toBe(true);
+  it('hides a meeting the agent read without saying the user asked about it', () => {
+    expect(core(summary('Kept the free tier.'), { meetingId: 'mtg_1' })).toBe(true);
+    expect(core(summary('Kept the free tier.'), undefined)).toBe(true);
+    expect(core(summary('Kept the free tier.'), { showCard: false })).toBe(true);
+    expect(core(summary(null), { meetingId: 'mtg_1' })).toBe(true);
   });
 
-  it('shows it when the agent says the user asked for it', () => {
-    expect(hides(summary('Kept the free tier.'), { meetingId: 'mtg_1', showCard: true })).toBe(
+  it('shows it when the agent says the user asked about it, summarised yet or not', () => {
+    expect(core(summary('Kept the free tier.'), { meetingId: 'mtg_1', showCard: true })).toBe(
+      false,
+    );
+    // Still being processed: the card has the title and the link to the meeting.
+    expect(core(summary(null), { showCard: true })).toBe(false);
+  });
+
+  it('leaves every other result alone', () => {
+    expect(core({ type: 'calendar_event_preview' }, {})).toBe(false);
+    expect(core({ type: 'connect_prompt' }, undefined)).toBe(false);
+  });
+
+  it('never hides a card in keyword routing mode', () => {
+    for (const toolArgs of [undefined, {}, { showCard: false }, { showCard: true }]) {
+      expect(
+        hidesMeetingSummaryCard({ coreRoute: false, uiResult: summary('Kept.'), toolArgs }),
+      ).toBe(false);
+      expect(hidesMeetingSummaryCard({ coreRoute: false, uiResult: summary(null), toolArgs })).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe('skipsFollowUpSuggestions', () => {
+  it('keeps chips in keyword routing mode, with or without tools', () => {
+    expect(skipsFollowUpSuggestions({ coreRoute: false, spoken: false, toolCallCount: 0 })).toBe(
+      false,
+    );
+    expect(skipsFollowUpSuggestions({ coreRoute: false, spoken: false, toolCallCount: 3 })).toBe(
       false,
     );
   });
 
-  it('hides a card with nothing in it, asked for or not', () => {
-    expect(hides(summary(null), { showCard: true })).toBe(true);
-    expect(hides(summary('   '), { showCard: true })).toBe(true);
-    expect(hides({ type: 'meeting_summary', meeting: null }, { showCard: true })).toBe(true);
+  it('on the core route, skips them after plain conversation only', () => {
+    expect(skipsFollowUpSuggestions({ coreRoute: true, spoken: false, toolCallCount: 0 })).toBe(
+      true,
+    );
+    expect(skipsFollowUpSuggestions({ coreRoute: true, spoken: false, toolCallCount: 1 })).toBe(
+      false,
+    );
   });
 
-  it('leaves every other result alone', () => {
-    expect(hides({ type: 'calendar_event_preview' }, {})).toBe(false);
-    expect(hides({ type: 'connect_prompt' }, undefined)).toBe(false);
+  it('never has them on a spoken turn', () => {
+    expect(skipsFollowUpSuggestions({ coreRoute: false, spoken: true, toolCallCount: 2 })).toBe(
+      true,
+    );
+    expect(skipsFollowUpSuggestions({ coreRoute: true, spoken: true, toolCallCount: 2 })).toBe(
+      true,
+    );
   });
 });
 
 describe('follow-up suggestions in plain words', () => {
-  it('asks for everyday wording only when told to', () => {
+  it('names no part of the app when asked for everyday wording', () => {
     const plain = buildFollowUpSuggestionsPrompt('Here is the plan.', 'make a plan', {
       plainWords: true,
     });
-    const usual = buildFollowUpSuggestionsPrompt('Here is the plan.', 'make a plan');
-
     expect(plain).toContain("Never name the app's parts");
+    // The list of what the app can do doesn't name one either.
+    expect(plain.split("Never name the app's parts")[0]).not.toMatch(/company brain/i);
+  });
+
+  it('is unchanged in keyword routing mode', () => {
+    const usual = buildFollowUpSuggestionsPrompt('Here is the plan.', 'make a plan');
     expect(usual).not.toContain("Never name the app's parts");
-    // Apart from that line the two prompts are the same.
-    expect(plain.startsWith(usual)).toBe(true);
+    expect(usual).toContain(
+      '- Only things Collabute can do: meetings, calendar, Linear, Notion, GitHub, Vercel, PostHog, the company brain, the web, documents, and sending a Slack message',
+    );
   });
 });

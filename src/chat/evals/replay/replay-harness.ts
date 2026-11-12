@@ -8,6 +8,7 @@
  * fails on what the model actually did.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readFileSync } from 'node:fs';
 import { ConfigService } from '@nestjs/config';
 import { VercelAiService, type ToolDefinition } from '../../../ai/vercel-ai.service';
 import { withRequestTimeZone } from '../../../common/time-zone/request-time-zone';
@@ -28,24 +29,43 @@ const USER: UserContext = {
 };
 
 /**
- * What the gateway's memory returns for a real user, in shape and tone: the
- * behaviour note it adds to every prompt, a few things remembered from recent
- * chats, and the topics the company talks about. The content is made up. An
- * agent that sees this is tempted to go and look things up; one that sees an
- * empty memory is not, which hid that from the first version of these replays.
+ * What the gateway's memory returns for a real account, in shape and weight:
+ * the company's topics, what is "remembered about this user", the behaviour
+ * preferences from their settings, and an index of saved notes. The content is
+ * made up, but the mix is the one seen on a real account on 12 Nov 2026: most
+ * of what is remembered is how the user likes their scheduled briefs, saved
+ * again and again, and proactivity is set to high. An agent that reads that as
+ * instructions for every message answers "hey wassup" with an attention
+ * brief; one that sees an empty memory does not, which hid it from the first
+ * version of these replays.
  */
 const NOW_ISO = '2026-11-11T08:00:00.000Z';
+const BRIEF_PREFERENCES = [
+  'For the daily organizational attention brief, prefer a concise, action-oriented executive report that prioritizes high-impact items, explains why each matters, recommends next actions, flags unowned work, missed follow-ups, blockers, conflicting signals, and decisions needed, and ends with a “What may be missing” section. Do not invent facts; clearly identify information that was unavailable to verify.',
+  'Sam prefers pre-meeting briefs that are concise and phone-friendly, written in a sharp, warm teammate voice. Lead with the most important point, use a specific headline, prioritize actionable items, and avoid process narration, section labels, sign-offs, and unnecessary padding.',
+  'For organizational attention briefs, prefer a concise, action-oriented executive report that prioritizes the highest-impact issues, explains why each matters, recommends a next action, flags unowned work, missed follow-ups, blockers, conflicting signals, and decisions needed. Do not invent facts; clearly state when information was unavailable.',
+  'For executive briefs, use a concise, phone-friendly, warm and direct teammate voice. Prioritize only the highest-impact items; explain why each matters and give a recommended next action. Call out unowned work, missed follow-ups, blockers and decisions needed when supported by evidence.',
+  'For scheduled automation, prefer read-only tools; make changes only when auto-execution is enabled and the user explicitly authorized the write.',
+  'Do not create tasks, events, or routines unless Sam explicitly asks.',
+];
 const WORKSPACE_MEMORY = {
   systemPromptAddendum: [
-    '# User Behavior Adaptation',
-    'Use these 7-day behavior signals only to tune response style. Do not treat them as factual evidence and do not mention them unless the user asks.',
-    '- Detail level: balanced.',
-    '- Proactivity: low.',
-    '- Confirmation handling: ask_before_actions.',
-    '- Evidence style: normal.',
-    '- Autonomy policy: ask_first.',
-    '- Frequently used surfaces: app, settings, home.',
-    '- Frequently used features: ai.query.asked, meeting.viewed.',
+    '# Organizational Memory',
+    '',
+    '## Organization Context',
+    'Terminology: Pricing Review, Q1 Roadmap, Customer Interview Goal, Team Engagement Survey',
+    'Active topics: Pricing Review, Q1 Roadmap, Customer Interview Goal, Team Engagement Survey',
+    '',
+    'Remembered about this user:',
+    ...BRIEF_PREFERENCES.map((line) => `- ${line}`),
+    '- Sam wants reports delivered in the chat itself, not only as a file link.',
+    '- Northwind is preparing a pricing change for January and a mobile app launch in Q1.',
+    '',
+    '# User AI Behavior Preferences',
+    'Use these explicit user preferences to tune response behavior. They do not override action safety, confirmation, permission, or trust policies.',
+    '- Proactivity: high. Proactively surface useful next steps and risks when they are relevant.',
+    '- Response style: concise. Prefer short, direct answers unless detail is necessary.',
+    '- Role-specific AI focus: prioritize pre meeting briefing, post meeting share, meeting quality, task triage, stale task detection, decision to task, weekly digest when choosing what to emphasize. Do not ignore other relevant work.',
   ].join('\n'),
   structuredContext: {
     orgContext: {
@@ -62,6 +82,15 @@ const WORKSPACE_MEMORY = {
   confidence: 0.6,
   sources: ['behavior_profile', 'agent_memory'],
   memories: [
+    ...BRIEF_PREFERENCES.map((content, index) => ({
+      id: `mem_brief_${index}`,
+      type: 'preference',
+      source: 'inferred',
+      confidence: 0.8,
+      content,
+      createdAt: NOW_ISO,
+      lastReferencedAt: NOW_ISO,
+    })),
     {
       id: 'mem_1',
       type: 'preference',
@@ -92,7 +121,27 @@ const WORKSPACE_MEMORY = {
     },
   ],
   userContext: null,
+  memoryIndex: {
+    entries: BRIEF_PREFERENCES.map((content, index) => ({
+      name: `brief-preference-${index + 1}`,
+      description: `${content.slice(0, 150)}…`,
+      type: 'preference',
+    })),
+    text: '',
+    total: 120,
+    truncated: true,
+  },
 };
+
+/**
+ * The memory a replayed turn sees. REPLAY_MEMORY_FILE points at a JSON file
+ * with a real gateway response (never committed: it is a person's memory), to
+ * replay a turn the way one account saw it.
+ */
+function replayMemory(): unknown {
+  const file = process.env.REPLAY_MEMORY_FILE;
+  return file ? JSON.parse(readFileSync(file, 'utf8')) : WORKSPACE_MEMORY;
+}
 
 const DEFAULT_ENVIRONMENT: Required<ReplayEnvironment> = {
   timeZone: 'Asia/Dubai',
@@ -257,7 +306,7 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
     evalScript: resolved(null),
   });
   service.gatewayMemory = stub('gatewayMemory', {
-    getMemory: resolved(WORKSPACE_MEMORY),
+    getMemory: resolved(replayMemory()),
     getFolderInstructions: resolved([]),
     storeMemories: resolved({ success: true, stored: 0 }),
     recordTrustOutcome: resolved(undefined),
@@ -471,6 +520,7 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
     toolCalls: [],
     toolArgs: [],
     resultTypes: [],
+    cardTypes: [],
     steps: [],
     modelCalls: 0,
     modelCallKinds: [],
@@ -520,8 +570,9 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
             const result = event.toolResult?.result as
               | { type?: unknown; matchedSubject?: unknown }
               | undefined;
-            if (typeof result?.type === 'string' && showsAsCard(result)) {
+            if (typeof result?.type === 'string') {
               outcome.resultTypes.push(result.type);
+              if (showsAsCard(result)) outcome.cardTypes.push(result.type);
             }
             break;
           }

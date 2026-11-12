@@ -140,12 +140,17 @@ import {
 } from './chat-routing-mode';
 import { buildChatEnvironmentSection } from './chat-environment';
 import { turnMayHoldMemory } from './memory-extraction-gate';
+import { hidesMeetingSummaryCard, skipsFollowUpSuggestions } from './core-turn-display';
 import {
   chatMessageKind,
   cleanChatMessage,
   type ChatMessageKind,
 } from './chat-message-cleaning';
-import { buildCoreCapabilityIndex, buildCoreSystemPromptBase } from './core-system-prompt';
+import {
+  buildCoreCapabilityIndex,
+  buildCoreSystemPromptBase,
+  CORE_MEMORY_HEADING,
+} from './core-system-prompt';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import { MemoryWriteGuard, type MemoryIndexNames } from './memory-write-guard';
@@ -328,21 +333,6 @@ interface VercelBillingChargeNormalized {
   quantity?: number;
   unit?: string;
   raw: Record<string, unknown>;
-}
-
-/**
- * Whether a meeting summary result should stay out of the chat as a card:
- * the agent didn't say the user asked to see it, or there is no summary to
- * show. Only used on the core route.
- */
-export function hidesMeetingSummaryCard(
-  uiResult: Record<string, unknown>,
-  toolArgs: Record<string, unknown> | undefined,
-): boolean {
-  if (uiResult.type !== 'meeting_summary') return false;
-  const meeting = uiResult.meeting as { brief?: unknown } | null | undefined;
-  const hasSummary = typeof meeting?.brief === 'string' && meeting.brief.trim().length > 0;
-  return toolArgs?.showCard !== true || !hasSummary;
 }
 
 /** What the injection guard's full rules find in a text. */
@@ -2705,7 +2695,9 @@ export class ChatService {
       );
     const evidenceSection =
       [
-        memoryEvidenceBuilder.buildPromptSection(),
+        memoryEvidenceBuilder.buildPromptSection(
+          isCoreRoute(effectiveRoutedPlan.routeReason) ? { heading: CORE_MEMORY_HEADING } : {},
+        ),
         buildMemoryIndexPromptSection(memory.memoryIndex, { memoryReadAvailable }),
         this.buildDocumentExcerptsPromptSection(input.documents, userContext, conversationId),
         prepGoalSection,
@@ -3210,8 +3202,11 @@ export class ChatService {
             // On the core route a meeting the agent read to answer something
             // else is not a card. The app hides a summary marked this way.
             if (
-              coreRoute &&
-              hidesMeetingSummaryCard(uiResult, pendingToolArgs.get(event.toolResult.id))
+              hidesMeetingSummaryCard({
+                coreRoute,
+                uiResult,
+                toolArgs: pendingToolArgs.get(event.toolResult.id),
+              })
             ) {
               uiResult.matchedSubject = false;
             }
@@ -3399,17 +3394,20 @@ export class ChatService {
 
             // On the core route, suggestions follow work that was done. After
             // plain conversation there is nothing to suggest: the user talks.
-            const followUps =
-              replayOptions?.spoken || (coreRoute && toolCalls.length === 0)
-                ? []
-                : await this.tryGenerateFollowUpSuggestions(
-                    fullResponse,
-                    textContent,
-                    userContext,
-                    conversationId,
-                    abortSignal,
-                    coreRoute,
-                  );
+            const followUps = skipsFollowUpSuggestions({
+              coreRoute,
+              spoken: replayOptions?.spoken === true,
+              toolCallCount: toolCalls.length,
+            })
+              ? []
+              : await this.tryGenerateFollowUpSuggestions(
+                  fullResponse,
+                  textContent,
+                  userContext,
+                  conversationId,
+                  abortSignal,
+                  coreRoute,
+                );
             if (followUps.length > 0) {
               yield { type: 'follow_up_suggestions', suggestions: followUps };
             }
@@ -3925,7 +3923,7 @@ export class ChatService {
             .boolean()
             .optional()
             .describe(
-              "true only when the user asked to see this meeting's summary: the app then shows it as a card next to your answer. Leave it out when you are reading the meeting to answer something else.",
+              'true when the user asked about this meeting itself (its summary, what happened or what was decided in it): the app then shows its card next to your answer. Leave it out when the meeting is only background for something else, such as a draft, a brief or a wider question.',
             ),
         }),
         execute: wrapWithSpan('getMeetingSummary', async (args: unknown) => {

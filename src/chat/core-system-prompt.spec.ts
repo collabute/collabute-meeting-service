@@ -2,6 +2,7 @@ import {
   buildCoreCapabilityIndex,
   buildCoreSystemPromptBase,
   CORE_CHAT_SYSTEM_PROMPT,
+  CORE_MEMORY_HEADING,
 } from './core-system-prompt';
 
 describe('core system prompt', () => {
@@ -36,7 +37,28 @@ describe('core system prompt', () => {
   it('tells the model that small talk needs no lookup and no report', () => {
     expect(CORE_CHAT_SYSTEM_PROMPT).toContain('Small talk is small talk.');
     expect(CORE_CHAT_SYSTEM_PROMPT).toContain("Don't look anything up");
-    expect(CORE_CHAT_SYSTEM_PROMPT).toContain('Never talk about your own machinery.');
+    expect(CORE_CHAT_SYSTEM_PROMPT).toContain("Don't bring up your own machinery.");
+  });
+
+  it('still answers when the user asks about the machinery, and says when something failed', () => {
+    expect(CORE_CHAT_SYSTEM_PROMPT).toContain('unless they ask about it');
+    expect(CORE_CHAT_SYSTEM_PROMPT).toContain('If something you tried failed');
+  });
+
+  it('keeps the rule against filling gaps with guesses', () => {
+    expect(CORE_CHAT_SYSTEM_PROMPT).toContain(
+      "say what you know, what you don't, and the quickest way to settle it",
+    );
+    expect(CORE_CHAT_SYSTEM_PROMPT).toContain('Never fill a gap with a guess about their work.');
+  });
+
+  it('keeps a saved preference about briefs out of ordinary chat', () => {
+    expect(CORE_CHAT_SYSTEM_PROMPT).toContain('it never turns a chat message into a brief');
+    expect(CORE_MEMORY_HEADING).toContain('not instructions for this message');
+  });
+
+  it('has no conversation to hold when nobody is there', () => {
+    expect(CORE_CHAT_SYSTEM_PROMPT).toContain("don't end on a question");
   });
 
   it('ends cleanly when there are no tool rules', () => {

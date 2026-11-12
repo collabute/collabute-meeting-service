@@ -29,8 +29,15 @@ export interface ReplayExpectation {
    * the answer, plus the classifier, follow-up suggestions and anything else.
    */
   maxModelCalls?: number;
-  /** Tool-result card types that must not be sent to the client. */
+  /**
+   * Tool results of these types must not be sent to the client at all: the
+   * lookup behind them was not asked for, shown as a card or not.
+   */
   forbiddenResultTypes?: string[];
+  /** Cards of these types must not be shown in the chat. */
+  forbiddenCards?: string[];
+  /** A card of each of these types is shown in the chat. */
+  requiredCards?: string[];
   /** The reply matches every pattern. */
   responseMatches?: RegExp[];
   /** The reply matches none of these patterns. */
@@ -46,6 +53,8 @@ export interface ReplayExpectation {
   /** The reply is written in this script. */
   script?: 'latin' | 'arabic';
 }
+
+export type ReplayRoutingMode = 'intent' | 'core';
 
 export interface ReplayCase {
   id: string;
@@ -67,9 +76,11 @@ export interface ReplayCase {
   /**
    * Set while the agent is known to get this wrong: what goes wrong today.
    * The case still runs; it is reported as a known failure, and as a fix to
-   * record once it starts passing.
+   * record once it starts passing. A string covers both routing modes; an
+   * object marks only the modes it names, so a case that is fixed in `core`
+   * fails the run there if it breaks again.
    */
-  knownFailure?: string;
+  knownFailure?: string | Partial<Record<ReplayRoutingMode, string>>;
 }
 
 export interface ReplayOutcome {
@@ -78,7 +89,10 @@ export interface ReplayOutcome {
   toolCalls: string[];
   /** Arguments of each call, as JSON, in the same order as toolCalls. */
   toolArgs: string[];
+  /** The type of every tool result sent to the client. */
   resultTypes: string[];
+  /** The types among them that the desktop shows as a card. */
+  cardTypes: string[];
   steps: string[];
   /** Requests to the model during the turn, of every kind. */
   modelCalls: number;
