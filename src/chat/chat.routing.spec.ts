@@ -2208,6 +2208,38 @@ describe('ChatService smart routing', () => {
     expect(serialized.match(/Speaker A: exact pasted body/g)).toHaveLength(1);
   });
 
+  it('starts the memory lookup for an agent chat before the conversation scope loads', async () => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Hi.' }, { type: 'done' }]),
+    );
+    const order: string[] = [];
+    let releaseScope: (value: unknown) => void = () => undefined;
+    service.getConversationScopeMemory = jest.fn(() => {
+      order.push('scope');
+      return new Promise((resolve) => {
+        releaseScope = resolve;
+      });
+    });
+    const getMemory = service.gatewayMemory.getMemory as jest.Mock;
+    const realGetMemory = getMemory.getMockImplementation();
+    getMemory.mockImplementation((...args: unknown[]) => {
+      order.push('memory');
+      return realGetMemory ? realGetMemory(...args) : Promise.resolve(undefined);
+    });
+
+    const run = (async () => {
+      for await (const _event of service.streamAgentChat('hey', [], userContext)) {
+        // Drain the stream.
+      }
+    })();
+    await new Promise((resolve) => setImmediate(resolve));
+    // The memory lookup is already in flight while the scope is still loading.
+    expect(order).toEqual(['memory', 'scope']);
+    releaseScope({});
+    await run;
+    expect(getMemory).toHaveBeenCalledTimes(1);
+  });
+
   it('streams deterministic task routes without buffering for retry', async () => {
     service.aiService.streamChatWithTools.mockReturnValueOnce(
       makeAsyncGenerator([{ type: 'chunk', content: 'Prepared the tasks.' }, { type: 'done' }]),

@@ -164,7 +164,7 @@ describe('buildMemoryIndexPromptSection', () => {
     const shown = section!.split('\n').filter((line) => line.startsWith('- memory-')).length;
     expect(shown).toBeGreaterThan(10);
     expect(shown).toBeLessThan(200);
-    expect(section).toContain(`…and ${250 - shown} more not shown (list them all with memory_list).`);
+    expect(section).toContain(`…and ${250 - shown} more not shown (search them by topic with memory_list and a query, or list them all without one).`);
   });
 
   it('clips a long description', () => {

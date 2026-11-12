@@ -77,7 +77,7 @@ export function buildMemoryIndexPromptSection(
   if (omitted > 0) {
     lines.push(
       options.memoryReadAvailable
-        ? `- …and ${omitted} more not shown (list them all with ${FLOW_MEMORY_LIST_TOOL_NAME}).`
+        ? `- …and ${omitted} more not shown (search them by topic with ${FLOW_MEMORY_LIST_TOOL_NAME} and a query, or list them all without one).`
         : `- …and ${omitted} more not shown.`,
     );
   }
