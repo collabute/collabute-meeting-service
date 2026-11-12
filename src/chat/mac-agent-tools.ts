@@ -333,8 +333,9 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
     steerAgentJob: {
       description:
         'Tells the coding agent working on the Mac something new while it runs ("add a test too", "use the ' +
-        'other API", "don\'t touch the config"), including corrections that say what to do instead ' +
-        '("stop searching for that folder, it\'s the model name"). Not for yes/no answers to its questions.',
+        'other API", "don\'t touch the config"), including corrections and changes to part of the work ' +
+        'that say "stop" while the task goes on ("stop searching for that folder, it\'s the model name"). ' +
+        'Not for yes/no answers to its questions.',
       inputSchema: z.object({
         message: z
           .string()
@@ -378,9 +379,10 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
 
     stopAgentJob: {
       description:
-        'Ends the run of the agent working on the Mac, when the user only wants the work to end ("stop", ' +
-        '"cancel", "drop it", "stop, I\'ll do it myself"). A message that also says what is meant or what to ' +
-        'do instead ("stop the search, it\'s the model name") is a correction: steerAgentJob.',
+        'Ends the run of the agent working on the Mac, when the user no longer wants it to finish the task ' +
+        '("stop", "cancel", "never mind", "stop, I\'ll do it myself"). A correction or a change to part of the ' +
+        'work while the task goes on ("stop the search, it\'s the model name", "stop running the full suite") ' +
+        'is steerAgentJob.',
       inputSchema: z.object({ jobId: jobIdField }),
       execute: async (args: unknown) => {
         const { jobId } = (args ?? {}) as { jobId?: string };

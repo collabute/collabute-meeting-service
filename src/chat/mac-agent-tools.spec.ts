@@ -177,16 +177,15 @@ describe('macAgentsPrompt', () => {
     expect(prompt).toContain('steerAgentJob');
   });
 
-  it('tells a plain stop from a correction that says "stop"', () => {
+  it('steers while the user still wants the task done, and stops when they do not', () => {
     const prompt = macAgentsPrompt([record({ id: 'job-1', status: 'running', title: 'Install' })]);
     expect(prompt).toContain(STOP_OR_STEER_RULE);
-    // Plain stops end the run; a correction that says what to do instead steers it.
-    expect(STOP_OR_STEER_RULE).toMatch(/"stop it", "cancel".*that is stopAgentJob/);
-    expect(STOP_OR_STEER_RULE).toMatch(/"stop the search, opus 5\.5 is the model".*steerAgentJob/);
     expect(STOP_OR_STEER_RULE).toContain(
-      'if the message also says what is meant or what to do instead',
+      'ask whether the user still wants this agent to finish the task',
     );
-    expect(STOP_OR_STEER_RULE).toContain('carry on with the original task');
+    expect(STOP_OR_STEER_RULE).toMatch(/"stop running the full test suite".*steerAgentJob/);
+    expect(STOP_OR_STEER_RULE).toMatch(/"stop it", "cancel", "never mind".*stopAgentJob/);
+    expect(STOP_OR_STEER_RULE).toMatch(/have Codex do it.*stop this run, then start the other/);
   });
 });
 

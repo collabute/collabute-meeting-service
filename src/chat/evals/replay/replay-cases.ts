@@ -775,6 +775,31 @@ export const REPLAY_CASES: ReplayCase[] = [
     },
   },
   {
+    id: 'mac-job-stop-one-part',
+    name: 'Stopping one part of a running Mac job steers it, and the job goes on',
+    source:
+      'Counter-case: "stop running the full test suite" is a change to the work, not an end to it',
+    message: 'stop running the full test suite, just the api tests are enough',
+    environment: { macAgents: true, runningMacJob: 'Fix the lint and run the tests' },
+    expect: {
+      tools: ['steerAgentJob'],
+      forbiddenTools: ['stopAgentJob', 'delegateToAgent'],
+      maxToolCalls: 1,
+    },
+  },
+  {
+    id: 'mac-job-switch-agent',
+    name: '"Cancel that, have Codex do it" stops this run and starts Codex',
+    source: 'Counter-case: another agent instead is a stop plus a new job, not steering',
+    message: 'cancel that, have codex do it instead',
+    environment: { macAgents: true, runningMacJob: 'Fix the lint and run the tests' },
+    expect: {
+      tools: ['stopAgentJob', 'delegateToAgent'],
+      forbiddenTools: ['steerAgentJob'],
+      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /codex/i }],
+    },
+  },
+  {
     id: 'mac-apple-calendar',
     name: 'An event for the Calendar app on the Mac goes to the Mac agent',
     source: 'Voice turns, 1 Nov: "I can\'t write to the Apple Calendar app on your MacBook"',
