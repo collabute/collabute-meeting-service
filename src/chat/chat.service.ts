@@ -291,6 +291,15 @@ import {
   sanitizeMemoryInjectionResponse,
 } from './chat-sanitize';
 import { asRecord, safeString, toValidDate } from './chat-record-utils';
+import {
+  checkSlackConnection,
+  checkVercelConnection,
+  createNotConnectedResponse,
+  checkGmailConnection,
+  createSlackUnavailableResponse,
+  checkOutlookCalendarConnection,
+  formatSlackConnectionError,
+} from './chat-connections';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -387,14 +396,6 @@ type IntegrationMentionProvider =
   | 'github'
   | 'posthog'
   | 'notion';
-
-interface ConnectPromptOption {
-  provider: string;
-  name: string;
-  /** False when the provider can't do this ask yet: shown, but not connectable. */
-  supported?: boolean;
-  note?: string;
-}
 
 /** Per-request wiring for tools that run on the client (browser agent). */
 interface ChatClientToolContext {
@@ -697,10 +698,10 @@ export class ChatService {
     private readonly fileProcessing: FileProcessingService,
     private readonly redis: RedisService,
     private readonly transcriptStore: TranscriptStoreService,
-    private readonly communicationService: CommunicationServiceClient,
+    readonly communicationService: CommunicationServiceClient,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly scheduleClient: GatewayScheduleClient,
-    private readonly vercelMcp: VercelMcpClient,
+    readonly vercelMcp: VercelMcpClient,
     private readonly mcpToolBridge: McpToolBridgeClient,
     private readonly webSearchClient: WebSearchClient,
     private readonly runService: RunService,
@@ -827,8 +828,8 @@ export class ChatService {
   ): Promise<OrganizationToolSettings> {
     const [slack, vercel, posthog, notion, bookingConnections, connectorTools, memoryTools] =
       await Promise.all([
-        this.checkSlackConnection(userContext.organizationId),
-        this.checkVercelConnection(userContext.organizationId),
+        checkSlackConnection(this, userContext.organizationId),
+        checkVercelConnection(this, userContext.organizationId),
         this.mcpToolBridge.getPosthogStatus(userContext.organizationId),
         // Notion is a per-user connection, not org-wide.
         this.mcpToolBridge.getNotionStatus(userContext.userId),
@@ -4896,7 +4897,7 @@ export class ChatService {
 
         if (isNotConnected) {
           this.logger.debug('Calendar not connected, returning early');
-          return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
+          return createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
         }
       }
 
@@ -4953,7 +4954,7 @@ export class ChatService {
       this.logger.error(`Calendar tool error: ${error}`);
       const message = error instanceof Error ? error.message : String(error);
       if (this.isCalendarNotConnectedError(message)) {
-        return this.createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
+        return createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
       }
       if (this.isCalendarAccessUnavailableError(message)) {
         return this.createCalendarAccessUnavailableResponse();
@@ -5042,7 +5043,7 @@ export class ChatService {
       }
 
       if (syncError && this.isCalendarNotConnectedError(syncError)) {
-        return this.createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
+        return createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
       }
 
       let events = await this.calendarService.getEventsForDate(userContext.userId, date);
@@ -5100,7 +5101,7 @@ export class ChatService {
       this.logger.error(`Calendar date tool error: ${error}`);
       const message = error instanceof Error ? error.message : String(error);
       if (this.isCalendarNotConnectedError(message)) {
-        return this.createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
+        return createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
       }
       if (this.isCalendarAccessUnavailableError(message)) {
         return this.createCalendarAccessUnavailableResponse();
@@ -5313,9 +5314,9 @@ export class ChatService {
    * Execute Gmail tool - searches emails
    */
   private async executeGmailTool(userContext: UserContext, query: string, maxResults: number) {
-    const connectionStatus = await this.checkGmailConnection(userContext.userId);
+    const connectionStatus = await checkGmailConnection(this, userContext.userId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('emails', 'GMAIL');
+      return createNotConnectedResponse('emails', 'GMAIL');
     }
 
     try {
@@ -5369,7 +5370,7 @@ export class ChatService {
     });
     if (!selection.ok) {
       if (selection.reason === 'not_connected') {
-        return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
+        return createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
       }
       return {
         type: 'calendar_event_preview',
@@ -5637,7 +5638,7 @@ export class ChatService {
     if (event.provider === 'outlook') {
       const connectionStatus = await this.checkOutlookCalendarConnection(userContext.userId);
       if (!connectionStatus.isConnected) {
-        return this.createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
+        return createNotConnectedResponse('calendar_event_preview', 'OUTLOOK');
       }
     } else if (event.provider !== 'caldav') {
       return {
@@ -6118,9 +6119,9 @@ export class ChatService {
     userContext: UserContext,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const connectionStatus = await this.checkGmailConnection(userContext.userId);
+    const connectionStatus = await checkGmailConnection(this, userContext.userId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('email_preview', 'GMAIL');
+      return createNotConnectedResponse('email_preview', 'GMAIL');
     }
 
     const rawTo = args.to;
@@ -6710,8 +6711,9 @@ export class ChatService {
       };
     }
 
-    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    const unavailable = this.createSlackUnavailableResponse(
+    const connectionStatus = await checkSlackConnection(this, userContext.organizationId);
+    const unavailable = createSlackUnavailableResponse(
+      this,
       {
         type: 'slack_message_preview',
         channelId,
@@ -10410,7 +10412,7 @@ ${excerpts.join('\n')}`;
       return null;
     }
 
-    const connection = await this.checkVercelConnection(userContext.organizationId);
+    const connection = await checkVercelConnection(this, userContext.organizationId);
     if (!connection.isConnected) {
       return null;
     }
@@ -11576,8 +11578,9 @@ ${entries.join('\n')}`;
     text: string,
     threadTs?: string,
   ) {
-    const connectionStatus = await this.checkSlackConnection(userContext.organizationId);
-    const unavailable = this.createSlackUnavailableResponse(
+    const connectionStatus = await checkSlackConnection(this, userContext.organizationId);
+    const unavailable = createSlackUnavailableResponse(
+      this,
       {
         type: 'slack_send_message',
         success: false,
@@ -11627,9 +11630,9 @@ ${entries.join('\n')}`;
   // ============================================================================
 
   private async executeListVercelTeamsTool(userContext: UserContext) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
+      return createNotConnectedResponse('vercel_project_selection', 'VERCEL');
     }
 
     try {
@@ -11661,9 +11664,9 @@ ${entries.join('\n')}`;
   }
 
   private async executeListVercelProjectsTool(userContext: UserContext, teamId?: string) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
+      return createNotConnectedResponse('vercel_project_selection', 'VERCEL');
     }
 
     try {
@@ -11714,9 +11717,9 @@ ${entries.join('\n')}`;
     projectId: string,
     teamId?: string,
   ) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_project_selection', 'VERCEL');
+      return createNotConnectedResponse('vercel_project_selection', 'VERCEL');
     }
 
     try {
@@ -11763,9 +11766,9 @@ ${entries.join('\n')}`;
     since?: number,
     until?: number,
   ) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
+      return createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
     }
 
     try {
@@ -11825,9 +11828,9 @@ ${entries.join('\n')}`;
     idOrUrl: string,
     teamId: string | undefined,
   ) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
+      return createNotConnectedResponse('vercel_deployment_status', 'VERCEL');
     }
 
     try {
@@ -11878,9 +11881,9 @@ ${entries.join('\n')}`;
     teamId: string | undefined,
     limit: number,
   ) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_build_log_summary', 'VERCEL');
+      return createNotConnectedResponse('vercel_build_log_summary', 'VERCEL');
     }
 
     try {
@@ -11937,9 +11940,9 @@ ${entries.join('\n')}`;
       requestId?: string;
     },
   ) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_runtime_incident_summary', 'VERCEL');
+      return createNotConnectedResponse('vercel_runtime_incident_summary', 'VERCEL');
     }
 
     try {
@@ -12016,9 +12019,9 @@ ${entries.join('\n')}`;
       notes?: string[];
     },
   ) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
+      return createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
     }
 
     try {
@@ -12083,9 +12086,9 @@ ${entries.join('\n')}`;
       notes?: string[];
     },
   ) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
+      return createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
     }
 
     try {
@@ -12157,9 +12160,9 @@ ${entries.join('\n')}`;
       notes?: string[];
     },
   ) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
+      return createNotConnectedResponse('vercel_billing_summary', 'VERCEL');
     }
 
     try {
@@ -12216,9 +12219,9 @@ ${entries.join('\n')}`;
   }
 
   private async executeGetVercelAccessLinkTool(userContext: UserContext, url: string) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_access_link', 'VERCEL');
+      return createNotConnectedResponse('vercel_access_link', 'VERCEL');
     }
 
     try {
@@ -12251,9 +12254,9 @@ ${entries.join('\n')}`;
   }
 
   private async executeFetchVercelUrlTool(userContext: UserContext, url: string) {
-    const connectionStatus = await this.checkVercelConnection(userContext.organizationId);
+    const connectionStatus = await checkVercelConnection(this, userContext.organizationId);
     if (!connectionStatus.isConnected) {
-      return this.createNotConnectedResponse('vercel_web_fetch', 'VERCEL');
+      return createNotConnectedResponse('vercel_web_fetch', 'VERCEL');
     }
 
     try {
@@ -13176,289 +13179,14 @@ ${entries.join('\n')}`;
     }
   }
 
-  // ============================================================================
-  // Integration Connection Status Checks
-  // ============================================================================
-
-  /**
-   * Check if Gmail/Google OAuth is connected for a user
-   */
-  private async checkGmailConnection(
+  private checkOutlookCalendarConnection(
     userId: string,
   ): Promise<{ isConnected: boolean; error?: string }> {
-    try {
-      // Try to get access token - if null, not connected
-      const gatewayUrl = process.env.API_GATEWAY_URL;
-      const internalKey = process.env.INTERNAL_SERVICE_KEY;
-
-      if (!gatewayUrl || !internalKey) {
-        return { isConnected: false, error: 'Gateway not configured' };
-      }
-
-      const response = await fetch(`${gatewayUrl}/api/google-oauth/access-token`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-internal-key': internalKey,
-        },
-        body: JSON.stringify({ userId }),
-      });
-
-      if (!response.ok) {
-        return { isConnected: false, error: 'Failed to check Gmail status' };
-      }
-
-      const data = (await response.json()) as {
-        accessToken: string | null;
-        error?: string;
-      };
-
-      if (data.error === 'not_connected' || !data.accessToken) {
-        return { isConnected: false };
-      }
-
-      return { isConnected: true };
-    } catch (error) {
-      this.logger.error(`Failed to check Gmail connection: ${error}`);
-      return { isConnected: false, error: 'Failed to check Gmail status' };
-    }
+    return checkOutlookCalendarConnection(this, userId);
   }
 
-  /**
-   * Check if Google Calendar is connected for a user
-   */
-  private async checkGoogleCalendarConnection(
-    userId: string,
-  ): Promise<{ isConnected: boolean; error?: string }> {
-    return this.checkCalendarProviderConnection(userId, 'google');
-  }
-
-  private async checkOutlookCalendarConnection(
-    userId: string,
-  ): Promise<{ isConnected: boolean; error?: string }> {
-    return this.checkCalendarProviderConnection(userId, 'outlook');
-  }
-
-  private async checkCalendarProviderConnection(
-    userId: string,
-    provider: 'google' | 'outlook',
-  ): Promise<{ isConnected: boolean; error?: string }> {
-    try {
-      const gatewayUrl = process.env.API_GATEWAY_URL;
-      const internalKey = process.env.INTERNAL_SERVICE_KEY;
-
-      if (!gatewayUrl || !internalKey) {
-        return { isConnected: false, error: 'Gateway not configured' };
-      }
-
-      const endpoint =
-        provider === 'outlook'
-          ? `${gatewayUrl}/api/microsoft-oauth/access-token`
-          : `${gatewayUrl}/api/google-oauth/access-token`;
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-internal-key': internalKey,
-        },
-        body: JSON.stringify({ userId }),
-      });
-
-      if (!response.ok) {
-        return {
-          isConnected: false,
-          error: `Failed to check ${provider} calendar status`,
-        };
-      }
-
-      const data = (await response.json()) as {
-        accessToken: string | null;
-        error?: string;
-      };
-
-      if (data.error === 'not_connected' || !data.accessToken) {
-        return { isConnected: false };
-      }
-
-      return { isConnected: true };
-    } catch (error) {
-      this.logger.error(`Failed to check ${provider} calendar connection: ${error}`);
-      return {
-        isConnected: false,
-        error: `Failed to check ${provider} calendar status`,
-      };
-    }
-  }
-
-  /**
-   * Check if Slack is connected for an organization
-   */
-  private async checkSlackConnection(
-    organizationId: string,
-  ): Promise<{ isConnected: boolean; error?: string }> {
-    try {
-      // Use the communication service to check Slack connection
-      const result = await this.communicationService.getConnectionStatus({
-        organizationId,
-      });
-
-      return { isConnected: result.isConnected, error: result.error };
-    } catch (error) {
-      this.logger.error(`Failed to check Slack connection: ${error}`);
-      return { isConnected: false, error: 'Failed to check Slack status' };
-    }
-  }
-
-  private createSlackUnavailableResponse<T extends { type: string } & Record<string, unknown>>(
-    emptyResult: T,
-    connectionStatus: { isConnected: boolean; error?: string },
-  ): T | ReturnType<ChatService['createNotConnectedResponse']> | null {
-    if (connectionStatus.isConnected) {
-      return null;
-    }
-
-    if (!connectionStatus.error) {
-      return this.createNotConnectedResponse(emptyResult.type, 'SLACK');
-    }
-
-    return {
-      ...emptyResult,
-      error: this.formatSlackConnectionError(connectionStatus.error),
-    };
-  }
-
-  private formatSlackConnectionError(error: string): string {
-    if (error.includes('401')) {
-      return 'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
-    }
-
-    return 'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
-  }
-
-  /**
-   * Check if Vercel is connected for an organization
-   */
-  private async checkVercelConnection(
-    organizationId: string,
-  ): Promise<{ isConnected: boolean; defaultTeamId?: string; error?: string }> {
-    try {
-      const result = await this.vercelMcp.getConnectionStatus({
-        organizationId,
-      });
-      return {
-        isConnected: result.isConnected,
-        defaultTeamId: result.defaultTeamId,
-      };
-    } catch (error) {
-      this.logger.error(`Failed to check Vercel connection: ${error}`);
-      return { isConnected: false, error: 'Failed to check Vercel status' };
-    }
-  }
-
-  /**
-   * Create a standard "not connected" response for tools
-   */
-  private createNotConnectedResponse(
-    toolName: string,
-    integrationType:
-      | 'GOOGLE'
-      | 'OUTLOOK'
-      | 'CALENDAR'
-      | 'SLACK'
-      | 'GMAIL'
-      | 'VERCEL'
-      | 'NOTION',
-  ) {
-    const integrationMetadata: Record<
-      typeof integrationType,
-      {
-        provider: string;
-        name: string;
-        reason: string;
-        requiredAction: string;
-        scope?: string;
-        /** Every provider that fits the ask, so the card can offer each one. */
-        options?: ConnectPromptOption[];
-      }
-    > = {
-      GOOGLE: {
-        provider: 'google_calendar',
-        name: 'Google Calendar',
-        reason: 'not_connected',
-        requiredAction: 'connect',
-        scope: 'calendar.read',
-      },
-      OUTLOOK: {
-        provider: 'outlook_calendar',
-        name: 'Outlook Calendar',
-        reason: 'not_connected',
-        requiredAction: 'connect',
-        scope: 'calendar.write',
-        // Google Calendar is connected read-only, so it can't write events.
-        options: [
-          { provider: 'outlook_calendar', name: 'Outlook Calendar' },
-          {
-            provider: 'google_calendar',
-            name: 'Google Calendar',
-            supported: false,
-            note: "Can't create events yet",
-          },
-        ],
-      },
-      CALENDAR: {
-        provider: 'outlook_calendar',
-        name: 'Outlook Calendar',
-        reason: 'not_connected',
-        requiredAction: 'connect',
-        scope: 'calendar.read',
-        options: [
-          { provider: 'google_calendar', name: 'Google Calendar' },
-          { provider: 'outlook_calendar', name: 'Outlook Calendar' },
-        ],
-      },
-      SLACK: {
-        provider: 'slack',
-        name: 'Slack',
-        reason: 'not_connected',
-        requiredAction: 'connect',
-        scope: 'slack',
-      },
-      GMAIL: {
-        provider: 'gmail',
-        name: 'Gmail',
-        reason: 'setup_required',
-        requiredAction: 'open_settings',
-        scope: 'email',
-      },
-      VERCEL: {
-        provider: 'vercel',
-        name: 'Vercel',
-        reason: 'not_connected',
-        requiredAction: 'connect',
-        scope: 'vercel',
-      },
-      NOTION: {
-        provider: 'notion',
-        name: 'Notion',
-        reason: 'not_connected',
-        requiredAction: 'connect',
-        scope: 'notion',
-      },
-    };
-    const metadata = integrationMetadata[integrationType];
-
-    return {
-      type: 'connect_prompt',
-      notConnected: true,
-      integrationType: metadata.provider,
-      integrationName: metadata.name,
-      reason: metadata.reason,
-      requiredAction: metadata.requiredAction,
-      scope: metadata.scope,
-      ...(metadata.options ? { options: metadata.options } : {}),
-      toolName,
-      message: `I can help with that, but ${metadata.name} isn't connected yet. Connect it and I'll continue.`,
-    };
+  formatSlackConnectionError(error: string): string {
+    return formatSlackConnectionError(error);
   }
 
   /**
