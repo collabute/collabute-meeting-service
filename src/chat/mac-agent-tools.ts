@@ -13,6 +13,7 @@ import {
   pickMacProject,
   type MacAgentsPresence,
 } from './client-tools/mac-agents.service';
+import { STOP_OR_STEER_RULE } from './mac-agent-rules';
 
 export const MAC_AGENT_TOOL_NAMES = [
   'delegateToAgent',
@@ -72,7 +73,8 @@ export function macAgentsPrompt(recentJobs: AgentJobRecord[], now = Date.now()):
             })`,
         )
         .join('; ')}.`,
-      'What the user says about that work is about this run, not a new job: "tell it…", "also…", "use X instead" go to steerAgentJob; a yes or no to its question goes to answerAgentJob; "stop" or "cancel" to stopAgentJob; "how\'s it going" to checkAgentJob.',
+      'What the user says about that work is about this run, not a new job: "tell it…", "also…", "use X instead" go to steerAgentJob; a yes or no to its question goes to answerAgentJob; "how\'s it going" to checkAgentJob.',
+      `${STOP_OR_STEER_RULE} Answering a question it asked is answerAgentJob only for a yes or no the user actually gave.`,
     );
   } else {
     lines.push(
@@ -331,14 +333,18 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
     steerAgentJob: {
       description:
         'Tells the coding agent working on the Mac something new while it runs ("add a test too", "use the ' +
-        'other API", "don\'t touch the config"). Not for yes/no answers to its questions.',
+        'other API", "don\'t touch the config"), including corrections and changes to part of the work ' +
+        'that say "stop" while the task goes on ("stop searching for that folder, it\'s the model name"). ' +
+        'Not for yes/no answers to its questions.',
       inputSchema: z.object({
         message: z
           .string()
           .trim()
           .min(1)
           .max(2_000)
-          .describe("What to tell the agent, in the user's words"),
+          .describe(
+            "What to tell the agent: the user's words, plus what they meant when the words alone would not be clear to it. For a correction: what was wrong, what is meant, and to carry on with the task.",
+          ),
         jobId: jobIdField,
       }),
       execute: async (args: unknown) => {
@@ -372,7 +378,11 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
     },
 
     stopAgentJob: {
-      description: 'Stops the coding agent working on the Mac.',
+      description:
+        'Ends the run of the agent working on the Mac, when the user no longer wants it to finish the task ' +
+        '("stop", "cancel", "never mind", "stop, I\'ll do it myself"). A correction or a change to part of the ' +
+        'work while the task goes on ("stop the search, it\'s the model name", "stop running the full suite") ' +
+        'is steerAgentJob.',
       inputSchema: z.object({ jobId: jobIdField }),
       execute: async (args: unknown) => {
         const { jobId } = (args ?? {}) as { jobId?: string };

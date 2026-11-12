@@ -192,7 +192,12 @@ const FIXTURES: Record<string, Fixture> = {
     toolName: 'connectChrome',
     message: 'Connect Chrome so Flow can work in your browser.',
   }),
-  delegateToAgent: () => ({ agent: 'Claude', jobId: 'job_replay', started: true }),
+  // The agent that was asked for, as the real tool reports it ("auto" picks Claude).
+  delegateToAgent: (args) => ({
+    agent: { codex: 'Codex', grok: 'Grok' }[String(args.agent ?? '')] ?? 'Claude',
+    jobId: 'job_replay',
+    started: true,
+  }),
   checkAgentJob: () => ({
     ok: true,
     status: 'running',

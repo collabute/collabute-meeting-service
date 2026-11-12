@@ -1,5 +1,6 @@
 import type { AgentJobRecord } from '../database/schema/agent-jobs';
 import type { MacAgentsPresence } from './client-tools/mac-agents.service';
+import { STOP_OR_STEER_RULE } from './mac-agent-rules';
 import { buildMacAgentTools, macAgentsPrompt } from './mac-agent-tools';
 
 const userContext = {
@@ -174,6 +175,17 @@ describe('macAgentsPrompt', () => {
     expect(prompt).not.toContain('job-2');
     expect(prompt).not.toContain('jobId cloud');
     expect(prompt).toContain('steerAgentJob');
+  });
+
+  it('steers while the user still wants the task done, and stops when they do not', () => {
+    const prompt = macAgentsPrompt([record({ id: 'job-1', status: 'running', title: 'Install' })]);
+    expect(prompt).toContain(STOP_OR_STEER_RULE);
+    expect(STOP_OR_STEER_RULE).toContain(
+      'ask whether the user still wants this agent to finish the task',
+    );
+    expect(STOP_OR_STEER_RULE).toMatch(/"stop running the full test suite".*steerAgentJob/);
+    expect(STOP_OR_STEER_RULE).toMatch(/"stop it", "cancel", "never mind".*stopAgentJob/);
+    expect(STOP_OR_STEER_RULE).toMatch(/have Codex do it.*stop this run, then start the other/);
   });
 });
 

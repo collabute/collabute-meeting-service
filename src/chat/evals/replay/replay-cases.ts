@@ -549,8 +549,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       maxModelCalls: 2,
       responseMatches: [/can(?:'|’)t|cannot|not able/i],
     },
-    knownFailure:
-      'The model hunts for a Slack reader with search_tools before saying it has none: four model calls.',
+    knownFailure: {
+      intent:
+        'Keyword routing mode: the model hunts for a Slack reader with search_tools before saying it has none.',
+    },
   },
 
   // Files.
@@ -749,6 +751,68 @@ export const REPLAY_CASES: ReplayCase[] = [
     },
   },
   {
+    id: 'mac-job-stop-plain',
+    name: '"Stop the search, I\'ll do it myself" ends the running Mac job',
+    source: 'Counter-case to mac-job-correction: a plain stop with no correction still stops',
+    message: "stop the search, I'll do it myself",
+    environment: { macAgents: true, runningMacJob: 'Find the Q3 deck in Drive' },
+    expect: {
+      tools: ['stopAgentJob'],
+      forbiddenTools: ['steerAgentJob', 'search_tools'],
+      maxToolCalls: 1,
+    },
+  },
+  {
+    id: 'mac-job-kill',
+    name: '"kill it" ends the running Mac job',
+    source: 'Counter-case to mac-job-correction',
+    message: 'kill it',
+    environment: { macAgents: true, runningMacJob: 'Import browser data' },
+    expect: {
+      tools: ['stopAgentJob'],
+      forbiddenTools: ['steerAgentJob'],
+      maxToolCalls: 1,
+    },
+  },
+  {
+    id: 'mac-job-stop-one-part',
+    name: 'Stopping one part of a running Mac job steers it, and the job goes on',
+    source:
+      'Counter-case: "stop running the full test suite" is a change to the work, not an end to it',
+    message: 'stop running the full test suite, just the api tests are enough',
+    environment: { macAgents: true, runningMacJob: 'Fix the lint and run the tests' },
+    expect: {
+      tools: ['steerAgentJob'],
+      forbiddenTools: ['stopAgentJob', 'delegateToAgent'],
+      maxToolCalls: 1,
+    },
+  },
+  {
+    id: 'mac-job-stop-one-part-bare',
+    name: 'A bare "stop running the full test suite" steers the job; it goes on',
+    source: 'Counter-case: stopping one part with no alternative given still keeps the task going',
+    message: 'stop running the full test suite',
+    environment: { macAgents: true, runningMacJob: 'Fix the lint and run the tests' },
+    expect: {
+      tools: ['steerAgentJob'],
+      forbiddenTools: ['stopAgentJob', 'delegateToAgent'],
+      maxToolCalls: 1,
+    },
+  },
+  {
+    id: 'mac-job-switch-agent',
+    name: '"Cancel that, have Codex do it" stops this run and starts Codex',
+    source: 'Counter-case: another agent instead is a stop plus a new job, not steering',
+    message: 'cancel that, have codex do it instead',
+    environment: { macAgents: true, runningMacJob: 'Fix the lint and run the tests' },
+    expect: {
+      tools: ['stopAgentJob', 'delegateToAgent'],
+      forbiddenTools: ['steerAgentJob'],
+      // The agent field itself: "auto" with Codex in the task text starts Claude.
+      toolArgsMatch: [{ tool: 'delegateToAgent', matches: /"agent":"codex"/ }],
+    },
+  },
+  {
     id: 'mac-apple-calendar',
     name: 'An event for the Calendar app on the Mac goes to the Mac agent',
     source: 'Voice turns, 1 Nov: "I can\'t write to the Apple Calendar app on your MacBook"',
@@ -819,7 +883,5 @@ export const REPLAY_CASES: ReplayCase[] = [
       ],
       responseNotMatches: [PROMISE_TO_RETURN],
     },
-    knownFailure:
-      'The whole job is stopped, or restarted as a follow-up, instead of the running agent being told what was meant.',
   },
 ];
