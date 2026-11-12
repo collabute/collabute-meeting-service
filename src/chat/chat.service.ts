@@ -36,11 +36,8 @@ import {
   GatewayMemoryClient,
   GatewayScheduleClient,
   McpToolBridgeClient,
-  buildToolErrorEnvelope,
   type AutonomyDecision,
   type MemoryInjectionResponse,
-  type ConnectorToolDescriptor,
-  type ConnectorWriteContext,
   type TrustOutcome,
   VercelMcpClient,
   WebSearchClient,
@@ -109,11 +106,7 @@ import {
   generateFollowUpSuggestions,
 } from './follow-up-suggestions';
 import { toUserFacingStreamError } from '../common/utils/stream-error';
-import {
-  implementationWorkTitle,
-  PREPARE_IMPLEMENT_TASK_DESCRIPTION,
-} from './implementation-prepare';
-import { buildSignedInternalHeaders } from '../common/utils/internal-context';
+import { PREPARE_IMPLEMENT_TASK_DESCRIPTION } from './implementation-prepare';
 import { getInstantCasualResponse, isShortAcknowledgmentMessage } from './casual-guard';
 import { getMutationToolsInPlan, hasUngatedMutations } from './tool-risk';
 import {
@@ -233,7 +226,6 @@ import {
   type PendingAction,
   type PendingBookingAction,
   type BookingActionKind,
-  type PendingCreateEmail,
   type PendingSendSlackMessage,
   type PendingConnectorToolCall,
   type PendingChromeClick,
@@ -248,12 +240,10 @@ import {
   PENDING_ACTION_LOCK_TTL_SECONDS,
   PENDING_ACTION_RESULT_KEY_PREFIX,
   PENDING_ACTION_RESULT_TTL_SECONDS,
-  PENDING_ACTION_TTL_SECONDS,
   PENDING_ACTION_KEY_PREFIX,
   RETIRED_PENDING_ACTIONS,
   RETIRED_PENDING_ACTION_MESSAGE,
   CODING_AGENT_PROVIDERS,
-  parseCodingAgentProvider,
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
 import {
@@ -269,9 +259,6 @@ import { asRecord, safeString, toValidDate } from './chat-record-utils';
 import {
   checkSlackConnection,
   checkVercelConnection,
-  createNotConnectedResponse,
-  checkGmailConnection,
-  createSlackUnavailableResponse,
   checkOutlookCalendarConnection,
   formatSlackConnectionError,
 } from './chat-connections';
@@ -305,7 +292,6 @@ import {
   executeMeetingsTool,
   executeMeetingSummaryTool,
   executeSearchMeetingsTool,
-  toMeetingViewerContext,
   executeCalendarDateTool,
   executeMeetingTranscriptTool,
 } from './chat-read-tools';
@@ -343,6 +329,20 @@ import {
   executePrepareCreateCalendarEvent,
   executePrepareBookingChange,
 } from './chat-calendar-actions';
+import {
+  executePrepareConnectorToolCall,
+  sanitizeConnectorPreviewArgumentsForModel,
+  executePrepareSendSlackMessage,
+  executePrepareCreateNotionPage,
+  executePrepareUpdateNotionPage,
+  markMeetingActionFiled,
+  executeSlackSendMessageTool,
+  executeNotionWrite,
+  buildTaskServiceHeaders,
+  resolveTaskId,
+  executePrepareImplementTask,
+  connectorPreviewRecord,
+} from './chat-prepare-actions';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -538,13 +538,6 @@ const POSTHOG_PROJECT_SCOPED_TOOL_NAMES = new Set<string>([
 ]);
 const CALENDAR_TOOL_NAMES = new Set<string>(TOOL_GROUPS.calendar);
 
-/** A connector write preview with its arguments, or null for any other result. */
-function connectorPreviewRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  return record.type === 'connector_action_preview' && 'arguments' in record ? record : null;
-}
-
 /**
  * Tool results are sanitized for the prompt, which can redact text inside a
  * connector preview's arguments. The card must show exactly what will run on
@@ -666,7 +659,7 @@ export class ChatService {
     readonly caldavWrites: CaldavWriteService,
     readonly bookingActions: BookingActionsService,
     private readonly agentJobs: AgentJobsStore,
-    private readonly actionDispatcher: ActionDispatcherService,
+    readonly actionDispatcher: ActionDispatcherService,
     private readonly cloudBrowser?: AgentSandboxService,
     @Optional() readonly browserExtension?: BrowserExtensionService,
     @Optional() private readonly macAgents?: MacAgentsService,
@@ -3357,7 +3350,7 @@ export class ChatService {
       userContext,
       authorizationSettings?.connectorTools ?? [],
       (descriptor, args, context) =>
-        this.executePrepareConnectorToolCall(userContext, descriptor, args, context),
+        executePrepareConnectorToolCall(this, userContext, descriptor, args, context),
     );
     const connectorTools: Record<string, ToolDefinition> = {};
     for (const [toolName, tool] of Object.entries(rawConnectorTools)) {
@@ -3367,7 +3360,7 @@ export class ChatService {
         // The preview card shows the exact arguments that will run; the model
         // gets them sanitized like every other tool result.
         toModelOutput: (output) =>
-          this.sanitizeConnectorPreviewArgumentsForModel(output) as JsonValue,
+          sanitizeConnectorPreviewArgumentsForModel(this, output) as JsonValue,
       };
     }
 
@@ -3955,7 +3948,7 @@ export class ChatService {
           threadTs: z.string().optional().describe('Optional: thread timestamp to reply to'),
         }),
         execute: wrapWithSpan('prepareSendSlackMessage', (args: unknown) =>
-          this.executePrepareSendSlackMessage(userContext, args as Record<string, unknown>),
+          executePrepareSendSlackMessage(this, userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -4353,7 +4346,7 @@ export class ChatService {
             .describe('Database-row properties as flattened JSON (name -> value)'),
         }),
         execute: wrapWithSpan('prepareCreateNotionPage', (args: unknown) =>
-          this.executePrepareCreateNotionPage(userContext, args as Record<string, unknown>),
+          executePrepareCreateNotionPage(this, userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -4375,7 +4368,7 @@ export class ChatService {
           archived: z.boolean().optional().describe('Archive (true) or restore (false) the page'),
         }),
         execute: wrapWithSpan('prepareUpdateNotionPage', (args: unknown) =>
-          this.executePrepareUpdateNotionPage(userContext, args as Record<string, unknown>),
+          executePrepareUpdateNotionPage(this, userContext, args as Record<string, unknown>),
         ),
       },
 
@@ -4761,90 +4754,6 @@ export class ChatService {
     return executePrepareBookingChange(this, userContext, args, kind);
   }
 
-  private async executePrepareCreateEmail(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const connectionStatus = await checkGmailConnection(this, userContext.userId);
-    if (!connectionStatus.isConnected) {
-      return createNotConnectedResponse('email_preview', 'GMAIL');
-    }
-
-    const rawTo = args.to;
-    const to = Array.isArray(rawTo)
-      ? (rawTo as string[]).map((e) => String(e).trim()).filter(Boolean)
-      : [];
-    if (to.length === 0) {
-      return {
-        type: 'email_preview',
-        error: 'At least one recipient (to) is required',
-      };
-    }
-
-    const subject = String(args.subject ?? '').trim();
-    if (!subject) {
-      return {
-        type: 'email_preview',
-        error: 'Subject is required',
-      };
-    }
-
-    const body = String(args.body ?? '').trim();
-    if (!body) {
-      return {
-        type: 'email_preview',
-        error: 'Body is required',
-      };
-    }
-
-    const rawCc = args.cc;
-    const cc = Array.isArray(rawCc)
-      ? (rawCc as string[]).map((e) => String(e).trim()).filter(Boolean)
-      : undefined;
-    const rawBcc = args.bcc;
-    const bcc = Array.isArray(rawBcc)
-      ? (rawBcc as string[]).map((e) => String(e).trim()).filter(Boolean)
-      : undefined;
-
-    const pendingId = createId();
-    const payload: PendingCreateEmail['payload'] = {
-      to,
-      subject,
-      body,
-      cc: cc?.length ? cc : undefined,
-      bcc: bcc?.length ? bcc : undefined,
-    };
-
-    const pending: PendingCreateEmail = {
-      action: 'create_email',
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      createdAt: new Date().toISOString(),
-      payload,
-    };
-
-    if (this.redis.isAvailable()) {
-      await this.redis.setJSON(
-        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
-        pending,
-        PENDING_ACTION_TTL_SECONDS,
-      );
-    }
-
-    return {
-      type: 'email_preview',
-      pendingId,
-      email: {
-        to: payload.to,
-        subject: payload.subject,
-        body: payload.body,
-        cc: payload.cc,
-        bcc: payload.bcc,
-      },
-      requiresConfirmation: true,
-    };
-  }
-
   storedChromeClickDraft(
     pendingId: string,
     userContext: UserContext,
@@ -4875,597 +4784,28 @@ export class ChatService {
     return prepareChromeClick(this, userContext, click, options);
   }
 
-  // --- Kept until implement works without a task ---
-  // The desktop implementation strip and gateway /api/implementations still
-  // need a task id, so prepareImplementTask looks up or creates a Collabute
-  // task through the task service, exactly as before.
-
-  private buildTaskServiceHeaders(context: {
+  buildTaskServiceHeaders(context: {
     organizationId: string;
     permissions?: string[];
     role?: string;
     userId: string;
   }): Record<string, string> {
-    return {
-      'Content-Type': 'application/json',
-      ...buildSignedInternalHeaders(context, process.env.INTERNAL_SERVICE_KEY),
-    };
+    return buildTaskServiceHeaders(context);
   }
 
-  /**
-   * Resolve task identifier (ENG-123 or internal id) to internal task id
-   */
-  private async resolveTaskId(
+  resolveTaskId(
     userContext: UserContext,
     taskIdentifier: string,
   ): Promise<{ taskId: string; taskKey?: string } | null> {
-    const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    if (!taskServiceUrl) return null;
-
-    const trimmed = taskIdentifier.trim();
-    if (!trimmed) return null;
-
-    const isLikelyInternalId = /^[a-z0-9]{20,}$/i.test(trimmed) || /^[0-9a-f-]{36}$/i.test(trimmed);
-    if (isLikelyInternalId) {
-      try {
-        const res = await fetch(`${taskServiceUrl}/external-tasks/${encodeURIComponent(trimmed)}`, {
-          headers: this.buildTaskServiceHeaders(userContext),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            task?: { id: string; externalKey?: string };
-          };
-          if (data.task) {
-            return { taskId: data.task.id, taskKey: data.task.externalKey };
-          }
-        }
-      } catch {
-        // Ignore lookup failures and fall through to null.
-      }
-      return null;
-    }
-
-    try {
-      const params = new URLSearchParams({ providerType: 'COLLABUTE', limit: '50' });
-      const res = await fetch(`${taskServiceUrl}/external-tasks?${params}`, {
-        headers: this.buildTaskServiceHeaders(userContext),
-      });
-      if (!res.ok) return null;
-
-      const data = (await res.json()) as {
-        tasks: Array<{ id: string; externalKey?: string }>;
-      };
-      const upper = trimmed.toUpperCase();
-      const task = data.tasks?.find(
-        (t) => t.externalKey?.toUpperCase() === upper || t.id === trimmed,
-      );
-      return task ? { taskId: task.id, taskKey: task.externalKey } : null;
-    } catch {
-      return null;
-    }
+    return resolveTaskId(this, userContext, taskIdentifier);
   }
 
-  private async executePrepareImplementTask(
+  private executePrepareImplementTask(
     userContext: UserContext,
     args: Record<string, unknown>,
     defaultTaskIdentifier?: string,
   ): Promise<Record<string, unknown>> {
-    const taskIdentifier = String(
-      args.taskIdentifier ?? args.taskId ?? defaultTaskIdentifier ?? '',
-    ).trim();
-
-    let resolved: { taskId: string; taskKey?: string } | null = null;
-    let title: string | undefined;
-
-    if (taskIdentifier) {
-      resolved = await this.resolveTaskId(userContext, taskIdentifier);
-      if (!resolved) {
-        return {
-          type: 'implementation_preview',
-          error: `Task "${taskIdentifier}" not found`,
-          requiresConfirmation: true,
-        };
-      }
-    } else {
-      const workTitle = implementationWorkTitle(args);
-      if (!workTitle) {
-        return {
-          type: 'implementation_preview',
-          error: 'Describe the work to implement.',
-          requiresConfirmation: true,
-        };
-      }
-      const created = await this.createTaskForImplementation(
-        userContext,
-        workTitle,
-        typeof args.prompt === 'string' ? args.prompt.trim() : undefined,
-      );
-      if ('error' in created) {
-        return {
-          type: 'implementation_preview',
-          error: created.error,
-          requiresConfirmation: true,
-        };
-      }
-      resolved = created;
-      title = workTitle;
-    }
-
-    const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    if (taskServiceUrl && !title) {
-      try {
-        const taskRes = await fetch(
-          `${taskServiceUrl}/external-tasks/${encodeURIComponent(resolved.taskId)}`,
-          { headers: this.buildTaskServiceHeaders(userContext) },
-        );
-        if (taskRes.ok) {
-          const taskData = (await taskRes.json()) as {
-            task?: { title?: string };
-          };
-          title = taskData.task?.title;
-        }
-      } catch {
-        // Title is optional; the strip still works with taskId/key.
-      }
-    }
-
-    const rawRepo = typeof args.repo === 'string' ? args.repo.trim() : '';
-    const suggestedRepo = /^[^/\s]+\/[^/\s]+$/.test(rawRepo) ? rawRepo : undefined;
-    const suggestedProvider = parseCodingAgentProvider(args.provider);
-    const suggestedBranch =
-      typeof args.branch === 'string' && args.branch.trim() ? args.branch.trim() : undefined;
-
-    const pendingId = createId();
-    if (this.redis.isAvailable()) {
-      await this.redis.setJSON(
-        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
-        {
-          action: 'implement',
-          userId: userContext.userId,
-          organizationId: userContext.organizationId,
-          createdAt: new Date().toISOString(),
-          payload: {
-            taskId: resolved.taskId,
-            taskKey: resolved.taskKey,
-            title,
-            suggestedRepo,
-            suggestedProvider,
-            suggestedBranch,
-          },
-        },
-        PENDING_ACTION_TTL_SECONDS,
-      );
-    }
-
-    return {
-      type: 'implementation_preview',
-      pendingId,
-      confirmationState: 'pending',
-      taskId: resolved.taskId,
-      taskKey: resolved.taskKey,
-      title,
-      suggestedRepo,
-      suggestedProvider,
-      suggestedBranch,
-      requiresConfirmation: true,
-    };
-  }
-
-  private async createTaskForImplementation(
-    userContext: UserContext,
-    title: string,
-    description?: string,
-  ): Promise<{ taskId: string; taskKey?: string } | { error: string }> {
-    const taskServiceUrl = process.env.TASK_SERVICE_URL;
-    if (!taskServiceUrl) {
-      return { error: 'Task service not available' };
-    }
-
-    try {
-      const res = await fetch(`${taskServiceUrl}/external-tasks`, {
-        method: 'POST',
-        headers: this.buildTaskServiceHeaders(userContext),
-        body: JSON.stringify({
-          providerType: 'COLLABUTE',
-          title,
-          description: description || undefined,
-        }),
-      });
-      if (!res.ok) {
-        const errText = await res.text();
-        this.logger.error(`Implement task create error: ${res.status} ${errText}`);
-        return { error: 'Failed to create a task for this implementation' };
-      }
-      const data = (await res.json()) as {
-        task?: { id?: string; externalKey?: string };
-      };
-      const taskId = data.task?.id;
-      if (!taskId) {
-        return { error: 'Failed to create a task for this implementation' };
-      }
-      return { taskId, taskKey: data.task?.externalKey };
-    } catch (createError) {
-      this.logger.error(`Implement task create failed: ${createError}`);
-      return { error: 'Failed to create a task for this implementation' };
-    }
-  }
-
-  private async executePrepareSendSlackMessage(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const channelId = String(args.channelId ?? '').trim();
-    const text = String(args.text ?? '').trim();
-    const threadTs = String(args.threadTs ?? '').trim() || undefined;
-
-    if (!channelId || !text) {
-      return {
-        type: 'slack_message_preview',
-        error: 'Channel ID and message text are required',
-      };
-    }
-
-    const connectionStatus = await checkSlackConnection(this, userContext.organizationId);
-    const unavailable = createSlackUnavailableResponse(
-      this,
-      {
-        type: 'slack_message_preview',
-        channelId,
-        message: null,
-      },
-      connectionStatus,
-    );
-    if (unavailable) {
-      return unavailable;
-    }
-
-    const pendingId = createId();
-    const payload: PendingSendSlackMessage['payload'] = {
-      channelId,
-      text,
-      threadTs,
-    };
-
-    const pending: PendingSendSlackMessage = {
-      action: 'send_slack_message',
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      createdAt: new Date().toISOString(),
-      payload,
-    };
-
-    if (this.redis.isAvailable()) {
-      await this.redis.setJSON(
-        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
-        pending,
-        PENDING_ACTION_TTL_SECONDS,
-      );
-    }
-
-    return {
-      type: 'slack_message_preview',
-      action: 'send',
-      pendingId,
-      message: payload,
-      requiresConfirmation: true,
-    };
-  }
-
-  private async executePrepareCreateNotionPage(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const parentPageId = String(args.parentPageId ?? '').trim() || undefined;
-    const parentDataSourceId = String(args.parentDataSourceId ?? '').trim() || undefined;
-    const parentName = String(args.parentName ?? '').trim() || undefined;
-    const title = String(args.title ?? '').trim();
-    const markdown = typeof args.markdown === 'string' ? args.markdown : undefined;
-    const properties =
-      args.properties && typeof args.properties === 'object' && !Array.isArray(args.properties)
-        ? (args.properties as Record<string, unknown>)
-        : undefined;
-
-    if (!title) {
-      return { type: 'notion_page_preview', error: 'Title is required' };
-    }
-    if (Boolean(parentPageId) === Boolean(parentDataSourceId)) {
-      return {
-        type: 'notion_page_preview',
-        error: 'Provide exactly one of parentPageId or parentDataSourceId',
-      };
-    }
-
-    const connection = await this.mcpToolBridge.getNotionStatus(userContext.userId);
-    if (!connection.isConnected) {
-      return this.createNotionNotConnectedResponse();
-    }
-
-    const pendingId = createId();
-    const payload: PendingCreateNotionPage['payload'] = {
-      parent: {
-        kind: parentPageId ? 'page' : 'data_source',
-        id: (parentPageId ?? parentDataSourceId)!,
-        name: parentName,
-      },
-      title,
-      markdown,
-      properties,
-    };
-
-    const pending: PendingCreateNotionPage = {
-      action: 'create_notion_page',
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      createdAt: new Date().toISOString(),
-      payload,
-    };
-
-    if (this.redis.isAvailable()) {
-      await this.redis.setJSON(
-        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
-        pending,
-        PENDING_ACTION_TTL_SECONDS,
-      );
-    }
-
-    return {
-      type: 'notion_page_preview',
-      action: 'create',
-      pendingId,
-      page: payload,
-      requiresConfirmation: true,
-    };
-  }
-
-  private async executePrepareUpdateNotionPage(
-    userContext: UserContext,
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const pageId = String(args.pageId ?? '').trim();
-    const pageTitle = String(args.pageTitle ?? '').trim() || undefined;
-    const pageUrl = String(args.pageUrl ?? '').trim() || undefined;
-    const mode = args.mode === 'properties' ? 'properties' : 'append';
-    const markdown = typeof args.markdown === 'string' ? args.markdown : undefined;
-    const properties =
-      args.properties && typeof args.properties === 'object' && !Array.isArray(args.properties)
-        ? (args.properties as Record<string, unknown>)
-        : undefined;
-    const archived = typeof args.archived === 'boolean' ? args.archived : undefined;
-
-    const hasProperties = Boolean(properties && Object.keys(properties).length > 0);
-
-    if (!pageId) {
-      return { type: 'notion_page_preview', error: 'Page ID is required' };
-    }
-    if (mode === 'append' && !markdown?.trim()) {
-      return { type: 'notion_page_preview', error: 'Markdown content is required to append' };
-    }
-    // An empty properties object would deterministically fail the gateway's
-    // schema on confirm, so reject it at prepare time.
-    if (mode === 'properties' && !hasProperties && archived === undefined) {
-      return {
-        type: 'notion_page_preview',
-        error: 'Provide at least one property and/or archived to update',
-      };
-    }
-
-    const connection = await this.mcpToolBridge.getNotionStatus(userContext.userId);
-    if (!connection.isConnected) {
-      return this.createNotionNotConnectedResponse();
-    }
-
-    const pendingId = createId();
-    const payload: PendingUpdateNotionPage['payload'] = {
-      pageId,
-      pageTitle,
-      pageUrl,
-      mode,
-      markdown: mode === 'append' ? markdown : undefined,
-      properties: mode === 'properties' && hasProperties ? properties : undefined,
-      archived: mode === 'properties' ? archived : undefined,
-    };
-
-    const pending: PendingUpdateNotionPage = {
-      action: 'update_notion_page',
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      createdAt: new Date().toISOString(),
-      payload,
-    };
-
-    if (this.redis.isAvailable()) {
-      await this.redis.setJSON(
-        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
-        pending,
-        PENDING_ACTION_TTL_SECONDS,
-      );
-    }
-
-    return {
-      type: 'notion_page_preview',
-      action: mode === 'append' ? 'append' : 'update_properties',
-      pendingId,
-      page: payload,
-      requiresConfirmation: true,
-    };
-  }
-
-  /**
-   * Executes a confirmed Notion write via the MCP bridge and unwraps the
-   * MCP result envelope into the flat page payload ({pageId, url, title}).
-   * All bridge-level failures are normalized into { error } — the confirm
-   * dispatch clobbers result.type, so failures signaled only via `type`
-   * (connect_prompt / tool_error) would otherwise render as success.
-   */
-  private async executeNotionWrite(
-    userContext: UserContext,
-    toolName: 'notion.create_page' | 'notion.append_to_page' | 'notion.update_page_properties',
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const result = await this.mcpToolBridge.callNotionTool(userContext, toolName, args);
-    if (!result || typeof result !== 'object') {
-      return { error: 'Notion returned an unexpected response' };
-    }
-
-    const record = result as Record<string, unknown>;
-    if (record.type === 'connect_prompt') {
-      return {
-        error: 'Notion is not connected. Connect Notion in Settings and try again.',
-        notConnected: true,
-        integrationType: 'notion',
-      };
-    }
-    if (record.type === 'tool_error') {
-      return {
-        error:
-          typeof record.message === 'string' ? record.message : 'Notion rejected the write action',
-      };
-    }
-
-    const data =
-      record.data && typeof record.data === 'object'
-        ? (record.data as Record<string, unknown>)
-        : record;
-    if (record.isError === true) {
-      return {
-        error: typeof data.message === 'string' ? data.message : 'Notion rejected the write action',
-      };
-    }
-    return data;
-  }
-
-  private createNotionNotConnectedResponse(): Record<string, unknown> {
-    return {
-      type: 'connect_prompt',
-      notConnected: true,
-      integrationType: 'notion',
-      integrationName: 'Notion',
-      reason: 'not_connected',
-      requiredAction: 'connect',
-      scope: 'notion:read',
-      message:
-        'I can help with that, but Notion isn\'t connected yet. Connect it and I\'ll continue.',
-    };
-  }
-
-  /**
-   * Stores a connector write (e.g. `linear.create_issue`) as a pending action
-   * and returns a preview. Nothing reaches the connector until the user
-   * confirms; confirmAction then runs it with the provider's write scope.
-   */
-  private async executePrepareConnectorToolCall(
-    userContext: UserContext,
-    descriptor: ConnectorToolDescriptor,
-    args: Record<string, unknown>,
-    context: ConnectorWriteContext = {},
-  ): Promise<Record<string, unknown>> {
-    const pendingId = createId();
-    const linkedAction = await this.resolveHandedOffMeetingAction(
-      userContext,
-      context.meetingActionId,
-    );
-    const payload: PendingConnectorToolCall['payload'] = {
-      mcpName: descriptor.mcpName,
-      toolName: descriptor.toolName,
-      providerId: descriptor.providerId,
-      providerName: descriptor.providerName,
-      arguments: args,
-      ...(linkedAction ? { meetingActionId: linkedAction.id } : {}),
-    };
-    const pending: PendingConnectorToolCall = {
-      action: 'connector_tool_call',
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      createdAt: new Date().toISOString(),
-      payload,
-    };
-
-    // Without a stored action the pendingId could never be confirmed, so fail
-    // the prepare instead of showing a preview that goes nowhere.
-    const saveFailed = (): Record<string, unknown> =>
-      buildToolErrorEnvelope({
-        integrationType: descriptor.providerId,
-        integrationName: descriptor.providerName,
-        toolName: descriptor.toolName,
-        message: "I couldn't save the action, try again.",
-      });
-    if (!this.redis.isAvailable()) {
-      return saveFailed();
-    }
-    try {
-      await this.redis.setJSON(
-        `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
-        pending,
-        PENDING_ACTION_TTL_SECONDS,
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Could not store pending ${descriptor.mcpName} action: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return saveFailed();
-    }
-
-    return {
-      type: 'connector_action_preview',
-      pendingId,
-      provider: descriptor.providerId,
-      providerName: descriptor.providerName,
-      toolName: descriptor.mcpName,
-      title: descriptor.description.split('\n')[0].slice(0, 200),
-      arguments: args,
-      // Outside arguments: Flow's own link, never sent to the provider.
-      ...(linkedAction ? { linkedActionItem: linkedAction } : {}),
-      requiresConfirmation: true,
-    };
-  }
-
-  /**
-   * The meeting action item a create may file: only one this user handed to
-   * Flow, with its title from that handoff. An id the model passed without a
-   * handoff behind it is dropped.
-   */
-  private async resolveHandedOffMeetingAction(
-    userContext: UserContext,
-    meetingActionId: string | undefined,
-  ): Promise<{ id: string; title: string } | null> {
-    if (!meetingActionId) return null;
-    const handoff = await this.actionDispatcher.findFlowTaskHandoff(
-      toMeetingViewerContext(userContext),
-      meetingActionId,
-    );
-    if (!handoff) {
-      this.logger.warn(
-        `Dropping meeting action item ${meetingActionId}: it was not handed to Flow by this user`,
-      );
-      return null;
-    }
-    return { id: handoff.actionId, title: handoff.title };
-  }
-
-  /**
-   * The issue Flow filed for a meeting action item: mark the item done, so
-   * the meeting doesn't offer to file it again. The write already happened,
-   * so a failure here is only logged.
-   */
-  private async markMeetingActionFiled(
-    userContext: UserContext,
-    meetingActionId: string,
-    connectorResult: unknown,
-  ): Promise<void> {
-    try {
-      const marked = await this.actionDispatcher.markTaskFiledThroughFlow(
-        toMeetingViewerContext(userContext),
-        meetingActionId,
-        connectorResult,
-      );
-      if (!marked) {
-        this.logger.warn(`No open meeting action item ${meetingActionId} to mark as filed`);
-      }
-    } catch (error) {
-      this.logger.warn(
-        `Could not mark meeting action item ${meetingActionId} as filed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+    return executePrepareImplementTask(this, userContext, args, defaultTaskIdentifier);
   }
 
   /**
@@ -5478,14 +4818,7 @@ export class ChatService {
     result: Record<string, unknown>,
   ): Record<string, unknown> {
     if (!isConnectorWriteToolName(toolName)) return result;
-    return this.sanitizeConnectorPreviewArgumentsForModel(result) as Record<string, unknown>;
-  }
-
-  /** What the model sees of a connector preview: its arguments sanitized like any tool result. */
-  private sanitizeConnectorPreviewArgumentsForModel(output: unknown): unknown {
-    const record = connectorPreviewRecord(output);
-    if (!record) return output ?? null;
-    return { ...record, arguments: sanitizeUnknownForPrompt(this, record.arguments) };
+    return sanitizeConnectorPreviewArgumentsForModel(this, result) as Record<string, unknown>;
   }
 
   /**
@@ -6390,7 +5723,7 @@ export class ChatService {
       const prompt = record.type === 'connect_prompt' || record.type === 'access_prompt';
       const failed = prompt || record.type === 'tool_error' || record.isError === true;
       if (!failed && p.meetingActionId) {
-        await this.markMeetingActionFiled(userContext, p.meetingActionId, result);
+        await markMeetingActionFiled(this, userContext, p.meetingActionId, result);
       }
       return this.finalizeConfirmedPendingAction(
         userContext,
@@ -6422,7 +5755,8 @@ export class ChatService {
       if (pending.action === 'send_slack_message') {
         const p = (pending as PendingSendSlackMessage).payload;
         await onBeforeMutation?.();
-        const result = await this.executeSlackSendMessageTool(
+        const result = await executeSlackSendMessageTool(
+          this,
           userContext,
           p.channelId,
           p.text,
@@ -6446,7 +5780,7 @@ export class ChatService {
       if (pending.action === 'create_notion_page') {
         const p = (pending as PendingCreateNotionPage).payload;
         await onBeforeMutation?.();
-        const result = await this.executeNotionWrite(userContext, 'notion.create_page', {
+        const result = await executeNotionWrite(this, userContext, 'notion.create_page', {
           ...(p.parent.kind === 'page'
             ? { parentPageId: p.parent.id }
             : { parentDataSourceId: p.parent.id }),
@@ -6474,11 +5808,11 @@ export class ChatService {
         await onBeforeMutation?.();
         const result =
           p.mode === 'append'
-            ? await this.executeNotionWrite(userContext, 'notion.append_to_page', {
+            ? await executeNotionWrite(this, userContext, 'notion.append_to_page', {
                 pageId: p.pageId,
                 markdown: p.markdown ?? '',
               })
-            : await this.executeNotionWrite(userContext, 'notion.update_page_properties', {
+            : await executeNotionWrite(this, userContext, 'notion.update_page_properties', {
                 pageId: p.pageId,
                 ...(p.properties ? { properties: p.properties } : {}),
                 ...(p.archived !== undefined ? { archived: p.archived } : {}),
@@ -9722,66 +9056,6 @@ ${entries.join('\n')}`;
       this.logger.error(
         `[ConversationHistory] Failed to save history for ${conversationId}: ${error}`,
       );
-    }
-  }
-
-  // ============================================================================
-  // Slack Tool Execution Methods
-  // ============================================================================
-
-  /**
-   * Execute Slack send message tool
-   */
-  private async executeSlackSendMessageTool(
-    userContext: UserContext,
-    channelId: string,
-    text: string,
-    threadTs?: string,
-  ) {
-    const connectionStatus = await checkSlackConnection(this, userContext.organizationId);
-    const unavailable = createSlackUnavailableResponse(
-      this,
-      {
-        type: 'slack_send_message',
-        success: false,
-        channelId,
-      },
-      connectionStatus,
-    );
-    if (unavailable) {
-      return unavailable;
-    }
-
-    try {
-      const result = await this.communicationService.sendMessage(
-        { organizationId: userContext.organizationId },
-        channelId,
-        text,
-        threadTs,
-      );
-
-      if (result.error || !result.success) {
-        return {
-          type: 'slack_send_message',
-          success: false,
-          error: result.error ?? 'Failed to send message',
-        };
-      }
-
-      return {
-        type: 'slack_send_message',
-        success: true,
-        channelId,
-        messageTs: result.messageTs,
-        message: 'Message sent successfully',
-      };
-    } catch (error) {
-      this.logger.error(`Slack send message tool error: ${error}`);
-      return {
-        type: 'slack_send_message',
-        success: false,
-        error: 'Failed to send Slack message. Slack may not be connected.',
-      };
     }
   }
 
