@@ -290,6 +290,7 @@ import {
   sanitizePublicOutput,
   sanitizeMemoryInjectionResponse,
 } from './chat-sanitize';
+import { asRecord, safeString, toValidDate } from './chat-record-utils';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -9673,18 +9674,18 @@ PostHog tools are read-only and require a PostHog projectId for project data.
   }
 
   private extractMeetingScope(value: unknown): ConversationScopeMemory['meeting'] | undefined {
-    const meeting = this.asRecord(value);
+    const meeting = asRecord(value);
     if (!meeting) {
       return undefined;
     }
 
-    const meetingId = this.safeString(meeting.id);
-    const meetingTitle = this.safeString(meeting.title);
+    const meetingId = safeString(meeting.id);
+    const meetingTitle = safeString(meeting.title);
     const meetingDate =
-      this.safeString(meeting.actualStart) ??
-      this.safeString(meeting.scheduledStart) ??
-      this.safeString(meeting.createdAt) ??
-      this.safeString(meeting.date);
+      safeString(meeting.actualStart) ??
+      safeString(meeting.scheduledStart) ??
+      safeString(meeting.createdAt) ??
+      safeString(meeting.date);
 
     if (!meetingId && !meetingTitle && !meetingDate) {
       return undefined;
@@ -9698,17 +9699,17 @@ PostHog tools are read-only and require a PostHog projectId for project data.
   }
 
   private extractCalendarScope(value: unknown): ConversationScopeMemory['calendar'] | undefined {
-    const event = this.asRecord(value);
+    const event = asRecord(value);
     if (!event) {
       return undefined;
     }
 
     const eventId =
-      this.safeString(event.id) ??
-      this.safeString(event.eventId) ??
-      this.safeString(event.externalEventId);
-    const eventTitle = this.safeString(event.title);
-    const eventDate = this.safeString(event.startTime) ?? this.safeString(event.date);
+      safeString(event.id) ??
+      safeString(event.eventId) ??
+      safeString(event.externalEventId);
+    const eventTitle = safeString(event.title);
+    const eventDate = safeString(event.startTime) ?? safeString(event.date);
 
     if (!eventId && !eventTitle && !eventDate) {
       return undefined;
@@ -9725,7 +9726,7 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     toolName: string,
     result: Record<string, unknown>,
   ): Partial<ConversationScopeMemory> {
-    const resultType = this.safeString(result.type) ?? 'unknown';
+    const resultType = safeString(result.type) ?? 'unknown';
 
     if (resultType === 'calendar_events') {
       const events = Array.isArray(result.events) ? result.events : [];
@@ -9736,7 +9737,7 @@ PostHog tools are read-only and require a PostHog projectId for project data.
       return {
         calendar:
           this.extractCalendarScope(result.event) ??
-          this.extractCalendarScope(this.asRecord(result.currentValues)),
+          this.extractCalendarScope(asRecord(result.currentValues)),
       };
     }
 
@@ -9750,12 +9751,12 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     }
 
     if (resultType === 'slack_message_preview') {
-      const message = this.asRecord(result.message);
+      const message = asRecord(result.message);
       return {
         slack: {
           channelId:
-            this.safeString(message?.channelId) ?? this.safeString(result.channelId) ?? undefined,
-          threadTs: this.safeString(message?.threadTs) ?? undefined,
+            safeString(message?.channelId) ?? safeString(result.channelId) ?? undefined,
+          threadTs: safeString(message?.threadTs) ?? undefined,
         },
       };
     }
@@ -9763,60 +9764,60 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     if (resultType === 'slack_message_sent' || resultType === 'slack_send_message') {
       return {
         slack: {
-          channelId: this.safeString(result.channelId) ?? undefined,
-          threadTs: this.safeString(result.messageTs) ?? undefined,
+          channelId: safeString(result.channelId) ?? undefined,
+          threadTs: safeString(result.messageTs) ?? undefined,
         },
       };
     }
 
     if (resultType === 'vercel_project_selection') {
-      const selectionKind = this.safeString(result.selectionKind);
-      const project = this.asRecord(result.project);
+      const selectionKind = safeString(result.selectionKind);
+      const project = asRecord(result.project);
       if (selectionKind === 'project_detail' && project) {
         return {
           vercel: {
-            teamId: this.safeString(result.teamId) ?? undefined,
-            projectId: this.safeString(project.id) ?? undefined,
-            projectName: this.safeString(project.name) ?? undefined,
-            deploymentUrl: this.safeString(project.latestDeploymentUrl) ?? undefined,
+            teamId: safeString(result.teamId) ?? undefined,
+            projectId: safeString(project.id) ?? undefined,
+            projectName: safeString(project.name) ?? undefined,
+            deploymentUrl: safeString(project.latestDeploymentUrl) ?? undefined,
           },
         };
       }
 
       const projects = Array.isArray(result.projects) ? result.projects : [];
       if (selectionKind === 'project' && projects.length === 1) {
-        const firstProject = this.asRecord(projects[0]);
+        const firstProject = asRecord(projects[0]);
         return {
           vercel: {
-            teamId: this.safeString(result.teamId) ?? undefined,
-            projectId: this.safeString(firstProject?.id) ?? undefined,
-            projectName: this.safeString(firstProject?.name) ?? undefined,
-            deploymentUrl: this.safeString(firstProject?.latestDeploymentUrl) ?? undefined,
+            teamId: safeString(result.teamId) ?? undefined,
+            projectId: safeString(firstProject?.id) ?? undefined,
+            projectName: safeString(firstProject?.name) ?? undefined,
+            deploymentUrl: safeString(firstProject?.latestDeploymentUrl) ?? undefined,
           },
         };
       }
     }
 
     if (resultType === 'vercel_deployment_status') {
-      const deployment = this.asRecord(result.deployment) ?? this.asRecord(result.latestDeployment);
+      const deployment = asRecord(result.deployment) ?? asRecord(result.latestDeployment);
       return {
         vercel: {
-          teamId: this.safeString(result.teamId) ?? undefined,
+          teamId: safeString(result.teamId) ?? undefined,
           projectId:
-            this.safeString(result.projectId) ??
-            this.safeString(deployment?.projectId) ??
+            safeString(result.projectId) ??
+            safeString(deployment?.projectId) ??
             undefined,
-          deploymentId: this.safeString(deployment?.id) ?? undefined,
-          deploymentUrl: this.safeString(deployment?.url) ?? undefined,
+          deploymentId: safeString(deployment?.id) ?? undefined,
+          deploymentUrl: safeString(deployment?.url) ?? undefined,
         },
       };
     }
 
     if (resultType === 'vercel_build_log_summary') {
-      const idOrUrl = this.safeString(result.idOrUrl);
+      const idOrUrl = safeString(result.idOrUrl);
       return {
         vercel: {
-          teamId: this.safeString(result.teamId) ?? undefined,
+          teamId: safeString(result.teamId) ?? undefined,
           deploymentId: idOrUrl && !idOrUrl.includes('.') ? idOrUrl : undefined,
           deploymentUrl: idOrUrl && idOrUrl.includes('.') ? idOrUrl : undefined,
           logType: 'build',
@@ -9825,12 +9826,12 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     }
 
     if (resultType === 'vercel_runtime_incident_summary') {
-      const filters = this.asRecord(result.filters);
+      const filters = asRecord(result.filters);
       return {
         vercel: {
-          teamId: this.safeString(result.teamId) ?? undefined,
-          projectId: this.safeString(result.projectId) ?? undefined,
-          deploymentId: this.safeString(filters?.deploymentId) ?? undefined,
+          teamId: safeString(result.teamId) ?? undefined,
+          projectId: safeString(result.projectId) ?? undefined,
+          deploymentId: safeString(filters?.deploymentId) ?? undefined,
           logType: 'runtime',
         },
       };
@@ -10430,8 +10431,8 @@ ${excerpts.join('\n')}`;
           vercel: {
             teamId:
               (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
-            projectId: this.safeString(only.id) ?? undefined,
-            projectName: this.safeString(only.name) ?? undefined,
+            projectId: safeString(only.id) ?? undefined,
+            projectName: safeString(only.name) ?? undefined,
           },
         });
       }
@@ -10440,7 +10441,7 @@ ${excerpts.join('\n')}`;
 
     const normalized = message.toLowerCase();
     const directMatch = projects.find((project) => {
-      const name = this.safeString(project.name)?.toLowerCase();
+      const name = safeString(project.name)?.toLowerCase();
       return !!name && normalized.includes(name);
     });
     if (directMatch) {
@@ -10448,8 +10449,8 @@ ${excerpts.join('\n')}`;
       await this.mergeAndSaveConversationScope(conversationId, nextScope, {
         vercel: {
           teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
-          projectId: this.safeString(directMatch.id) ?? undefined,
-          projectName: this.safeString(directMatch.name) ?? undefined,
+          projectId: safeString(directMatch.id) ?? undefined,
+          projectName: safeString(directMatch.name) ?? undefined,
         },
       });
       return null;
@@ -10457,12 +10458,12 @@ ${excerpts.join('\n')}`;
 
     const options: DisambiguationOption[] = projects
       .map((project) => ({
-        id: this.safeString(project.id) ?? '',
-        label: this.safeString(project.name) ?? 'Unnamed project',
-        description: this.safeString(project.framework) ?? undefined,
+        id: safeString(project.id) ?? '',
+        label: safeString(project.name) ?? 'Unnamed project',
+        description: safeString(project.framework) ?? undefined,
         metadata: {
-          projectId: this.safeString(project.id) ?? undefined,
-          projectName: this.safeString(project.name) ?? undefined,
+          projectId: safeString(project.id) ?? undefined,
+          projectName: safeString(project.name) ?? undefined,
           teamId: (projectsResult as { teamId?: string | null }).teamId ?? connection.defaultTeamId,
         },
       }))
@@ -11012,9 +11013,7 @@ ${excerpts.join('\n')}`;
   }
 
   private toValidDate(value: unknown): Date | null {
-    if (!value) return null;
-    const date = value instanceof Date ? value : new Date(value as string);
-    return isNaN(date.getTime()) ? null : date;
+    return toValidDate(value);
   }
 
   /**
@@ -11639,9 +11638,9 @@ ${entries.join('\n')}`;
       });
 
       const teams = this.extractVercelList(raw, ['teams', 'items', 'data']).map((team) => ({
-        id: this.safeString(team.id) ?? this.safeString(team.teamId) ?? this.safeString(team.slug),
-        name: this.safeString(team.name) ?? this.safeString(team.slug) ?? 'Unnamed team',
-        slug: this.safeString(team.slug) ?? null,
+        id: safeString(team.id) ?? safeString(team.teamId) ?? safeString(team.slug),
+        name: safeString(team.name) ?? safeString(team.slug) ?? 'Unnamed team',
+        slug: safeString(team.slug) ?? null,
       }));
 
       return {
@@ -11676,17 +11675,17 @@ ${entries.join('\n')}`;
       const projects = this.extractVercelList(raw, ['projects', 'items', 'data']).map(
         (project) => ({
           id:
-            this.safeString(project.id) ??
-            this.safeString(project.projectId) ??
-            this.safeString(project.name),
+            safeString(project.id) ??
+            safeString(project.projectId) ??
+            safeString(project.name),
           name:
-            this.safeString(project.name) ?? this.safeString(project.slug) ?? 'Untitled project',
-          slug: this.safeString(project.slug) ?? null,
-          framework: this.safeString(project.framework) ?? null,
+            safeString(project.name) ?? safeString(project.slug) ?? 'Untitled project',
+          slug: safeString(project.slug) ?? null,
+          framework: safeString(project.framework) ?? null,
           latestDeploymentUrl:
-            this.safeString(project.latestDeploymentUrl) ??
-            this.safeString(project.url) ??
-            this.safeString(project.link) ??
+            safeString(project.latestDeploymentUrl) ??
+            safeString(project.url) ??
+            safeString(project.link) ??
             null,
         }),
       );
@@ -11726,23 +11725,23 @@ ${entries.join('\n')}`;
         { projectId, teamId: teamId ?? connectionStatus.defaultTeamId },
       );
 
-      const record = this.asRecord(raw) ?? {};
-      const project = this.asRecord(record.project) ?? record;
+      const record = asRecord(raw) ?? {};
+      const project = asRecord(record.project) ?? record;
 
       return {
         type: 'vercel_project_selection',
         selectionKind: 'project_detail',
         teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
         project: {
-          id: this.safeString(project.id) ?? this.safeString(project.projectId) ?? projectId,
-          name: this.safeString(project.name) ?? this.safeString(project.slug) ?? projectId,
-          slug: this.safeString(project.slug) ?? null,
-          framework: this.safeString(project.framework) ?? null,
+          id: safeString(project.id) ?? safeString(project.projectId) ?? projectId,
+          name: safeString(project.name) ?? safeString(project.slug) ?? projectId,
+          slug: safeString(project.slug) ?? null,
+          framework: safeString(project.framework) ?? null,
           domains: this.extractVercelList(project.domains, ['items'])
-            .map((domain) => this.safeString(domain.name) ?? this.safeString(domain.domain))
+            .map((domain) => safeString(domain.name) ?? safeString(domain.domain))
             .filter((domain): domain is string => Boolean(domain)),
           latestDeploymentUrl:
-            this.safeString(project.latestDeploymentUrl) ?? this.safeString(project.url) ?? null,
+            safeString(project.latestDeploymentUrl) ?? safeString(project.url) ?? null,
         },
       };
     } catch (error) {
@@ -11782,19 +11781,19 @@ ${entries.join('\n')}`;
 
       const deployments = this.extractVercelList(raw, ['deployments', 'items', 'data']).map(
         (deployment) => ({
-          id: this.safeString(deployment.id) ?? this.safeString(deployment.uid) ?? null,
+          id: safeString(deployment.id) ?? safeString(deployment.uid) ?? null,
           url: this.resolvePossibleUrl(deployment),
           state:
-            this.safeString(deployment.state) ??
-            this.safeString(deployment.readyState) ??
-            this.safeString(deployment.status) ??
+            safeString(deployment.state) ??
+            safeString(deployment.readyState) ??
+            safeString(deployment.status) ??
             'UNKNOWN',
           target:
-            this.safeString(deployment.target) ?? this.safeString(deployment.environment) ?? null,
+            safeString(deployment.target) ?? safeString(deployment.environment) ?? null,
           createdAt:
-            this.safeString(deployment.createdAt) ??
-            this.safeString(deployment.created) ??
-            this.safeString(deployment.created_at) ??
+            safeString(deployment.createdAt) ??
+            safeString(deployment.created) ??
+            safeString(deployment.created_at) ??
             null,
         }),
       );
@@ -11837,30 +11836,30 @@ ${entries.join('\n')}`;
         { idOrUrl, teamId: teamId ?? connectionStatus.defaultTeamId },
       );
 
-      const record = this.asRecord(raw) ?? {};
-      const deployment = this.asRecord(record.deployment) ?? record;
+      const record = asRecord(raw) ?? {};
+      const deployment = asRecord(record.deployment) ?? record;
 
       return {
         type: 'vercel_deployment_status',
         teamId: teamId ?? connectionStatus.defaultTeamId ?? null,
         deployment: {
-          id: this.safeString(deployment.id) ?? this.safeString(deployment.uid) ?? idOrUrl,
+          id: safeString(deployment.id) ?? safeString(deployment.uid) ?? idOrUrl,
           url: this.resolvePossibleUrl(deployment) ?? idOrUrl,
           state:
-            this.safeString(deployment.state) ??
-            this.safeString(deployment.readyState) ??
-            this.safeString(deployment.status) ??
+            safeString(deployment.state) ??
+            safeString(deployment.readyState) ??
+            safeString(deployment.status) ??
             'UNKNOWN',
           target:
-            this.safeString(deployment.target) ?? this.safeString(deployment.environment) ?? null,
+            safeString(deployment.target) ?? safeString(deployment.environment) ?? null,
           createdAt:
-            this.safeString(deployment.createdAt) ??
-            this.safeString(deployment.created) ??
-            this.safeString(deployment.created_at) ??
+            safeString(deployment.createdAt) ??
+            safeString(deployment.created) ??
+            safeString(deployment.created_at) ??
             null,
-          readyAt: this.safeString(deployment.readyAt) ?? this.safeString(deployment.ready) ?? null,
+          readyAt: safeString(deployment.readyAt) ?? safeString(deployment.ready) ?? null,
           projectId:
-            this.safeString(deployment.projectId) ?? this.safeString(deployment.project) ?? null,
+            safeString(deployment.projectId) ?? safeString(deployment.project) ?? null,
         },
       };
     } catch (error) {
@@ -12228,11 +12227,11 @@ ${entries.join('\n')}`;
         { url },
       );
 
-      const record = this.asRecord(raw) ?? {};
+      const record = asRecord(raw) ?? {};
       const accessUrl =
-        this.safeString(record.url) ??
-        this.safeString(record.accessUrl) ??
-        this.safeString(record.shareableLink) ??
+        safeString(record.url) ??
+        safeString(record.accessUrl) ??
+        safeString(record.shareableLink) ??
         null;
 
       return {
@@ -12263,11 +12262,11 @@ ${entries.join('\n')}`;
         { url },
       );
 
-      const record = this.asRecord(raw) ?? {};
+      const record = asRecord(raw) ?? {};
       const contentRaw =
-        this.safeString(record.content) ??
-        this.safeString(record.body) ??
-        this.safeString(record.text) ??
+        safeString(record.content) ??
+        safeString(record.body) ??
+        safeString(record.text) ??
         '';
 
       const preview = this.sanitizeUntrustedText(contentRaw).slice(0, 1200);
@@ -12275,7 +12274,7 @@ ${entries.join('\n')}`;
       return {
         type: 'vercel_web_fetch',
         url,
-        statusCode: this.safeString(record.statusCode) ?? this.safeString(record.status) ?? null,
+        statusCode: safeString(record.statusCode) ?? safeString(record.status) ?? null,
         preview,
       };
     } catch (error) {
@@ -12341,30 +12340,30 @@ ${entries.join('\n')}`;
     if (!Array.isArray(input)) return [];
     const rows: VercelBillingChargeNormalized[] = [];
     for (const row of input) {
-      const record = this.asRecord(row);
+      const record = asRecord(row);
       if (!record) continue;
 
-      const date = this.safeString(record.date);
+      const date = safeString(record.date);
       const service = this.sanitizeUntrustedText(
-        this.safeString(record.service) ?? 'Unknown service',
+        safeString(record.service) ?? 'Unknown service',
       );
       const amount = Number(record.amount);
-      const currency = (this.safeString(record.currency) ?? 'USD').toUpperCase();
+      const currency = (safeString(record.currency) ?? 'USD').toUpperCase();
 
       if (!date || !Number.isFinite(amount)) continue;
 
       rows.push({
         date,
         service: service || 'Unknown service',
-        projectId: this.safeString(record.projectId) ?? undefined,
+        projectId: safeString(record.projectId) ?? undefined,
         projectName:
-          this.sanitizeUntrustedText(this.safeString(record.projectName) ?? '') || undefined,
-        teamId: this.safeString(record.teamId) ?? undefined,
+          this.sanitizeUntrustedText(safeString(record.projectName) ?? '') || undefined,
+        teamId: safeString(record.teamId) ?? undefined,
         amount,
         currency,
         quantity: Number.isFinite(Number(record.quantity)) ? Number(record.quantity) : undefined,
-        unit: this.safeString(record.unit) ?? undefined,
-        raw: this.asRecord(record.raw) ?? record,
+        unit: safeString(record.unit) ?? undefined,
+        raw: asRecord(record.raw) ?? record,
       });
     }
 
@@ -12566,7 +12565,7 @@ ${entries.join('\n')}`;
       );
     }
 
-    const record = this.asRecord(input);
+    const record = asRecord(input);
     if (!record) return [];
 
     for (const key of keys) {
@@ -12606,21 +12605,21 @@ ${entries.join('\n')}`;
 
     for (const record of records) {
       const line =
-        this.safeString(record.text) ??
-        this.safeString(record.message) ??
-        this.safeString(record.line) ??
-        this.safeString(record.content);
+        safeString(record.text) ??
+        safeString(record.message) ??
+        safeString(record.line) ??
+        safeString(record.content);
       if (line) lines.push(line);
     }
 
     if (lines.length > 0) return lines;
 
-    const record = this.asRecord(input);
+    const record = asRecord(input);
     const fallback =
       (record &&
-        (this.safeString(record.text) ||
-          this.safeString(record.message) ||
-          this.safeString(record.content))) ||
+        (safeString(record.text) ||
+          safeString(record.message) ||
+          safeString(record.content))) ||
       '';
 
     if (!fallback) return [];
@@ -12718,26 +12717,26 @@ ${entries.join('\n')}`;
     return records
       .map((record) => {
         const message = this.sanitizeUntrustedText(
-          this.safeString(record.message) ??
-            this.safeString(record.text) ??
-            this.safeString(record.content) ??
+          safeString(record.message) ??
+            safeString(record.text) ??
+            safeString(record.content) ??
             '',
         );
 
         if (!message) return null;
 
         return {
-          level: this.safeString(record.level)?.toLowerCase() ?? 'info',
+          level: safeString(record.level)?.toLowerCase() ?? 'info',
           statusCode:
-            this.safeString(record.statusCode) ?? this.safeString(record.status_code) ?? null,
-          source: this.safeString(record.source) ?? null,
+            safeString(record.statusCode) ?? safeString(record.status_code) ?? null,
+          source: safeString(record.source) ?? null,
           requestId:
-            this.safeString(record.requestId) ?? this.safeString(record.request_id) ?? null,
+            safeString(record.requestId) ?? safeString(record.request_id) ?? null,
           message,
           timestamp:
-            this.safeString(record.timestamp) ??
-            this.safeString(record.createdAt) ??
-            this.safeString(record.created_at) ??
+            safeString(record.timestamp) ??
+            safeString(record.createdAt) ??
+            safeString(record.created_at) ??
             null,
         };
       })
@@ -12838,26 +12837,12 @@ ${entries.join('\n')}`;
       }));
   }
 
-  private asRecord(value: unknown): Record<string, unknown> | null {
-    return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
-  }
-
-  private safeString(value: unknown): string | null {
-    if (typeof value === 'string' && value.trim().length > 0) {
-      return value.trim();
-    }
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return String(value);
-    }
-    return null;
-  }
-
   private resolvePossibleUrl(record: Record<string, unknown>): string | null {
     const direct =
-      this.safeString(record.url) ??
-      this.safeString(record.inspectUrl) ??
-      this.safeString(record.host) ??
-      this.safeString(record.alias);
+      safeString(record.url) ??
+      safeString(record.inspectUrl) ??
+      safeString(record.host) ??
+      safeString(record.alias);
 
     if (!direct) return null;
     if (direct.startsWith('http://') || direct.startsWith('https://')) {
