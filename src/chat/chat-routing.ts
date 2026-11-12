@@ -476,6 +476,16 @@ export function getToolsForCandidateIntents(
   return svc.pickToolsByNames([...eligibleToolNames], allTools);
 }
 
+/**
+ * Step 3: Filter Tools by Intent Type
+ * Routes to specific tool groups based on intent:
+ * - calendar: 2 tools
+ * - meeting: 4 tools
+ * - task: task/list/create/update flows
+ * - slack: 8 tools
+ * - insights: 6 tools
+ * - general: all available tools
+ */
 export function getToolsForIntent(
   svc: ChatService,
   intent: ChatIntent,
@@ -506,16 +516,6 @@ export function getToolsForIntent(
   return filtered;
 }
 
-/**
- * Step 3: Filter Tools by Intent Type
- * Routes to specific tool groups based on intent:
- * - calendar: 2 tools
- * - meeting: 4 tools
- * - task: task/list/create/update flows
- * - slack: 8 tools
- * - insights: 6 tools
- * - general: all available tools
- */
 export function connectorToolNames(allTools: Record<string, ToolDefinition>): string[] {
   return Object.keys(allTools).filter((name) => isConnectorToolName(name));
 }

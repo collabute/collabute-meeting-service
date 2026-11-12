@@ -168,6 +168,9 @@ export function filterAuthorizedTools(
   return Object.fromEntries(authorizedEntries);
 }
 
+/**
+ * Build tools for AI to use
+ */
 export function buildTools(
   svc: ChatService,
   userContext: UserContext,

@@ -50,9 +50,6 @@ export function companyBrainReadUnavailable(
   };
 }
 
-/**
- * Build tools for AI to use
- */
 export function redactCompanyBrainTracePayload(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => redactCompanyBrainTracePayload(item));
