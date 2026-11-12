@@ -1,4 +1,4 @@
-import { checkOutcome } from './replay-checks';
+import { checkOutcome, knownFailureIn } from './replay-checks';
 import type { ReplayOutcome } from './replay.types';
 
 const outcome = (overrides: Partial<ReplayOutcome> = {}): ReplayOutcome => ({
@@ -7,6 +7,7 @@ const outcome = (overrides: Partial<ReplayOutcome> = {}): ReplayOutcome => ({
   toolCalls: [],
   toolArgs: [],
   resultTypes: [],
+  cardTypes: [],
   steps: [],
   modelCalls: 1,
   modelCallKinds: ['answer'],
@@ -58,6 +59,45 @@ describe('checkOutcome', () => {
       outcome({ resultTypes: ['meetings'] }),
     );
     expect(failed(result)).toEqual(['no unprompted card']);
+  });
+
+  it('tells a card that is shown from a result that is only sent', () => {
+    // A meeting read as background is sent to the app but not shown.
+    const background = outcome({ resultTypes: ['meeting_summary'], cardTypes: [] });
+    expect(failed(checkOutcome({ forbiddenCards: ['meeting_summary'] }, background))).toEqual([]);
+    expect(failed(checkOutcome({ requiredCards: ['meeting_summary'] }, background))).toEqual([
+      'shows a meeting_summary card',
+    ]);
+    // The lookup itself still counts where the case forbids it.
+    expect(failed(checkOutcome({ forbiddenResultTypes: ['meeting_summary'] }, background))).toEqual(
+      ['no unprompted card'],
+    );
+
+    const shown = outcome({ resultTypes: ['meeting_summary'], cardTypes: ['meeting_summary'] });
+    expect(failed(checkOutcome({ forbiddenCards: ['meeting_summary'] }, shown))).toEqual([
+      'no card shown',
+    ]);
+    expect(failed(checkOutcome({ requiredCards: ['meeting_summary'] }, shown))).toEqual([]);
+  });
+
+  it('caps the length of a reply', () => {
+    const brief = outcome({ response: 'Two things need you today. '.repeat(12) });
+    expect(failed(checkOutcome({ maxResponseChars: 160 }, brief))).toEqual([
+      'reply of at most 160 characters',
+    ]);
+    expect(failed(checkOutcome({ maxResponseChars: 160 }, outcome({ response: 'Hey!' })))).toEqual(
+      [],
+    );
+  });
+
+  it('marks a known failure only in the routing mode it names', () => {
+    expect(knownFailureIn({ knownFailure: 'fails everywhere' }, 'core')).toBe('fails everywhere');
+    expect(knownFailureIn({ knownFailure: 'fails everywhere' }, 'intent')).toBe('fails everywhere');
+    expect(knownFailureIn({ knownFailure: { intent: 'keyword trap' } }, 'intent')).toBe(
+      'keyword trap',
+    );
+    expect(knownFailureIn({ knownFailure: { intent: 'keyword trap' } }, 'core')).toBeUndefined();
+    expect(knownFailureIn({}, 'core')).toBeUndefined();
   });
 
   it('matches the arguments of the named tool only', () => {

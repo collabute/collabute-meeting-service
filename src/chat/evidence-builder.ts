@@ -1,10 +1,7 @@
 import { createId } from '@paralleldrive/cuid2';
 import type { MemoryInjectionResponse } from '../common';
 import type { MeetingRetrievalEvidenceResponse } from '../qa/qa.types';
-import {
-  formatAgentUserContext,
-  selectRelevantAgentMemories,
-} from './agent-memory';
+import { formatAgentUserContext, selectRelevantAgentMemories } from './agent-memory';
 import type { AgentMemoryUserContext } from './agent-memory.types';
 import type { ChatIntent } from './chat.types';
 import type { ConversationScopeMemory } from './pending-disambiguation.types';
@@ -383,12 +380,16 @@ export class EvidenceBuilder {
     return this;
   }
 
-  buildPromptSection(): string {
+  /**
+   * `heading` replaces the default one. The core chat route passes its own:
+   * what is remembered about a user is background there, not evidence to act on.
+   */
+  buildPromptSection(options: { heading?: string } = {}): string {
     if (this.items.length === 0) {
       return '';
     }
 
-    const lines = ['## Evidence (use this to skip redundant tool calls)'];
+    const lines = [options.heading ?? '## Evidence (use this to skip redundant tool calls)'];
     for (const item of this.items) {
       lines.push('');
       lines.push(`[${this.labelForItem(item)}, confidence: ${item.confidence.toFixed(2)}]`);
@@ -438,7 +439,9 @@ export class EvidenceBuilder {
   private describeSource(item: EvidenceItem): string {
     switch (item.source.kind) {
       case 'gateway_memory':
-        return item.source.query ? `gateway_memory (query: ${item.source.query})` : 'gateway_memory';
+        return item.source.query
+          ? `gateway_memory (query: ${item.source.query})`
+          : 'gateway_memory';
       case 'tool':
         return `${item.source.toolName} (${item.source.toolCallId})`;
       case 'scope':

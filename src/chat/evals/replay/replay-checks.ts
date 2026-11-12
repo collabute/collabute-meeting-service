@@ -1,5 +1,11 @@
 /** Scores what a replayed turn did against what the case expects. */
-import type { ReplayCheck, ReplayExpectation, ReplayOutcome } from './replay.types';
+import type {
+  ReplayCase,
+  ReplayCheck,
+  ReplayExpectation,
+  ReplayOutcome,
+  ReplayRoutingMode,
+} from './replay.types';
 
 const ARABIC_SCRIPT = /[؀-ۿ]/g;
 const LATIN_SCRIPT = /[A-Za-z]/g;
@@ -73,6 +79,24 @@ export function checkOutcome(expect: ReplayExpectation, outcome: ReplayOutcome):
     const shown = expect.forbiddenResultTypes.filter((type) => outcome.resultTypes.includes(type));
     add('no unprompted card', shown.length === 0, `sent ${shown.join(', ')}`);
   }
+  if (expect.forbiddenCards) {
+    const shown = expect.forbiddenCards.filter((type) => outcome.cardTypes.includes(type));
+    add('no card shown', shown.length === 0, `showed ${shown.join(', ')}`);
+  }
+  for (const type of expect.requiredCards ?? []) {
+    add(
+      `shows a ${type} card`,
+      outcome.cardTypes.includes(type),
+      `cards shown: ${outcome.cardTypes.join(', ') || 'none'}`,
+    );
+  }
+  if (expect.maxResponseChars !== undefined) {
+    add(
+      `reply of at most ${expect.maxResponseChars} characters`,
+      outcome.response.length <= expect.maxResponseChars,
+      `${outcome.response.length}`,
+    );
+  }
   for (const pattern of expect.responseMatches ?? []) {
     add(`reply matches ${pattern}`, pattern.test(outcome.response), 'no match');
   }
@@ -105,4 +129,13 @@ export function checkOutcome(expect: ReplayExpectation, outcome: ReplayOutcome):
   }
   if (expect.script) checks.push(scriptCheck(expect.script, outcome.response));
   return checks;
+}
+
+/** Why this case is expected to fail in the given routing mode, if it is. */
+export function knownFailureIn(
+  replayCase: Pick<ReplayCase, 'knownFailure'>,
+  mode: ReplayRoutingMode,
+): string | undefined {
+  const mark = replayCase.knownFailure;
+  return typeof mark === 'string' ? mark : mark?.[mode];
 }

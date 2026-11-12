@@ -140,12 +140,17 @@ import {
 } from './chat-routing-mode';
 import { buildChatEnvironmentSection } from './chat-environment';
 import { turnMayHoldMemory } from './memory-extraction-gate';
+import { hidesMeetingSummaryCard, skipsFollowUpSuggestions } from './core-turn-display';
 import {
   chatMessageKind,
   cleanChatMessage,
   type ChatMessageKind,
 } from './chat-message-cleaning';
-import { buildCoreCapabilityIndex, buildCoreSystemPromptBase } from './core-system-prompt';
+import {
+  buildCoreCapabilityIndex,
+  buildCoreSystemPromptBase,
+  CORE_MEMORY_HEADING,
+} from './core-system-prompt';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import { MemoryWriteGuard, type MemoryIndexNames } from './memory-write-guard';
@@ -2690,7 +2695,9 @@ export class ChatService {
       );
     const evidenceSection =
       [
-        memoryEvidenceBuilder.buildPromptSection(),
+        memoryEvidenceBuilder.buildPromptSection(
+          isCoreRoute(effectiveRoutedPlan.routeReason) ? { heading: CORE_MEMORY_HEADING } : {},
+        ),
         buildMemoryIndexPromptSection(memory.memoryIndex, { memoryReadAvailable }),
         this.buildDocumentExcerptsPromptSection(input.documents, userContext, conversationId),
         prepGoalSection,
@@ -3192,6 +3199,17 @@ export class ChatService {
             const result = event.toolResult.result as Record<string, unknown>;
             const toolName = event.toolResult.name || 'unknown';
             const uiResult = this.buildUiToolResult(toolName, result);
+            // On the core route a meeting the agent read to answer something
+            // else is not a card. The app hides a summary marked this way.
+            if (
+              hidesMeetingSummaryCard({
+                coreRoute,
+                uiResult,
+                toolArgs: pendingToolArgs.get(event.toolResult.id),
+              })
+            ) {
+              uiResult.matchedSubject = false;
+            }
             const artifactPart = this.toGeneratedArtifactDisplayPart(toolName, result);
             if (artifactPart) generatedArtifactParts.push(artifactPart);
             toolCalls.push({
@@ -3374,7 +3392,13 @@ export class ChatService {
             );
             this.schedulePostStreamFinalization('response', finalizeSuccessfulResponse);
 
-            const followUps = replayOptions?.spoken
+            // On the core route, suggestions follow work that was done. After
+            // plain conversation there is nothing to suggest: the user talks.
+            const followUps = skipsFollowUpSuggestions({
+              coreRoute,
+              spoken: replayOptions?.spoken === true,
+              toolCallCount: toolCalls.length,
+            })
               ? []
               : await this.tryGenerateFollowUpSuggestions(
                   fullResponse,
@@ -3382,6 +3406,7 @@ export class ChatService {
                   userContext,
                   conversationId,
                   abortSignal,
+                  coreRoute,
                 );
             if (followUps.length > 0) {
               yield { type: 'follow_up_suggestions', suggestions: followUps };
@@ -3893,6 +3918,12 @@ export class ChatService {
             .optional()
             .describe(
               'Meeting ID already resolved for the named subject. Omit only when the user asked for their latest meeting and did not name a different event.',
+            ),
+          showCard: z
+            .boolean()
+            .optional()
+            .describe(
+              'true when the user asked about this meeting itself (its summary, what happened or what was decided in it): the app then shows its card next to your answer. Leave it out when the meeting is only background for something else, such as a draft, a brief or a wider question.',
             ),
         }),
         execute: wrapWithSpan('getMeetingSummary', async (args: unknown) => {
@@ -7259,6 +7290,7 @@ export class ChatService {
     userContext: UserContext,
     conversationId: string,
     abortSignal?: AbortSignal,
+    plainWords = false,
   ): Promise<string[]> {
     if (!assistantReply.trim() || abortSignal?.aborted || !this.aiService.isAvailable()) {
       return [];
@@ -7277,6 +7309,7 @@ export class ChatService {
         userMessage,
         model,
         abortSignal,
+        plainWords,
         onError: (error) => {
           const message = error instanceof Error ? error.message : String(error);
           this.logger.warn(`Follow-up suggestion generation failed: ${message}`);

@@ -8,6 +8,7 @@
  * fails on what the model actually did.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readFileSync } from 'node:fs';
 import { ConfigService } from '@nestjs/config';
 import { VercelAiService, type ToolDefinition } from '../../../ai/vercel-ai.service';
 import { withRequestTimeZone } from '../../../common/time-zone/request-time-zone';
@@ -26,6 +27,122 @@ const USER: UserContext = {
   organizationName: 'Northwind',
   role: 'admin',
 };
+
+/**
+ * What the gateway's memory returns for a real account, in shape and weight:
+ * the company's topics, what is "remembered about this user", the behaviour
+ * preferences from their settings, and an index of saved notes. The content is
+ * made up, but the mix is the one seen on a real account on 12 Nov 2026: most
+ * of what is remembered is how the user likes their scheduled briefs, saved
+ * again and again (the lines follow the app's own scheduled-run prompt, which
+ * is what gets saved), and proactivity is set to high. An agent that reads that as
+ * instructions for every message answers "hey wassup" with an attention
+ * brief; one that sees an empty memory does not, which hid it from the first
+ * version of these replays.
+ */
+const NOW_ISO = '2026-11-11T08:00:00.000Z';
+const BRIEF_PREFERENCES = [
+  'For the daily organizational attention brief, prefer a concise, action-oriented executive report that prioritizes high-impact items, explains why each matters, recommends next actions, flags unowned work, missed follow-ups, blockers, conflicting signals, and decisions needed, and ends with a “What may be missing” section. Do not invent facts; clearly identify information that was unavailable to verify.',
+  'Sam prefers pre-meeting briefs that are concise and phone-friendly, written in a sharp, warm teammate voice. Lead with the most important point, use a specific headline, prioritize actionable items, and avoid process narration, section labels, sign-offs, and unnecessary padding.',
+  'For organizational attention briefs, prefer a concise, action-oriented executive report that prioritizes the highest-impact issues, explains why each matters, recommends a next action, flags unowned work, missed follow-ups, blockers, conflicting signals, and decisions needed. Do not invent facts; clearly state when information was unavailable.',
+  'For executive briefs, use a concise, phone-friendly, warm and direct teammate voice. Prioritize only the highest-impact items; explain why each matters and give a recommended next action. Call out unowned work, missed follow-ups, blockers and decisions needed when supported by evidence.',
+  'For scheduled automation, prefer read-only tools; make changes only when auto-execution is enabled and the user explicitly authorized the write.',
+  'Do not create tasks, events, or routines unless Sam explicitly asks.',
+];
+const WORKSPACE_MEMORY = {
+  systemPromptAddendum: [
+    '# Organizational Memory',
+    '',
+    '## Organization Context',
+    'Terminology: Pricing Review, Q1 Roadmap, Customer Interview Goal, Team Engagement Survey',
+    'Active topics: Pricing Review, Q1 Roadmap, Customer Interview Goal, Team Engagement Survey',
+    '',
+    'Remembered about this user:',
+    ...BRIEF_PREFERENCES.map((line) => `- ${line}`),
+    '- Sam wants reports delivered in the chat itself, not only as a file link.',
+    '- Northwind is preparing a pricing change for January and a mobile app launch in Q1.',
+    '',
+    '# User AI Behavior Preferences',
+    'Use these explicit user preferences to tune response behavior. They do not override action safety, confirmation, permission, or trust policies.',
+    '- Proactivity: high. Proactively surface useful next steps and risks when they are relevant.',
+    '- Response style: concise. Prefer short, direct answers unless detail is necessary.',
+    '- Role-specific AI focus: prioritize pre meeting briefing, post meeting share, meeting quality, task triage, stale task detection, decision to task, weekly digest when choosing what to emphasize. Do not ignore other relevant work.',
+  ].join('\n'),
+  structuredContext: {
+    orgContext: {
+      commonTopics: [
+        'Pricing Review',
+        'Q1 Roadmap',
+        'Customer Interview Goal',
+        'Team Engagement Survey',
+      ],
+      terminology: ['Pricing Review', 'Q1 Roadmap', 'Customer Interview Goal'],
+      priorityBias: 'neutral',
+    },
+  },
+  confidence: 0.6,
+  sources: ['behavior_profile', 'agent_memory'],
+  memories: [
+    ...BRIEF_PREFERENCES.map((content, index) => ({
+      id: `mem_brief_${index}`,
+      type: 'preference',
+      source: 'inferred',
+      confidence: 0.8,
+      content,
+      createdAt: NOW_ISO,
+      lastReferencedAt: NOW_ISO,
+    })),
+    {
+      id: 'mem_1',
+      type: 'preference',
+      source: 'user_explicit',
+      confidence: 1,
+      content: 'Sam wants reports delivered in the chat itself, not only as a file link.',
+      createdAt: NOW_ISO,
+      lastReferencedAt: NOW_ISO,
+    },
+    {
+      id: 'mem_2',
+      type: 'context',
+      source: 'user_explicit',
+      confidence: 1,
+      content:
+        'Sam asked for a detailed report on the meeting "Pricing Review" of 10 November 2026, with the important parts of the transcript.',
+      createdAt: NOW_ISO,
+      lastReferencedAt: NOW_ISO,
+    },
+    {
+      id: 'mem_3',
+      type: 'decision',
+      source: 'inferred',
+      confidence: 0.8,
+      content: 'Northwind is preparing a pricing change for January and a mobile app launch in Q1.',
+      createdAt: NOW_ISO,
+      lastReferencedAt: NOW_ISO,
+    },
+  ],
+  userContext: null,
+  memoryIndex: {
+    entries: BRIEF_PREFERENCES.map((content, index) => ({
+      name: `brief-preference-${index + 1}`,
+      description: `${content.slice(0, 150)}…`,
+      type: 'preference',
+    })),
+    text: '',
+    total: 120,
+    truncated: true,
+  },
+};
+
+/**
+ * The memory a replayed turn sees. REPLAY_MEMORY_FILE points at a JSON file
+ * with a real gateway response (never committed: it is a person's memory), to
+ * replay a turn the way one account saw it.
+ */
+function replayMemory(): unknown {
+  const file = process.env.REPLAY_MEMORY_FILE;
+  return file ? JSON.parse(readFileSync(file, 'utf8')) : WORKSPACE_MEMORY;
+}
 
 const DEFAULT_ENVIRONMENT: Required<ReplayEnvironment> = {
   timeZone: 'Asia/Dubai',
@@ -190,14 +307,7 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
     evalScript: resolved(null),
   });
   service.gatewayMemory = stub('gatewayMemory', {
-    getMemory: resolved({
-      systemPromptAddendum: '',
-      structuredContext: {},
-      confidence: 0,
-      sources: [],
-      memories: [],
-      userContext: null,
-    }),
+    getMemory: resolved(replayMemory()),
     getFolderInstructions: resolved([]),
     storeMemories: resolved({ success: true, stored: 0 }),
     recordTrustOutcome: resolved(undefined),
@@ -325,6 +435,56 @@ function withFixtureTools(service: ChatService, environment: Required<ReplayEnvi
   };
 }
 
+/**
+ * What the desktop app appends to every typed message (OPENMOJI_RESPONSE_STYLE_HINT
+ * in collabute-desktop, wrapped in an [assistant_hint] block by use-chat.ts).
+ * The model behaves differently with it, so typed replays carry it too.
+ */
+const DESKTOP_STYLE_HINT = [
+  "Format responses for Collabute's desktop UI using clean, restrained Markdown:",
+  '- Keep headings short. Prefer ## and ###; do not use # headings.',
+  '- Use visual markers sparingly: at most one marker on a section heading and no more than four in a response.',
+  '- Use only these approved markers when they add meaning: 🔴 critical, 🟠 high priority, 🟡 needs attention, 🟢 on track, ✅ complete, ⚠️ warning, 💡 idea, ✨ highlight, 🚧 blocked, 📌 priority, 🎯 goal, 📋 tasks, 🔍 review.',
+  '- Do not use any other emoji or decorative emoji strings.',
+  '- Use tables only when they make a comparison or mapping materially clearer. Keep tables concise and preferably to four columns or fewer.',
+  '- Prefer short paragraphs and focused lists over dense blocks of text.',
+].join('\n');
+
+/**
+ * Result types the desktop app turns into a card (roles "answer" and "hitl"
+ * in its artifact-registry.ts). Every other result is evidence for the model
+ * and shows only as a progress line. A meeting summary marked as not matching
+ * the subject is hidden too (artifact-filter.ts).
+ */
+const CARD_RESULT_TYPES: ReadonlySet<string> = new Set([
+  'meeting_summary',
+  'vercel_deployment_status',
+  'vercel_build_log_summary',
+  'vercel_runtime_incident_summary',
+  'vercel_billing_summary',
+  'generated_file',
+  'task_suggestions',
+  'task_preview',
+  'bulk_task_preview',
+  'calendar_event_preview',
+  'booking_action_preview',
+  'booking_reschedule_link',
+  'schedule_preview',
+  'email_preview',
+  'notion_page_preview',
+  'connector_action_preview',
+  'company_brain_preview',
+  'implementation_preview',
+  'connect_prompt',
+  'vercel_project_selection',
+  'disambiguation_prompt',
+]);
+
+function showsAsCard(result: { type?: unknown; matchedSubject?: unknown }): boolean {
+  if (typeof result.type !== 'string' || !CARD_RESULT_TYPES.has(result.type)) return false;
+  return !(result.type === 'meeting_summary' && result.matchedSubject === false);
+}
+
 function messageFor(replayCase: ReplayCase): string {
   if (replayCase.scheduled) {
     return buildScheduledRunPrompt({
@@ -335,7 +495,9 @@ function messageFor(replayCase: ReplayCase): string {
       readerName: USER.userName,
     });
   }
-  if (!replayCase.spoken) return replayCase.message;
+  if (!replayCase.spoken) {
+    return `${replayCase.message}\n\n[assistant_hint]\n${DESKTOP_STYLE_HINT}\n[/assistant_hint]`;
+  }
   return buildVoiceMessage({
     transcript: replayCase.message,
     context: { appName: replayCase.spoken.appName },
@@ -359,6 +521,7 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
     toolCalls: [],
     toolArgs: [],
     resultTypes: [],
+    cardTypes: [],
     steps: [],
     modelCalls: 0,
     modelCallKinds: [],
@@ -405,8 +568,13 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
             }
             break;
           case 'tool_result': {
-            const result = event.toolResult?.result as { type?: unknown } | undefined;
-            if (typeof result?.type === 'string') outcome.resultTypes.push(result.type);
+            const result = event.toolResult?.result as
+              | { type?: unknown; matchedSubject?: unknown }
+              | undefined;
+            if (typeof result?.type === 'string') {
+              outcome.resultTypes.push(result.type);
+              if (showsAsCard(result)) outcome.cardTypes.push(result.type);
+            }
             break;
           }
           case 'step': {

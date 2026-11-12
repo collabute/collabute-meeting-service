@@ -6,8 +6,8 @@
  *
  * --routing runs the turns in that CHAT_ROUTING_MODE, whatever the environment says.
  *
- * A case passes when every repeat passes. Cases marked `knownFailure` don't
- * fail the run; they are listed, and shown as `passes?` when every repeat
+ * A case passes when every repeat passes. Cases marked `knownFailure` for the
+ * routing mode of the run don't fail it; they are listed, and shown as `passes?` when every repeat
  * passed. Some fail only now and then, so rerun with --repeat 3 before
  * removing the mark.
  */
@@ -16,8 +16,8 @@ import { writeFileSync } from 'node:fs';
 import { chatRoutingMode } from '../../chat-routing-mode';
 import { REPLAY_CASES } from './replay-cases';
 import { runReplayCase } from './replay-harness';
-import { checkOutcome } from './replay-checks';
 import type { ReplayCase, ReplayOutcome, ReplayResult } from './replay.types';
+import { checkOutcome, knownFailureIn } from './replay-checks';
 
 const CONCURRENCY = 4;
 
@@ -32,6 +32,7 @@ async function runCase(replayCase: ReplayCase): Promise<ReplayResult> {
       toolCalls: [],
       toolArgs: [],
       resultTypes: [],
+      cardTypes: [],
       steps: [],
       modelCalls: 0,
       modelCallKinds: [],
@@ -89,7 +90,7 @@ async function main(): Promise<void> {
     const replayCase = cases[index];
     const passes = runs.filter((run) => run.passed).length;
     const passed = passes === runs.length;
-    const known = Boolean(replayCase.knownFailure);
+    const known = Boolean(knownFailureIn(replayCase, chatRoutingMode()));
     const status = passed ? (known ? 'passes?' : 'pass') : known ? 'known' : 'FAIL';
     if (!passed && !known) unexpectedFailures += 1;
     if (passed && known) nowPassing += 1;
