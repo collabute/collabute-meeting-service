@@ -38,6 +38,10 @@ export interface ReplayExpectation {
   forbiddenCards?: string[];
   /** A card of each of these types is shown in the chat. */
   requiredCards?: string[];
+  /** Each pattern matches the start of some request to the model (see modelCallKinds). */
+  modelCallsInclude?: RegExp[];
+  /** No request to the model starts with text matching these. */
+  modelCallsExclude?: RegExp[];
   /** The reply is at most this many characters. */
   maxResponseChars?: number;
   /** The reply matches every pattern. */

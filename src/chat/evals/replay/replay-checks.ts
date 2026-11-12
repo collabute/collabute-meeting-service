@@ -90,6 +90,17 @@ export function checkOutcome(expect: ReplayExpectation, outcome: ReplayOutcome):
       `cards shown: ${outcome.cardTypes.join(', ') || 'none'}`,
     );
   }
+  for (const pattern of expect.modelCallsInclude ?? []) {
+    add(
+      `a model call matches ${pattern}`,
+      outcome.modelCallKinds.some((kind) => pattern.test(kind)),
+      outcome.modelCallKinds.join(' | '),
+    );
+  }
+  for (const pattern of expect.modelCallsExclude ?? []) {
+    const found = outcome.modelCallKinds.find((kind) => pattern.test(kind));
+    add(`no model call matches ${pattern}`, found === undefined, `found "${found}"`);
+  }
   if (expect.maxResponseChars !== undefined) {
     add(
       `reply of at most ${expect.maxResponseChars} characters`,

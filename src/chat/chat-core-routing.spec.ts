@@ -263,6 +263,7 @@ describe('ChatService memory extraction gate', () => {
       conversationId: string,
       messages: Array<{ role: 'user' | 'assistant'; content: string }>,
       coreRoute?: boolean,
+      scheduledRun?: boolean,
     ) => void;
     isHomeChatDeleted: jest.Mock;
     logger: Record<string, jest.Mock>;
@@ -328,6 +329,47 @@ describe('ChatService memory extraction gate', () => {
     await settle();
 
     expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
+  });
+
+  // What a scheduled run's history holds: the app's instructions and the
+  // schedule's request as the "user" message, then the report.
+  const scheduledRun = [
+    {
+      role: 'user' as const,
+      content:
+        'You\'re writing "Daily attention brief" for Sam. Write like a sharp, warm teammate.\nPrefer read-only tools unless trust mode is auto_execute.\n\nTheir request:\nAlways end with a "What may be missing" section.',
+    },
+    {
+      role: 'assistant' as const,
+      content:
+        '# One prospect needs an answer\n\nSam, the enterprise prospect said $249/month was too expensive. Dana owns the follow-up.',
+    },
+  ];
+
+  it('reads only the report of a scheduled run, on either route', async () => {
+    service.extractAndStoreAgentMemories(user, 'schedule_run_1', scheduledRun, true, true);
+    service.extractAndStoreAgentMemories(user, 'schedule_run_2', scheduledRun, false, true);
+    await settle();
+
+    expect(service.aiService.generateChatText).toHaveBeenCalledTimes(2);
+    for (const [request] of service.aiService.generateChatText.mock.calls) {
+      const transcript = request.messages[1].content as string;
+      expect(transcript).toMatch(/^Report:\n1\. ASSISTANT: # One prospect/);
+      expect(transcript).not.toMatch(/sharp, warm teammate|read-only tools|What may be missing/);
+    }
+  });
+
+  it('saves nothing from a scheduled run that wrote nothing', async () => {
+    service.extractAndStoreAgentMemories(
+      user,
+      'schedule_run_1',
+      scheduledRun.slice(0, 1),
+      true,
+      true,
+    );
+    await settle();
+
+    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
   it('looks when the user states something lasting on a core turn', async () => {
