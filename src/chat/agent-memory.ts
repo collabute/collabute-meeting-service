@@ -107,14 +107,41 @@ const extractJsonObject = (text: string): string | null => {
   return text.slice(firstBrace, lastBrace + 1).trim();
 };
 
+/**
+ * What the extractor reads. `conversation`: a chat, both sides. `report`: the
+ * report a scheduled run wrote, alone; nobody spoke, so it holds findings
+ * about the user's work and no preferences.
+ */
+export type AgentMemoryExtractionKind = 'conversation' | 'report';
+
+const CONVERSATION_EXTRACTION_PROMPT =
+  'Extract durable memories from the conversation. Return strict JSON only with key "memories". Include only reusable facts, stable preferences, decisions, or context likely to help future conversations. Skip transient chatter. Confidence must be between 0 and 1.';
+
+const REPORT_EXTRACTION_PROMPT =
+  'Extract durable memories from a report the assistant wrote for the user on a schedule. Nobody spoke in it: it holds what the assistant found about their work. Return strict JSON only with key "memories". Keep only facts, decisions and context likely to help future conversations: people and what they own, customers, projects, deadlines, open questions. A decision is one people made, as the report states it; the report\'s own suggestions and recommended next steps are not decisions and are not memories. Never extract how reports, briefs or messages should be written (format, tone, length, sections) and never extract preferences: the user stated none here. Skip anything that only says nothing happened or nothing was found, and anything that only matters today. Confidence must be between 0 and 1.';
+
+/** The report a scheduled run wrote: its last assistant message, alone. */
+export function scheduledReportOf(
+  messages: ReadonlyArray<AgentMemoryConversationMessage>,
+): AgentMemoryConversationMessage[] | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== 'assistant') continue;
+    return message.content.trim() ? [{ role: 'assistant', content: message.content }] : null;
+  }
+  return null;
+}
+
 export async function extractAgentMemoriesFromConversation(options: {
   aiService: Pick<VercelAiService, 'generateChatText'>;
   userId: string;
   organizationId: string;
   messages: AgentMemoryConversationMessage[];
+  kind?: AgentMemoryExtractionKind;
 }): Promise<AgentMemory[]> {
   const { aiService, userId, organizationId, messages } = options;
-  if (messages.length < 2) {
+  const report = options.kind === 'report';
+  if (messages.length < (report ? 1 : 2)) {
     return [];
   }
 
@@ -129,12 +156,11 @@ export async function extractAgentMemoriesFromConversation(options: {
       messages: [
         {
           role: 'system',
-          content:
-            'Extract durable memories from the conversation. Return strict JSON only with key "memories". Include only reusable facts, stable preferences, decisions, or context likely to help future conversations. Skip transient chatter. Confidence must be between 0 and 1.',
+          content: report ? REPORT_EXTRACTION_PROMPT : CONVERSATION_EXTRACTION_PROMPT,
         },
         {
           role: 'user',
-          content: `Conversation transcript:\n${transcript}\n\nReturn JSON with shape {"memories": [{"type": "fact|preference|decision|context", "content": string, "source": "conversation|meeting|user_explicit", "confidence": number, "expiresAt"?: string}]}`,
+          content: `${report ? 'Report' : 'Conversation transcript'}:\n${transcript}\n\nReturn JSON with shape {"memories": [{"type": "fact|preference|decision|context", "content": string, "source": "conversation|meeting|user_explicit", "confidence": number, "expiresAt"?: string}]}`,
         },
       ],
     });
@@ -147,13 +173,19 @@ export async function extractAgentMemoriesFromConversation(options: {
     const parsed = AGENT_MEMORY_EXTRACTION_SCHEMA.parse(JSON.parse(json));
     const now = new Date().toISOString();
 
-    return parsed.memories.map((memory) => ({
+    // A report has no preferences in it, whatever the model returns, and
+    // nothing in it was said by the user.
+    const kept = report
+      ? parsed.memories.filter((memory) => memory.type !== 'preference')
+      : parsed.memories;
+
+    return kept.map((memory) => ({
       id: createId(),
       userId,
       organizationId,
       type: memory.type as AgentMemoryType,
       content: memory.content.trim(),
-      source: memory.source as AgentMemorySource,
+      source: (report ? 'conversation' : memory.source) as AgentMemorySource,
       confidence: memory.confidence,
       expiresAt: memory.expiresAt,
       createdAt: now,

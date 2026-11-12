@@ -80,6 +80,28 @@ describe('checkOutcome', () => {
     expect(failed(checkOutcome({ requiredCards: ['meeting_summary'] }, shown))).toEqual([]);
   });
 
+  it('checks which requests went to the model', () => {
+    const turn = outcome({
+      modelCallKinds: ['answer', 'Extract durable memories from a report the assistant wrote'],
+    });
+    expect(
+      failed(
+        checkOutcome(
+          {
+            modelCallsInclude: [/^Extract durable memories from a report/],
+            modelCallsExclude: [/^Extract durable memories from the conversation/],
+          },
+          turn,
+        ),
+      ),
+    ).toEqual([]);
+    expect(
+      failed(
+        checkOutcome({ modelCallsExclude: [/^Extract durable memories from a report/] }, turn),
+      ),
+    ).toEqual(['no model call matches /^Extract durable memories from a report/']);
+  });
+
   it('caps the length of a reply', () => {
     const brief = outcome({ response: 'Two things need you today. '.repeat(12) });
     expect(failed(checkOutcome({ maxResponseChars: 160 }, brief))).toEqual([

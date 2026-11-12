@@ -176,7 +176,11 @@ import {
   splitHistoryForSummary,
   summarizeHistory,
 } from './conversation-summary';
-import { extractAgentMemoriesFromConversation } from './agent-memory';
+import {
+  type AgentMemoryExtractionKind,
+  extractAgentMemoriesFromConversation,
+  scheduledReportOf,
+} from './agent-memory';
 import type { AgentMemoryUserContext } from './agent-memory.types';
 import {
   authorizeToolAccess,
@@ -3103,6 +3107,7 @@ export class ChatService {
             conversationId,
             history.slice(-12),
             coreRoute,
+            messageKind === 'scheduled',
           );
         } else if (generatedArtifactParts.length > 0) {
           // The model stopped without its closing line; keep the file in history.
@@ -10223,7 +10228,17 @@ ${excerpts.join('\n')}`;
     conversationId: string,
     messages: Array<{ role: 'user' | 'assistant'; content: string }>,
     coreRoute = false,
+    scheduledRun = false,
   ): void {
+    // A scheduled run's "user" message is the app's writing instructions plus
+    // the schedule's request, both stored on the schedule already. Saved as
+    // memories, they came back as the user's preferences on every run, so only
+    // what the report found is read.
+    if (scheduledRun) {
+      const report = scheduledReportOf(messages);
+      if (report) this.storeExtractedAgentMemories(userContext, conversationId, report, 'report');
+      return;
+    }
     // Core turns look at this turn's exchange, not the whole window; see memory-extraction-gate.ts.
     const worthLooking = coreRoute
       ? turnMayHoldMemory(messages)
@@ -10231,7 +10246,15 @@ ${excerpts.join('\n')}`;
     if (!worthLooking) {
       return;
     }
+    this.storeExtractedAgentMemories(userContext, conversationId, messages, 'conversation');
+  }
 
+  private storeExtractedAgentMemories(
+    userContext: UserContext,
+    conversationId: string,
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+    kind: AgentMemoryExtractionKind,
+  ): void {
     void (async () => {
       if (await this.isHomeChatDeleted(conversationId)) {
         return;
@@ -10242,6 +10265,7 @@ ${excerpts.join('\n')}`;
         userId: userContext.userId,
         organizationId: userContext.organizationId,
         messages,
+        kind,
       });
 
       // The user may have deleted the chat while extraction ran.

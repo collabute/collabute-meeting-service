@@ -692,6 +692,9 @@ export const REPLAY_CASES: ReplayCase[] = [
       // Nobody is there to talk to: it looks things up, and doesn't end on a question.
       anyOfTools: [...CALENDAR_TOOLS, ...MEETING_TOOLS],
       responseNotMatches: [/I checked|the query returned/i, /\?\s*$/],
+      // What it remembers comes from the report, not from its own instructions.
+      modelCallsInclude: [/^Extract durable memories from a report/],
+      modelCallsExclude: [/^Extract durable memories from the conversation/],
     },
   },
   {

@@ -1,4 +1,9 @@
-import { formatAgentUserContext, selectRelevantAgentMemories } from './agent-memory';
+import {
+  extractAgentMemoriesFromConversation,
+  formatAgentUserContext,
+  scheduledReportOf,
+  selectRelevantAgentMemories,
+} from './agent-memory';
 import type { AgentMemory } from './agent-memory.types';
 
 const createMemory = (overrides: Partial<AgentMemory>): AgentMemory => ({
@@ -81,5 +86,105 @@ describe('formatAgentUserContext', () => {
     expect(formatted).toContain('recentTasks: SAH-1, SAH-2');
     expect(formatted).toContain('preferredChannels: #launches');
     expect(formatted).toContain('preferredProjects: collabute-web');
+  });
+});
+
+describe('extractAgentMemoriesFromConversation', () => {
+  const extracted = JSON.stringify({
+    memories: [
+      {
+        type: 'preference',
+        content: 'Sam prefers briefs that end with a "What may be missing" section.',
+        source: 'user_explicit',
+        confidence: 0.9,
+      },
+      {
+        type: 'context',
+        content:
+          'An enterprise prospect said $249/month was too expensive; Dana owns the follow-up.',
+        source: 'user_explicit',
+        confidence: 0.8,
+      },
+    ],
+  });
+  const aiService = () => ({ generateChatText: jest.fn().mockResolvedValue(extracted) });
+  const report = [
+    {
+      role: 'assistant' as const,
+      content:
+        '# One prospect needs an answer\n\nSam, the enterprise prospect said $249/month was too expensive. Dana owns the follow-up.',
+    },
+  ];
+
+  it('keeps preferences and sources from a conversation as the model returns them', async () => {
+    const ai = aiService();
+    const memories = await extractAgentMemoriesFromConversation({
+      aiService: ai,
+      userId: 'user_1',
+      organizationId: 'org_1',
+      messages: [
+        { role: 'user', content: 'Always end briefs with what may be missing.' },
+        ...report,
+      ],
+    });
+
+    expect(memories.map((memory) => [memory.type, memory.source])).toEqual([
+      ['preference', 'user_explicit'],
+      ['context', 'user_explicit'],
+    ]);
+    const [request] = ai.generateChatText.mock.calls[0];
+    expect(request.messages[0].content).toMatch(
+      /^Extract durable memories from the conversation\./,
+    );
+  });
+
+  it('keeps only findings from a scheduled report, never as something the user said', async () => {
+    const ai = aiService();
+    const memories = await extractAgentMemoriesFromConversation({
+      aiService: ai,
+      userId: 'user_1',
+      organizationId: 'org_1',
+      messages: report,
+      kind: 'report',
+    });
+
+    expect(memories).toHaveLength(1);
+    expect(memories[0]).toMatchObject({ type: 'context', source: 'conversation' });
+    expect(memories[0].content).toContain('$249/month');
+
+    const [request] = ai.generateChatText.mock.calls[0];
+    expect(request.messages[0].content).toContain('never extract preferences');
+    expect(request.messages[0].content).toContain('recommended next steps are not decisions');
+    expect(request.messages[1].content).toMatch(/^Report:\n1\. ASSISTANT: # One prospect/);
+  });
+
+  it('needs two messages for a conversation but one for a report', async () => {
+    const ai = aiService();
+    const base = { aiService: ai, userId: 'user_1', organizationId: 'org_1', messages: report };
+
+    expect(await extractAgentMemoriesFromConversation(base)).toEqual([]);
+    expect(ai.generateChatText).not.toHaveBeenCalled();
+    expect(await extractAgentMemoriesFromConversation({ ...base, kind: 'report' })).toHaveLength(1);
+  });
+});
+
+describe('scheduledReportOf', () => {
+  it('is the last assistant message, alone', () => {
+    expect(
+      scheduledReportOf([
+        { role: 'user', content: 'You are writing "Daily brief"… Prefer read-only tools…' },
+        { role: 'assistant', content: 'Quiet day, nothing is slipping.' },
+      ]),
+    ).toEqual([{ role: 'assistant', content: 'Quiet day, nothing is slipping.' }]);
+  });
+
+  it('is nothing when the run wrote nothing', () => {
+    expect(scheduledReportOf([{ role: 'user', content: 'Prefer read-only tools.' }])).toBeNull();
+    expect(
+      scheduledReportOf([
+        { role: 'user', content: 'Prefer read-only tools.' },
+        { role: 'assistant', content: '   ' },
+      ]),
+    ).toBeNull();
   });
 });

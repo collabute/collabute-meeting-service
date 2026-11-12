@@ -210,7 +210,14 @@ function describeModelCall(body: unknown): string {
     };
     if (request.tools?.length) return 'answer';
     const first = request.messages?.[0]?.content;
-    const text = typeof first === 'string' ? first : JSON.stringify(first ?? '');
+    // OpenRouter requests carry content as parts: name the call by its text.
+    const part = Array.isArray(first) ? (first[0] as { text?: unknown } | undefined) : undefined;
+    const text =
+      typeof first === 'string'
+        ? first
+        : typeof part?.text === 'string'
+          ? part.text
+          : JSON.stringify(first ?? '');
     return text.replace(/\s+/g, ' ').slice(0, 60);
   } catch {
     return 'unknown';
