@@ -154,6 +154,7 @@ describe('extractAgentMemoriesFromConversation', () => {
 
     const [request] = ai.generateChatText.mock.calls[0];
     expect(request.messages[0].content).toContain('never extract preferences');
+    expect(request.messages[0].content).toContain('recommended next steps are not decisions');
     expect(request.messages[1].content).toMatch(/^Report:\n1\. ASSISTANT: # One prospect/);
   });
 

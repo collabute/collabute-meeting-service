@@ -2409,6 +2409,40 @@ describe('ChatService smart routing', () => {
   });
 
   it.each([
+    ['a scheduled run', { unattended: true, scheduledRun: { inboxDelivery: true } }, true],
+    [
+      'a scheduled run with inbox delivery off',
+      { unattended: true, scheduledRun: { inboxDelivery: false } },
+      true,
+    ],
+    ['a live chat', undefined, false],
+    ['a voice turn', { spoken: true }, false],
+    ['a background job round', { backgroundJobId: 'job-1' }, false],
+    ['an admin replay', { replayOfRunId: 'run-1' }, false],
+  ])('remembers %s as a report only when it is a scheduled run', async (_label, replayOptions, report) => {
+    service.aiService.streamChatWithTools.mockReturnValueOnce(
+      makeAsyncGenerator([{ type: 'chunk', content: 'Done.' }, { type: 'done' }]),
+    );
+    const extract = jest
+      .spyOn(
+        service as unknown as { extractAndStoreAgentMemories: (...args: unknown[]) => void },
+        'extractAndStoreAgentMemories',
+      )
+      .mockImplementation(() => undefined);
+
+    for await (const _event of service.streamChat(
+      { message: 'Summarize my week' },
+      userContext,
+      replayOptions,
+    )) {
+      // Drain the stream.
+    }
+
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect(extract.mock.calls[0][4]).toBe(report);
+  });
+
+  it.each([
     ['a background job round', 'Research our top 3 competitors', { backgroundJobId: 'job-1' }, true],
     ['a scheduled routine', 'Summarize my week', { unattended: true }, true],
     [

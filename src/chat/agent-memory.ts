@@ -54,7 +54,11 @@ const extractQueryTokens = (query: string): string[] => {
   return [...new Set(matches.filter((token) => token.length >= 3))];
 };
 
-const isMemoryRelevant = (memory: AgentMemory, query: string, intent: ChatIntent): boolean => {
+const isMemoryRelevant = (
+  memory: AgentMemory,
+  query: string,
+  intent: ChatIntent,
+): boolean => {
   const normalizedContent = memory.content.toLowerCase();
   const queryTokens = extractQueryTokens(query);
 
@@ -114,7 +118,7 @@ const CONVERSATION_EXTRACTION_PROMPT =
   'Extract durable memories from the conversation. Return strict JSON only with key "memories". Include only reusable facts, stable preferences, decisions, or context likely to help future conversations. Skip transient chatter. Confidence must be between 0 and 1.';
 
 const REPORT_EXTRACTION_PROMPT =
-  'Extract durable memories from a report the assistant wrote for the user on a schedule. Nobody spoke in it: it holds what the assistant found about their work. Return strict JSON only with key "memories". Keep only facts, decisions and context likely to help future conversations: people and what they own, customers, projects, deadlines, open questions. Never extract how reports, briefs or messages should be written (format, tone, length, sections) and never extract preferences: the user stated none here. Skip anything that only says nothing happened or nothing was found, and anything that only matters today. Confidence must be between 0 and 1.';
+  'Extract durable memories from a report the assistant wrote for the user on a schedule. Nobody spoke in it: it holds what the assistant found about their work. Return strict JSON only with key "memories". Keep only facts, decisions and context likely to help future conversations: people and what they own, customers, projects, deadlines, open questions. A decision is one people made, as the report states it; the report\'s own suggestions and recommended next steps are not decisions and are not memories. Never extract how reports, briefs or messages should be written (format, tone, length, sections) and never extract preferences: the user stated none here. Skip anything that only says nothing happened or nothing was found, and anything that only matters today. Confidence must be between 0 and 1.';
 
 /** The report a scheduled run wrote: its last assistant message, alone. */
 export function scheduledReportOf(
