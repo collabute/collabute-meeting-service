@@ -410,9 +410,15 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
   // No inbox in a replay, so a scheduled run can't message anyone.
   service.inboxClient = stub('inboxClient', { isAvailable: () => false });
 
-  // Connection checks that would reach other services.
-  service.checkSlackConnection = resolved({ isConnected: false });
-  service.checkVercelConnection = resolved({ isConnected: false });
+  // Connection checks that would reach other services. They are module
+  // functions (chat-connections.ts) that call these clients, so the clients
+  // answer: nothing connected.
+  service.communicationService = stub('communicationService', {
+    getConnectionStatus: resolved({ isConnected: false }),
+  });
+  service.vercelMcp = stub('vercelMcp', {
+    getConnectionStatus: resolved({ isConnected: false }),
+  });
 
   return service as unknown as ChatService;
 }
