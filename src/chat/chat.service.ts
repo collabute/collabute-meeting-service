@@ -155,12 +155,7 @@ import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import { MemoryWriteGuard, type MemoryIndexNames } from './memory-write-guard';
 import type { EvidenceItem } from './evidence.types';
-import {
-  checkForInjection,
-  shouldBlockInjectionRouting,
-  type InjectionCheckResult,
-} from './injection-guard';
-import { redactPii, redactPiiInUnknown } from './pii-redact';
+import { checkForInjection } from './injection-guard';
 import {
   CONVERSATION_SCOPE_TTL_SECONDS,
   extractScopeTopics,
@@ -181,7 +176,6 @@ import {
   extractAgentMemoriesFromConversation,
   scheduledReportOf,
 } from './agent-memory';
-import type { AgentMemoryUserContext } from './agent-memory.types';
 import {
   authorizeToolAccess,
   type OrganizationToolSettings,
@@ -287,6 +281,15 @@ import {
   parseCodingAgentProvider,
 } from './pending-action.types';
 import { createId } from '@paralleldrive/cuid2';
+import {
+  sanitizePublicUnknown,
+  redactPiiForLogs,
+  sanitizeUnknownForPrompt,
+  redactChannelContextForTelemetry,
+  sanitizeUntrustedText,
+  sanitizePublicOutput,
+  sanitizeMemoryInjectionResponse,
+} from './chat-sanitize';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -682,11 +685,11 @@ function browserHostLabel(raw: string): string | null {
 
 @Injectable()
 export class ChatService {
-  private readonly logger = new Logger(ChatService.name);
+  readonly logger = new Logger(ChatService.name);
 
   constructor(
     private readonly aiService: VercelAiService,
-    private readonly analytics: PosthogAnalyticsService,
+    readonly analytics: PosthogAnalyticsService,
     private readonly calendarService: CalendarSyncService,
     private readonly gmailService: GmailService,
     private readonly meetingsService: MeetingsService,
@@ -1939,11 +1942,11 @@ export class ChatService {
     if (!result || typeof result !== 'object' || Array.isArray(result)) {
       return {
         type: 'unknown',
-        value: this.sanitizePublicUnknown(result),
+        value: sanitizePublicUnknown(this, result),
       };
     }
 
-    const record = this.sanitizePublicUnknown(result) as Record<string, unknown>;
+    const record = sanitizePublicUnknown(this, result) as Record<string, unknown>;
     const resultType = typeof record.type === 'string' ? record.type : 'unknown';
     return {
       ...record,
@@ -1953,34 +1956,7 @@ export class ChatService {
     };
   }
 
-  private logInjectionDetection(
-    result: InjectionCheckResult,
-    source: string,
-    userContext: UserContext,
-    traceId: string,
-  ): void {
-    if (result.detectedPatterns.length === 0) {
-      return;
-    }
-
-    this.logger.warn(
-      `[Chat] Potential prompt injection detected: source=${source}, confidence=${result.confidence.toFixed(2)}, patterns=${result.detectedPatterns.join('|')}`,
-    );
-    this.analytics.captureCustomEvent({
-      event: 'ai_injection_detected',
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      traceId,
-      properties: {
-        source,
-        confidence: result.confidence,
-        detectedPatterns: result.detectedPatterns,
-        blocked: !result.safe,
-      },
-    });
-  }
-
-  private sanitizeUntrustedText(
+  sanitizeUntrustedText(
     value: string,
     options?: {
       source?: string;
@@ -1991,100 +1967,11 @@ export class ChatService {
       userMessage?: boolean;
     },
   ): string {
-    if (!value) return '';
-
-    const result = checkForInjection(value, { userMessage: options?.userMessage });
-    if (result.detectedPatterns.length > 0 && options?.userContext && options.traceId) {
-      this.logInjectionDetection(
-        result,
-        options.source ?? 'untrusted_text',
-        options.userContext,
-        options.traceId,
-      );
-    }
-
-    const cleaned = result.redactedText.trim();
-    if (options?.blockHighConfidence !== false && shouldBlockInjectionRouting(result)) {
-      return '[redacted suspicious content due to prompt-injection risk]';
-    }
-    const piiRedacted = redactPii(cleaned, { keepEmails: true }).redacted.trim();
-    if (options?.blockHighConfidence !== false && result.confidence >= 0.7) {
-      return piiRedacted && piiRedacted !== value.trim()
-        ? piiRedacted
-        : '[redacted suspicious content due to prompt-injection risk]';
-    }
-
-    return piiRedacted;
+    return sanitizeUntrustedText(this, value, options);
   }
 
-  private sanitizePublicOutput(value: string): string {
-    if (!value) return '';
-
-    return value
-      .replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, 'an internal configuration setting')
-      .replace(
-        /\b(?:collabute-)?(?:meeting|communication|task-management|task|gateway|inbox|calendar|(?:context-)?graph)-service\b/gi,
-        'an internal Collabute service',
-      )
-      .replace(/\bservice-to-service\b/gi, 'internal')
-      .replace(/\binternal service(?:s)?\b/gi, 'internal systems');
-  }
-
-  private sanitizePublicUnknown<T>(value: T): T {
-    if (typeof value === 'string') {
-      return this.sanitizePublicOutput(value) as T;
-    }
-    if (Array.isArray(value)) {
-      return value.map((item) => this.sanitizePublicUnknown(item)) as T;
-    }
-    if (value && typeof value === 'object') {
-      const record = value as Record<string, unknown>;
-      return Object.fromEntries(
-        Object.entries(record).map(([key, entryValue]) => [
-          key,
-          this.sanitizePublicUnknown(entryValue),
-        ]),
-      ) as T;
-    }
-    return value;
-  }
-
-  private redactPiiForLogs<T>(value: T): T {
-    return redactPiiInUnknown(value, { keepEmails: false });
-  }
-
-  private sanitizeUnknownForPrompt<T>(
-    value: T,
-    options?: {
-      source?: string;
-      userContext?: UserContext;
-      traceId?: string;
-      blockHighConfidence?: boolean;
-    },
-  ): T {
-    if (typeof value === 'string') {
-      return this.sanitizeUntrustedText(value, options) as T;
-    }
-    if (Array.isArray(value)) {
-      return value.map((item) => this.sanitizeUnknownForPrompt(item, options)) as T;
-    }
-    if (value && typeof value === 'object') {
-      const record = value as Record<string, unknown>;
-      return Object.fromEntries(
-        Object.entries(record).map(([key, entryValue]) => [
-          key,
-          this.sanitizeUnknownForPrompt(entryValue, options),
-        ]),
-      ) as T;
-    }
-    return value;
-  }
-
-  private redactChannelContextForTelemetry(
-    channelContext?: AgentChannelContext,
-  ): Record<string, unknown> | undefined {
-    if (!channelContext) return undefined;
-    return redactPiiInUnknown(channelContext, { keepEmails: false }) as Record<string, unknown>;
+  sanitizePublicOutput(value: string): string {
+    return sanitizePublicOutput(value);
   }
 
   private buildAgentAnalyticsSurface(source: AgentChannelSource): string {
@@ -2141,76 +2028,9 @@ export class ChatService {
     memory: MemoryInjectionResponse,
     userContext: UserContext,
     traceId: string,
-    source = 'gateway_memory',
+    source?: string,
   ): MemoryInjectionResponse {
-    const sanitizedMemories = memory.memories.map((item) => ({
-      ...item,
-      content: this.sanitizeUntrustedText(item.content, {
-        source: `${source}_memory`,
-        userContext,
-        traceId,
-      }),
-    }));
-    const sanitizeIndexField = (value: string): string =>
-      this.sanitizeUntrustedText(value, {
-        source: `${source}_memory_index`,
-        userContext,
-        traceId,
-      });
-    const sanitizedUserContext = memory.userContext
-      ? (this.sanitizeUnknownForPrompt(memory.userContext, {
-          source: `${source}_user_context`,
-          userContext,
-          traceId,
-          blockHighConfidence: false,
-        }) as AgentMemoryUserContext)
-      : null;
-
-    return {
-      ...memory,
-      systemPromptAddendum: this.sanitizeUntrustedText(memory.systemPromptAddendum, {
-        source,
-        userContext,
-        traceId,
-      }),
-      structuredContext: this.sanitizeUnknownForPrompt(memory.structuredContext, {
-        source: `${source}_structured_context`,
-        userContext,
-        traceId,
-      }) as Record<string, unknown>,
-      sources: memory.sources.map((item) =>
-        this.sanitizeUntrustedText(item, {
-          source: `${source}_source`,
-          userContext,
-          traceId,
-          blockHighConfidence: false,
-        }),
-      ),
-      memories: sanitizedMemories,
-      userContext: sanitizedUserContext,
-      ...(memory.memoryIndex
-        ? {
-            memoryIndex: {
-              ...memory.memoryIndex,
-              entries: (memory.memoryIndex.entries ?? []).flatMap((entry) => {
-                // memory_read(name) must find the memory: drop a name sanitizing changes.
-                if (typeof entry?.name !== 'string') return [];
-                const name = sanitizeIndexField(entry.name);
-                if (!name || name !== entry.name) return [];
-                return [
-                  {
-                    name,
-                    type: sanitizeIndexField(entry.type),
-                    description: sanitizeIndexField(entry.description),
-                  },
-                ];
-              }),
-              // Flow builds its own lines from the sanitized entries.
-              text: '',
-            },
-          }
-        : {}),
-    };
+    return sanitizeMemoryInjectionResponse(this, memory, userContext, traceId, source);
   }
 
   private async appendEvidenceItemsToRun(run: Run | null, items: EvidenceItem[]): Promise<void> {
@@ -2744,7 +2564,7 @@ export class ChatService {
     await this.saveConversationHistory(conversationId, history);
 
     this.logger.debug(
-      `Chat request from user ${userContext.userId}: ${this.redactPiiForLogs(durableUserContent.substring(0, 50))}...`,
+      `Chat request from user ${userContext.userId}: ${redactPiiForLogs(durableUserContent.substring(0, 50))}...`,
     );
 
     // Step 3: Build all tools (26 total), then filter by intent
@@ -3606,7 +3426,7 @@ export class ChatService {
             throw error;
           }
           memoryGuard.noteToolOutput(toolName, args, { result: raw });
-          const result = this.sanitizeUnknownForPrompt(raw, {
+          const result = sanitizeUnknownForPrompt(this, raw, {
             source: `tool_result:${toolName}`,
             userContext,
             traceId: trace?.id,
@@ -7268,7 +7088,7 @@ export class ChatService {
   private sanitizeConnectorPreviewArgumentsForModel(output: unknown): unknown {
     const record = connectorPreviewRecord(output);
     if (!record) return output ?? null;
-    return { ...record, arguments: this.sanitizeUnknownForPrompt(record.arguments) };
+    return { ...record, arguments: sanitizeUnknownForPrompt(this, record.arguments) };
   }
 
   /**
@@ -8899,7 +8719,7 @@ export class ChatService {
     // Generate or use existing conversation ID
     const conversationId = existingConversationId || `conv_${crypto.randomUUID()}`;
     const source = requestedSource ?? 'agent';
-    const safeChannelContext = this.redactChannelContextForTelemetry(channelContext);
+    const safeChannelContext = redactChannelContextForTelemetry(channelContext);
 
     // iMessage requests originate outside an authenticated app session. They must
     // carry the canonical RBAC claims resolved by communication-service; never fall
@@ -8961,7 +8781,7 @@ export class ChatService {
     await this.saveConversationHistory(conversationId, fullHistory);
 
     this.logger.debug(
-      `Agent chat from user ${userContext.userId} (${source}): ${this.redactPiiForLogs(safeMessage.substring(0, 50))}...`,
+      `Agent chat from user ${userContext.userId} (${source}): ${redactPiiForLogs(safeMessage.substring(0, 50))}...`,
     );
 
     const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
