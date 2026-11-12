@@ -128,6 +128,13 @@ interface SonioxSession {
   finalAudioProcMs: number;
   frames: BufferedFrame[];
   pending: PendingSegment | null;
+  /**
+   * Id of the line now showing interim text. The final segment that settles
+   * it reuses the id, so clients replace the line in place.
+   */
+  liveLineId: string | null;
+  /** Text and speaker last sent on liveLineId, so unchanged interims aren't resent. */
+  lastInterimKey: string | null;
   recentSegments: RecentSegment[];
   finalTokenKeys: Set<string>;
   speakerIndexes: Map<string, number>;
@@ -400,6 +407,8 @@ export class SonioxRealtimeTranscriptionService
       finalAudioProcMs: 0,
       frames: [],
       pending: null,
+      liveLineId: null,
+      lastInterimKey: null,
       recentSegments: [],
       finalTokenKeys: new Set(),
       speakerIndexes: new Map(),
@@ -559,8 +568,13 @@ export class SonioxRealtimeTranscriptionService
       });
     }
 
+    const interimTokens: SonioxToken[] = [];
     for (const token of response.tokens ?? []) {
-      if (!token.is_final || token.translation_status === 'translation') continue;
+      if (token.translation_status === 'translation') continue;
+      if (!token.is_final) {
+        interimTokens.push(token);
+        continue;
+      }
       if (token.text === '<end>' || token.text === '<fin>') {
         await this.flushPendingSegment(session);
         if (token.text === '<fin>') {
@@ -576,7 +590,71 @@ export class SonioxRealtimeTranscriptionService
       await this.flushPendingSegment(session);
       session.resolveFinished?.();
       session.resolveFinished = null;
+      return;
     }
+    this.emitInterim(session, interimTokens);
+  }
+
+  /**
+   * Shows the words heard so far in the current segment (final tokens not yet
+   * flushed plus Soniox's tentative ones) as one interim line. Never stored.
+   */
+  private emitInterim(session: SonioxSession, interimTokens: SonioxToken[]): void {
+    const tentative = interimTokens
+      .filter((token) => token.text !== '<end>' && token.text !== '<fin>')
+      .map((token) => token.text)
+      .join('');
+    const text = `${session.pending?.text ?? ''}${tentative}`.trim();
+    if (!text) return;
+    const callback = this.callbacks.get(this.captureKey(session.meetingId, session.generation));
+    if (!callback) return;
+
+    const first = session.pending ? null : interimTokens.find((token) => token.text.trim());
+    const toSeconds = (ms: number) =>
+      (session.firstChunkTimeMs + session.connectionBaseAudioMs + ms) / 1000;
+    const lastMs = interimTokens.reduce(
+      (latest, token) => Math.max(latest, token.end_ms ?? token.start_ms ?? 0),
+      0,
+    );
+    const startTime =
+      session.pending?.startTime ?? toSeconds(first?.start_ms ?? first?.end_ms ?? lastMs);
+    const endTime = Math.max(session.pending?.endTime ?? startTime, toSeconds(lastMs), startTime);
+
+    const speaker = session.pending?.speaker ?? this.peekSpeakerLabel(session, first?.speaker);
+    session.liveLineId ??= createId();
+    const key = `${session.liveLineId}\u0000${speaker}\u0000${text}`;
+    if (key === session.lastInterimKey) return;
+    session.lastInterimKey = key;
+    callback({
+      id: session.liveLineId,
+      meetingId: session.meetingId,
+      text,
+      speaker,
+      startTime,
+      endTime,
+      confidence: 0,
+      isFinal: false,
+      source: session.source,
+    });
+  }
+
+  /** Settles an interim line with no text, which clients take as "remove it". */
+  private clearLiveLine(session: SonioxSession): void {
+    const id = session.liveLineId;
+    session.liveLineId = null;
+    if (!id) return;
+    const now = (session.firstChunkTimeMs + session.connectionBaseAudioMs) / 1000;
+    this.callbacks.get(this.captureKey(session.meetingId, session.generation))?.({
+      id,
+      meetingId: session.meetingId,
+      text: '',
+      speaker: session.source === 'microphone' ? 'me' : 'unknown',
+      startTime: now,
+      endTime: now,
+      confidence: 0,
+      isFinal: true,
+      source: session.source,
+    });
   }
 
   private async appendFinalToken(session: SonioxSession, token: SonioxToken): Promise<void> {
@@ -628,9 +706,12 @@ export class SonioxRealtimeTranscriptionService
   private async flushPendingSegment(session: SonioxSession): Promise<void> {
     const segment = session.pending;
     session.pending = null;
-    if (!segment) return;
-    const text = segment.text.trim();
-    if (!text) return;
+    const text = segment?.text.trim();
+    if (!segment || !text) {
+      // Nothing settled, so tentative words shown as interim text were dropped.
+      this.clearLiveLine(session);
+      return;
+    }
     const normalized = this.normalize(text);
     if (
       session.recentSegments.some(
@@ -643,6 +724,7 @@ export class SonioxRealtimeTranscriptionService
       this.capture(session.meetingId, 'soniox_replay_duplicate_suppressed', {
         source: session.source,
       });
+      this.clearLiveLine(session);
       return;
     }
     session.recentSegments.push({
@@ -654,7 +736,7 @@ export class SonioxRealtimeTranscriptionService
 
     const language = this.dominantLanguage(segment.languages);
     const payload: RealtimeTranscriptPayload = {
-      id: createId(),
+      id: session.liveLineId ?? createId(),
       meetingId: session.meetingId,
       text,
       speaker: segment.speaker,
@@ -665,6 +747,7 @@ export class SonioxRealtimeTranscriptionService
       isFinal: true,
       source: session.source,
     };
+    session.liveLineId = null;
     const speakerDisplayName = await this.browserSpeakerAttribution?.resolveDisplayName({
       meetingId: session.meetingId,
       startTime: payload.startTime,
@@ -707,6 +790,17 @@ export class SonioxRealtimeTranscriptionService
     const mode = this.getMeetingMode(session.meetingId, session.generation);
     if (session.source === 'microphone' && mode !== 'MEETING_ROOM') return 'me';
     return rawSpeaker ? `${session.connectionEpoch}:${rawSpeaker}` : 'room';
+  }
+
+  /** The label a voice already has, without giving a new voice a number. */
+  private peekSpeakerLabel(session: SonioxSession, rawSpeaker?: string): SpeakerLabel {
+    const mode = this.getMeetingMode(session.meetingId, session.generation);
+    if (session.source === 'microphone' && mode !== 'MEETING_ROOM') return 'me';
+    const index = rawSpeaker
+      ? session.speakerIndexes.get(`${session.connectionEpoch}:${rawSpeaker}`)
+      : undefined;
+    if (index !== undefined) return `them-${index}`;
+    return mode === 'MEETING_ROOM' ? 'room' : 'unknown';
   }
 
   private resolveSpeakerLabel(session: SonioxSession, rawSpeaker?: string): SpeakerLabel {
