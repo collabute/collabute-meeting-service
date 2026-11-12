@@ -53,7 +53,6 @@ import {
   type ChatMessageInput,
   type ChatStreamEvent,
   type UserContext,
-  type MessagePart,
   type ChatIntent,
   type AgentChannelSource,
   type AgentChannelContext,
@@ -83,7 +82,6 @@ import { CORE_MEMORY_HEADING } from './core-system-prompt';
 import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import type { EvidenceItem } from './evidence.types';
-import { checkForInjection } from './injection-guard';
 import { type ConversationSummary } from './conversation-summary';
 import {
   type AgentMemoryExtractionKind,
@@ -209,7 +207,6 @@ import { buildDynamicToolingContext, buildCapabilityIndex } from './chat-dynamic
 import {
   buildDocumentExcerptsPromptSection,
   buildConversationArtifactsPromptSection,
-  buildAttachedDocumentsNote,
   buildSystemPromptSections,
   buildCoreSystemPrompt,
   buildSystemPrompt,
@@ -234,9 +231,17 @@ import {
   isHomeChatDeleted,
   type ConversationMessage,
 } from './chat-conversation-history';
-
-/** What the injection guard's full rules find in a text. */
-const inspectWithFullRules = (text: string) => checkForInjection(text);
+import {
+  describeUntrustedChatInput,
+  buildChatToolSessionContext,
+  extractTextFromInput,
+  extractPastedTextSources,
+  extractNonPastedTextFromInput,
+  buildDurableUserContent,
+  buildMultimodalContent,
+  buildFinalUserMessageContent,
+  inspectWithFullRules,
+} from './chat-input-content';
 
 /** Tool steps a background job's round may take; chat routes allow far fewer. */
 const BACKGROUND_JOB_MAX_STEPS = 20;
@@ -323,8 +328,6 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'requestDisambiguation',
   'resolveDisambiguationSelection',
 ]);
-
-const MAX_EXTRACTED_FILE_TEXT_CHARS = 100_000;
 const MAX_EVIDENCE_PROMPT_TOKENS = 1_200;
 
 @Injectable()
@@ -337,7 +340,7 @@ export class ChatService {
     readonly calendarService: CalendarSyncService,
     readonly gmailService: GmailService,
     readonly meetingsService: MeetingsService,
-    private readonly fileProcessing: FileProcessingService,
+    readonly fileProcessing: FileProcessingService,
     readonly redis: RedisService,
     readonly transcriptStore: TranscriptStoreService,
     readonly communicationService: CommunicationServiceClient,
@@ -814,7 +817,7 @@ export class ChatService {
       replayOptions?.backgroundJobId || replayOptions?.unattended || replayOptions?.replayOfRunId,
     );
     const untrustedInput =
-      [this.describeUntrustedChatInput(input, pastedTexts), replayOptions?.untrustedInput]
+      [describeUntrustedChatInput(input, pastedTexts), replayOptions?.untrustedInput]
         .filter(Boolean)
         .join(', ') || null;
     // Jobs and scheduled runs report back to the inbox; in a live chat (typed
@@ -831,7 +834,7 @@ export class ChatService {
       ? macAgentsPrompt(await this.agentJobs.listForUser(userContext.userId, 10).catch(() => []))
       : null;
     const toolSessionContext: ChatToolSessionContext = {
-      ...this.buildChatToolSessionContext(
+      ...buildChatToolSessionContext(
         input,
         conversationScope,
         pastedTexts,
@@ -1108,7 +1111,7 @@ export class ChatService {
           })
         : null;
     const executionSessionContext: ChatToolSessionContext = {
-      ...this.buildChatToolSessionContext(
+      ...buildChatToolSessionContext(
         input,
         conversationScope,
         pastedTexts,
@@ -2638,37 +2641,6 @@ export class ChatService {
     return buildFolderInstructionsPromptSection(this, userContext, items, traceId);
   }
 
-  /**
-   * What outside content a chat turn's input carries besides the user's own
-   * words (saved documents, attached files, pasted text), or null when none.
-   * Such a turn can't change what Flow remembers without asking the user.
-   */
-  private describeUntrustedChatInput(
-    input: ChatMessageInput,
-    pastedTexts: ChatToolSessionContext['pastedTexts'],
-  ): string | null {
-    const sources: string[] = [];
-    if (input.documents?.length) sources.push('documents');
-    if (input.parts?.some((part) => part.type === 'file')) sources.push('attached files');
-    if (pastedTexts?.length) sources.push('pasted text');
-    return sources.length > 0 ? sources.join(', ') : null;
-  }
-
-  private buildChatToolSessionContext(
-    input: ChatMessageInput,
-    conversationScope: ConversationScopeMemory,
-    pastedTexts: ChatToolSessionContext['pastedTexts'],
-    userMessage?: string,
-  ): ChatToolSessionContext {
-    return {
-      meetingId: input.meetingId,
-      scheduleId: input.scheduleId,
-      posthogProjectId: conversationScope.posthog?.projectId,
-      pastedTexts,
-      userMessage,
-    };
-  }
-
   private appendConversationSummaryToSystemPrompt(
     basePrompt: string,
     summary: ConversationSummary | null,
@@ -2840,71 +2812,18 @@ export class ChatService {
     return toValidDate(value);
   }
 
-  /**
-   * Extract text content from input (either from message field or text parts)
-   */
-  private extractTextFromInput(input: ChatMessageInput): string {
-    // If message field is provided, use it
-    if (input.message && input.message.trim()) {
-      return input.message;
-    }
-
-    // Otherwise, extract from text parts
-    if (input.parts) {
-      const textParts = input.parts
-        .filter((p): p is MessagePart & { type: 'text' } => p.type === 'text')
-        .map((p) => p.text);
-      return textParts.join('\n');
-    }
-
-    return '';
-  }
-
-  private parsePastedTextPart(text: string): { label: string; text: string } | null {
-    const webMatch = text.match(/^\[pasted_text label="([^"]*)"\]\n([\s\S]*)\n\[\/pasted_text\]$/);
-    const desktopMatch = text.match(
-      /^\[pasted_text:\s*([^\]\r\n]+)\]\n([\s\S]*)\n\[\/pasted_text\]$/,
-    );
-    const match = webMatch ?? desktopMatch;
-    if (!match?.[2]?.trim()) return null;
-    return {
-      label: (match[1]?.trim() || 'Pasted text').slice(0, 300),
-      text: match[2],
-    };
+  extractTextFromInput(input: ChatMessageInput): string {
+    return extractTextFromInput(input);
   }
 
   private extractPastedTextSources(
     input: ChatMessageInput,
   ): Array<{ index: number; label: string; text: string }> {
-    const sources: Array<{ index: number; label: string; text: string }> = [];
-    for (const part of input.parts ?? []) {
-      if (part.type !== 'text') continue;
-      const parsed = this.parsePastedTextPart(part.text);
-      if (!parsed) continue;
-      sources.push({
-        index: sources.length,
-        label: parsed.label,
-        text: parsed.text,
-      });
-    }
-    return sources;
+    return extractPastedTextSources(input);
   }
 
-  private stripAssistantHintBlocks(text: string): string {
-    return text.replace(/\[assistant_hint\][\s\S]*?\[\/assistant_hint\]/gi, '').trim();
-  }
-
-  private extractNonPastedTextFromInput(input: ChatMessageInput): string {
-    const text = input.message?.trim()
-      ? input.message
-      : (input.parts ?? [])
-          .filter(
-            (part): part is MessagePart & { type: 'text' } =>
-              part.type === 'text' && this.parsePastedTextPart(part.text) === null,
-          )
-          .map((part) => part.text)
-          .join('\n');
-    return this.stripAssistantHintBlocks(text);
+  extractNonPastedTextFromInput(input: ChatMessageInput): string {
+    return extractNonPastedTextFromInput(input);
   }
 
   private buildDurableUserContent(
@@ -2912,26 +2831,12 @@ export class ChatService {
     fullText: string,
     pastedTexts: Array<{ label: string; text: string }>,
   ): string {
-    if (pastedTexts.length === 0) return fullText;
-    const instruction =
-      this.extractNonPastedTextFromInput(input).trim() ||
-      'Use the attached pasted text as my request and context.';
-    const attachmentSummary = pastedTexts
-      .map(
-        (source, index) =>
-          `[Pasted text ${index + 1}: "${source.label}", ${source.text.length} characters]`,
-      )
-      .join('\n');
-    return `${instruction}\n\n${attachmentSummary}`;
+    return buildDurableUserContent(this, input, fullText, pastedTexts);
   }
 
-  /**
-   * Build multimodal content for AI SDK from message parts
-   * Returns string for text-only messages, or array of content parts for multimodal
-   */
-  private async buildMultimodalContent(
+  buildMultimodalContent(
     input: ChatMessageInput,
-    messageKind: ChatMessageKind = 'guarded',
+    messageKind?: ChatMessageKind,
   ): Promise<
     | string
     | Array<
@@ -2940,71 +2845,13 @@ export class ChatService {
         | { type: 'file'; data: string; mediaType: string }
       >
   > {
-    // If no parts, return the message string directly
-    // The message is cleaned by kind (chat-message-cleaning.ts). Text parts
-    // are pasted-text cards and what the app attached: in a typed turn they
-    // get the rules for a user's message, otherwise the full rules.
-    const cleanMessage = (text: string) =>
-      cleanChatMessage(
-        text,
-        messageKind,
-        (piece, userMessage) => this.sanitizeUntrustedText(piece, { userMessage }),
-        inspectWithFullRules,
-      );
-    const cleanPart = (text: string) =>
-      this.sanitizeUntrustedText(text, { userMessage: messageKind === 'chat' });
-    if (!input.parts || input.parts.length === 0) {
-      return cleanMessage(input.message || '');
-    }
-
-    // Check if there are any file parts
-    const hasFiles = input.parts.some((p) => p.type === 'file');
-
-    // If no files, just return text content
-    if (!hasFiles) {
-      return input.message?.trim()
-        ? cleanMessage(input.message)
-        : cleanPart(this.extractTextFromInput(input));
-    }
-
-    // Build multimodal content array
-    const contentParts: Array<
-      | { type: 'text'; text: string }
-      | { type: 'image'; image: string }
-      | { type: 'file'; data: string; mediaType: string }
-    > = [];
-
-    for (const part of input.parts) {
-      if (part.type === 'text') {
-        contentParts.push({ type: 'text', text: cleanPart(part.text) });
-      } else if (part.type === 'file') {
-        if (part.mediaType.startsWith('image/')) {
-          contentParts.push({
-            type: 'file',
-            data: part.url,
-            mediaType: 'image'
-          });
-        } else {
-          const extractedFileText = await this.buildTextPartFromFile(part);
-          if (extractedFileText) {
-            contentParts.push(extractedFileText);
-          }
-        }
-      }
-    }
-
-    // If message field is also provided, prepend it as text
-    if (input.message && input.message.trim()) {
-      contentParts.unshift({ type: 'text', text: cleanMessage(input.message) });
-    }
-
-    return contentParts;
+    return buildMultimodalContent(this, input, messageKind);
   }
 
-  private async buildFinalUserMessageContent(
+  private buildFinalUserMessageContent(
     input: ChatMessageInput,
     resolvedText: string,
-    messageKind: ChatMessageKind = 'guarded',
+    messageKind?: ChatMessageKind,
   ): Promise<
     | string
     | Array<
@@ -3014,81 +2861,7 @@ export class ChatService {
       >
     | null
   > {
-    const normalizedInput: ChatMessageInput = {
-      ...input,
-      message: input.parts?.length && !input.message ? undefined : resolvedText,
-    };
-    const content = await this.buildMultimodalContent(normalizedInput, messageKind);
-    const attachedNote = buildAttachedDocumentsNote(input.documents);
-
-    if (typeof content === 'string') {
-      if (!content.trim()) return null;
-      return attachedNote ? `${content}\n\n${attachedNote}` : content;
-    }
-
-    if (!Array.isArray(content) || content.length === 0) {
-      return null;
-    }
-
-    const hasNonEmptyText = content.some(
-      (part) => part.type === 'text' && part.text.trim().length > 0,
-    );
-
-    if (!hasNonEmptyText) {
-      content.unshift({ type: 'text', text: resolvedText.trim() });
-    }
-    if (attachedNote) {
-      content.push({ type: 'text', text: attachedNote });
-    }
-
-    const finalHasText = content.some(
-      (part) => part.type === 'text' && part.text.trim().length > 0,
-    );
-    return finalHasText ? content : null;
-  }
-
-  private async buildTextPartFromFile(
-    part: Extract<MessagePart, { type: 'file' }>,
-  ): Promise<{ type: 'text'; text: string } | null> {
-    const label = part.filename?.trim() || part.mediaType;
-    const buffer = this.decodeDataUrl(part.url);
-
-    if (buffer && this.fileProcessing.isSupportedFileType(part.mediaType)) {
-      const extracted = await this.fileProcessing.extractText(
-        buffer,
-        part.mediaType,
-        part.filename,
-      );
-      const trimmed = extracted.text.trim();
-
-      if (trimmed) {
-        const safeText =
-          trimmed.length > MAX_EXTRACTED_FILE_TEXT_CHARS
-            ? `${trimmed.slice(0, MAX_EXTRACTED_FILE_TEXT_CHARS)}\n\n[... content truncated — file too large to include in full]`
-            : trimmed;
-
-        return {
-          type: 'text',
-          text: this.sanitizeUntrustedText(`Attached file: ${label}\n\n${safeText}`),
-        };
-      }
-    }
-
-    return {
-      type: 'text',
-      text: this.sanitizeUntrustedText(
-        `Attached file: ${label}\n\n[This file could not be read as inline text, so please ask the user for a different format if you need to inspect its contents.]`,
-      ),
-    };
-  }
-
-  private decodeDataUrl(dataUrl: string): Buffer | null {
-    const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-    if (!match) {
-      return null;
-    }
-
-    return Buffer.from(match[2], 'base64');
+    return buildFinalUserMessageContent(this, input, resolvedText, messageKind);
   }
 
   async listHomeChatSessions(
