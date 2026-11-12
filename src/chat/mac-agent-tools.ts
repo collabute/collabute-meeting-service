@@ -72,7 +72,8 @@ export function macAgentsPrompt(recentJobs: AgentJobRecord[], now = Date.now()):
             })`,
         )
         .join('; ')}.`,
-      'What the user says about that work is about this run, not a new job: "tell it…", "also…", "use X instead" go to steerAgentJob; a yes or no to its question goes to answerAgentJob; "stop" or "cancel" to stopAgentJob; "how\'s it going" to checkAgentJob.',
+      'What the user says about that work is about this run, not a new job: "tell it…", "also…", "use X instead" go to steerAgentJob; a yes or no to its question goes to answerAgentJob; ending the whole run ("stop it", "cancel that", "never mind the import") goes to stopAgentJob; "how\'s it going" to checkAgentJob.',
+      'A correction is steering, even when it says "stop": "stop the search, opus 5.5 is the model", "stop looking in Drive", "no, not that file". Send it with steerAgentJob, with what the agent got wrong, what is meant, and that it should carry on with the original task. Answering a question it asked is answerAgentJob only for a yes or no the user actually gave.',
     );
   } else {
     lines.push(
@@ -331,7 +332,8 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
     steerAgentJob: {
       description:
         'Tells the coding agent working on the Mac something new while it runs ("add a test too", "use the ' +
-        'other API", "don\'t touch the config"). Not for yes/no answers to its questions.',
+        'other API", "don\'t touch the config"), including corrections ("stop searching for that folder, ' +
+        'it\'s the model name"). Not for yes/no answers to its questions.',
       inputSchema: z.object({
         message: z
           .string()
@@ -372,7 +374,9 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
     },
 
     stopAgentJob: {
-      description: 'Stops the coding agent working on the Mac.',
+      description:
+        'Ends the run of the agent working on the Mac. Only when the user wants the whole run ended. ' +
+        '"Stop doing X" or a correction of what it is doing goes to steerAgentJob instead.',
       inputSchema: z.object({ jobId: jobIdField }),
       execute: async (args: unknown) => {
         const { jobId } = (args ?? {}) as { jobId?: string };

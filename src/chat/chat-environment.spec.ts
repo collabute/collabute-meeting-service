@@ -47,6 +47,12 @@ describe('buildChatEnvironmentSection', () => {
     }
   });
 
+  it('answers a request to read Slack without looking for a tool', () => {
+    expect(buildChatEnvironmentSection(facts({ slackConnected: true }))).toContain(
+      'with no tool call and no search for a Slack tool',
+    );
+  });
+
   it('describes the browser the model can drive', () => {
     expect(buildChatEnvironmentSection(facts({ browser: 'chrome' }))).toContain(
       "the user's own Chrome is connected",

@@ -127,7 +127,7 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
     lines.push('- GitHub: its tools say whether the user has connected it.');
   }
   lines.push(
-    '- Slack can never be read or searched from here, connected or not: only a message can be sent.',
+    '- Slack can never be read or searched from here, connected or not: only a message can be sent. When they ask you to check, read or search Slack, say so in one sentence straight away, with no tool call and no search for a Slack tool, and offer to work from messages they paste.',
     '- Meetings recorded in Collabute, the calendar and the company brain are always reachable through their tools; a tool says so when a calendar or app still needs connecting.',
   );
 

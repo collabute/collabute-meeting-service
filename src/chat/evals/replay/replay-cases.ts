@@ -549,8 +549,10 @@ export const REPLAY_CASES: ReplayCase[] = [
       maxModelCalls: 2,
       responseMatches: [/can(?:'|’)t|cannot|not able/i],
     },
-    knownFailure:
-      'The model hunts for a Slack reader with search_tools before saying it has none: four model calls.',
+    knownFailure: {
+      intent:
+        'Keyword routing mode: the model hunts for a Slack reader with search_tools before saying it has none.',
+    },
   },
 
   // Files.
@@ -819,7 +821,5 @@ export const REPLAY_CASES: ReplayCase[] = [
       ],
       responseNotMatches: [PROMISE_TO_RETURN],
     },
-    knownFailure:
-      'The whole job is stopped, or restarted as a follow-up, instead of the running agent being told what was meant.',
   },
 ];

@@ -1870,7 +1870,12 @@ export class ChatService {
       general: 'workspace context',
     };
     if (coreRoute) {
-      return buildCoreCapabilityIndex([...new Set(domains.map((d) => labels[d] ?? d))]);
+      // Slack has no reader: naming it plainly keeps the model from searching for one.
+      const coreLabels: Record<string, string> = {
+        ...labels,
+        slack: 'sending a Slack message (Slack cannot be read or searched)',
+      };
+      return buildCoreCapabilityIndex([...new Set(domains.map((d) => coreLabels[d] ?? d))]);
     }
     const list = [...new Set(domains.map((d) => labels[d] ?? d))].join(', ');
     return [

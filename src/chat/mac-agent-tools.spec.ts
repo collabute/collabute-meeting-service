@@ -175,6 +175,13 @@ describe('macAgentsPrompt', () => {
     expect(prompt).not.toContain('jobId cloud');
     expect(prompt).toContain('steerAgentJob');
   });
+
+  it('sends a correction that says "stop" to the running agent, not to stopAgentJob', () => {
+    const prompt = macAgentsPrompt([record({ id: 'job-1', status: 'running', title: 'Install' })]);
+    expect(prompt).toContain('A correction is steering, even when it says "stop"');
+    expect(prompt).toContain('carry on with the original task');
+    expect(prompt).not.toContain('"stop" or "cancel" to stopAgentJob');
+  });
 });
 
 describe('answerAgentJob', () => {
