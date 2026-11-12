@@ -278,7 +278,13 @@ describe('SonioxRealtimeTranscriptionService WebSocket protocol', () => {
 
     try {
       await service.processAudioChunk(audioChunk());
-      await waitFor(() => expect(callback).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(callback).toHaveBeenCalledTimes(3));
+      // The tentative token is shown live after the settled lines, never stored.
+      expect(callback).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({ text: 'draft', isFinal: false, speaker: 'them-0' }),
+      );
+      expect(transcriptStore.appendChunk).toHaveBeenCalledTimes(2);
 
       const config = received[0]?.value as Record<string, unknown>;
       expect(received[0]?.binary).toBe(false);
@@ -675,6 +681,61 @@ describe('SonioxRealtimeTranscriptionService WebSocket protocol', () => {
 
       expect(connectionCount).toBe(2);
       await service.closeAllSessions('meeting-1', 2);
+    } finally {
+      await service.onModuleDestroy();
+      await stopServer(fixture.server, fixture.sockets);
+    }
+  });
+});
+
+describe('SonioxRealtimeTranscriptionService interim lines', () => {
+  it('shows words as they come on one line, and the settled segment replaces it', async () => {
+    const responses = [
+      [{ text: ' Hel', is_final: false, start_ms: 0, end_ms: 50 }],
+      [
+        { text: ' Hello', is_final: true, start_ms: 0, end_ms: 100 },
+        { text: ' wor', is_final: false, start_ms: 100, end_ms: 150 },
+      ],
+      [
+        { text: ' world', is_final: true, start_ms: 100, end_ms: 200 },
+        { text: '<end>', is_final: true },
+      ],
+      [{ text: ' um', is_final: false, start_ms: 300, end_ms: 350 }],
+      [{ text: '<end>', is_final: true }],
+    ];
+    const fixture = await startServer((socket) => {
+      socket.on('message', (data, isBinary) => {
+        if (!isBinary) {
+          const text = data.toString();
+          if (text === '') socket.send(JSON.stringify({ finished: true }));
+          else if (text.includes('finalize'))
+            socket.send(JSON.stringify({ tokens: [{ text: '<fin>', is_final: true }] }));
+          return;
+        }
+        if ((data as Buffer).length === 0) {
+          socket.send(JSON.stringify({ finished: true }));
+          return;
+        }
+        for (const tokens of responses.splice(0)) socket.send(JSON.stringify({ tokens }));
+      });
+    });
+    const { service, transcriptStore } = createService(fixture.url);
+    const callback = jest.fn();
+    service.registerCallback('meeting-1', callback, 2, async () => true);
+    try {
+      await service.processAudioChunk(audioChunk());
+      await waitFor(() => expect(callback).toHaveBeenCalledTimes(5));
+      const sent = callback.mock.calls.map(([payload]) => payload);
+      expect(sent.map((p) => [p.text, p.isFinal])).toEqual([
+        ['Hel', false],
+        ['Hello wor', false],
+        ['Hello world', true],
+        ['um', false],
+        ['', true],
+      ]);
+      expect(new Set(sent.slice(0, 3).map((p) => p.id)).size).toBe(1);
+      expect(sent[4].id).toBe(sent[3].id);
+      expect(transcriptStore.appendChunk).toHaveBeenCalledTimes(1);
     } finally {
       await service.onModuleDestroy();
       await stopServer(fixture.server, fixture.sockets);

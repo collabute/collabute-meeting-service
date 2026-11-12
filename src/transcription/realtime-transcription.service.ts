@@ -46,6 +46,11 @@ interface LiveSession {
   roomSpeakerIndexes: Map<number, number>;
   /** 16 kHz samples sent on this socket; Deepgram's result times count from these. */
   samplesSent: number;
+  /**
+   * Id of the line now showing interim text. Interim updates and the final
+   * that settles them share it, so clients replace the line in place.
+   */
+  liveLineId: string | null;
 }
 
 type TranscriptCallback = (payload: RealtimeTranscriptPayload) => void;
@@ -377,6 +382,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         processingTail: Promise.resolve(),
         roomSpeakerIndexes: new Map(),
         samplesSent: 0,
+        liveLineId: null,
       };
 
       this.setupConnectionHandlers(session);
@@ -425,7 +431,11 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
           }
 
           const alternative = data.channel?.alternatives?.[0];
-          if (!alternative?.transcript) {
+          const isFinal = data.is_final ?? false;
+          if (!alternative?.transcript?.trim()) {
+            // A final with no words settles audio an interim already showed
+            // (noise read as a word, say). Clear that line on the client.
+            if (isFinal && session.liveLineId) this.clearLiveLine(session);
             return;
           }
 
@@ -433,7 +443,6 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
           const startTime = words[0]?.start ?? 0;
           const endTime = words[words.length - 1]?.end ?? startTime;
           const mode = this.getMeetingMode(meetingId, session.generation);
-          const isFinal = data.is_final ?? false;
           const splitGroups = isFinal ? splitConsecutiveDiarizedWords(words) : [];
           const units =
             splitGroups.length > 0
@@ -451,14 +460,26 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
             this.logger.debug(`[Deepgram] Interim (${source}): "${alternative.transcript}"`);
           }
 
+          // The words this result covers were shown as interim text under
+          // liveLineId. A final reuses that id for its first line, so the
+          // client swaps the interim for it, and the next interim starts a
+          // new line.
+          let lineId = session.liveLineId ?? createId();
+          if (isFinal) session.liveLineId = null;
+          else session.liveLineId = lineId;
+
           for (const unit of units) {
+            if (isFinal && !unit.text.trim()) continue;
             let speaker: SpeakerLabel = 'unknown';
             if (mode === 'MEETING_ROOM' && source === 'microphone') {
-              // Interim results are never shown, so only final ones take a voice number.
-              const index =
-                isFinal && unit.speaker !== undefined
+              // Only final results take a new voice number; an interim shows
+              // the number its voice already has, or 'room' until it has one.
+              let index: number | null = null;
+              if (unit.speaker !== undefined) {
+                index = isFinal
                   ? await this.roomSpeakerIndex(session, unit.speaker)
-                  : null;
+                  : (session.roomSpeakerIndexes.get(unit.speaker) ?? null);
+              }
               speaker = index !== null ? `them-${index}` : 'room';
             } else if (source === 'microphone') {
               speaker = 'me';
@@ -466,7 +487,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
               speaker = `them-${unit.speaker}`;
             }
             const payload: RealtimeTranscriptPayload = {
-              id: createId(),
+              id: lineId,
               meetingId,
               text: unit.text,
               speaker,
@@ -488,7 +509,13 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
               payload.speakerDisplayName = speakerDisplayName;
             }
 
-            if (!isFinal || !unit.text.trim()) continue;
+            lineId = createId();
+            const callback = this.callbacks.get(this.getCaptureKey(meetingId, session.generation));
+            if (!isFinal) {
+              // Interim text goes to clients only; it is never stored.
+              callback?.(payload);
+              continue;
+            }
             this.logger.log(
               `[Deepgram] Final transcript (${source}/${speaker}): "${unit.text}" [confidence: ${(alternative.confidence ?? 0).toFixed(2)}]`,
             );
@@ -499,10 +526,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
               textLength: unit.text.length,
               textPreview: unit.text.slice(0, 200),
             });
-            const callback = this.callbacks.get(this.getCaptureKey(meetingId, session.generation));
-            if (callback) {
-              callback(payload);
-            }
+            callback?.(payload);
 
             this.trackTranscriptStore(
               meetingId,
@@ -537,6 +561,28 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       this.captureDeepgramEvent(meetingId, 'deepgram_session_closed', {
         source,
       });
+    });
+  }
+
+  /**
+   * Settles the interim line with no text, which clients take as "remove it".
+   * Nothing is stored.
+   */
+  private clearLiveLine(session: LiveSession): void {
+    const id = session.liveLineId;
+    session.liveLineId = null;
+    if (!id) return;
+    const now = (session.startTime ?? Date.now()) / 1000;
+    this.callbacks.get(this.getCaptureKey(session.meetingId, session.generation))?.({
+      id,
+      meetingId: session.meetingId,
+      text: '',
+      speaker: session.source === 'microphone' ? 'me' : 'unknown',
+      startTime: now,
+      endTime: now,
+      confidence: 0,
+      isFinal: true,
+      source: session.source,
     });
   }
 
