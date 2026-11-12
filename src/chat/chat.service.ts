@@ -36,8 +36,6 @@ import {
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
 import { ActionDispatcherService } from '../meetings/services/action-dispatcher.service';
-import { mapSearchMeetingToArtifact } from './map-search-meeting-artifact';
-import type { MeetingViewerContext } from '../meetings/services/meeting-access.service';
 import { RedisService } from '../redis';
 import { TranscriptStoreService } from '../transcript-store';
 import { MeetingPrepReportService, type MeetingPrepReportView } from '../briefing';
@@ -325,6 +323,15 @@ import {
   executePainPointTool,
   executeFeatureRequestTool,
 } from './chat-product-insights-tools';
+import {
+  executeCalendarTool,
+  executeMeetingsTool,
+  executeMeetingSummaryTool,
+  executeSearchMeetingsTool,
+  toMeetingViewerContext,
+  executeCalendarDateTool,
+  executeMeetingTranscriptTool,
+} from './chat-read-tools';
 
 interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -704,12 +711,12 @@ export class ChatService {
   constructor(
     private readonly aiService: VercelAiService,
     readonly analytics: PosthogAnalyticsService,
-    private readonly calendarService: CalendarSyncService,
-    private readonly gmailService: GmailService,
-    private readonly meetingsService: MeetingsService,
+    readonly calendarService: CalendarSyncService,
+    readonly gmailService: GmailService,
+    readonly meetingsService: MeetingsService,
     private readonly fileProcessing: FileProcessingService,
     private readonly redis: RedisService,
-    private readonly transcriptStore: TranscriptStoreService,
+    readonly transcriptStore: TranscriptStoreService,
     readonly communicationService: CommunicationServiceClient,
     private readonly gatewayMemory: GatewayMemoryClient,
     private readonly scheduleClient: GatewayScheduleClient,
@@ -935,15 +942,6 @@ export class ChatService {
       default:
         return 'confirmAction';
     }
-  }
-
-  private toMeetingViewerContext(userContext: UserContext): MeetingViewerContext {
-    return {
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      email: userContext.userEmail,
-      role: null,
-    };
   }
 
   private buildStepEvent(step: StreamStepInfo): ChatStreamEvent {
@@ -3707,7 +3705,7 @@ export class ChatService {
           const { hoursAhead } = args as { hoursAhead: number };
           const cacheKey = `tool:calendar:upcoming:${userContext.userId}:${hoursAhead}`;
           return this.getCachedOrExecute(cacheKey, 60, () =>
-            this.executeCalendarTool(userContext, hoursAhead),
+            executeCalendarTool(this, userContext, hoursAhead),
           );
         }),
       },
@@ -3737,7 +3735,7 @@ export class ChatService {
           const { limit } = args as { limit: number };
           const cacheKey = `tool:meetings:recent:${userContext.userId}:${limit}`;
           return this.getCachedOrExecute(cacheKey, 120, () =>
-            this.executeMeetingsTool(userContext, limit),
+            executeMeetingsTool(this, userContext, limit),
           );
         }),
       },
@@ -3775,7 +3773,7 @@ export class ChatService {
           }
           const cacheKey = `tool:meeting:summary:${userContext.userId}:${meetingId || 'recent'}`;
           const result = await this.getCachedOrExecute(cacheKey, 300, () =>
-            this.executeMeetingSummaryTool(userContext, meetingId),
+            executeMeetingSummaryTool(this, userContext, meetingId),
           );
           return omitUnrelatedMeetingBrief(
             result,
@@ -3816,7 +3814,7 @@ export class ChatService {
         }),
         execute: wrapWithSpan('searchMeetings', async (args: unknown) => {
           const { query, limit } = args as { query: string; limit: number };
-          return this.executeSearchMeetingsTool(userContext, query, limit);
+          return executeSearchMeetingsTool(this, userContext, query, limit);
         }),
       },
 
@@ -4866,490 +4864,12 @@ export class ChatService {
     return this.filterAuthorizedTools(tools, userContext, authorizationSettings);
   }
 
-  /**
-   * Execute calendar tool - fetches upcoming events
-   */
-  private async executeCalendarTool(userContext: UserContext, hoursAhead: unknown) {
-    const validHours =
-      typeof hoursAhead === 'number' && !isNaN(hoursAhead) && hoursAhead > 0
-        ? Math.min(hoursAhead, 168)
-        : 48;
-
-    try {
-      let syncError: string | null = null;
-      try {
-        const syncResult = await this.calendarService.syncUserCalendar(
-          userContext.userId,
-          userContext.organizationId,
-        );
-
-        if (syncResult.errors.length > 0) {
-          syncError = syncResult.errors.join('; ');
-          this.logger.warn(`Calendar sync had errors: ${syncError}`);
-        }
-      } catch (err) {
-        syncError = err instanceof Error ? err.message : 'Sync failed';
-        this.logger.warn(`Calendar sync failed: ${syncError}`);
-      }
-
-      if (syncError) {
-        const notConnectedErrors = ['No valid access token', 'not_installed', 'not_connected'];
-        const isNotConnected = notConnectedErrors.some((e) => syncError!.includes(e));
-
-        if (isNotConnected) {
-          this.logger.debug('Calendar not connected, returning early');
-          return createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
-        }
-      }
-
-      let events = await this.calendarService.getUpcomingEvents(
-        userContext.userId,
-        validHours * 60,
-      );
-
-      if (events.length === 0 && this.isCalendarAccessUnavailableError(syncError ?? '')) {
-        return this.createCalendarAccessUnavailableResponse();
-      }
-
-      if (events.length === 0) {
-        this.logger.debug('No events found, forcing full sync');
-        await this.calendarService.forceFullSync(userContext.userId);
-        const syncResult = await this.calendarService.syncUserCalendar(
-          userContext.userId,
-          userContext.organizationId,
-        );
-        const retrySyncError = syncResult.errors.join('; ');
-        if (this.isCalendarAccessUnavailableError(retrySyncError)) {
-          return this.createCalendarAccessUnavailableResponse();
-        }
-        events = await this.calendarService.getUpcomingEvents(userContext.userId, validHours * 60);
-      }
-
-      const toValidDate = this.toValidDate;
-      const serializedEvents = events
-        .map((e) => {
-          const startTime = toValidDate(e.startTime);
-          const endTime = toValidDate(e.endTime);
-          if (!startTime || !endTime) {
-            this.logger.warn(`Skipping event ${e.id} with invalid date`);
-            return null;
-          }
-          return {
-            id: e.id,
-            provider: e.provider,
-            title: e.title,
-            startTime: startTime.toISOString(),
-            endTime: endTime.toISOString(),
-            meetingUrl: e.meetingUrl || null,
-            sourceUrl: e.sourceUrl || null,
-            attendeeCount: e.attendees?.length || 0,
-          };
-        })
-        .filter((e): e is NonNullable<typeof e> => e !== null);
-
-      return {
-        type: 'calendar_events',
-        events: serializedEvents,
-      };
-    } catch (error) {
-      this.logger.error(`Calendar tool error: ${error}`);
-      const message = error instanceof Error ? error.message : String(error);
-      if (this.isCalendarNotConnectedError(message)) {
-        return createNotConnectedResponse('getUpcomingCalendarEvents', 'CALENDAR');
-      }
-      if (this.isCalendarAccessUnavailableError(message)) {
-        return this.createCalendarAccessUnavailableResponse();
-      }
-      return {
-        type: 'calendar_events',
-        events: [],
-        error: 'Failed to fetch calendar events. Please try again.',
-      };
-    }
+  private executeCalendarDateTool(userContext: UserContext, dateStr?: string) {
+    return executeCalendarDateTool(this, userContext, dateStr);
   }
 
-  /**
-   * Parse relative date strings (today, tomorrow, yesterday) or ISO dates
-   */
-  private parseRelativeDate(dateStr?: string): Date | undefined {
-    if (!dateStr) return undefined;
-
-    const normalized = dateStr.toLowerCase().trim();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    switch (normalized) {
-      case 'today':
-        return today;
-      case 'tomorrow':
-        return new Date(today.getTime() + 24 * 60 * 60 * 1000);
-      case 'yesterday':
-        return new Date(today.getTime() - 24 * 60 * 60 * 1000);
-      default: {
-        const parsed = new Date(dateStr);
-        return isNaN(parsed.getTime()) ? undefined : parsed;
-      }
-    }
-  }
-
-  private isCalendarNotConnectedError(message: string): boolean {
-    return ['No valid access token', 'not_installed', 'not_connected'].some((needle) =>
-      message.includes(needle),
-    );
-  }
-
-  private isCalendarAccessUnavailableError(message: string): boolean {
-    return message.includes('calendar_unavailable');
-  }
-
-  private createCalendarAccessUnavailableResponse() {
-    return {
-      type: 'calendar_events',
-      events: [],
-      error: 'OUTLOOK_CALENDAR_ACCESS_UNAVAILABLE',
-      message:
-        'Outlook is connected, but Microsoft denied calendar access. Reconnect with the Microsoft account that owns the calendar.',
-    };
-  }
-
-  /**
-   * Execute calendar date tool - fetches events for a specific date (past + future)
-   */
-  private async executeCalendarDateTool(userContext: UserContext, dateStr?: string) {
-    try {
-      const date = this.parseRelativeDate(dateStr);
-
-      if (dateStr && !date) {
-        return {
-          type: 'calendar_events',
-          events: [],
-          error:
-            'Invalid date format. Use YYYY-MM-DD or relative terms (today, tomorrow, yesterday).',
-        };
-      }
-
-      let syncError: string | null = null;
-      try {
-        const syncResult = await this.calendarService.syncUserCalendar(
-          userContext.userId,
-          userContext.organizationId,
-        );
-        if (syncResult.errors.length > 0) {
-          syncError = syncResult.errors.join('; ');
-          this.logger.warn(`Calendar date sync had errors: ${syncError}`);
-        }
-      } catch (err) {
-        syncError = err instanceof Error ? err.message : 'Sync failed';
-        this.logger.warn(`Calendar date sync failed: ${syncError}`);
-      }
-
-      if (syncError && this.isCalendarNotConnectedError(syncError)) {
-        return createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
-      }
-
-      let events = await this.calendarService.getEventsForDate(userContext.userId, date);
-      if (events.length === 0 && this.isCalendarAccessUnavailableError(syncError ?? '')) {
-        return this.createCalendarAccessUnavailableResponse();
-      }
-
-      if (events.length === 0) {
-        await this.calendarService.forceFullSync(userContext.userId);
-        const syncResult = await this.calendarService.syncUserCalendar(
-          userContext.userId,
-          userContext.organizationId,
-        );
-        const retrySyncError = syncResult.errors.join('; ');
-        if (this.isCalendarAccessUnavailableError(retrySyncError)) {
-          return this.createCalendarAccessUnavailableResponse();
-        }
-        events = await this.calendarService.getEventsForDate(userContext.userId, date);
-      }
-
-      const toValidDate = (value: unknown): Date | null => {
-        if (!value) return null;
-        const d = value instanceof Date ? value : new Date(value as string);
-        return isNaN(d.getTime()) ? null : d;
-      };
-
-      const targetDate = date ?? new Date();
-      const serializedEvents = events
-        .map((e) => {
-          const startTime = toValidDate(e.startTime);
-          const endTime = toValidDate(e.endTime);
-          if (!startTime || !endTime) {
-            this.logger.warn(`Skipping event ${e.id} with invalid date`);
-            return null;
-          }
-          return {
-            id: e.id,
-            provider: e.provider,
-            title: e.title,
-            startTime: startTime.toISOString(),
-            endTime: endTime.toISOString(),
-            meetingUrl: e.meetingUrl || null,
-            sourceUrl: e.sourceUrl || null,
-            attendeeCount: e.attendees?.length || 0,
-          };
-        })
-        .filter((e): e is NonNullable<typeof e> => e !== null);
-
-      return {
-        type: 'calendar_events',
-        date: targetDate.toISOString().split('T')[0],
-        events: serializedEvents,
-      };
-    } catch (error) {
-      this.logger.error(`Calendar date tool error: ${error}`);
-      const message = error instanceof Error ? error.message : String(error);
-      if (this.isCalendarNotConnectedError(message)) {
-        return createNotConnectedResponse('getCalendarEventsForDate', 'CALENDAR');
-      }
-      if (this.isCalendarAccessUnavailableError(message)) {
-        return this.createCalendarAccessUnavailableResponse();
-      }
-      return {
-        type: 'calendar_events',
-        events: [],
-        error: 'Failed to fetch calendar events. Please try again.',
-      };
-    }
-  }
-
-  /**
-   * Execute meetings tool - fetches recent meetings
-   */
-  private async executeMeetingsTool(userContext: UserContext, limit: number) {
-    try {
-      const result = await this.meetingsService.findAll(this.toMeetingViewerContext(userContext), {
-        page: 1,
-        limit,
-      });
-
-      const safeISOString = (date: Date | null | undefined): string | null => {
-        if (!date || !(date instanceof Date) || isNaN(date.getTime())) {
-          return null;
-        }
-        return date.toISOString();
-      };
-
-      return {
-        type: 'meetings',
-        meetings: result.meetings.map((m) => ({
-          id: m.id,
-          title: m.title || 'Untitled Meeting',
-          status: m.status,
-          actualStart: safeISOString(m.actualStart),
-          scheduledStart: safeISOString(m.scheduledStart),
-          createdAt: safeISOString(m.createdAt) || new Date().toISOString(),
-          participantCount: m.participantCount || 0,
-          hasTranscription: m.hasTranscription || false,
-        })),
-      };
-    } catch (error) {
-      this.logger.error(`Meetings tool error: ${error}`);
-      return {
-        type: 'meetings',
-        meetings: [],
-        error: 'Failed to fetch meetings',
-      };
-    }
-  }
-
-  /**
-   * Execute meeting summary tool - fetches meeting details with summary
-   */
-  private async executeMeetingSummaryTool(userContext: UserContext, meetingId?: string) {
-    const safeISOString = (date: Date | null | undefined): string | null => {
-      if (!date || !(date instanceof Date) || isNaN(date.getTime())) {
-        return null;
-      }
-      return date.toISOString();
-    };
-
-    try {
-      let targetMeetingId = meetingId;
-
-      if (!targetMeetingId) {
-        const result = await this.meetingsService.findAll(
-          this.toMeetingViewerContext(userContext),
-          {
-            page: 1,
-            limit: 1,
-          },
-        );
-
-        if (result.meetings.length === 0) {
-          return {
-            type: 'meeting_summary',
-            meeting: null,
-            error: 'No meetings found',
-          };
-        }
-
-        targetMeetingId = result.meetings[0].id;
-      }
-
-      const meeting = await this.meetingsService.findById(
-        targetMeetingId,
-        this.toMeetingViewerContext(userContext),
-      );
-
-      return {
-        type: 'meeting_summary',
-        meeting: {
-          id: meeting.id,
-          title: meeting.title || 'Untitled Meeting',
-          status: meeting.status,
-          actualStart: safeISOString(meeting.actualStart),
-          scheduledStart: safeISOString(meeting.scheduledStart),
-          createdAt: safeISOString(meeting.createdAt) || new Date().toISOString(),
-          participantCount: meeting.participants.length,
-          hasTranscription: meeting.hasTranscription,
-          brief: meeting.brief,
-        },
-      };
-    } catch (error) {
-      this.logger.error(`Meeting summary tool error: ${error}`);
-      return {
-        type: 'meeting_summary',
-        meeting: null,
-        error: 'Failed to fetch meeting details',
-      };
-    }
-  }
-
-  /**
-   * Execute meeting transcript tool — returns the meeting's full transcript
-   * (timestamps stripped). Capped to keep tool-result size bounded; the LLM
-   * is informed when truncation occurs and can re-request a different scope.
-   */
-  private async executeMeetingTranscriptTool(userContext: UserContext, meetingId?: string) {
-    const MAX_TRANSCRIPT_CHARS = 60_000;
-
-    if (!meetingId) {
-      return {
-        type: 'meeting_transcript',
-        meeting: null,
-        error:
-          'No meetingId provided and no current-meeting scope is set. Ask the user which meeting they mean, or call searchMeetings/getRecentMeetings first.',
-      };
-    }
-
-    try {
-      // Authorize the user can read this meeting before pulling the transcript.
-      const meeting = await this.meetingsService.findById(
-        meetingId,
-        this.toMeetingViewerContext(userContext),
-      );
-
-      const transcript = await this.transcriptStore.getTranscriptForAi(meetingId);
-
-      if (!transcript) {
-        return {
-          type: 'meeting_transcript',
-          meeting: {
-            id: meeting.id,
-            title: meeting.title || 'Untitled Meeting',
-          },
-          transcript: null,
-          truncated: false,
-          error: 'No transcript is available for this meeting yet.',
-        };
-      }
-
-      const truncated = transcript.length > MAX_TRANSCRIPT_CHARS;
-      // When truncating prefer the tail (closing remarks usually carry decisions
-      // and action items). Caller is told it was truncated.
-      const text = truncated ? transcript.slice(-MAX_TRANSCRIPT_CHARS) : transcript;
-
-      return {
-        type: 'meeting_transcript',
-        meeting: {
-          id: meeting.id,
-          title: meeting.title || 'Untitled Meeting',
-        },
-        transcript: text,
-        truncated,
-        totalLength: transcript.length,
-      };
-    } catch (error) {
-      this.logger.error(`Meeting transcript tool error: ${error}`);
-      return {
-        type: 'meeting_transcript',
-        meeting: null,
-        error: 'Failed to fetch meeting transcript',
-      };
-    }
-  }
-
-  /**
-   * Execute search meetings tool - searches meetings by title keyword
-   */
-  private async executeSearchMeetingsTool(userContext: UserContext, query: string, limit: number) {
-    try {
-      const result = await this.meetingsService.search(
-        this.toMeetingViewerContext(userContext),
-        query,
-        limit,
-      );
-
-      return {
-        type: 'meeting_search',
-        query,
-        meetings: result.map((meeting) => mapSearchMeetingToArtifact(meeting)),
-        total: result.length,
-      };
-    } catch (error) {
-      this.logger.error(`Search meetings tool error: ${error}`);
-      return {
-        type: 'meeting_search',
-        query,
-        meetings: [],
-        total: 0,
-        error: 'Failed to search meetings',
-      };
-    }
-  }
-
-  /**
-   * Execute Gmail tool - searches emails
-   */
-  private async executeGmailTool(userContext: UserContext, query: string, maxResults: number) {
-    const connectionStatus = await checkGmailConnection(this, userContext.userId);
-    if (!connectionStatus.isConnected) {
-      return createNotConnectedResponse('emails', 'GMAIL');
-    }
-
-    try {
-      const result = await this.gmailService.searchEmails(userContext.userId, query, maxResults);
-
-      if (result.messages.length === 0) {
-        return {
-          type: 'emails',
-          emails: [],
-          query,
-          message: 'No emails found matching your search.',
-        };
-      }
-
-      return {
-        type: 'emails',
-        emails: result.messages.map((m) => ({
-          subject: m.subject,
-          from: m.from,
-          date: m.date.toISOString(),
-          snippet: m.snippet,
-        })),
-        resultCount: result.resultSizeEstimate,
-      };
-    } catch (error) {
-      this.logger.error(`Gmail tool error: ${error}`);
-      return {
-        type: 'emails',
-        emails: [],
-        error: 'Failed to search emails. Please try again.',
-      };
-    }
+  private executeMeetingTranscriptTool(userContext: UserContext, meetingId?: string) {
+    return executeMeetingTranscriptTool(this, userContext, meetingId);
   }
 
   private async executePrepareCreateCalendarEvent(
@@ -7037,7 +6557,7 @@ export class ChatService {
   ): Promise<{ id: string; title: string } | null> {
     if (!meetingActionId) return null;
     const handoff = await this.actionDispatcher.findFlowTaskHandoff(
-      this.toMeetingViewerContext(userContext),
+      toMeetingViewerContext(userContext),
       meetingActionId,
     );
     if (!handoff) {
@@ -7061,7 +6581,7 @@ export class ChatService {
   ): Promise<void> {
     try {
       const marked = await this.actionDispatcher.markTaskFiledThroughFlow(
-        this.toMeetingViewerContext(userContext),
+        toMeetingViewerContext(userContext),
         meetingActionId,
         connectorResult,
       );
@@ -11016,7 +10536,7 @@ ${excerpts.join('\n')}`;
     };
   }
 
-  private toValidDate(value: unknown): Date | null {
+  toValidDate(value: unknown): Date | null {
     return toValidDate(value);
   }
 
