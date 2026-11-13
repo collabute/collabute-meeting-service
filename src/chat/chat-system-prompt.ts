@@ -138,6 +138,11 @@ export function buildSystemPromptSections(tools: Record<string, ToolDefinition>)
       '- For current external information outside the workspace (news, docs, prices, library versions): use webSearch, then fetchWebPage to read a specific result.',
     );
   }
+  if (toolNames.includes('lookupPerson')) {
+    toolGuidance.push(
+      "- For who someone is or how to reach them: findPeople to identify them, lookupPerson for their work email and profiles; webSearch and fetchWebPage for an organization's contact page.",
+    );
+  }
   // Workspace context (memories, preferences, company brain) is loaded before
   // the model runs and is already in this prompt, so there's no tool round for it.
   toolGuidance.splice(

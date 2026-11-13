@@ -150,10 +150,13 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
   'getRecentMeetings',
   'getMeetingSummary',
   'searchMeetings',
-  // Web search is read-only and needs no integration connection; the tools only
-  // exist when TAVILY_API_KEY is configured (WebSearchClient gates availability).
+  // Web lookups are read-only and need no integration connection; the tools only
+  // exist when CONTEXT_DEV_API_KEY or TAVILY_API_KEY is configured (WebSearchClient
+  // gates availability; the people lookups need Context.dev).
   'webSearch',
   'fetchWebPage',
+  'findPeople',
+  'lookupPerson',
   // Tool-discovery meta-tools (progressive disclosure). They only surface/activate
   // tools that already passed authorization, so they are always safe to expose.
   'search_tools',

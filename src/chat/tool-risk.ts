@@ -103,6 +103,8 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   // Web search (read-only, no integration required)
   webSearch: 'read',
   fetchWebPage: 'read',
+  findPeople: 'read',
+  lookupPerson: 'read',
 
   // What Flow remembers about the user (gateway memory.* MCP tools). Writes run
   // without prepare + confirm, behind the per-turn guard in memory-write-guard.ts.
