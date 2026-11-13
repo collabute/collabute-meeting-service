@@ -48,9 +48,15 @@ export const ClientEvents = {
   SPEECH_INPUT_STOP: 'speech-input:stop',
 } as const;
 
+/** Join capability: the client renders interim lines and empty "clear" finals. */
+export const TRANSCRIPT_INTERIM_CAPABILITY = 'transcript-interim';
+
 // Event payload schemas
 export const MeetingJoinSchema = z.object({
   meetingId: z.string(),
+  /** Optional client metadata; a malformed value is ignored rather than failing the join. */
+  capabilities: z.array(z.string().max(64)).max(16).optional().catch(undefined),
+  appVersion: z.string().max(64).optional().catch(undefined),
 });
 
 export const MeetingLeaveSchema = z.object({
