@@ -352,7 +352,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareUpdateNotionPage',
     'confirmAction',
   ],
-  web: ['webSearch', 'fetchWebPage'],
+  web: ['webSearch', 'fetchWebPage', 'findPeople', 'lookupPerson'],
   // Only registered when the desktop sends clientCapabilities.browser. The
   // context tools answer form questions between snapshot and fill.
   browser: [

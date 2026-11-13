@@ -111,6 +111,8 @@ export function getToolProgressLabel(
     webSearch: 'Searching the web',
     createArtifact: 'Creating your file',
     fetchWebPage: 'Reading web page',
+    findPeople: 'Looking up people',
+    lookupPerson: 'Looking up contact details',
     browserListTabs: 'Checking browser tabs',
     browserOpen: 'Opening page',
     browserSnapshot: 'Reading the page',

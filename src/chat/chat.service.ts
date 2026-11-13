@@ -1745,6 +1745,10 @@ export class ChatService {
       'gmailGetMessage',
       'gmailGetThread',
       'gmailGetAttachment',
+      'webSearch',
+      'fetchWebPage',
+      'findPeople',
+      'lookupPerson',
     ] as const;
     const out: Record<string, ToolDefinition> = {};
     for (const k of keys) {
