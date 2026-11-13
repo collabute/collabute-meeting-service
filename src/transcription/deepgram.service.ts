@@ -121,17 +121,23 @@ export class DeepgramService {
     this.logger.log('Starting Deepgram URL transcription with diarization');
 
     try {
-      const response = await this.client.listen.v1.media.transcribeUrl({
-        url: audioUrl,
-        model: 'nova-3',
-        language: options?.language ?? 'multi',
-        smart_format: true,
-        ...DEEPGRAM_PRERECORDED_DIARIZATION,
-        punctuate: true,
-        utterances: true,
-        // Keep customer meeting audio out of Deepgram's Model Improvement Program.
-        mip_opt_out: true,
-      });
+      const response = await this.client.listen.v1.media.transcribeUrl(
+        {
+          url: audioUrl,
+          model: 'nova-3',
+          language: options?.language ?? 'multi',
+          smart_format: true,
+          ...DEEPGRAM_PRERECORDED_DIARIZATION,
+          punctuate: true,
+          utterances: true,
+          // Keep customer meeting audio out of Deepgram's Model Improvement Program.
+          mip_opt_out: true,
+        },
+        {
+          ...(options?.timeoutSeconds ? { timeoutInSeconds: options.timeoutSeconds } : {}),
+          ...(options?.abortSignal ? { abortSignal: options.abortSignal } : {}),
+        },
+      );
 
       return this.parseResponse(response as DeepgramResponse);
     } catch (error) {

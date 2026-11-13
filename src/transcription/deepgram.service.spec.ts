@@ -81,6 +81,28 @@ describe('DeepgramService', () => {
         diarize_model: 'latest',
         mip_opt_out: true,
       }),
+      {},
     );
+  });
+
+  it('passes the timeout and abort signal to URL transcription', async () => {
+    mockTranscribeUrl.mockResolvedValue({
+      results: {
+        channels: [{ alternatives: [{ transcript: '', words: [] }] }],
+      },
+      metadata: { duration: 0 },
+    });
+    const abort = new AbortController();
+
+    const service = new DeepgramService(configMock as never);
+    await service.transcribeUrl('https://example.com/audio.wav', {
+      timeoutSeconds: 150,
+      abortSignal: abort.signal,
+    });
+
+    expect(mockTranscribeUrl).toHaveBeenCalledWith(expect.anything(), {
+      timeoutInSeconds: 150,
+      abortSignal: abort.signal,
+    });
   });
 });

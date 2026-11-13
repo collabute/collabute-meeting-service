@@ -23,6 +23,8 @@ function setup(flag = 'true', storageEnabled = true) {
     ]),
     getObject: jest.fn(),
     deletePrefix: jest.fn(async () => 2),
+    putObjectInParts: jest.fn(async () => undefined),
+    presignGetUrl: jest.fn(async (key: string) => `https://s3.example/${key}?signed`),
   } as unknown as RoomAudioStorageService;
   const config = { get: () => flag } as unknown as ConfigService;
   return { recorder: new RoomAudioRecorderService(config, storage), puts, storage };
@@ -85,6 +87,92 @@ describe('RoomAudioRecorderService', () => {
     const { recorder, storage } = setup();
     await recorder.deleteAll('m1');
     expect(storage.deletePrefix).toHaveBeenCalledWith('room-audio/m1/');
+  });
+
+  it('stores the whole-meeting WAV under the meeting prefix, out of the segment list', async () => {
+    const { recorder, storage } = setup();
+    const wav = (async function* () {
+      yield Buffer.alloc(44);
+    })();
+    const signal = new AbortController().signal;
+
+    const url = await recorder.storeRecording('m1', wav, signal);
+
+    expect(storage.putObjectInParts).toHaveBeenCalledWith(
+      'room-audio/m1/recording.wav',
+      wav,
+      'audio/wav',
+      signal,
+    );
+    expect(storage.presignGetUrl).toHaveBeenCalledWith('room-audio/m1/recording.wav', 300);
+    expect(url).toBe('https://s3.example/room-audio/m1/recording.wav?signed');
+    expect(RoomAudioRecorderService.parseKey('room-audio/m1/recording.wav')).toBeNull();
+  });
+});
+
+describe('RoomAudioRecorderService open segments', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('uploads the open segment once audio stops for 10 s, then forgets it', async () => {
+    const { recorder, puts } = setup();
+    recorder.append('m1', 1_000_000, pcm(1000));
+    await jest.advanceTimersByTimeAsync(9_000);
+    recorder.append('m1', 1_001_000, pcm(1000));
+    await jest.advanceTimersByTimeAsync(9_000);
+    expect(puts).toHaveLength(0);
+
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(puts).toHaveLength(1);
+    expect(puts[0]!.bytes).toBe(64_000);
+
+    await recorder.flush('m1');
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(puts).toHaveLength(1);
+  });
+
+  it('never uploads a flushed segment again when its idle time passes', async () => {
+    const { recorder, puts } = setup();
+    recorder.append('m1', 1_000_000, pcm(1000));
+    await recorder.flush('m1');
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(puts).toHaveLength(1);
+  });
+
+  it('drops the open segment without uploading it when the meeting is deleted', async () => {
+    const { recorder, puts } = setup();
+    recorder.append('m1', 1_000_000, pcm(1000));
+    await recorder.deleteAll('m1');
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(puts).toHaveLength(0);
+  });
+
+  it('uploads every open segment on shutdown and waits for the uploads', async () => {
+    const { recorder, puts } = setup();
+    recorder.append('m1', 1_000_000, pcm(500));
+    recorder.append('m2', 2_000_000, pcm(500));
+
+    await recorder.onModuleDestroy();
+
+    expect(puts.map((put) => put.key.split('/')[1])).toEqual(['m1', 'm2']);
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(puts).toHaveLength(2);
+  });
+
+  it('stops waiting for uploads on shutdown after 5 s', async () => {
+    const { recorder, storage } = setup();
+    (storage.putObject as jest.Mock).mockImplementation(() => new Promise(() => undefined));
+    recorder.append('m1', 1_000_000, pcm(500));
+
+    let done = false;
+    const shutdown = recorder.onModuleDestroy().then(() => {
+      done = true;
+    });
+    await jest.advanceTimersByTimeAsync(4_900);
+    expect(done).toBe(false);
+    await jest.advanceTimersByTimeAsync(100);
+    await shutdown;
+    expect(done).toBe(true);
   });
 });
 

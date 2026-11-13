@@ -1,12 +1,21 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  type CompletedPart,
+  CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
+  UploadPartCommand,
 } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+/** Size of each part of a multipart upload but the last; S3's minimum is 5 MiB. */
+const UPLOAD_PART_BYTES = 8 * 1024 * 1024;
 
 /**
  * S3 storage for the temporary copy of meeting-room audio. It lives in the
@@ -52,6 +61,69 @@ export class RoomAudioStorageService {
     await this.client().send(
       new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: body, ContentType: contentType }),
     );
+  }
+
+  /**
+   * Stores `chunks` as one object with a multipart upload, holding at most
+   * one part in memory. A failed upload is aborted so no parts are left behind.
+   */
+  async putObjectInParts(
+    key: string,
+    chunks: AsyncIterable<Buffer>,
+    contentType: string,
+    abortSignal?: AbortSignal,
+  ): Promise<void> {
+    const client = this.client();
+    const target = { Bucket: this.bucket, Key: key };
+    const { UploadId } = await client.send(
+      new CreateMultipartUploadCommand({ ...target, ContentType: contentType }),
+      { abortSignal },
+    );
+    if (!UploadId) throw new Error('S3 did not start the multipart upload');
+    const parts: CompletedPart[] = [];
+    const uploadPart = async (body: Buffer): Promise<void> => {
+      const PartNumber = parts.length + 1;
+      const { ETag } = await client.send(
+        new UploadPartCommand({ ...target, UploadId, PartNumber, Body: body }),
+        { abortSignal },
+      );
+      parts.push({ ETag, PartNumber });
+    };
+    try {
+      let pending: Buffer[] = [];
+      let pendingBytes = 0;
+      for await (const chunk of chunks) {
+        pending.push(chunk);
+        pendingBytes += chunk.length;
+        if (pendingBytes < UPLOAD_PART_BYTES) continue;
+        await uploadPart(Buffer.concat(pending, pendingBytes));
+        pending = [];
+        pendingBytes = 0;
+      }
+      if (pendingBytes > 0 || parts.length === 0) {
+        await uploadPart(Buffer.concat(pending, pendingBytes));
+      }
+      await client.send(
+        new CompleteMultipartUploadCommand({
+          ...target,
+          UploadId,
+          MultipartUpload: { Parts: parts },
+        }),
+        { abortSignal },
+      );
+    } catch (error) {
+      await client
+        .send(new AbortMultipartUploadCommand({ ...target, UploadId }))
+        .catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /** A URL anyone holding it can read the object from until it expires. */
+  async presignGetUrl(key: string, expiresInSeconds: number): Promise<string> {
+    return getSignedUrl(this.client(), new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
+      expiresIn: expiresInSeconds,
+    });
   }
 
   async listObjects(prefix: string): Promise<Array<{ key: string; size: number }>> {
