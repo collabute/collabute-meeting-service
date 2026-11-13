@@ -105,8 +105,10 @@ async function startServer(
 }
 
 function createService(url: string) {
+  let roomSpeakers = 0;
   const transcriptStore = {
     appendChunk: jest.fn().mockResolvedValue(undefined),
+    nextRoomSpeakerIndex: jest.fn(async (): Promise<number | null> => roomSpeakers++),
   };
   const analytics = {
     isEnabled: jest.fn().mockReturnValue(false),
@@ -681,6 +683,113 @@ describe('SonioxRealtimeTranscriptionService WebSocket protocol', () => {
 
       expect(connectionCount).toBe(2);
       await service.closeAllSessions('meeting-1', 2);
+    } finally {
+      await service.onModuleDestroy();
+      await stopServer(fixture.server, fixture.sockets);
+    }
+  });
+});
+
+describe('SonioxRealtimeTranscriptionService meeting-room voice numbers', () => {
+  /** Replies to the first audio frame with `segments`, each a run of final tokens ended by <end>. */
+  async function startRoomServer(segments: Array<Array<{ text: string; speaker?: string }>>) {
+    return startServer((socket) => {
+      socket.on('message', (data, isBinary) => {
+        if (!isBinary) {
+          const text = data.toString();
+          if (text === '') socket.send(JSON.stringify({ finished: true }));
+          else if (text.includes('finalize'))
+            socket.send(JSON.stringify({ tokens: [{ text: '<fin>', is_final: true }] }));
+          return;
+        }
+        if ((data as Buffer).length === 0) {
+          socket.send(JSON.stringify({ finished: true }));
+          return;
+        }
+        let ms = 0;
+        for (const tokens of segments.splice(0)) {
+          const finals = tokens.map((token) => {
+            ms += 100;
+            return { ...token, start_ms: ms - 100, end_ms: ms, is_final: true };
+          });
+          socket.send(JSON.stringify({ tokens: [...finals, { text: '<end>', is_final: true }] }));
+        }
+      });
+    });
+  }
+
+  it('numbers room voices from the shared counter and keeps results in order', async () => {
+    const fixture = await startRoomServer([
+      [{ text: ' one', speaker: '1' }],
+      [{ text: ' two', speaker: '2' }],
+      [
+        { text: ' three', speaker: '1' },
+        { text: ' more', speaker: '1' },
+      ],
+    ]);
+    const { service, transcriptStore } = createService(fixture.url);
+    // Another instance already numbered voices 0-4 in this meeting, and the
+    // first lookup is slow: later segments must still wait their turn.
+    let next = 5;
+    transcriptStore.nextRoomSpeakerIndex.mockImplementation(async () => {
+      const index = next++;
+      if (index === 5) await new Promise((resolve) => setTimeout(resolve, 50));
+      return index;
+    });
+    const callback = jest.fn();
+    service.registerCallback('meeting-1', callback, 2, async () => true);
+    service.setMeetingMode('meeting-1', 'MEETING_ROOM', 2);
+
+    try {
+      await service.processAudioChunk(audioChunk({ source: 'microphone' }));
+      await waitFor(() => expect(callback).toHaveBeenCalledTimes(3));
+      expect(callback.mock.calls.map(([payload]) => [payload.text, payload.speaker])).toEqual([
+        ['one', 'them-5'],
+        ['two', 'them-6'],
+        ['three more', 'them-5'],
+      ]);
+      expect(transcriptStore.nextRoomSpeakerIndex).toHaveBeenCalledTimes(2);
+      expect(transcriptStore.nextRoomSpeakerIndex).toHaveBeenCalledWith('meeting-1');
+    } finally {
+      await service.onModuleDestroy();
+      await stopServer(fixture.server, fixture.sockets);
+    }
+  });
+
+  it('leaves a room voice unlabeled while the shared counter cannot answer', async () => {
+    const fixture = await startRoomServer([
+      [{ text: ' one', speaker: '1' }],
+      [{ text: ' two', speaker: '1' }],
+    ]);
+    const { service, transcriptStore } = createService(fixture.url);
+    transcriptStore.nextRoomSpeakerIndex
+      .mockImplementationOnce(async () => null)
+      .mockImplementationOnce(async () => 3);
+    const callback = jest.fn();
+    service.registerCallback('meeting-1', callback, 2, async () => true);
+    service.setMeetingMode('meeting-1', 'MEETING_ROOM', 2);
+
+    try {
+      await service.processAudioChunk(audioChunk({ source: 'microphone' }));
+      await waitFor(() => expect(callback).toHaveBeenCalledTimes(2));
+      expect(callback.mock.calls.map(([payload]) => payload.speaker)).toEqual(['room', 'them-3']);
+    } finally {
+      await service.onModuleDestroy();
+      await stopServer(fixture.server, fixture.sockets);
+    }
+  });
+
+  it('keeps numbering other voices locally', async () => {
+    const fixture = await startRoomServer([[{ text: ' hi', speaker: '1' }]]);
+    const { service, transcriptStore } = createService(fixture.url);
+    const callback = jest.fn();
+    service.registerCallback('meeting-1', callback, 2, async () => true);
+
+    try {
+      await service.processAudioChunk(audioChunk({ source: 'system' }));
+      await waitFor(() => expect(callback).toHaveBeenCalledTimes(1));
+      expect(callback.mock.calls[0]?.[0].speaker).toBe('them-0');
+      expect(transcriptStore.nextRoomSpeakerIndex).not.toHaveBeenCalled();
     } finally {
       await service.onModuleDestroy();
       await stopServer(fixture.server, fixture.sockets);

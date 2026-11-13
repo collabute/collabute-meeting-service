@@ -17,8 +17,8 @@ function setup(nextIndex: () => Promise<number | null>) {
   const service = new RealtimeTranscriptionService(
     config,
     store,
-    { capture: jest.fn() } as never,
-    { emit: jest.fn() } as never,
+    { isEnabled: () => false, captureEvent: jest.fn() } as never,
+    { info: jest.fn(), error: jest.fn() } as never,
     undefined,
     recorder,
   ) as any;
@@ -39,6 +39,8 @@ function session(overrides: Record<string, unknown> = {}) {
 }
 
 describe('RealtimeTranscriptionService meeting-room handling', () => {
+  afterEach(() => jest.useRealTimers());
+
   it('numbers room voices from the shared counter, so a new socket never reuses a label', async () => {
     let next = 0;
     const { service, store } = setup(async () => next++);
@@ -66,6 +68,48 @@ describe('RealtimeTranscriptionService meeting-room handling', () => {
     service.keepRoomAudio(session({ samplesSent: 16_000 * 5 }), chunk, pcm);
 
     expect(recorder.append).toHaveBeenCalledWith('m1', 1_005_000, pcm);
+  });
+
+  it('stores the kept room audio when the microphone socket closes, however it closed', () => {
+    const { service, recorder } = setup(async () => 0);
+    const handlers: Record<string, () => void> = {};
+    const connection = { on: (event: string, handler: () => void) => (handlers[event] = handler) };
+
+    service.setupConnectionHandlers(session({ connection, processingTail: Promise.resolve() }));
+    handlers.close!();
+
+    expect(recorder.flush).toHaveBeenCalledWith('m1');
+  });
+
+  it('stores no room audio when a system socket closes', () => {
+    const { service, recorder } = setup(async () => 0);
+    const handlers: Record<string, () => void> = {};
+    const connection = { on: (event: string, handler: () => void) => (handlers[event] = handler) };
+
+    service.setupConnectionHandlers(
+      session({ source: 'system', connection, processingTail: Promise.resolve() }),
+    );
+    handlers.close!();
+
+    expect(recorder.flush).not.toHaveBeenCalled();
+  });
+
+  it('stores the kept room audio when closing the microphone session fails', async () => {
+    // The close waiter's own timeout stays pending after the failure.
+    jest.useFakeTimers();
+    const { service, recorder } = setup(async () => 0);
+    const connection = {
+      sendCloseStream: () => {
+        throw new Error('socket gone');
+      },
+      close: jest.fn(),
+    };
+    service.sessions.set('m1:g0:microphone', session({ connection, liveLineId: null }));
+
+    await service.gracefullyCloseSession('m1', 'microphone', 0);
+
+    expect(connection.close).toHaveBeenCalled();
+    expect(recorder.flush).toHaveBeenCalledWith('m1');
   });
 
   it('keeps no audio for standard meetings, system audio or Persian sessions', () => {

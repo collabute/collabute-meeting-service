@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RoomAudioStorageService } from './room-audio-storage.service';
 
@@ -9,6 +9,12 @@ export const ROOM_AUDIO_BYTES_PER_SECOND = ROOM_AUDIO_SAMPLE_RATE * 2;
 const SEGMENT_MAX_MS = 60_000;
 /** Rounding slack when deciding whether audio follows on from the open segment. */
 const CONTINUOUS_TOLERANCE_MS = 5;
+/** Upload the open segment once no audio has been added for this long. */
+const IDLE_FLUSH_MS = 10_000;
+/** Longest shutdown waits for the last uploads. */
+const SHUTDOWN_FLUSH_TIMEOUT_MS = 5_000;
+/** How long the whole-meeting recording URL handed to the speaker pass stays valid. */
+const RECORDING_URL_TTL_SECONDS = 5 * 60;
 
 interface OpenSegment {
   /** Transcript-timeline time (epoch ms) of the segment's first sample. */
@@ -16,6 +22,8 @@ interface OpenSegment {
   /** Transcript-timeline time (epoch ms) just after the last sample. */
   endMs: number;
   parts: Buffer[];
+  /** Uploads the segment once audio stops arriving, wherever the live session ended. */
+  idleTimer: NodeJS.Timeout;
 }
 
 export interface RoomAudioSegmentRef {
@@ -33,7 +41,7 @@ export interface RoomAudioSegmentRef {
  * transcript is saved.
  */
 @Injectable()
-export class RoomAudioRecorderService {
+export class RoomAudioRecorderService implements OnModuleDestroy {
   private readonly logger = new Logger(RoomAudioRecorderService.name);
   private readonly enabled: boolean;
   private readonly segments = new Map<string, OpenSegment>();
@@ -48,6 +56,21 @@ export class RoomAudioRecorderService {
     if (this.enabled) {
       this.logger.log('Meeting-room audio relabeling enabled');
     }
+  }
+
+  /** Uploads every open segment and waits a bounded time for the uploads to finish. */
+  async onModuleDestroy(): Promise<void> {
+    for (const [meetingId, segment] of [...this.segments]) this.upload(meetingId, segment);
+    const pending = [...this.uploads.values()].flatMap((uploads) => [...uploads]);
+    if (pending.length === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SHUTDOWN_FLUSH_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   isEnabled(): boolean {
@@ -81,15 +104,20 @@ export class RoomAudioRecorderService {
       if (followsOn && !full) {
         segment.parts.push(pcm);
         segment.endMs += durationMs;
+        segment.idleTimer.refresh();
         return;
       }
       this.upload(meetingId, segment);
     }
-    this.segments.set(meetingId, {
+    const opened: OpenSegment = {
       startMs: timelineMs,
       endMs: timelineMs + durationMs,
       parts: [pcm],
-    });
+      idleTimer: setTimeout(() => {
+        if (this.segments.get(meetingId) === opened) this.upload(meetingId, opened);
+      }, IDLE_FLUSH_MS).unref(),
+    };
+    this.segments.set(meetingId, opened);
   }
 
   /** Uploads the open segment and waits for every pending upload of the meeting. */
@@ -115,8 +143,25 @@ export class RoomAudioRecorderService {
     return this.storage.getObject(key);
   }
 
+  /**
+   * Stores a whole-meeting WAV under the meeting's prefix, where deleteAll
+   * removes it and listSegments doesn't see it, holding only a part of it in
+   * memory at a time. Returns a short-lived URL to read it.
+   */
+  async storeRecording(
+    meetingId: string,
+    wav: AsyncIterable<Buffer>,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const key = `${RoomAudioRecorderService.prefix(meetingId)}recording.wav`;
+    await this.storage.putObjectInParts(key, wav, 'audio/wav', signal);
+    return this.storage.presignGetUrl(key, RECORDING_URL_TTL_SECONDS);
+  }
+
   async deleteAll(meetingId: string): Promise<void> {
     if (!this.storage.isEnabled()) return;
+    const segment = this.segments.get(meetingId);
+    if (segment) clearTimeout(segment.idleTimer);
     this.segments.delete(meetingId);
     const deleted = await this.storage.deletePrefix(RoomAudioRecorderService.prefix(meetingId));
     if (deleted > 0) {
@@ -125,6 +170,7 @@ export class RoomAudioRecorderService {
   }
 
   private upload(meetingId: string, segment: OpenSegment): void {
+    clearTimeout(segment.idleTimer);
     if (this.segments.get(meetingId) === segment) this.segments.delete(meetingId);
     const body = Buffer.concat(segment.parts);
     const suffix = Math.random().toString(36).slice(2, 10);

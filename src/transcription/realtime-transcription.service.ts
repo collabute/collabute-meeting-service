@@ -247,6 +247,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
         }
       }
       this.closingSessions.delete(sessionKey);
+      if (source === 'microphone') await this.roomAudio?.flush(meetingId);
       this.logger.log(`Closed Deepgram session for meeting ${meetingId} (${source})`);
     }
   }
@@ -561,6 +562,9 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
       // A socket that closes mid-utterance never sends the final for the
       // interim line on screen; clear it once queued results are handled.
       session.processingTail = session.processingTail.then(() => this.clearLiveLine(session));
+      // The meeting may go on through another instance, which never sees this
+      // socket's room audio, so store what was kept of it now.
+      if (source === 'microphone') void this.roomAudio?.flush(meetingId);
       this.closeWaiters.get(sessionKey)?.();
       this.captureDeepgramEvent(meetingId, 'deepgram_session_closed', {
         source,

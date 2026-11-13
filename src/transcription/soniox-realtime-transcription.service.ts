@@ -676,12 +676,11 @@ export class SonioxRealtimeTranscriptionService
     const endMs = token.end_ms ?? startMs;
     const startTime = (session.firstChunkTimeMs + session.connectionBaseAudioMs + startMs) / 1000;
     const endTime = (session.firstChunkTimeMs + session.connectionBaseAudioMs + endMs) / 1000;
-    const speaker = this.resolveSpeakerLabel(session, token.speaker);
     if (!session.pending) {
       session.pending = {
         text: '',
         speakerKey,
-        speaker,
+        speaker: await this.resolveSpeakerLabel(session, token.speaker),
         startTime,
         endTime,
         confidenceTotal: 0,
@@ -768,8 +767,7 @@ export class SonioxRealtimeTranscriptionService
       speaker: payload.speaker,
       confidence: payload.confidence,
       language,
-      speakerCount:
-        this.speakerCounters.get(this.captureKey(session.meetingId, session.generation)) ?? 0,
+      speakerCount: session.speakerIndexes.size,
       durationMs: Math.max(0, (payload.endTime - payload.startTime) * 1000),
     });
 
@@ -803,18 +801,35 @@ export class SonioxRealtimeTranscriptionService
     return mode === 'MEETING_ROOM' ? 'room' : 'unknown';
   }
 
-  private resolveSpeakerLabel(session: SonioxSession, rawSpeaker?: string): SpeakerLabel {
+  /**
+   * Gives each voice a label, looking each raw speaker up once per connection.
+   * Meeting-room microphone voices are numbered by the meeting's shared Redis
+   * counter: live names are stored by label for the whole meeting, so a
+   * number handed out again after a reconnect to another instance or a new
+   * generation would pass an earlier voice's name to someone else. Without
+   * the counter the voice stays 'room' rather than risk a wrong name.
+   */
+  private async resolveSpeakerLabel(
+    session: SonioxSession,
+    rawSpeaker?: string,
+  ): Promise<SpeakerLabel> {
     const mode = this.getMeetingMode(session.meetingId, session.generation);
     if (session.source === 'microphone' && mode !== 'MEETING_ROOM') return 'me';
     if (!rawSpeaker) return mode === 'MEETING_ROOM' ? 'room' : 'unknown';
     const speakerKey = `${session.connectionEpoch}:${rawSpeaker}`;
-    let index = session.speakerIndexes.get(speakerKey);
-    if (index === undefined) {
+    const existing = session.speakerIndexes.get(speakerKey);
+    if (existing !== undefined) return `them-${existing}`;
+    let index: number;
+    if (mode === 'MEETING_ROOM' && session.source === 'microphone') {
+      const shared = await this.transcriptStore.nextRoomSpeakerIndex(session.meetingId);
+      if (shared === null) return 'room';
+      index = shared;
+    } else {
       const captureKey = this.captureKey(session.meetingId, session.generation);
       index = this.speakerCounters.get(captureKey) ?? 0;
       this.speakerCounters.set(captureKey, index + 1);
-      session.speakerIndexes.set(speakerKey, index);
     }
+    session.speakerIndexes.set(speakerKey, index);
     return `them-${index}`;
   }
 
