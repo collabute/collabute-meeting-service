@@ -172,6 +172,22 @@ export class RoomSpeakerRelabelService {
       );
       return null;
     }
+    // Close voices merge differently from pass to pass, and lines at a turn
+    // change are where the two passes disagree most. A pass that hears no more
+    // voices than the live labels moves those lines without separating anyone.
+    const wholeVoices = new Set(spans.map((span) => span.speaker)).size;
+    const liveVoices = new Set(
+      chunks
+        .filter(isRoomVoiceChunk)
+        .map((chunk) => chunk.speaker)
+        .filter((speaker) => speaker.startsWith('them-')),
+    ).size;
+    if (wholeVoices <= liveVoices) {
+      this.logger.log(
+        `Kept live room speakers for meeting ${meetingId}: the whole-recording pass heard ${wholeVoices} voice(s), live heard ${liveVoices}`,
+      );
+      return null;
+    }
     const changed = relabeled.filter((chunk, index) => chunk !== chunks[index]).length;
     this.logger.log(
       `Relabeled room speakers for meeting ${meetingId}: ${result.speakerCount} speaker(s), ${changed}/${chunks.length} chunk(s) changed`,

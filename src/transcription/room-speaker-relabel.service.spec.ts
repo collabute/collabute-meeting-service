@@ -160,6 +160,12 @@ describe('RoomSpeakerRelabelService', () => {
     expect(await service.relabel('m1', chunks)).toBe(chunks);
   });
 
+  it('keeps live labels when the whole recording has no more voices than live', async () => {
+    const { service } = setup();
+    const chunks = [chunk('them-1', 1001, 1005), chunk('them-0', 1101, 1105)];
+    expect(await service.relabel('m1', chunks)).toBe(chunks);
+  });
+
   it('keeps live labels when Deepgram fails', async () => {
     const { service, deepgram } = setup();
     (deepgram.transcribeUrl as jest.Mock).mockRejectedValueOnce(new Error('503'));
