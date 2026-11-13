@@ -9,6 +9,7 @@ import {
   type TranscriptionProgressPayload,
   type TranscriptionCompletePayload,
   type RealtimeTranscriptPayload,
+  type SpeakerNamesPayload,
   type SpeechInputStartedPayload,
   type SpeechInputErrorPayload,
   type SpeechInputStoppedPayload,
@@ -83,6 +84,18 @@ export class WebSocketService {
   // Real-time transcription events
   emitRealtimeTranscript(meetingId: string, payload: RealtimeTranscriptPayload): void {
     this.emitToMeeting(meetingId, ServerEvents.REALTIME_TRANSCRIPT, payload);
+  }
+
+  /**
+   * Interim lines and empty "clear" finals go only to clients that joined with
+   * the transcript-interim capability; older clients can't render them.
+   */
+  emitInterimTranscript(meetingId: string, payload: RealtimeTranscriptPayload): void {
+    this.emitToRoom(`meeting:${meetingId}:interim`, ServerEvents.REALTIME_TRANSCRIPT, payload);
+  }
+
+  emitSpeakerNames(meetingId: string, payload: SpeakerNamesPayload): void {
+    this.emitToMeeting(meetingId, ServerEvents.SPEAKER_NAMES, payload);
   }
 
   emitSpeechInputStarted(sessionId: string, payload: SpeechInputStartedPayload): void {

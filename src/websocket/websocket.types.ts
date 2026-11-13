@@ -11,6 +11,8 @@ export const ServerEvents = {
   TRANSCRIPTION_PROGRESS: 'transcription:progress',
   TRANSCRIPTION_COMPLETE: 'transcription:complete',
   REALTIME_TRANSCRIPT: 'transcript:realtime',
+  /** Live meeting-room speaker names. Payload: SpeakerNamesPayload (always the full map). */
+  SPEAKER_NAMES: 'transcript:speaker-names',
   SPEECH_INPUT_STARTED: 'speech-input:started',
   SPEECH_INPUT_TRANSCRIPT: 'speech-input:transcript',
   SPEECH_INPUT_ERROR: 'speech-input:error',
@@ -46,9 +48,15 @@ export const ClientEvents = {
   SPEECH_INPUT_STOP: 'speech-input:stop',
 } as const;
 
+/** Join capability: the client renders interim lines and empty "clear" finals. */
+export const TRANSCRIPT_INTERIM_CAPABILITY = 'transcript-interim';
+
 // Event payload schemas
 export const MeetingJoinSchema = z.object({
   meetingId: z.string(),
+  /** Optional client metadata; a malformed value is ignored rather than failing the join. */
+  capabilities: z.array(z.string().max(64)).max(16).optional().catch(undefined),
+  appVersion: z.string().max(64).optional().catch(undefined),
 });
 
 export const MeetingLeaveSchema = z.object({
@@ -327,4 +335,10 @@ export interface MeetingShareReadyPayload {
   actionItems: string[];
   qualityScore: 'productive' | 'moderate' | 'needs-attention' | null;
   qualitySignals: { type: string; message: string; severity: string }[];
+}
+
+/** Names found live for meeting-room voices, keyed by speaker label (e.g. "them-1"). */
+export interface SpeakerNamesPayload {
+  meetingId: string;
+  names: Record<string, string>;
 }

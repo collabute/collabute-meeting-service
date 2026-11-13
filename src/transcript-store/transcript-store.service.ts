@@ -159,6 +159,28 @@ export class TranscriptStoreService {
   /**
    * Get transcript metadata
    */
+  /**
+   * Hands out the next meeting-room voice number for a meeting. Shared through
+   * Redis so a reconnect to another instance never reuses an earlier voice's
+   * label. Returns null when Redis can't answer.
+   */
+  async nextRoomSpeakerIndex(meetingId: string): Promise<number | null> {
+    if (!this.redis.isAvailable()) return null;
+    try {
+      const key = TRANSCRIPT_KEYS.roomSpeakerCount(meetingId);
+      const count = await this.redis.incr(key);
+      await this.redis.expire(key, TRANSCRIPT_TTL);
+      return count - 1;
+    } catch (error) {
+      this.logger.warn(
+        `Room speaker counter unavailable for meeting ${meetingId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+  }
+
   async getMetadata(meetingId: string): Promise<TranscriptMetadata | null> {
     const metaKey = TRANSCRIPT_KEYS.meta(meetingId);
     const data = await this.redis.hgetall(metaKey);

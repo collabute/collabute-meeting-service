@@ -9,7 +9,7 @@ import {
   ConnectedSocket,
   MessageBody,
 } from '@nestjs/websockets';
-import { Logger, Inject, forwardRef } from '@nestjs/common';
+import { Logger, Inject, Optional, forwardRef } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import type { Namespace } from 'socket.io';
 import { eq } from 'drizzle-orm';
@@ -28,11 +28,15 @@ import {
   SpeechInputStartSchema,
   SpeechInputChunkSchema,
   SpeechInputStopSchema,
+  ServerEvents,
+  TRANSCRIPT_INTERIM_CAPABILITY,
 } from './websocket.types';
 import { SpeechInputTranscriptionService } from '../transcription/speech-input-transcription.service';
+import { LiveSpeakerNamingService } from '../transcription/live-speaker-naming.service';
 import {
   REALTIME_TRANSCRIPTION_ACTIVE,
   type LiveTranscriptionProvider,
+  type RealtimeTranscriptPayload,
 } from '../transcription/transcription.types';
 import { WebSocketService } from './websocket.service';
 import { MeetingsService } from '../meetings/meetings.service';
@@ -57,6 +61,9 @@ const INTERNAL_CONTEXT_HEADER = 'x-collabute-internal-context';
 const MAX_INTERNAL_CONTEXT_CLOCK_SKEW_MS = 5_000;
 export const CLOSE_LIVE_SESSIONS_EVENT = 'meeting-service:close-live-sessions';
 const REMOTE_CLOSE_TIMEOUT_MS = 12_000;
+const INTERIM_FENCE_REUSE_MS = 1_000;
+const FENCE_CHECK_TIMEOUT_MS = 5_000;
+const RECENT_FINAL_LINES = 64;
 
 interface CloseLiveSessionsRequest {
   meetingId: string;
@@ -77,6 +84,10 @@ interface AuthenticatedSocket extends Socket {
     userId?: string;
     organizationId?: string;
     authenticated?: boolean;
+    /** Set on meeting join: the client renders interim lines and empty "clear" finals. */
+    transcriptInterim?: boolean;
+    /** The version the client reported on meeting join; for logs only. */
+    appVersion?: string;
     /**
      * Flow in Chrome: this socket is the user's browser extension. It only
      * runs browser tools; it isn't `authenticated` for anything else.
@@ -234,6 +245,8 @@ export class AppWebSocketGateway
     private readonly clientToolBridge: ClientToolBridge,
     private readonly browserExtension: BrowserExtensionService,
     private readonly macAgents: MacAgentsService,
+    @Optional()
+    private readonly liveSpeakerNaming?: LiveSpeakerNamingService,
   ) {}
 
   afterInit(server: Namespace): void {
@@ -362,7 +375,7 @@ export class AppWebSocketGateway
     }
 
     try {
-      const { meetingId } = MeetingJoinSchema.parse(data);
+      const { meetingId, capabilities, appVersion } = MeetingJoinSchema.parse(data);
 
       const [meeting] = await this.drizzle.db
         .select()
@@ -374,9 +387,17 @@ export class AppWebSocketGateway
         return { success: false, error: 'Meeting not found' };
       }
 
-      await client.join(`meeting:${meetingId}`);
-      this.ensureCallbackRegistered(meetingId);
-      this.logger.log(`Client ${client.id} joined meeting ${meetingId}`);
+      client.data.transcriptInterim =
+        capabilities?.includes(TRANSCRIPT_INTERIM_CAPABILITY) ?? false;
+      client.data.appVersion = appVersion;
+      await this.joinMeetingRooms(client, meetingId);
+      this.ensureCallbackRegistered(meetingId, meeting.organizationId);
+      this.logger.log(
+        `Client ${client.id} joined meeting ${meetingId} (app ${appVersion ?? 'unknown'}, interim ${client.data.transcriptInterim ? 'on' : 'off'})`,
+      );
+      if (meeting.status === 'IN_PROGRESS') {
+        await this.replaySpeakerNames(client, meetingId);
+      }
 
       return { success: true };
     } catch {
@@ -392,6 +413,7 @@ export class AppWebSocketGateway
     try {
       const { meetingId } = MeetingLeaveSchema.parse(data);
       await client.leave(`meeting:${meetingId}`);
+      await client.leave(`meeting:${meetingId}:interim`);
       this.logger.log(`Client ${client.id} left meeting ${meetingId}`);
       return { success: true };
     } catch {
@@ -443,12 +465,13 @@ export class AppWebSocketGateway
 
       const meetingRoom = `meeting:${chunk.meetingId}`;
       if (!client.rooms.has(meetingRoom)) {
-        await client.join(meetingRoom);
+        await this.joinMeetingRooms(client, chunk.meetingId);
         this.logger.log(`Client ${client.id} auto-joined meeting ${chunk.meetingId}`);
       }
 
       this.ensureCallbackRegistered(
         chunk.meetingId,
+        meeting.organizationId,
         chunk.ownership?.generation ?? 0,
         meeting.captureOccurrenceId && client.data.captureProvenance && chunk.ownership
           ? {
@@ -578,6 +601,7 @@ export class AppWebSocketGateway
         });
       }
 
+      this.liveSpeakerNaming?.forget(meetingId);
       this.logger.log(`Audio stream ended for meeting ${meetingId}`);
       return { success: true };
     } catch (error) {
@@ -757,8 +781,29 @@ export class AppWebSocketGateway
     }
   }
 
+  /** Joins the meeting room, and its interim room when the client renders interim lines. */
+  private async joinMeetingRooms(client: AuthenticatedSocket, meetingId: string): Promise<void> {
+    await client.join(`meeting:${meetingId}`);
+    if (client.data.transcriptInterim) {
+      await client.join(`meeting:${meetingId}:interim`);
+    }
+  }
+
+  /** Sends a client joining mid-meeting the room voices named so far. */
+  private async replaySpeakerNames(client: AuthenticatedSocket, meetingId: string): Promise<void> {
+    try {
+      const names = (await this.liveSpeakerNaming?.getNames(meetingId)) ?? {};
+      if (Object.keys(names).length > 0) {
+        client.emit(ServerEvents.SPEAKER_NAMES, { meetingId, names });
+      }
+    } catch {
+      // Names are a live nicety; the transcript itself doesn't depend on them.
+    }
+  }
+
   private ensureCallbackRegistered(
     meetingId: string,
+    organizationId: string,
     generation = 0,
     fence?: {
       provenance: NonNullable<AuthenticatedSocket['data']['captureProvenance']>;
@@ -771,20 +816,95 @@ export class AppWebSocketGateway
       return;
     }
 
+    const deliver = (payload: RealtimeTranscriptPayload): void => {
+      // Each payload goes to exactly one room, so a client in both gets it once.
+      if (payload.isFinal && payload.text.trim()) {
+        this.wsService.emitRealtimeTranscript(meetingId, payload);
+      } else {
+        this.wsService.emitInterimTranscript(meetingId, payload);
+      }
+      if (
+        payload.isFinal &&
+        payload.source === 'microphone' &&
+        payload.speaker.startsWith('them-')
+      ) {
+        this.liveSpeakerNaming?.noteRoomVoice(meetingId, organizationId, (names) =>
+          this.wsService.emitSpeakerNames(meetingId, { meetingId, names }),
+        );
+      }
+    };
+    // Interim and final results for one line share an id, so they must reach
+    // clients in the order they were produced: fenced deliveries run one at a
+    // time, in arrival order. Finals always re-check the fence; an interim
+    // trusts a check that passed in the last second, so interim updates don't
+    // each cost a database round trip. While checks are slow the queue stays
+    // bounded: a newer interim replaces a queued one for the same line, and
+    // the line's final drops it, so only finals and one interim per line wait.
+    const queue: Array<{ payload: RealtimeTranscriptPayload }> = [];
+    const queuedInterims = new Map<string, { payload: RealtimeTranscriptPayload }>();
+    const recentFinals = new Set<string>();
+    let draining = false;
+    let fencePassedAt = 0;
+    const drain = async (): Promise<void> => {
+      draining = true;
+      for (let entry = queue.shift(); entry; entry = queue.shift()) {
+        if (queuedInterims.get(entry.payload.id) === entry) {
+          queuedInterims.delete(entry.payload.id);
+        }
+        try {
+          if (entry.payload.isFinal || Date.now() - fencePassedAt >= INTERIM_FENCE_REUSE_MS) {
+            // Deliveries wait on each other, so a hung check must not stall
+            // the meeting's transcript: give up on this payload instead.
+            let timer: NodeJS.Timeout | undefined;
+            await Promise.race([
+              this.ownership.assertLocalFence(fence!),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                  () => reject(new Error('fence check timed out')),
+                  FENCE_CHECK_TIMEOUT_MS,
+                );
+              }),
+            ]).finally(() => clearTimeout(timer));
+            fencePassedAt = Date.now();
+          }
+          deliver(entry.payload);
+        } catch {
+          fencePassedAt = 0;
+        }
+      }
+      draining = false;
+    };
     this.realtimeTranscription.registerCallback(
       meetingId,
       (payload) => {
         if (!fence) {
-          this.wsService.emitRealtimeTranscript(meetingId, payload);
+          deliver(payload);
           return;
         }
         // A provider may deliver a final result after its old socket was
         // flushed. Verify the captured generation/token again before exposing
         // it to clients; replacement ownership cannot receive stale output.
-        void this.ownership
-          .assertLocalFence(fence)
-          .then(() => this.wsService.emitRealtimeTranscript(meetingId, payload))
-          .catch(() => undefined);
+        const queued = queuedInterims.get(payload.id);
+        if (payload.isFinal) {
+          if (queued) {
+            queue.splice(queue.indexOf(queued), 1);
+            queuedInterims.delete(payload.id);
+          }
+          recentFinals.add(payload.id);
+          if (recentFinals.size > RECENT_FINAL_LINES) {
+            recentFinals.delete(recentFinals.values().next().value!);
+          }
+          queue.push({ payload });
+        } else if (recentFinals.has(payload.id)) {
+          return;
+        } else if (queued) {
+          queued.payload = payload;
+        } else {
+          const entry = { payload };
+          queuedInterims.set(payload.id, entry);
+          queue.push(entry);
+        }
+        if (!draining) void drain();
       },
       generation,
       fence

@@ -138,6 +138,13 @@ export const EnvSchema = z
     S3_ACCESS_KEY: z.string().optional(),
     S3_SECRET_KEY: z.string().optional(),
     S3_REGION: z.string().default('auto'),
+    /**
+     * Keep a temporary copy of meeting-room mic audio so speakers can be
+     * separated again from the whole recording when the meeting ends. Stored in
+     * the files bucket (S3_ARTIFACTS_*) under room-audio/, deleted once the
+     * transcript is saved. Needs that bucket and Deepgram.
+     */
+    ROOM_AUDIO_RELABEL_ENABLED: z.enum(['true', 'false']).default('false'),
     // Chat artifacts (files the agent creates). Each S3_ARTIFACTS_* falls back
     // to the matching S3_* value, so artifacts can use a different store than
     // audio (e.g. the gateway's documents bucket).
@@ -170,8 +177,10 @@ export const EnvSchema = z
     // Internal service authentication
     INTERNAL_SERVICE_KEY: z.string().min(32).optional(),
 
-    // Tavily web search for the chat agent (optional — web search tools are
-    // disabled when absent)
+    // Web lookups for the chat agents. Context.dev (search, page reading,
+    // people lookups) wins when set; Tavily is the search/page fallback. With
+    // neither, the web tools are disabled.
+    CONTEXT_DEV_API_KEY: z.string().optional(),
     TAVILY_API_KEY: z.string().optional(),
 
     // App URLs

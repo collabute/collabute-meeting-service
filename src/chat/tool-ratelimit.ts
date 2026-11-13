@@ -23,6 +23,8 @@ export const TOOL_RATE_LIMITS: Record<string, ToolRateLimitConfig> = {
   updateNotionPage: { windowMs: 60_000, maxCalls: 15 },
   webSearch: { windowMs: 60_000, maxCalls: 10 },
   fetchWebPage: { windowMs: 60_000, maxCalls: 10 },
+  findPeople: { windowMs: 60_000, maxCalls: 5 },
+  lookupPerson: { windowMs: 60_000, maxCalls: 10 },
   // Each call is a long generation on a larger model.
   createArtifact: { windowMs: 300_000, maxCalls: 10 },
   // Unconfirmed writes to what Flow remembers about the user.

@@ -14,6 +14,7 @@ import {
 import { meetingConversations } from '../database/schema/conversations';
 import { GatewayMemoryClient } from '../common';
 import { ChatService } from '../chat/chat.service';
+import { getToolProgressLabel } from '../chat/chat-progress-steps';
 import type { StreamStepInfo } from '../chat/chat.types';
 import {
   FOLLOW_UP_SUGGESTIONS_MODEL,
@@ -304,7 +305,8 @@ export class QaService {
           instructions: messages[0].content,
           tools,
           maxOutputTokens: 2048,
-          maxSteps: 3,
+          // A lookup is usually search, then read or enrich, then answer.
+          maxSteps: 5,
           // Answer without extended thinking, like Home chat.
           providerOptions: { openrouter: { reasoning: { effort: chatTurnReasoningEffort() } } },
           analytics: this.buildMeetingDetailsAnalyticsContext(
@@ -335,7 +337,7 @@ export class QaService {
               event.toolCall.name,
               event.toolCall.name === 'fetchWorkspaceContext'
                 ? 'Loading workspace context'
-                : `Running ${event.toolCall.name}`,
+                : getToolProgressLabel(this.chatService, event.toolCall.name),
               'started',
               event.toolCall.name === 'fetchWorkspaceContext' ? 'context' : 'tool',
               undefined,
@@ -352,7 +354,7 @@ export class QaService {
               event.toolResult.name,
               event.toolResult.name === 'fetchWorkspaceContext'
                 ? 'Loading workspace context'
-                : `Running ${event.toolResult.name}`,
+                : getToolProgressLabel(this.chatService, event.toolResult.name),
               resultRecord?.error ? 'error' : 'complete',
               event.toolResult.name === 'fetchWorkspaceContext' ? 'context' : 'tool',
               typeof resultRecord?.error === 'string' ? resultRecord.error : undefined,
