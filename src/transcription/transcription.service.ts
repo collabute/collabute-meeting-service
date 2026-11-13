@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import {
   DrizzleService,
   meetingParticipants,
@@ -12,7 +12,8 @@ import type { TranscriptionResult } from './transcription.types';
 import { resolveSpeakerUserId } from './speaker-attribution.util';
 import { SpeakerNamingService } from './speaker-naming.service';
 import { RoomSpeakerRelabelService } from './room-speaker-relabel.service';
-import { applySpeakerNames } from './speaker-naming.util';
+import { LiveSpeakerNamingService } from './live-speaker-naming.service';
+import { applySpeakerNames, unnamedRemoteLabels } from './speaker-naming.util';
 import type { StoredTranscriptChunk } from '../transcript-store/transcript-store.types';
 import {
   BROWSER_SPEAKER_ATTRIBUTION,
@@ -48,6 +49,8 @@ export class TranscriptionService {
     private readonly speakerNaming?: SpeakerNamingService,
     @Optional()
     private readonly roomSpeakerRelabel?: RoomSpeakerRelabelService,
+    @Optional()
+    private readonly liveSpeakerNaming?: LiveSpeakerNamingService,
   ) {}
 
   async processMeeting(
@@ -117,9 +120,14 @@ export class TranscriptionService {
           })) ?? chunk.speakerDisplayName,
       })),
     );
-    const speakerNames = this.speakerNaming
+    const finalNames = this.speakerNaming
       ? await this.speakerNaming.nameSpeakers(meetingId, organizationId, browserAttributedChunks)
       : new Map<string, string>();
+    // Relabeling renumbers voices, so live names (keyed by live labels) only apply without it.
+    const speakerNames =
+      speakerChunks === structuredChunks
+        ? await this.withLiveSpeakerNames(meetingId, browserAttributedChunks, finalNames)
+        : finalNames;
     const attributedChunks = applySpeakerNames(browserAttributedChunks, speakerNames);
     const finalTranscript = attributedChunks.some((chunk) => chunk.speakerDisplayName)
       ? this.buildAttributedTranscript(attributedChunks)
@@ -189,6 +197,35 @@ export class TranscriptionService {
       durationSeconds: transcription.durationSeconds,
       segments: [],
     };
+  }
+
+  /**
+   * Room voices named during the meeting keep their live name when the
+   * end-of-meeting pass leaves them unnamed (it can miss, or time out). A name
+   * the end-of-meeting pass gave wins, and no name is used twice.
+   */
+  private async withLiveSpeakerNames(
+    meetingId: string,
+    chunks: StoredTranscriptChunk[],
+    names: Map<string, string>,
+  ): Promise<Map<string, string>> {
+    if (!this.liveSpeakerNaming) return names;
+    const live = await this.liveSpeakerNaming.getNames(meetingId).catch(() => ({}));
+    const unnamed = new Set(unnamedRemoteLabels(chunks));
+    const used = new Set([...names.values()].map((name) => name.toLocaleLowerCase()));
+    const merged = new Map(names);
+    for (const [label, name] of Object.entries(live)) {
+      const key = name.trim().toLocaleLowerCase();
+      if (!key || merged.has(label) || !unnamed.has(label) || used.has(key)) continue;
+      merged.set(label, name.trim());
+      used.add(key);
+    }
+    if (merged.size > names.size) {
+      this.logger.log(
+        `Kept ${merged.size - names.size} live speaker name(s) for meeting ${meetingId}`,
+      );
+    }
+    return merged;
   }
 
   /**
@@ -313,8 +350,9 @@ export class TranscriptionService {
           .from(meetingParticipants)
           .where(eq(meetingParticipants.meetingId, fence.meetingId));
         await tx.insert(transcriptionSegments).values(
-          input.chunks.map((chunk) => ({
+          input.chunks.map((chunk, index) => ({
             transcriptionId: transcription.id,
+            sequenceNumber: index,
             text: chunk.text,
             startTime: chunk.startTime,
             endTime: chunk.endTime,
@@ -552,7 +590,10 @@ export class TranscriptionService {
     const segments = await this.drizzle.db
       .select()
       .from(transcriptionSegments)
-      .where(eq(transcriptionSegments.transcriptionId, result.transcription.id));
+      .where(eq(transcriptionSegments.transcriptionId, result.transcription.id))
+      // start_time is a float4 holding epoch seconds (about 2 minutes of precision),
+      // so the order lines were heard in comes from sequence_number.
+      .orderBy(asc(transcriptionSegments.sequenceNumber), asc(transcriptionSegments.startTime));
 
     return {
       id: result.transcription.id,
