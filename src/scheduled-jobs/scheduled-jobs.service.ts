@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import {
   DrizzleService,
   meetings,
@@ -134,7 +134,11 @@ export class ScheduledJobsService {
               speakerLabel: transcriptionSegments.speakerLabel,
             })
             .from(transcriptionSegments)
-            .where(eq(transcriptionSegments.transcriptionId, transcription.id));
+            .where(eq(transcriptionSegments.transcriptionId, transcription.id))
+            .orderBy(
+              asc(transcriptionSegments.sequenceNumber),
+              asc(transcriptionSegments.startTime),
+            );
 
           const existingActions = await this.drizzle.db
             .select({ spanQuote: meetingDetectedActions.spanQuote })
