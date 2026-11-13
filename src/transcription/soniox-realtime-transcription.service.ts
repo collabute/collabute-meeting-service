@@ -5,6 +5,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { eq } from 'drizzle-orm';
 import WebSocket from 'ws';
 import { PosthogAnalyticsService, PosthogLogsService } from '../ai';
+import { RoomAudioRecorderService } from '../audio/room-audio-recorder.service';
 import { DrizzleService, meetingParticipants, meetings, organizations } from '../database';
 import {
   BROWSER_SPEAKER_ATTRIBUTION,
@@ -239,6 +240,8 @@ export class SonioxRealtimeTranscriptionService
     @Optional()
     @Inject(BROWSER_SPEAKER_ATTRIBUTION)
     private readonly browserSpeakerAttribution?: BrowserSpeakerAttribution,
+    @Optional()
+    private readonly roomAudio?: RoomAudioRecorderService,
   ) {
     this.apiKey = this.configService.get<string>('SONIOX_API_KEY')?.trim() || null;
     this.model = this.configService.get<string>('SONIOX_STT_MODEL')?.trim() || DEFAULT_MODEL;
@@ -326,6 +329,7 @@ export class SonioxRealtimeTranscriptionService
     };
     session.audioSentMs = frame.endAudioMs;
     session.frames.push(frame);
+    this.keepRoomAudio(session, chunk, frame);
     this.enforceRecoveryBuffer(session);
     session.lastActivityAt = Date.now();
 
@@ -346,6 +350,26 @@ export class SonioxRealtimeTranscriptionService
       await this.ensureReconnect(session);
       if (session.terminalError) throw session.terminalError;
     }
+  }
+
+  /**
+   * Keeps meeting-room mic audio for the end-of-meeting speaker pass, timed
+   * on the session's audio clock, which is how its transcript lines are timed.
+   */
+  private keepRoomAudio(
+    session: SonioxSession,
+    chunk: AudioChunkPayload,
+    frame: BufferedFrame,
+  ): void {
+    if (!this.roomAudio?.isEnabled()) return;
+    if (session.source !== 'microphone') return;
+    if (this.getMeetingMode(session.meetingId, session.generation) !== 'MEETING_ROOM') return;
+    if (chunk.sampleRate !== 16_000 || chunk.channels !== 1) return;
+    this.roomAudio.append(
+      session.meetingId,
+      session.firstChunkTimeMs + frame.startAudioMs,
+      frame.buffer,
+    );
   }
 
   closeSession(meetingId: string, source: 'system' | 'microphone', generation = 0): void {
@@ -946,6 +970,7 @@ export class SonioxRealtimeTranscriptionService
     } finally {
       this.safeClose(session.ws);
       this.sessions.delete(key);
+      if (source === 'microphone') await this.roomAudio?.flush(meetingId);
     }
   }
 
