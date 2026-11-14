@@ -20,6 +20,7 @@ env:
   IMAGE_ID: meeting
   ECS_CLUSTER: collabute-prod
   ECS_SERVICES: meeting-service
+  ECS_FAMILIES: collabute-prod-meeting-service collabute-prod-meeting-cron
   ROLE_ARN: arn:aws:iam::529710251156:role/collabute-deploy-meeting
 
 jobs:
@@ -45,6 +46,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Build and push (linux/arm64)
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -59,9 +61,22 @@ jobs:
 
       - name: Roll PROD (ECS)
         if: steps.target.outputs.env == 'prod'
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}@${{ steps.build.outputs.digest }}
         run: |
+          # Task definitions pin the digest (an immutable image reference): copy the
+          # latest revision of each family with the new image and register it.
+          for f in $ECS_FAMILIES; do
+            aws ecs describe-task-definition --task-definition "$f" --query taskDefinition --output json \
+              | jq --arg image "$IMAGE" '.containerDefinitions[0].image = $image
+                  | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, volumes,
+                     placementConstraints, requiresCompatibilities, cpu, memory, runtimePlatform}
+                  | with_entries(select(.value != null))' > task-definition.json
+            aws ecs register-task-definition --cli-input-json file://task-definition.json \
+              --query taskDefinition.taskDefinitionArn --output text
+          done
           for s in $ECS_SERVICES; do
-            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$s" --force-new-deployment >/dev/null
+            aws ecs update-service --cluster "$ECS_CLUSTER" --service "$s" --task-definition "collabute-prod-$s" >/dev/null
           done
           aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services $ECS_SERVICES
 
