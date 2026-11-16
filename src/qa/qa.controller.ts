@@ -68,6 +68,11 @@ export class QaController {
     res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
     res.flushHeaders();
 
+    const abortController = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+
     try {
       const generator = this.qaService.streamAnswer(
         meetingId,
@@ -75,6 +80,7 @@ export class QaController {
         validated,
         user.organizationId,
         user.email,
+        abortController.signal,
       );
 
       for await (const event of generator) {

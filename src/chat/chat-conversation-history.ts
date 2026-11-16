@@ -29,6 +29,11 @@ export const DELETED_HOME_CHAT_KEY_PREFIX = 'chat:deleted:';
 
 export const CLIENT_HISTORY_MAX_MESSAGES = 20;
 
+/** One conversation per user per meeting for the meeting's Ask tab. */
+export function meetingChatConversationId(meetingId: string, userId: string): string {
+  return `meeting_chat_${meetingId}_${userId}`;
+}
+
 export const CLIENT_HISTORY_MAX_MESSAGE_LENGTH = 4000;
 
 export interface ConversationMessage {

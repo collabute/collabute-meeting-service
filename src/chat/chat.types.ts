@@ -370,6 +370,7 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'searchMeetings',
     'getRecentMeetings',
     'getMeetingSummary',
+    'getMeetingTranscript',
     'searchCompanyBrain',
     'getCompanyBrainSource',
     'webSearch',
