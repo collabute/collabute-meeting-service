@@ -260,4 +260,74 @@ describe('VercelAiService tool completion contract', () => {
 
     expect(events).toEqual([]);
   });
+
+  it('keeps a call the tool schema rejected out of the client stream', async () => {
+    mockedStreamText.mockReturnValue({
+      stream: streamParts([
+        {
+          type: 'tool-call',
+          toolCallId: 'rejected',
+          toolName: 'createArtifact',
+          input: { brief: 'Persian PDF' },
+          dynamic: true,
+          invalid: true,
+          error: new Error('Invalid input for tool createArtifact'),
+        },
+        {
+          type: 'tool-error',
+          toolCallId: 'rejected',
+          toolName: 'createArtifact',
+          input: { brief: 'Persian PDF' },
+          dynamic: true,
+          error: new Error('Invalid input for tool createArtifact'),
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'retried',
+          toolName: 'createArtifact',
+          input: { kind: 'pdf', title: 'Plan', brief: 'Persian PDF' },
+        },
+        {
+          type: 'tool-result',
+          toolCallId: 'retried',
+          toolName: 'createArtifact',
+          output: { artifactId: 'art_1', status: 'ready' },
+        },
+        { type: 'text-delta', id: 't1', text: 'Ready.' },
+        { type: 'finish', finishReason: 'stop' },
+      ]),
+    } as never);
+
+    const service = new VercelAiService({
+      get: jest.fn((key: string, fallback?: unknown) => {
+        if (key === 'OPENROUTER_API_KEY') return 'test-ai-gateway-key';
+        if (key === 'POSTHOG_PROJECT_API_KEY') return '';
+        return fallback;
+      }),
+    } as unknown as ConfigService);
+
+    const events: StreamEvent[] = [];
+    for await (const event of service.streamChatWithTools({
+      model: 'gateway/test-model',
+      messages: [{ role: 'user', content: 'Give it in Persian as well' }],
+      tools: {},
+      maxSteps: 3,
+    })) {
+      events.push(event);
+    }
+
+    const toolEvents = events.filter(
+      (event) => event.type === 'tool_call' || event.type === 'tool_result',
+    );
+    expect(toolEvents).toEqual([
+      expect.objectContaining({
+        type: 'tool_call',
+        toolCall: expect.objectContaining({ id: 'retried' }),
+      }),
+      expect.objectContaining({
+        type: 'tool_result',
+        toolResult: expect.objectContaining({ id: 'retried' }),
+      }),
+    ]);
+  });
 });
