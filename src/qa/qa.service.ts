@@ -1,7 +1,6 @@
-import { chatTurnReasoningEffort } from '../ai/openrouter-provider';
 import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { eq, and, asc } from 'drizzle-orm';
-import { VercelAiService, PosthogAnalyticsService, type LlmAnalyticsContext } from '../ai';
+import { eq, and, asc, desc } from 'drizzle-orm';
+import { VercelAiService, type LlmAnalyticsContext } from '../ai';
 import { FileProcessingService } from '../file-processing/file-processing.service';
 import { TranscriptStoreService } from '../transcript-store';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
@@ -14,12 +13,7 @@ import {
 import { meetingConversations } from '../database/schema/conversations';
 import { GatewayMemoryClient } from '../common';
 import { ChatService } from '../chat/chat.service';
-import { getToolProgressLabel } from '../chat/chat-progress-steps';
-import type { StreamStepInfo } from '../chat/chat.types';
-import {
-  FOLLOW_UP_SUGGESTIONS_MODEL,
-  generateFollowUpSuggestions,
-} from '../chat/follow-up-suggestions';
+import { meetingChatConversationId } from '../chat/chat-conversation-history';
 import {
   QA_SYSTEM_PROMPT,
   type AskQuestionInput,
@@ -40,7 +34,6 @@ export class QaService {
 
   constructor(
     private readonly aiService: VercelAiService,
-    private readonly analytics: PosthogAnalyticsService,
     private readonly transcriptStore: TranscriptStoreService,
     private readonly drizzle: DrizzleService,
     private readonly gatewayMemory: GatewayMemoryClient,
@@ -68,23 +61,11 @@ export class QaService {
     };
   }
 
-  private createProgressStep(
-    id: string,
-    key: string,
-    label: string,
-    status: StreamStepInfo['status'],
-    source: StreamStepInfo['source'],
-    detail?: string,
-    toolCallId?: string,
-  ): QaStreamEvent {
-    return {
-      type: 'step',
-      step: { id, key, label, status, source, detail, toolCallId },
-    };
-  }
-
   /**
-   * Stream answer to a question with meeting transcript context
+   * Answers in the meeting's Ask tab with the same agent as Home chat: every
+   * tool, file creation (createArtifact), confirmations and routing. The
+   * meeting is the run's scope, so its transcript and summary tools default to
+   * it. Turns are kept in meeting_conversations for the tab's history.
    */
   async *streamAnswer(
     meetingId: string,
@@ -92,418 +73,52 @@ export class QaService {
     input: AskQuestionInput,
     organizationId?: string,
     userEmail?: string,
+    abortSignal?: AbortSignal,
   ): AsyncGenerator<QaStreamEvent> {
-    const requestStartedAt = Date.now();
-
-    if (!this.aiService.isAvailable()) {
-      yield { type: 'error', error: 'AI service not configured' };
+    if (!organizationId) {
+      yield { type: 'error', error: 'Meeting chat requires organization context.' };
       return;
     }
 
     const questionText = input.question?.trim() || '';
-
-    if (input.selection) {
-      if (!organizationId) {
-        yield {
-          type: 'error',
-          error: 'Selection resume requires organization context.',
-        };
-        return;
-      }
-
-      const userContext = {
-        userId,
-        userName: null as string | null,
-        userEmail: userEmail ?? '',
-        organizationId,
-        organizationName: null as string | null,
-      };
-
-      for await (const event of this.chatService.streamChat(
-        {
-          message: questionText || 'Selected option',
-          meetingId,
-          selection: input.selection,
-        },
-        userContext,
-      )) {
-        if (event.type === 'step' && event.step) {
-          yield { type: 'step', step: event.step };
-        } else if (event.type === 'tool_call' && event.toolCall) {
-          yield { type: 'tool_call', toolCall: event.toolCall };
-        } else if (event.type === 'tool_result' && event.toolResult) {
-          yield {
-            type: 'tool_result',
-            toolResult: {
-              id: event.toolResult.id,
-              name: event.toolResult.name ?? 'unknown',
-              result: event.toolResult.result,
-            },
-          };
-        } else if (event.type === 'chunk') {
-          yield { type: 'chunk', content: event.content };
-        } else if (event.type === 'reasoning' && event.content) {
-          yield { type: 'reasoning', content: event.content };
-        } else if (event.type === 'error') {
-          yield { type: 'error', error: event.error };
-        } else if (event.type === 'follow_up_suggestions') {
-          yield {
-            type: 'follow_up_suggestions',
-            suggestions: event.suggestions ?? [],
-          };
-        } else if (event.type === 'done') {
-          yield { type: 'done' };
-        }
-      }
-      return;
-    }
-
-    // Create PostHog trace
-    const trace = this.analytics.createTrace({
-      name: 'qa',
+    const userContext = {
       userId,
-      sessionId: `qa_${meetingId}_${userId}`,
-      input: { question: questionText, meetingId },
-      metadata: { meetingId },
-    });
+      userName: null as string | null,
+      userEmail: userEmail ?? '',
+      organizationId,
+      organizationName: null as string | null,
+    };
 
-    yield this.createProgressStep(
-      'load_transcript',
-      'load_transcript',
-      'Loading meeting transcript',
-      'started',
-      'system',
-    );
-    const transcript = await this.transcriptStore.getTranscriptForAi(meetingId);
-
-    if (!transcript) {
-      trace?.update({ output: { error: 'No transcript available' } });
-      yield this.createProgressStep(
-        'load_transcript',
-        'load_transcript',
-        'Loading meeting transcript',
-        'error',
-        'system',
-        'No transcript available for this meeting',
-      );
-      yield {
-        type: 'error',
-        error: 'No transcript available for this meeting',
-      };
-      return;
+    const history = input.selection ? [] : await this.getConversationHistory(meetingId, userId);
+    if (!input.selection) {
+      await this.saveConversationMessage(meetingId, userId, 'user', questionText);
     }
-    yield this.createProgressStep(
-      'load_transcript',
-      'load_transcript',
-      'Loading meeting transcript',
-      'complete',
-      'system',
-    );
-
-    this.logger.debug(`Q&A request for meeting ${meetingId}: ${transcript.length} chars`);
-
-    yield this.createProgressStep(
-      'load_history',
-      'load_history',
-      'Loading conversation history',
-      'started',
-      'system',
-    );
-    const history = await this.getConversationHistory(meetingId, userId);
-    yield this.createProgressStep(
-      'load_history',
-      'load_history',
-      'Loading conversation history',
-      'complete',
-      'system',
-      `${history.length} messages loaded`,
-    );
-
-    if (input.parts?.length) {
-      yield this.createProgressStep(
-        'process_attachments',
-        'process_attachments',
-        'Reading attachments',
-        'started',
-        'system',
-      );
-    }
-    const fileContext = await this.buildFileContext(input.parts);
-    if (input.parts?.length) {
-      yield this.createProgressStep(
-        'process_attachments',
-        'process_attachments',
-        'Reading attachments',
-        'complete',
-        'system',
-      );
-    }
-
-    // Build system prompt with transcript context
-    const systemPrompt = this.buildSystemPromptWithContext(
-      transcript,
-      input.context,
-      undefined,
-      fileContext,
-      await this.loadUserGuidanceSections(meetingId, userId, organizationId, userEmail),
-    );
-
-    // Save user message to DB
-    await this.saveConversationMessage(meetingId, userId, 'user', questionText);
-
-    // Build messages array with history
-    const messages: Array<{
-      role: 'system' | 'user' | 'assistant';
-      content: string;
-    }> = [
-      { role: 'system', content: systemPrompt },
-      ...history.map((m) => ({ role: m.role, content: m.content })),
-      { role: 'user', content: questionText },
-    ];
-
-    // Create generation span
-    const generation = trace?.generation({
-      name: 'qa-completion',
-      model: DEFAULT_CHAT_MODEL,
-      input: { question: questionText, historyLength: history.length },
-    });
 
     let fullResponse = '';
-    let timeToFirstChunkMs: number | null = null;
-    const llmStartedAt = Date.now();
-
-    try {
-      const userContext = {
-        userId,
-        userName: null as string | null,
-        userEmail: userEmail ?? '',
-        organizationId: organizationId ?? '',
-        organizationName: null as string | null,
-        role: 'member',
-        permissions: [],
-      };
-
-      const tools =
-        organizationId && userContext.organizationId
-          ? await this.chatService.getTaskMutationTools(userContext, { meetingId })
-          : {};
-
-      const hasTools = Object.keys(tools).length > 0;
-
-      yield this.createProgressStep(
-        'generate_answer',
-        'generate_answer',
-        'Generating answer',
-        'started',
-        'model',
-      );
-
-      if (hasTools) {
-        const generator = this.aiService.streamChatWithTools({
-          model: DEFAULT_CHAT_MODEL,
-          messages: messages.slice(1), // Skip system - passed separately
-          instructions: messages[0].content,
-          tools,
-          maxOutputTokens: 2048,
-          // A lookup is usually search, then read or enrich, then answer.
-          maxSteps: 5,
-          // Answer without extended thinking, like Home chat.
-          providerOptions: { openrouter: { reasoning: { effort: chatTurnReasoningEffort() } } },
-          analytics: this.buildMeetingDetailsAnalyticsContext(
-            meetingId,
-            userId,
-            organizationId,
-            userEmail,
-            {
-              mode: 'stream',
-              hasTools: true,
-              historyLength: history.length,
-            },
-          ),
-        });
-
-        for await (const event of generator) {
-          if (event.type === 'chunk' && event.content) {
-            if (timeToFirstChunkMs === null) {
-              timeToFirstChunkMs = Date.now() - requestStartedAt;
-            }
-            fullResponse += event.content;
-            yield { type: 'chunk', content: event.content };
-          } else if (event.type === 'reasoning' && event.content) {
-            yield { type: 'reasoning', content: event.content };
-          } else if (event.type === 'tool_call' && event.toolCall) {
-            yield this.createProgressStep(
-              `tool-${event.toolCall.id}`,
-              event.toolCall.name,
-              event.toolCall.name === 'fetchWorkspaceContext'
-                ? 'Loading workspace context'
-                : getToolProgressLabel(this.chatService, event.toolCall.name),
-              'started',
-              event.toolCall.name === 'fetchWorkspaceContext' ? 'context' : 'tool',
-              undefined,
-              event.toolCall.id,
-            );
-            yield {
-              type: 'tool_call',
-              toolCall: event.toolCall,
-            };
-          } else if (event.type === 'tool_result' && event.toolResult) {
-            const resultRecord = event.toolResult.result as Record<string, unknown>;
-            yield this.createProgressStep(
-              `tool-${event.toolResult.id}`,
-              event.toolResult.name,
-              event.toolResult.name === 'fetchWorkspaceContext'
-                ? 'Loading workspace context'
-                : getToolProgressLabel(this.chatService, event.toolResult.name),
-              resultRecord?.error ? 'error' : 'complete',
-              event.toolResult.name === 'fetchWorkspaceContext' ? 'context' : 'tool',
-              typeof resultRecord?.error === 'string' ? resultRecord.error : undefined,
-              event.toolResult.id,
-            );
-            yield {
-              type: 'tool_result',
-              toolResult: {
-                ...event.toolResult,
-                result: this.chatService.buildUiToolResult(
-                  event.toolResult.name,
-                  event.toolResult.result,
-                ),
-              },
-            };
-          } else if (event.type === 'done') {
-            break;
-          } else if (event.type === 'error') {
-            generation?.end({ output: null, statusMessage: event.error });
-            yield this.createProgressStep(
-              'generate_answer',
-              'generate_answer',
-              'Generating answer',
-              'error',
-              'model',
-              event.error,
-            );
-            trace?.update({
-              output: {
-                error: event.error,
-                totalDurationMs: Date.now() - requestStartedAt,
-                llmStartDelayMs: llmStartedAt - requestStartedAt,
-                timeToFirstChunkMs,
-              },
-            });
-            trace?.end(event.error);
-            this.analytics.flush().catch(() => {});
-            this.aiService.flushLlmAnalytics().catch(() => {});
-            yield { type: 'error', error: event.error };
-            return;
-          }
+    for await (const event of this.chatService.streamChat(
+      {
+        ...(input.parts?.length
+          ? { parts: input.parts }
+          : { message: questionText || 'Selected option' }),
+        meetingId,
+        conversationId: meetingChatConversationId(meetingId, userId),
+        history,
+        selection: input.selection,
+      },
+      userContext,
+      undefined,
+      abortSignal,
+    )) {
+      if (event.type === 'conversation_id') continue;
+      if (event.type === 'chunk' && event.content) fullResponse += event.content;
+      if (event.type === 'done') {
+        if (fullResponse && !input.selection) {
+          await this.saveConversationMessage(meetingId, userId, 'assistant', fullResponse);
         }
-      } else {
-        const generator = this.aiService.streamChatTextEvents({
-          model: DEFAULT_CHAT_MODEL,
-          messages,
-          maxOutputTokens: 2048,
-          providerOptions: { openrouter: { reasoning: { effort: chatTurnReasoningEffort() } } },
-          analytics: this.buildMeetingDetailsAnalyticsContext(
-            meetingId,
-            userId,
-            organizationId,
-            userEmail,
-            {
-              mode: 'stream',
-              hasTools: false,
-              historyLength: history.length,
-            },
-          ),
-        });
-
-        for await (const event of generator) {
-          if (event.type === 'reasoning') {
-            yield { type: 'reasoning', content: event.content };
-            continue;
-          }
-          if (timeToFirstChunkMs === null) {
-            timeToFirstChunkMs = Date.now() - requestStartedAt;
-          }
-          fullResponse += event.content;
-          yield { type: 'chunk', content: event.content };
-        }
+        yield { type: 'done' };
+        return;
       }
-
-      // Save assistant response to DB
-      if (fullResponse) {
-        await this.saveConversationMessage(meetingId, userId, 'assistant', fullResponse);
-      }
-
-      const totalDurationMs = Date.now() - requestStartedAt;
-      generation?.end({ output: fullResponse });
-      yield this.createProgressStep(
-        'generate_answer',
-        'generate_answer',
-        'Generating answer',
-        'complete',
-        'model',
-      );
-      trace?.update({
-        output: {
-          response: fullResponse,
-          totalDurationMs,
-          llmStartDelayMs: llmStartedAt - requestStartedAt,
-          timeToFirstChunkMs,
-        },
-      });
-      trace?.end();
-      this.analytics.flush().catch(() => {});
-      this.aiService.flushLlmAnalytics().catch(() => {});
-
-      const followUps = await generateFollowUpSuggestions({
-        assistantReply: fullResponse,
-        userMessage: questionText,
-        model: this.aiService.getLanguageModel(
-          FOLLOW_UP_SUGGESTIONS_MODEL,
-          this.buildMeetingDetailsAnalyticsContext(
-            meetingId,
-            userId,
-            organizationId,
-            userEmail,
-            { aiSurface: 'meeting-details-follow-ups' },
-          ),
-        ),
-        onError: (error) => {
-          const message = error instanceof Error ? error.message : String(error);
-          this.logger.warn(
-            `Meeting follow-up suggestion generation failed: ${message}`,
-          );
-        },
-      });
-      if (followUps.length > 0) {
-        yield { type: 'follow_up_suggestions', suggestions: followUps };
-      }
-
-      yield { type: 'done' };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.error(`AI streaming error: ${message}`);
-      generation?.end({ output: null, statusMessage: message });
-      yield this.createProgressStep(
-        'generate_answer',
-        'generate_answer',
-        'Generating answer',
-        'error',
-        'model',
-        message,
-      );
-      trace?.update({
-        output: {
-          error: message,
-          totalDurationMs: Date.now() - requestStartedAt,
-          llmStartDelayMs: llmStartedAt - requestStartedAt,
-          timeToFirstChunkMs,
-        },
-      });
-      trace?.end(message);
-      this.analytics.flush().catch(() => {});
-      this.aiService.flushLlmAnalytics().catch(() => {});
-      yield { type: 'error', error: 'Failed to generate response' };
+      yield event;
     }
   }
 
@@ -617,10 +232,10 @@ export class QaService {
       .where(
         and(eq(meetingConversations.meetingId, meetingId), eq(meetingConversations.userId, userId)),
       )
-      .orderBy(asc(meetingConversations.createdAt))
-      .limit(20); // Keep last 20 messages for context
+      .orderBy(desc(meetingConversations.createdAt))
+      .limit(20);
 
-    return messages as ConversationMessage[];
+    return (messages as ConversationMessage[]).reverse();
   }
 
   /**

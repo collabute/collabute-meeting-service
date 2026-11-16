@@ -217,6 +217,7 @@ import {
   toGeneratedArtifactDisplayPart,
   markHomeChatDeleted,
   clearConversationCache,
+  meetingChatConversationId,
   normalizeClientHistoryMessage,
   mergeClientHistory,
   prepareConversationContext,
@@ -700,6 +701,15 @@ export class ChatService {
         conversationId,
         conversationScope,
         { posthog: { projectId: requestedPosthogProjectId } },
+      );
+    }
+    if (input.meetingId && conversationScope.meeting?.meetingId !== input.meetingId) {
+      conversationScope = await this.mergeAndSaveConversationScope(
+        conversationId,
+        conversationScope,
+        {
+          meeting: { meetingId: input.meetingId, meetingTitle: undefined, meetingDate: undefined },
+        },
       );
     }
     yield createProgressStep(
@@ -2404,6 +2414,7 @@ export class ChatService {
     if (!deleted) {
       throw new NotFoundException('Meeting chat not found');
     }
+    await clearConversationCache(this, meetingChatConversationId(meetingId, userId));
   }
 
   async loadHomeChatSessionForResume(
