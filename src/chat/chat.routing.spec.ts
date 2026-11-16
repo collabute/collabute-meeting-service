@@ -520,6 +520,21 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).toHaveBeenCalledTimes(1);
   });
 
+  it('gives a meeting chat PDF request createArtifact and the meeting transcript', async () => {
+    const plan = await (
+      service as unknown as { planToolsForMessage: Function }
+    ).planToolsForMessage(
+      'give me the whole thing as a PDF',
+      { meeting: { meetingId: 'meeting_1' } },
+      { ...allTools, createArtifact: makeTool() },
+    );
+
+    expect(plan.primaryIntent).toBe('artifact');
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining(['createArtifact', 'getMeetingTranscript']),
+    );
+  });
+
   describe('notifyUser', () => {
     type NotifySession = {
       notifyUser?: boolean;

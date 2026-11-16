@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MessagePartSchema, type StreamStepInfo } from '../chat/chat.types';
+import { MessagePartSchema, type ChatStreamEvent } from '../chat/chat.types';
 
 // Request validation schema
 export const AskQuestionSchema = z
@@ -34,26 +34,8 @@ export const MeetingRetrievalEvidenceSchema = z.object({
 
 export type MeetingRetrievalEvidenceInput = z.infer<typeof MeetingRetrievalEvidenceSchema>;
 
-// Response types - extends to support tool calls (Phase 3: task preview in meeting chat)
-export type QaStreamEvent =
-  | { type: 'chunk'; content?: string }
-  | { type: 'reasoning'; content: string }
-  | { type: 'done' }
-  | { type: 'error'; error?: string }
-  | { type: 'follow_up_suggestions'; suggestions: string[] }
-  | { type: 'step'; step: StreamStepInfo }
-  | {
-      type: 'tool_call';
-      toolCall: {
-        id: string;
-        name: string;
-        arguments: Record<string, unknown>;
-      };
-    }
-  | {
-      type: 'tool_result';
-      toolResult: { id: string; name: string; result: unknown };
-    };
+// The meeting Ask tab streams Home chat's events.
+export type QaStreamEvent = ChatStreamEvent;
 
 export interface QaResponse {
   answer: string;
