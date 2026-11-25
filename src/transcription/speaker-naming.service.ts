@@ -275,13 +275,15 @@ export class SpeakerNamingService {
     const meetingKey = meetingUrlKey(meeting.meetingUrl);
     const isLinked = (event: { meetingUrl: string | null }) =>
       meetingKey !== null && meetingUrlKey(event.meetingUrl) === meetingKey;
-    // An event linked by its meeting link is this call, so it needs no overlap.
-    // A live meeting has no end yet, and so no overlap with anything.
+    const overlaps = (event: { startTime: Date; endTime: Date }) =>
+      overlap(event) > 0 && overlap(event) >= required;
+    // A live meeting has no end yet, so it overlaps nothing: take the linked
+    // event closest to its start. Once it has an end, a linked event must
+    // overlap too, so a back-to-back meeting reusing the link isn't picked.
+    const hasEnd = Boolean(meeting.actualEnd ?? meeting.scheduledEnd);
     const best =
-      events.find(isLinked) ??
-      events
-        .filter((event) => overlap(event) > 0 && overlap(event) >= required)
-        .sort((left, right) => overlap(right) - overlap(left))[0];
+      events.find((event) => isLinked(event) && (!hasEnd || overlaps(event))) ??
+      events.filter(overlaps).sort((left, right) => overlap(right) - overlap(left))[0];
     if (!best) return { names: [], linkedPeople: [] };
 
     const selfEmails = new Set(

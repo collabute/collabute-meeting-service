@@ -803,6 +803,27 @@ describe('SpeakerNamingService', () => {
     expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez' });
   });
 
+  it('does not pick a back-to-back event that reuses the link once the meeting has ended', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [
+        calendarEvent({
+          startTime: new Date('2026-10-17T10:28:00Z'),
+          endTime: new Date('2026-10-17T11:00:00Z'),
+          attendeeProfiles: [{ email: 'tom@doers.com', displayName: 'Tom Doer', avatarUrl: null }],
+        }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual([]);
+  });
+
   it('ignores an unlinked calendar event that does not really overlap the recording', async () => {
     generateText.mockResolvedValue({ output: { speakers: [] } });
     const { naming } = service({
