@@ -85,6 +85,33 @@ export function uniqueNames(names: Array<string | null | undefined>): string[] {
   return [...byKey.values()];
 }
 
+const ZOOM_MEETING_PATH = /^\/(?:j|s|w|wc(?:\/join)?)\/(\d+)(?:\/|$)/u;
+
+/**
+ * Comparable form of a meeting link. Zoom links key by numeric meeting ID, so
+ * regional, vanity and web-client hosts match (as in
+ * `canonicalCaptureOccurrenceIdentity`). Other links key by lowercased host and
+ * path without scheme, query, fragment or trailing slash, so
+ * `https://meet.google.com/abc-defg-hij?authuser=0` and
+ * `meet.google.com/abc-defg-hij` compare equal.
+ */
+export function meetingUrlKey(value: string | null | undefined): string | null {
+  const raw = value?.trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(/^[a-z][a-z\d+.-]*:\/\//iu.test(raw) ? raw : `https://${raw}`);
+    const host = url.hostname.replace(/^www\./u, '');
+    const zoomId = /(?:^|\.)zoom\.us$/u.test(host)
+      ? ZOOM_MEETING_PATH.exec(url.pathname)?.[1]
+      : null;
+    if (zoomId) return `zoom:${zoomId}`;
+    const path = url.pathname.replace(/\/+$/u, '');
+    return host ? `${host}${path}`.toLocaleLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function unnamedRemoteLabels(chunks: StoredTranscriptChunk[]): string[] {
   const named = new Set<string>();
   const labels = new Set<string>();
