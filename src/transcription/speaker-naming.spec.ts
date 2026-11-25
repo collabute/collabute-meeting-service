@@ -1,10 +1,12 @@
-import { getTableName, type Table } from 'drizzle-orm';
+import { getTableName, type SQL, type Table } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { StoredTranscriptChunk } from '../transcript-store/transcript-store.types';
 import {
   acceptSpeakerNames,
   applySpeakerNames,
   buildNamingTranscript,
   dominantRemoteLabel,
+  meetingUrlKey,
   unnamedRemoteLabels,
 } from './speaker-naming.util';
 
@@ -29,18 +31,26 @@ function chunk(
 
 function drizzleReturning(results: Record<string, unknown[]>) {
   const tables: string[] = [];
+  const orderBys: SQL[] = [];
   const select = jest.fn(() => ({
     from: (table: Table) => {
       const name = getTableName(table);
       tables.push(name);
       const result = results[name] ?? [];
+      const limit = () => Promise.resolve(result);
       return {
         where: () =>
-          Object.assign(Promise.resolve(result), { limit: () => Promise.resolve(result) }),
+          Object.assign(Promise.resolve(result), {
+            limit,
+            orderBy: (order: SQL) => {
+              orderBys.push(order);
+              return { limit };
+            },
+          }),
       };
     },
   }));
-  return { drizzle: { db: { select } }, tables };
+  return { drizzle: { db: { select } }, tables, orderBys };
 }
 
 const meeting = {
@@ -51,6 +61,7 @@ const meeting = {
   scheduledStart: null,
   scheduledEnd: null,
   createdAt: new Date('2026-10-17T10:00:00Z'),
+  meetingUrl: 'https://meet.google.com/abc-defg-hij?authuser=0',
 };
 const owner = { name: 'Behrooz Evans', email: 'behrooz@collabute.ai' };
 
@@ -58,6 +69,7 @@ function calendarEvent(overrides: Record<string, unknown> = {}) {
   return {
     startTime: new Date('2026-10-17T10:00:00Z'),
     endTime: new Date('2026-10-17T10:30:00Z'),
+    meetingUrl: 'meet.google.com/abc-defg-hij',
     attendeeProfiles: [
       { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
       { email: 'sarah@acme.com', displayName: 'Sarah Lopez', avatarUrl: null },
@@ -79,11 +91,69 @@ function service(results: Record<string, unknown[]>, available = true) {
     isAvailable: jest.fn().mockReturnValue(available),
     getLanguageModel: jest.fn().mockReturnValue('model'),
   };
-  const { drizzle, tables } = drizzleReturning(results);
-  return { naming: new SpeakerNamingService(drizzle as never, ai as never), tables };
+  const { drizzle, tables, orderBys } = drizzleReturning(results);
+  return { naming: new SpeakerNamingService(drizzle as never, ai as never), tables, orderBys };
 }
 
 describe('speaker naming utils', () => {
+  it('keys Meet links by meeting code and other links by host, path and query', () => {
+    expect(meetingUrlKey('https://meet.google.com/abc-defg-hij?authuser=0')).toBe(
+      'meet:abc-defg-hij',
+    );
+    expect(meetingUrlKey('meet.google.com/ABC-defg-hij/')).toBe('meet:abc-defg-hij');
+    expect(meetingUrlKey('meet.google.com/_meet/abc-defg-hij?ijlm=1')).toBe('meet:abc-defg-hij');
+    expect(meetingUrlKey('HTTP://www.Example.com/Room/?x=1#y')).toBe('example.com/Room?x=1');
+    expect(meetingUrlKey('https://zoom.us/profile')).toBe('zoom.us/profile');
+    expect(meetingUrlKey('https://acme.webex.com/acme/j.php?MTID=m111')).not.toBe(
+      meetingUrlKey('https://acme.webex.com/acme/j.php?MTID=m222'),
+    );
+    expect(meetingUrlKey('https://meet.google.com/xyz-abcd-efg')).not.toBe(
+      meetingUrlKey('https://meet.google.com/abc-defg-hij'),
+    );
+    for (const zoom of [
+      'https://us06web.zoom.us/j/8123456789',
+      'acme.zoom.us/j/8123456789?pwd=x',
+      'https://zoom.us/wc/join/8123456789',
+      'https://app.zoom.us/wc/8123456789/join',
+    ]) {
+      expect(meetingUrlKey(zoom)).toBe('zoom:8123456789');
+    }
+    expect(meetingUrlKey('https://zoom.us/join?confno=8123456789&pwd=x')).toBe('zoom:8123456789');
+    expect(meetingUrlKey('https://acme.zoomgov.com/j/8123456789')).toBe('zoom:8123456789');
+    expect(meetingUrlKey('https://zoom.us/j/8123456780')).not.toBe('zoom:8123456789');
+    expect(meetingUrlKey('https://zoom.us/join?confno=1111111111')).not.toBe(
+      meetingUrlKey('https://zoom.us/join?confno=2222222222'),
+    );
+    expect(meetingUrlKey(null)).toBeNull();
+    expect(meetingUrlKey('   ')).toBeNull();
+  });
+
+  it('keys Teams links by their meetup-join thread, in the path or the fragment', () => {
+    const thread = '19:meeting_abc123@thread.v2';
+    for (const teams of [
+      `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(thread)}/0?context=%7b%7d`,
+      `https://teams.microsoft.com/v2/?meetingjoin=true#/l/meetup-join/${encodeURIComponent(thread)}/0?anon=true`,
+      `https://teams.microsoft.com/l/meetup-join/${thread.toUpperCase()}/0`,
+      'https://teams.microsoft.com/l/meetup-join/19%253ameeting_abc123%2540thread.v2/0',
+    ]) {
+      expect(meetingUrlKey(teams)).toBe(`teams:${thread}`);
+    }
+    expect(
+      meetingUrlKey('https://teams.microsoft.com/l/meetup-join/19%3ameeting_other%40thread.v2/0'),
+    ).not.toBe(`teams:${thread}`);
+    expect(
+      meetingUrlKey('https://teams.microsoft.com/v2/?meetingjoin=true#/conversations'),
+    ).toBeNull();
+    expect(meetingUrlKey('https://teams.microsoft.com/v2/')).toBeNull();
+    expect(meetingUrlKey('https://teams.microsoft.com/meet/2345678901?p=abcDEF')).toBe(
+      'teams:meet:2345678901',
+    );
+    expect(meetingUrlKey('teams.live.com/meet/2345678901/')).toBe('teams:meet:2345678901');
+    expect(meetingUrlKey('https://teams.live.com/meet/2345678900')).not.toBe(
+      'teams:meet:2345678901',
+    );
+  });
+
   it('only asks about remote labels that have no name yet', () => {
     expect(
       unnamedRemoteLabels([
@@ -445,7 +515,7 @@ describe('speaker naming utils', () => {
 describe('SpeakerNamingService', () => {
   beforeEach(() => generateText.mockReset());
 
-  it('names the one remote voice after the only other calendar attendee without a model call', async () => {
+  it('names the one remote voice after the only other attendee of the linked calendar event without a model call', async () => {
     const { naming, tables } = service({
       meetings: [meeting],
       user: [owner],
@@ -464,7 +534,75 @@ describe('SpeakerNamingService', () => {
     expect(tables).toEqual(['meetings', 'user', 'meeting_participants', 'calendar_events']);
   });
 
-  it('ignores a calendar event that does not really overlap the recording', async () => {
+  const oneOnOne = [
+    chunk('me', 'hi'),
+    chunk('them-0', 'hello there, thanks for having me today'),
+    chunk('them-1', 'ok'),
+  ];
+
+  it('never names a voice without evidence from an overlapping event for another call', async () => {
+    for (const eventUrl of [null, 'https://zoom.us/j/987654']) {
+      const { naming } = service(
+        {
+          meetings: [meeting],
+          user: [owner],
+          meeting_participants: [],
+          calendar_events: [calendarEvent({ meetingUrl: eventUrl })],
+        },
+        false,
+      );
+      await expect(naming.nameSpeakers('meeting-1', 'org-1', oneOnOne)).resolves.toEqual(new Map());
+    }
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('never names a voice without evidence when the meeting has no link', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [{ ...meeting, meetingUrl: null }],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [calendarEvent()],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    // An unlinked event's attendees are still offered to the model, which must quote evidence.
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual(['Sarah Lopez']);
+  });
+
+  it('does not shortcut when an unlinked overlapping event adds other names', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [
+        { displayName: 'Sarah Lopez', email: 'sarah@acme.com', matchedUserId: null },
+      ],
+      calendar_events: [
+        calendarEvent({
+          meetingUrl: null,
+          attendeeProfiles: [
+            { email: 'tom@doers.com', displayName: 'Tom Doer', avatarUrl: null },
+            { email: 'ann@doers.com', displayName: 'Ann Doer', avatarUrl: null },
+          ],
+        }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(generateText).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual([
+      'Sarah Lopez',
+      'Tom Doer',
+      'Ann Doer',
+    ]);
+  });
+
+  it('never treats a shared group calendar attendee as a person', async () => {
     generateText.mockResolvedValue({ output: { speakers: [] } });
     const { naming } = service({
       meetings: [meeting],
@@ -472,6 +610,378 @@ describe('SpeakerNamingService', () => {
       meeting_participants: [],
       calendar_events: [
         calendarEvent({
+          attendeeProfiles: [
+            { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
+            {
+              email: 'c_abc123@group.calendar.google.com',
+              displayName: 'The Doers Company',
+              avatarUrl: null,
+            },
+            {
+              email: 'en.usa#holiday@group.v.calendar.google.com',
+              displayName: 'Holidays',
+              avatarUrl: null,
+            },
+          ],
+        }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual([]);
+  });
+
+  it('does not name a voice after a calendar organizer who is not an attendee', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [
+        calendarEvent({
+          attendeeProfiles: [
+            { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
+          ],
+          organizerEmail: 'doers@group.calendar.google.com',
+          organizerDisplayName: 'The Doers Company',
+        }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual([]);
+  });
+
+  it('prefers the calendar event linked to this meeting over the one that overlaps most', async () => {
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [
+        calendarEvent({
+          meetingUrl: null,
+          attendeeProfiles: [{ email: 'tom@doers.com', displayName: 'Tom Doer', avatarUrl: null }],
+        }),
+        calendarEvent({ startTime: new Date('2026-10-17T10:10:00Z') }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez' });
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('offers an organizer missing from the attendees to the model, never to the shortcut', async () => {
+    const outlookEvent = calendarEvent({
+      attendeeProfiles: [
+        { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
+      ],
+      organizerEmail: 'sarah@acme.com',
+      organizerDisplayName: 'Sarah Lopez',
+    });
+    const offline = service(
+      {
+        meetings: [meeting],
+        user: [owner],
+        meeting_participants: [],
+        calendar_events: [outlookEvent],
+      },
+      false,
+    );
+    await expect(offline.naming.nameSpeakers('meeting-1', 'org-1', oneOnOne)).resolves.toEqual(
+      new Map(),
+    );
+
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [outlookEvent],
+    });
+    await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual(['Sarah Lopez']);
+  });
+
+  it('counts people on the call by email, not by name', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [
+        { displayName: 'Sarah Lopez', email: 'sarah@acme.com', matchedUserId: null },
+      ],
+      calendar_events: [
+        calendarEvent({
+          attendeeProfiles: [
+            { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
+            { email: 'sarah@acme.com', displayName: 'Sarah Lopez', avatarUrl: null },
+            { email: 'tom@acme.com', displayName: null, avatarUrl: null },
+          ],
+        }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not shortcut when the one person on the call has no usable name', async () => {
+    const { naming } = service(
+      {
+        meetings: [meeting],
+        user: [owner],
+        meeting_participants: [],
+        calendar_events: [
+          calendarEvent({
+            attendeeProfiles: [
+              { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
+              { email: 'sarah@acme.com', displayName: 'sarah@acme.com', avatarUrl: null },
+            ],
+          }),
+        ],
+      },
+      false,
+    );
+
+    await expect(naming.nameSpeakers('meeting-1', 'org-1', oneOnOne)).resolves.toEqual(new Map());
+  });
+
+  it('uses the linked event for a live meeting that has no end yet', async () => {
+    const live = {
+      ...meeting,
+      actualStart: new Date('2026-10-17T10:05:00Z'),
+      actualEnd: null,
+    };
+    const { naming, orderBys } = service({
+      meetings: [live],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [calendarEvent()],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez' });
+    expect(generateText).not.toHaveBeenCalled();
+    const order = new PgDialect().sqlToQuery(orderBys[0]!);
+    expect(order.sql).toBe(
+      'abs(extract(epoch from ("calendar_events"."start_time" - $1::timestamptz)))',
+    );
+    expect(order.params).toEqual(['2026-10-17T10:05:00.000Z']);
+
+    const unlinked = service(
+      {
+        meetings: [live],
+        user: [owner],
+        meeting_participants: [],
+        calendar_events: [calendarEvent({ meetingUrl: null })],
+      },
+      false,
+    );
+    await expect(unlinked.naming.nameSpeakers('meeting-1', 'org-1', oneOnOne)).resolves.toEqual(
+      new Map(),
+    );
+  });
+
+  it('names the voice from the overlapping linked event when the next event reuses the link', async () => {
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [
+        calendarEvent(),
+        calendarEvent({
+          startTime: new Date('2026-10-17T10:30:00Z'),
+          endTime: new Date('2026-10-17T11:00:00Z'),
+          attendeeProfiles: [{ email: 'tom@doers.com', displayName: 'Tom Doer', avatarUrl: null }],
+        }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez' });
+  });
+
+  it('does not pick a back-to-back event that reuses the link once the meeting has ended', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [
+        calendarEvent({
+          startTime: new Date('2026-10-17T10:28:00Z'),
+          endTime: new Date('2026-10-17T11:00:00Z'),
+          attendeeProfiles: [{ email: 'tom@doers.com', displayName: 'Tom Doer', avatarUrl: null }],
+        }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual([]);
+  });
+
+  const personalRoom = 'https://us06web.zoom.us/j/8123456789';
+  const roomEvent = (person: string, start: string, end: string) =>
+    calendarEvent({
+      meetingUrl: `${personalRoom}?pwd=x`,
+      startTime: new Date(`2026-10-17T${start}:00Z`),
+      endTime: new Date(`2026-10-17T${end}:00Z`),
+      attendeeProfiles: [
+        { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
+        { email: `${person.toLowerCase()}@acme.com`, displayName: person, avatarUrl: null },
+      ],
+    });
+  const roomMeeting = (start: string, end: string | null) => ({
+    ...meeting,
+    meetingUrl: personalRoom,
+    actualStart: new Date(`2026-10-17T${start}:00Z`),
+    actualEnd: end ? new Date(`2026-10-17T${end}:00Z`) : null,
+  });
+
+  it('picks the reused-link event that overlaps an ended meeting most, not the first row', async () => {
+    const { naming } = service({
+      meetings: [roomMeeting('10:05', '10:33')],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [roomEvent('Bob', '10:30', '11:00'), roomEvent('Alice', '10:00', '10:30')],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Alice' });
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('does not shortcut when an ended meeting overlaps two reused-link events with different people', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [roomMeeting('10:16', '10:40')],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [roomEvent('Bob', '10:30', '11:00'), roomEvent('Alice', '10:00', '10:30')],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual(['Alice']);
+  });
+
+  it('does not shortcut a live meeting between two reused-link events with different people', async () => {
+    const { naming } = service(
+      {
+        meetings: [roomMeeting('10:29', null)],
+        user: [owner],
+        meeting_participants: [],
+        calendar_events: [roomEvent('Carol', '10:30', '11:00'), roomEvent('Bob', '10:00', '10:30')],
+      },
+      false,
+    );
+
+    await expect(naming.nameSpeakers('meeting-1', 'org-1', oneOnOne)).resolves.toEqual(new Map());
+  });
+
+  it('shortcuts a live meeting when every reused-link event has the same people', async () => {
+    const { naming } = service({
+      meetings: [roomMeeting('10:29', null)],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [roomEvent('Bob', '10:30', '11:00'), roomEvent('Bob', '10:00', '10:30')],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Bob' });
+  });
+
+  it('does not shortcut when two reused-link events with different people are running at a live start', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [roomMeeting('10:16', null)],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [roomEvent('Bob', '10:15', '10:45'), roomEvent('Alice', '10:00', '10:30')],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the shortcut for a 1:1 organized by an account that does not attend', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const doersEvent = calendarEvent({
+      organizerEmail: 'hello@doers.com',
+      organizerDisplayName: 'The Doers Company',
+    });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [doersEvent],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez' });
+    expect(generateText).not.toHaveBeenCalled();
+
+    // When the model runs instead (Sarah's voice is already named), it still
+    // sees the organizer as a candidate.
+    const split = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [doersEvent],
+    });
+    await split.naming.nameSpeakers('meeting-1', 'org-1', [
+      chunk('them-0', 'Sarah here.', { speakerDisplayName: 'Sarah Lopez' }),
+      chunk('them-1', 'hello'),
+    ]);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual([
+      'Sarah Lopez',
+      'The Doers Company',
+    ]);
+  });
+
+  it('does not count an organizer twice when they are also an attendee under another spelling', async () => {
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [
+        calendarEvent({ organizerEmail: 'Sarah@acme.com', organizerDisplayName: 'Sarah L.' }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez' });
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('ignores an unlinked calendar event that does not really overlap the recording', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [
+        calendarEvent({
+          meetingUrl: null,
           startTime: new Date('2026-10-17T10:28:00Z'),
           endTime: new Date('2026-10-17T11:00:00Z'),
         }),
