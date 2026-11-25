@@ -39,6 +39,8 @@ import {
   isBrowserReconciliationCandidate,
   segmentEpochRange,
 } from './browser-speaker-reconciliation.util';
+import { ScreenSpeakerAttributionService } from './screen-speaker-attribution.service';
+import type { LiveSpeakerName } from './browser-speaker-attribution.types';
 
 const UNBOUND_RETENTION_MS = 8 * 60 * 60 * 1000;
 const BOUND_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -49,6 +51,10 @@ const MAX_LOCAL_MEETING_DURATION_MS = 12 * 60 * 60 * 1000;
 const ACTIVE_SESSION_FRESHNESS_MS = 90_000;
 const SESSION_BIND_FRESHNESS_MS = 5 * 60 * 1000;
 const ROSTER_FALLBACK_CACHE_MS = 15_000;
+
+function toEpochMs(value: number): number {
+  return value < 1_000_000_000_000 ? value * 1000 : value;
+}
 
 type MeetingContext = {
   organizationId: string;
@@ -68,6 +74,7 @@ export class BrowserSpeakerAttributionService {
   constructor(
     private readonly drizzle: DrizzleService,
     private readonly redis: RedisService,
+    private readonly screenSpeakers: ScreenSpeakerAttributionService,
   ) {}
 
   async ingest(user: RequestUser, input: BrowserSpeakerObservationsInput) {
@@ -461,29 +468,12 @@ export class BrowserSpeakerAttributionService {
     if (input.providerDisplayName?.trim()) return input.providerDisplayName.trim();
     if (input.source !== 'system') return null;
     try {
-      const context = await this.getMeetingContext(input.meetingId);
-      if (!context) return null;
-      const startMs =
-        input.startTime < 1_000_000_000_000 ? input.startTime * 1000 : input.startTime;
-      const endMs = input.endTime < 1_000_000_000_000 ? input.endTime * 1000 : input.endTime;
-      const timeline = await this.loadTimeline(input.meetingId, context, startMs, endMs);
-      const activeSpeaker = resolveBrowserSpeakerName(timeline, startMs, endMs);
-      if (activeSpeaker) return activeSpeaker;
-      const cachedFallback = this.rosterFallbacks.get(input.meetingId);
-      if (cachedFallback && cachedFallback.expiresAt > Date.now()) {
-        return cachedFallback.value;
-      }
-      const participantSnapshots = await this.loadParticipantSnapshots(
+      if (await this.screenSpeakers.hasObservations(input.meetingId)) return null;
+      return await this.resolveBrowserName(
         input.meetingId,
-        context,
-        endMs,
+        toEpochMs(input.startTime),
+        toEpochMs(input.endTime),
       );
-      const fallback = resolveSingleRemoteParticipantName(participantSnapshots, startMs, endMs);
-      this.rosterFallbacks.set(input.meetingId, {
-        value: fallback,
-        expiresAt: Date.now() + ROSTER_FALLBACK_CACHE_MS,
-      });
-      return fallback;
     } catch (error) {
       this.logger.warn(
         `Speaker attribution fallback for meeting ${input.meetingId}: ${
@@ -492,6 +482,61 @@ export class BrowserSpeakerAttributionService {
       );
       return null;
     }
+  }
+
+  async resolveLiveSpeakerName(input: {
+    meetingId: string;
+    startTime: number;
+    endTime: number;
+    source: 'system' | 'microphone';
+    speaker: string;
+  }): Promise<LiveSpeakerName | null> {
+    if (input.source !== 'system') return null;
+    try {
+      const startMs = toEpochMs(input.startTime);
+      const endMs = toEpochMs(input.endTime);
+      const screen = await this.screenSpeakers.noteSegment({
+        meetingId: input.meetingId,
+        speaker: input.speaker,
+        startMs,
+        endMs,
+      });
+      if (screen.observed) {
+        return screen.name ? { name: screen.name, override: screen.override } : null;
+      }
+      const name = await this.resolveBrowserName(input.meetingId, startMs, endMs);
+      return name ? { name, override: false } : null;
+    } catch (error) {
+      this.logger.warn(
+        `Speaker attribution fallback for meeting ${input.meetingId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+  }
+
+  private async resolveBrowserName(
+    meetingId: string,
+    startMs: number,
+    endMs: number,
+  ): Promise<string | null> {
+    const context = await this.getMeetingContext(meetingId);
+    if (!context) return null;
+    const timeline = await this.loadTimeline(meetingId, context, startMs, endMs);
+    const activeSpeaker = resolveBrowserSpeakerName(timeline, startMs, endMs);
+    if (activeSpeaker) return activeSpeaker;
+    const cachedFallback = this.rosterFallbacks.get(meetingId);
+    if (cachedFallback && cachedFallback.expiresAt > Date.now()) {
+      return cachedFallback.value;
+    }
+    const participantSnapshots = await this.loadParticipantSnapshots(meetingId, context, endMs);
+    const fallback = resolveSingleRemoteParticipantName(participantSnapshots, startMs, endMs);
+    this.rosterFallbacks.set(meetingId, {
+      value: fallback,
+      expiresAt: Date.now() + ROSTER_FALLBACK_CACHE_MS,
+    });
+    return fallback;
   }
 
   async reconcileMeeting(meetingId: string): Promise<number> {
@@ -518,6 +563,7 @@ export class BrowserSpeakerAttributionService {
   }
 
   private async reconcilePersistedMeeting(meetingId: string): Promise<number> {
+    if (await this.screenSpeakers.hasObservations(meetingId)) return 0;
     const context = await this.getMeetingContext(meetingId);
     if (!context) return 0;
     const [transcription] = await this.drizzle.db

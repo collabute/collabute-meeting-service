@@ -101,6 +101,11 @@ export interface RealtimeTranscriptPayload {
   text: string;
   speaker: SpeakerLabel;
   speakerDisplayName?: string;
+  /**
+   * Set on a final line whose name comes from its own screen evidence rather
+   * than its voice's binding; clients keep that name instead of the speaker-names map.
+   */
+  speakerNameOverride?: boolean;
   startTime: number;
   endTime: number;
   confidence: number;

@@ -1,5 +1,6 @@
 import type { ConfigService } from '@nestjs/config';
 import type { TranscriptStoreService } from '../transcript-store';
+import { AudioClock } from './audio-clock';
 import { RealtimeTranscriptionService } from './realtime-transcription.service';
 import type { RealtimeTranscriptPayload } from './transcription.types';
 
@@ -19,15 +20,17 @@ function setup(mode?: 'MEETING_ROOM') {
     { emit: jest.fn(), info: jest.fn() } as never,
   ) as any;
   const handlers = new Map<string, (data: unknown) => void>();
+  const clock = new AudioClock();
+  clock.append(0, 60 * 60_000, 1_000_000);
   const session = {
     meetingId: 'm1',
     generation: 0,
     source: 'microphone',
     language: 'multi',
-    startTime: 1_000_000,
+    clock,
     lastActivityAt: 0,
     processingTail: Promise.resolve(),
-    roomSpeakerIndexes: new Map<number, number>(),
+    speakerIndexes: new Map<number, number>(),
     samplesSent: 0,
     liveLineId: null,
     connection: { on: (event: string, fn: (data: unknown) => void) => handlers.set(event, fn) },

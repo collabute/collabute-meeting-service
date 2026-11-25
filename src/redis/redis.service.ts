@@ -181,6 +181,10 @@ export class RedisService implements OnModuleDestroy {
     return this.withTimeout(`LPUSH ${key}`, this.ensureClient().lpush(key, ...values));
   }
 
+  async rpush(key: string, ...values: string[]): Promise<number> {
+    return this.withTimeout(`RPUSH ${key}`, this.ensureClient().rpush(key, ...values));
+  }
+
   async lrange(key: string, start: number, stop: number): Promise<string[]> {
     return this.withTimeout(`LRANGE ${key}`, this.ensureClient().lrange(key, start, stop));
   }
@@ -189,7 +193,18 @@ export class RedisService implements OnModuleDestroy {
     await this.withTimeout(`ZADD ${key}`, this.ensureClient().zadd(key, score, member));
   }
 
-  async zrangeByScore(key: string, min: number, max: number): Promise<string[]> {
+  async zaddMany(
+    key: string,
+    entries: ReadonlyArray<[score: number, member: string]>,
+  ): Promise<void> {
+    if (entries.length === 0) return;
+    await this.withTimeout(
+      `ZADD ${key}`,
+      this.ensureClient().zadd(key, ...entries.flatMap(([score, member]) => [score, member])),
+    );
+  }
+
+  async zrangeByScore(key: string, min: number | string, max: number | string): Promise<string[]> {
     return this.withTimeout(
       `ZRANGEBYSCORE ${key}`,
       this.ensureClient().zrangebyscore(key, min, max),
@@ -200,6 +215,13 @@ export class RedisService implements OnModuleDestroy {
     await this.withTimeout(
       `ZREMRANGEBYSCORE ${key}`,
       this.ensureClient().zremrangebyscore(key, min, max),
+    );
+  }
+
+  async zremRangeByRank(key: string, start: number, stop: number): Promise<void> {
+    await this.withTimeout(
+      `ZREMRANGEBYRANK ${key}`,
+      this.ensureClient().zremrangebyrank(key, start, stop),
     );
   }
 

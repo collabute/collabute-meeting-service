@@ -19,6 +19,7 @@ import {
   BROWSER_SPEAKER_ATTRIBUTION,
   type BrowserSpeakerAttribution,
 } from '../speaker-attribution/browser-speaker-attribution.types';
+import { ScreenSpeakerAttributionService } from '../speaker-attribution/screen-speaker-attribution.service';
 import {
   type MeetingProcessingGenerationFence,
   SupersededMeetingProcessingError,
@@ -51,6 +52,8 @@ export class TranscriptionService {
     private readonly roomSpeakerRelabel?: RoomSpeakerRelabelService,
     @Optional()
     private readonly liveSpeakerNaming?: LiveSpeakerNamingService,
+    @Optional()
+    private readonly screenSpeakers?: ScreenSpeakerAttributionService,
   ) {}
 
   async processMeeting(
@@ -128,7 +131,10 @@ export class TranscriptionService {
       speakerChunks === structuredChunks
         ? await this.withLiveSpeakerNames(meetingId, browserAttributedChunks, finalNames)
         : finalNames;
-    const attributedChunks = applySpeakerNames(browserAttributedChunks, speakerNames);
+    const attributedChunks = await this.withScreenSpeakerNames(
+      meetingId,
+      applySpeakerNames(browserAttributedChunks, speakerNames),
+    );
     const finalTranscript = attributedChunks.some((chunk) => chunk.speakerDisplayName)
       ? this.buildAttributedTranscript(attributedChunks)
       : rawTranscript;
@@ -197,6 +203,27 @@ export class TranscriptionService {
       durationSeconds: transcription.durationSeconds,
       segments: [],
     };
+  }
+
+  /**
+   * Remote voices the desktop app saw named on screen take those names over
+   * any given automatically before. Any failure keeps the names they had.
+   */
+  private async withScreenSpeakerNames(
+    meetingId: string,
+    chunks: StoredTranscriptChunk[],
+  ): Promise<StoredTranscriptChunk[]> {
+    if (!this.screenSpeakers) return chunks;
+    try {
+      return await this.screenSpeakers.finalizeChunks(meetingId, chunks);
+    } catch (error) {
+      this.logger.warn(
+        `Screen speaker pass failed for meeting ${meetingId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return chunks;
+    }
   }
 
   /**

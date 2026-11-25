@@ -33,6 +33,8 @@ import {
 } from './websocket.types';
 import { SpeechInputTranscriptionService } from '../transcription/speech-input-transcription.service';
 import { LiveSpeakerNamingService } from '../transcription/live-speaker-naming.service';
+import { ScreenSpeakerAttributionService } from '../speaker-attribution/screen-speaker-attribution.service';
+import { SpeakerObservationsSchema } from '../speaker-attribution/screen-speaker-attribution.schemas';
 import {
   REALTIME_TRANSCRIPTION_ACTIVE,
   type LiveTranscriptionProvider,
@@ -247,11 +249,14 @@ export class AppWebSocketGateway
     private readonly macAgents: MacAgentsService,
     @Optional()
     private readonly liveSpeakerNaming?: LiveSpeakerNamingService,
+    @Optional()
+    private readonly screenSpeakers?: ScreenSpeakerAttributionService,
   ) {}
 
   afterInit(server: Namespace): void {
     this.browserExtension.attach(server);
     this.macAgents.attach(server);
+    this.screenSpeakers?.onNamesChanged((meetingId) => void this.emitSpeakerNames(meetingId));
     server.on(CLOSE_LIVE_SESSIONS_EVENT, (request: unknown, ack?: unknown) => {
       const reply = typeof ack === 'function' ? (ack as (closed: boolean) => void) : () => {};
       const parsed = parseCloseLiveSessionsRequest(request);
@@ -561,6 +566,48 @@ export class AppWebSocketGateway
     }
   }
 
+  /** Desktop: who the meeting window shows as speaking, batched about once a second. */
+  @SubscribeMessage(ClientEvents.SPEAKER_OBSERVATIONS)
+  async handleSpeakerObservations(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() data: unknown,
+  ): Promise<{ success: boolean; accepted?: number; error?: string }> {
+    if (!client.data.authenticated) {
+      return { success: false, error: 'Not authenticated' };
+    }
+
+    if (!this.screenSpeakers) {
+      return { success: false, error: 'Speaker observations not available' };
+    }
+
+    try {
+      const payload = SpeakerObservationsSchema.parse(data);
+
+      const [meeting] = await this.drizzle.db
+        .select()
+        .from(meetings)
+        .where(eq(meetings.id, payload.meetingId))
+        .limit(1);
+
+      if (!meeting || meeting.organizationId !== client.data.organizationId) {
+        return { success: false, error: 'Meeting not found' };
+      }
+
+      if (meeting.status !== 'IN_PROGRESS') {
+        return { success: false, error: 'Meeting is not in progress' };
+      }
+
+      await this.assertSocketLocalOwnership(client, meeting, payload.ownership);
+
+      const accepted = await this.screenSpeakers.ingest(payload.meetingId, payload.events);
+      return { success: true, accepted };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Invalid data';
+      this.logger.warn(`Speaker observations rejected: ${message}`);
+      return { success: false, error: 'Invalid speaker observations' };
+    }
+  }
+
   @SubscribeMessage(ClientEvents.AUDIO_END)
   async handleAudioEnd(
     @ConnectedSocket() client: AuthenticatedSocket,
@@ -789,16 +836,38 @@ export class AppWebSocketGateway
     }
   }
 
-  /** Sends a client joining mid-meeting the room voices named so far. */
+  /** Sends a client joining mid-meeting the voices named so far. */
   private async replaySpeakerNames(client: AuthenticatedSocket, meetingId: string): Promise<void> {
     try {
-      const names = (await this.liveSpeakerNaming?.getNames(meetingId)) ?? {};
+      const names = await this.speakerNames(meetingId);
       if (Object.keys(names).length > 0) {
         client.emit(ServerEvents.SPEAKER_NAMES, { meetingId, names });
       }
     } catch {
       // Names are a live nicety; the transcript itself doesn't depend on them.
     }
+  }
+
+  private async emitSpeakerNames(meetingId: string): Promise<void> {
+    try {
+      const names = await this.speakerNames(meetingId);
+      this.wsService.emitSpeakerNames(meetingId, { meetingId, names });
+    } catch (error) {
+      this.logger.warn(
+        `Speaker names update failed for meeting ${meetingId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  /** Every voice named live: screen bindings win, transcript-guessed names fill the rest. */
+  private async speakerNames(meetingId: string): Promise<Record<string, string>> {
+    const [guessed, screen] = await Promise.all([
+      this.liveSpeakerNaming?.getNames(meetingId) ?? {},
+      this.screenSpeakers?.getNames(meetingId) ?? {},
+    ]);
+    return { ...guessed, ...screen };
   }
 
   private ensureCallbackRegistered(
@@ -828,8 +897,10 @@ export class AppWebSocketGateway
         payload.source === 'microphone' &&
         payload.speaker.startsWith('them-')
       ) {
-        this.liveSpeakerNaming?.noteRoomVoice(meetingId, organizationId, (names) =>
-          this.wsService.emitSpeakerNames(meetingId, { meetingId, names }),
+        this.liveSpeakerNaming?.noteRoomVoice(
+          meetingId,
+          organizationId,
+          () => void this.emitSpeakerNames(meetingId),
         );
       }
     };

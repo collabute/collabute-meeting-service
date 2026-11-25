@@ -1,6 +1,7 @@
 import type { ConfigService } from '@nestjs/config';
 import type { RoomAudioRecorderService } from '../audio/room-audio-recorder.service';
 import type { TranscriptStoreService } from '../transcript-store';
+import { AudioClock } from './audio-clock';
 import { RealtimeTranscriptionService } from './realtime-transcription.service';
 
 jest.mock('@deepgram/sdk', () => ({ DeepgramClient: jest.fn() }));
@@ -26,14 +27,16 @@ function setup(nextIndex: () => Promise<number | null>) {
 }
 
 function session(overrides: Record<string, unknown> = {}) {
+  const clock = new AudioClock();
+  clock.append(0, 60 * 60_000, 1_000_000);
   return {
     meetingId: 'm1',
     generation: 0,
     source: 'microphone',
     language: 'multi',
-    startTime: 1_000_000,
+    clock,
     samplesSent: 0,
-    roomSpeakerIndexes: new Map<number, number>(),
+    speakerIndexes: new Map<number, number>(),
     ...overrides,
   };
 }
@@ -59,7 +62,7 @@ describe('RealtimeTranscriptionService meeting-room handling', () => {
     expect(await service.roomSpeakerIndex(session(), 0)).toBeNull();
   });
 
-  it('keeps room audio on the socket clock: first chunk time plus samples sent', () => {
+  it('keeps room audio on the socket audio clock that times transcript lines', () => {
     const { service, recorder } = setup(async () => 0);
     service.setMeetingMode('m1', 'MEETING_ROOM');
     const pcm = Buffer.alloc(3200);

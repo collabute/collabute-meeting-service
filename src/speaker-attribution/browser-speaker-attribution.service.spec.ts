@@ -8,7 +8,7 @@ const { BrowserSpeakerAttributionService } =
 /* oxlint-enable typescript/no-require-imports */
 
 describe('BrowserSpeakerAttributionService boundaries', () => {
-  const service = new BrowserSpeakerAttributionService({} as never, {} as never);
+  const service = new BrowserSpeakerAttributionService({} as never, {} as never, {} as never);
 
   it('never replaces a known provider speaker name', async () => {
     await expect(
@@ -74,7 +74,11 @@ describe('BrowserSpeakerAttributionService boundaries', () => {
         }),
       })),
     }));
-    const guarded = new BrowserSpeakerAttributionService({ db: { select } } as never, {} as never);
+    const guarded = new BrowserSpeakerAttributionService(
+      { db: { select } } as never,
+      {} as never,
+      {} as never,
+    );
 
     await expect(
       guarded.ingest(

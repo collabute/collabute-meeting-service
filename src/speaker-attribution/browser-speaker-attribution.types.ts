@@ -7,6 +7,12 @@ import type {
 
 export const BROWSER_SPEAKER_ATTRIBUTION = Symbol('BROWSER_SPEAKER_ATTRIBUTION');
 
+export interface LiveSpeakerName {
+  name: string;
+  /** The name comes from the segment's own screen evidence, not its voice's binding. */
+  override: boolean;
+}
+
 export interface BrowserSpeakerAttribution {
   ingest(user: RequestUser, input: BrowserSpeakerObservationsInput): Promise<unknown>;
   resolveActiveSession(
@@ -25,5 +31,13 @@ export interface BrowserSpeakerAttribution {
     source: 'system' | 'microphone';
     providerDisplayName?: string | null;
   }): Promise<string | null>;
+  /** Names a final segment heard live, and records it as evidence for the meeting's voices. */
+  resolveLiveSpeakerName(input: {
+    meetingId: string;
+    startTime: number;
+    endTime: number;
+    source: 'system' | 'microphone';
+    speaker: string;
+  }): Promise<LiveSpeakerName | null>;
   reconcileMeeting(meetingId: string): Promise<number>;
 }
