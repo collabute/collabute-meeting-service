@@ -12,6 +12,7 @@ import {
   type BrowserSpeakerAttribution,
 } from '../speaker-attribution/browser-speaker-attribution.types';
 import { TranscriptStoreService } from '../transcript-store';
+import { AudioClock } from './audio-clock';
 import type {
   AudioChunkPayload,
   LiveTranscriptChunk,
@@ -122,7 +123,8 @@ interface SonioxSession {
   reconnectAttempts: number;
   connectionEpoch: number;
   connectionBaseAudioMs: number;
-  firstChunkTimeMs: number;
+  /** Maps audio sent in this session (frames' audio ms) to capture time. */
+  clock: AudioClock;
   openedAt: number;
   lastActivityAt: number;
   audioSentMs: number;
@@ -328,6 +330,7 @@ export class SonioxRealtimeTranscriptionService
       endAudioMs: session.audioSentMs + durationMs,
     };
     session.audioSentMs = frame.endAudioMs;
+    session.clock.append(frame.startAudioMs, frame.endAudioMs, chunk.timestamp);
     session.frames.push(frame);
     this.keepRoomAudio(session, chunk, frame);
     this.enforceRecoveryBuffer(session);
@@ -365,11 +368,9 @@ export class SonioxRealtimeTranscriptionService
     if (session.source !== 'microphone') return;
     if (this.getMeetingMode(session.meetingId, session.generation) !== 'MEETING_ROOM') return;
     if (chunk.sampleRate !== 16_000 || chunk.channels !== 1) return;
-    this.roomAudio.append(
-      session.meetingId,
-      session.firstChunkTimeMs + frame.startAudioMs,
-      frame.buffer,
-    );
+    const timelineMs = session.clock.toEpochMs(frame.startAudioMs);
+    if (timelineMs === null) return;
+    this.roomAudio.append(session.meetingId, timelineMs, frame.buffer);
   }
 
   closeSession(meetingId: string, source: 'system' | 'microphone', generation = 0): void {
@@ -424,7 +425,7 @@ export class SonioxRealtimeTranscriptionService
       reconnectAttempts: 0,
       connectionEpoch: 0,
       connectionBaseAudioMs: 0,
-      firstChunkTimeMs: chunk.timestamp,
+      clock: new AudioClock(),
       openedAt: Date.now(),
       lastActivityAt: Date.now(),
       audioSentMs: 0,
@@ -634,8 +635,7 @@ export class SonioxRealtimeTranscriptionService
     if (!callback) return;
 
     const first = session.pending ? null : interimTokens.find((token) => token.text.trim());
-    const toSeconds = (ms: number) =>
-      (session.firstChunkTimeMs + session.connectionBaseAudioMs + ms) / 1000;
+    const toSeconds = (ms: number) => this.toEpochSeconds(session, ms);
     const lastMs = interimTokens.reduce(
       (latest, token) => Math.max(latest, token.end_ms ?? token.start_ms ?? 0),
       0,
@@ -667,7 +667,7 @@ export class SonioxRealtimeTranscriptionService
     const id = session.liveLineId;
     session.liveLineId = null;
     if (!id) return;
-    const now = (session.firstChunkTimeMs + session.connectionBaseAudioMs) / 1000;
+    const now = this.toEpochSeconds(session, 0);
     this.callbacks.get(this.captureKey(session.meetingId, session.generation))?.({
       id,
       meetingId: session.meetingId,
@@ -698,8 +698,8 @@ export class SonioxRealtimeTranscriptionService
     }
     const startMs = token.start_ms ?? token.end_ms ?? 0;
     const endMs = token.end_ms ?? startMs;
-    const startTime = (session.firstChunkTimeMs + session.connectionBaseAudioMs + startMs) / 1000;
-    const endTime = (session.firstChunkTimeMs + session.connectionBaseAudioMs + endMs) / 1000;
+    const startTime = this.toEpochSeconds(session, startMs);
+    const endTime = this.toEpochSeconds(session, endMs);
     if (!session.pending) {
       session.pending = {
         text: '',
@@ -771,13 +771,17 @@ export class SonioxRealtimeTranscriptionService
       source: session.source,
     };
     session.liveLineId = null;
-    const speakerDisplayName = await this.browserSpeakerAttribution?.resolveDisplayName({
+    const speakerName = await this.browserSpeakerAttribution?.resolveLiveSpeakerName({
       meetingId: session.meetingId,
       startTime: payload.startTime,
       endTime: payload.endTime,
       source: session.source,
+      speaker: payload.speaker,
     });
-    if (speakerDisplayName) payload.speakerDisplayName = speakerDisplayName;
+    if (speakerName) {
+      payload.speakerDisplayName = speakerName.name;
+      if (speakerName.override) payload.speakerNameOverride = true;
+    }
 
     if (!session.firstFinalAt) {
       session.firstFinalAt = Date.now();
@@ -806,6 +810,13 @@ export class SonioxRealtimeTranscriptionService
     );
     session.pendingStores.add(store);
     void store.finally(() => session.pendingStores.delete(store));
+  }
+
+  /** Wall-clock seconds of a time Soniox reports on the session's current connection. */
+  private toEpochSeconds(session: SonioxSession, connectionMs: number): number {
+    return (
+      (session.clock.toEpochMs(session.connectionBaseAudioMs + connectionMs) ?? Date.now()) / 1000
+    );
   }
 
   private logicalSpeakerKey(session: SonioxSession, rawSpeaker?: string): string {

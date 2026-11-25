@@ -889,12 +889,7 @@ describe('SonioxRealtimeTranscriptionService meeting-room audio', () => {
       const pcm = decodeFloat32AudioChunk(audioChunk());
       expect(roomAudio.append).toHaveBeenCalledTimes(2);
       expect(roomAudio.append).toHaveBeenNthCalledWith(1, 'meeting-1', 5_000, pcm);
-      expect(roomAudio.append).toHaveBeenNthCalledWith(
-        2,
-        'meeting-1',
-        5_000 + (3 / 16_000) * 1000,
-        pcm,
-      );
+      expect(roomAudio.append).toHaveBeenNthCalledWith(2, 'meeting-1', 9_999, pcm);
 
       await service.closeAllSessions('meeting-1', 2);
       expect(roomAudio.flush).toHaveBeenCalledWith('meeting-1');
