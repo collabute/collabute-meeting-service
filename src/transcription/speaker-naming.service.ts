@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { generateText, Output } from 'ai';
-import { and, eq, gte, lte } from 'drizzle-orm';
+import { and, eq, gte, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { VercelAiService } from '../ai';
 import { FAST_CLASSIFY_MODEL } from '../common/constants';
@@ -53,11 +53,16 @@ interface NamingContext {
   shortcutCandidates: string[];
 }
 
+interface CallPerson {
+  email: string;
+  name: string | null;
+}
+
 interface CalendarNames {
-  /** Attendees (and the organizer when they are an attendee) of the best-matching event. */
+  /** Attendee and organizer names of the best-matching event, offered to the model. */
   names: string[];
-  /** Attendees of an event whose meeting link is this meeting's link; empty otherwise. */
-  linkedNames: string[];
+  /** Attendees (never the organizer) of an event linked to this meeting by its link; empty otherwise. */
+  linkedPeople: CallPerson[];
 }
 
 @Injectable()
@@ -186,7 +191,7 @@ export class SpeakerNamingService {
 
     const calendar: CalendarNames = meeting.createdBy
       ? await this.calendarAttendeeNames(meeting.createdBy, ownerEmail, meeting)
-      : { names: [], linkedNames: [] };
+      : { names: [], linkedPeople: [] };
 
     const ownerFirstName = owner?.name?.trim().toLocaleLowerCase().split(/\s+/u)[0];
     const notOwner = (name: string) =>
@@ -196,20 +201,27 @@ export class SpeakerNamingService {
         participant.matchedUserId !== meeting.createdBy &&
         participant.email?.toLocaleLowerCase() !== ownerEmail,
     );
-    const participantNames = remoteParticipants.map((participant) => participant.displayName);
-    const remoteCandidates = uniqueNames([...participantNames, ...calendar.names]).filter(notOwner);
-    // The evidence-free shortcut only trusts people known to be on this call:
-    // participants, and attendees of a calendar event linked to this meeting.
-    const callRemoteNames = uniqueNames([...participantNames, ...calendar.linkedNames]);
-    const shortcutCandidates =
-      callRemoteNames.length === 1 && callRemoteNames.every(notOwner)
-        ? uniqueNames([
-            ...remoteParticipants
-              .filter((participant) => participant.email)
-              .map((participant) => participant.displayName),
-            ...calendar.linkedNames,
-          ])
-        : [];
+    const remoteCandidates = uniqueNames([
+      ...remoteParticipants.map((participant) => participant.displayName),
+      ...calendar.names,
+    ]).filter(notOwner);
+
+    // The evidence-free shortcut needs exactly one remote person known to be on
+    // this call, counted by email: participants, and attendees of a calendar
+    // event linked to this meeting. That person needs a usable name.
+    const callPeople = new Map<string, string | null>();
+    for (const person of [
+      ...remoteParticipants.map((participant) => ({
+        email: participant.email,
+        name: participant.displayName,
+      })),
+      ...calendar.linkedPeople,
+    ]) {
+      const email = person.email?.trim().toLocaleLowerCase();
+      if (email) callPeople.set(email, callPeople.get(email) || person.name);
+    }
+    const [onlyPersonName] = callPeople.size === 1 ? [...callPeople.values()] : [];
+    const shortcutCandidates = uniqueNames([onlyPersonName]).filter(notOwner);
 
     return {
       mode: meeting.mode,
@@ -251,6 +263,9 @@ export class SpeakerNamingService {
           gte(calendarEvents.endTime, new Date(start.getTime() - CALENDAR_MATCH_SLACK_MS)),
         ),
       )
+      .orderBy(
+        sql`abs(extract(epoch from (${calendarEvents.startTime} - ${start.toISOString()}::timestamptz)))`,
+      )
       .limit(10);
 
     const overlap = (event: { startTime: Date; endTime: Date }) =>
@@ -260,11 +275,14 @@ export class SpeakerNamingService {
     const meetingKey = meetingUrlKey(meeting.meetingUrl);
     const isLinked = (event: { meetingUrl: string | null }) =>
       meetingKey !== null && meetingUrlKey(event.meetingUrl) === meetingKey;
-    const overlapping = events
-      .filter((event) => overlap(event) > 0 && overlap(event) >= required)
-      .sort((left, right) => overlap(right) - overlap(left));
-    const best = overlapping.find(isLinked) ?? overlapping[0];
-    if (!best) return { names: [], linkedNames: [] };
+    // An event linked by its meeting link is this call, so it needs no overlap.
+    // A live meeting has no end yet, and so no overlap with anything.
+    const best =
+      events.find(isLinked) ??
+      events
+        .filter((event) => overlap(event) > 0 && overlap(event) >= required)
+        .sort((left, right) => overlap(right) - overlap(left))[0];
+    if (!best) return { names: [], linkedPeople: [] };
 
     const selfEmails = new Set(
       [ownerEmail, best.selfAttendeeEmail?.toLocaleLowerCase()].filter(Boolean),
@@ -273,16 +291,21 @@ export class SpeakerNamingService {
       const email = profile.email.toLocaleLowerCase();
       return !selfEmails.has(email) && !NON_PERSON_EMAIL.test(email);
     });
-    const attendeeNames = uniqueNames(attendees.map((profile) => profile.displayName));
-    // The organizer can be a shared or company calendar ("The Doers Company");
-    // only offer it when the organizer is also a person attending.
+    // Outlook and CalDAV often leave the organizer out of the attendees. Offer
+    // them to the model when they look like a person, but never use them for
+    // the evidence-free shortcut: the organizer can be a shared calendar.
     const organizerEmail = best.organizerEmail?.toLocaleLowerCase();
-    const organizerAttends = attendees.some(
-      (profile) => profile.email.toLocaleLowerCase() === organizerEmail,
-    );
+    const organizerIsPerson = organizerEmail
+      ? !selfEmails.has(organizerEmail) && !NON_PERSON_EMAIL.test(organizerEmail)
+      : false;
     return {
-      names: uniqueNames([...attendeeNames, organizerAttends ? best.organizerDisplayName : null]),
-      linkedNames: isLinked(best) ? attendeeNames : [],
+      names: uniqueNames([
+        ...attendees.map((profile) => profile.displayName),
+        organizerIsPerson ? best.organizerDisplayName : null,
+      ]),
+      linkedPeople: isLinked(best)
+        ? attendees.map((profile) => ({ email: profile.email, name: profile.displayName }))
+        : [],
     };
   }
 }
