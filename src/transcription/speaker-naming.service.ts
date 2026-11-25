@@ -20,7 +20,8 @@ const NAMING_TRANSCRIPT_MAX_CHARS = 24_000;
 const NAMING_TIMEOUT_MS = 20_000;
 const CALENDAR_MATCH_SLACK_MS = 15 * 60 * 1000;
 const MIN_CALENDAR_OVERLAP_MS = 5 * 60 * 1000;
-const NON_PERSON_EMAIL = /@resource\.calendar\.google\.com$|^(?:room|rooms|conf)[-_.]/iu;
+const NON_PERSON_EMAIL =
+  /@(?:resource|group|group\.v)\.calendar\.google\.com$|^(?:room|rooms|conf)[-_.]/iu;
 
 const SPEAKER_NAMING_PROMPT = `You name the speakers in a meeting transcript.
 
@@ -85,7 +86,11 @@ export class SpeakerNamingService {
       const unusedShortcut = context.shortcutCandidates.filter(
         (name) => !existingKeys.has(name.toLocaleLowerCase()),
       );
-      if (context.mode === 'STANDARD' && unusedShortcut.length === 1) {
+      if (
+        context.mode === 'STANDARD' &&
+        context.remoteCandidates.length === 1 &&
+        unusedShortcut.length === 1
+      ) {
         const dominant = dominantRemoteLabel(chunks, allRemoteLabels(chunks));
         if (dominant && labels.includes(dominant)) {
           return new Map([[dominant, unusedShortcut[0]!]]);
