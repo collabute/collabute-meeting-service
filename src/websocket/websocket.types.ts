@@ -11,7 +11,7 @@ export const ServerEvents = {
   TRANSCRIPTION_PROGRESS: 'transcription:progress',
   TRANSCRIPTION_COMPLETE: 'transcription:complete',
   REALTIME_TRANSCRIPT: 'transcript:realtime',
-  /** Live meeting-room speaker names. Payload: SpeakerNamesPayload (always the full map). */
+  /** Live speaker names for remote and meeting-room voices. Payload: SpeakerNamesPayload (always the full map). */
   SPEAKER_NAMES: 'transcript:speaker-names',
   SPEECH_INPUT_STARTED: 'speech-input:started',
   SPEECH_INPUT_TRANSCRIPT: 'speech-input:transcript',
@@ -46,6 +46,8 @@ export const ClientEvents = {
   SPEECH_INPUT_START: 'speech-input:start',
   SPEECH_INPUT_CHUNK: 'speech-input:chunk',
   SPEECH_INPUT_STOP: 'speech-input:stop',
+  /** Who the meeting window shows as speaking. Payload: SpeakerObservationsPayload. */
+  SPEAKER_OBSERVATIONS: 'speaker:observations',
 } as const;
 
 /** Join capability: the client renders interim lines and empty "clear" finals. */
@@ -175,6 +177,11 @@ export interface RealtimeTranscriptPayload {
   text: string;
   speaker: SpeakerLabel;
   speakerDisplayName?: string;
+  /**
+   * Set on a final line whose name comes from its own screen evidence rather
+   * than its voice's binding; clients keep that name instead of the speaker-names map.
+   */
+  speakerNameOverride?: boolean;
   startTime: number;
   endTime: number;
   confidence: number;
@@ -337,7 +344,10 @@ export interface MeetingShareReadyPayload {
   qualitySignals: { type: string; message: string; severity: string }[];
 }
 
-/** Names found live for meeting-room voices, keyed by speaker label (e.g. "them-1"). */
+/**
+ * Names found live, keyed by speaker label (e.g. "them-1"): remote voices bound
+ * from the meeting window, then meeting-room voices named from the transcript.
+ */
 export interface SpeakerNamesPayload {
   meetingId: string;
   names: Record<string, string>;

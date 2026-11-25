@@ -6,6 +6,7 @@ import { MeetingsModule } from '../meetings';
 import { AudioModule } from '../audio/audio.module';
 import { CaptureModule } from '../capture/capture.module';
 import { ClientToolsModule } from '../chat/client-tools/client-tools.module';
+import { BrowserSpeakerAttributionModule } from '../speaker-attribution/browser-speaker-attribution.module';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { ClientToolsModule } from '../chat/client-tools/client-tools.module';
     forwardRef(() => CaptureModule),
     forwardRef(() => MeetingsModule),
     ClientToolsModule,
+    BrowserSpeakerAttributionModule,
   ],
   providers: [AppWebSocketGateway, WebSocketService],
   exports: [WebSocketService],
