@@ -85,6 +85,24 @@ export function uniqueNames(names: Array<string | null | undefined>): string[] {
   return [...byKey.values()];
 }
 
+/**
+ * Host and path of a meeting link, lowercased, without scheme, query, fragment
+ * or trailing slash, so `https://meet.google.com/abc-defg-hij?authuser=0` and
+ * `meet.google.com/abc-defg-hij` compare equal.
+ */
+export function meetingUrlKey(value: string | null | undefined): string | null {
+  const raw = value?.trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(/^[a-z][a-z\d+.-]*:\/\//iu.test(raw) ? raw : `https://${raw}`);
+    const host = url.hostname.replace(/^www\./u, '');
+    const path = url.pathname.replace(/\/+$/u, '');
+    return host ? `${host}${path}`.toLocaleLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function unnamedRemoteLabels(chunks: StoredTranscriptChunk[]): string[] {
   const named = new Set<string>();
   const labels = new Set<string>();
