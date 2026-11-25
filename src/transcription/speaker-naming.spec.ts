@@ -791,12 +791,11 @@ describe('SpeakerNamingService', () => {
     );
   });
 
-  it('picks the linked event that starts closest to the meeting when a link is reused', async () => {
+  it('names the voice from the overlapping linked event when the next event reuses the link', async () => {
     const { naming } = service({
       meetings: [meeting],
       user: [owner],
       meeting_participants: [],
-      // Ordered by the query, closest start first.
       calendar_events: [
         calendarEvent(),
         calendarEvent({
@@ -880,17 +879,31 @@ describe('SpeakerNamingService', () => {
     expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual(['Alice']);
   });
 
-  it('picks the reused-link event running when a live meeting started', async () => {
+  it('does not shortcut a live meeting between two reused-link events with different people', async () => {
+    const { naming } = service(
+      {
+        meetings: [roomMeeting('10:29', null)],
+        user: [owner],
+        meeting_participants: [],
+        calendar_events: [roomEvent('Carol', '10:30', '11:00'), roomEvent('Bob', '10:00', '10:30')],
+      },
+      false,
+    );
+
+    await expect(naming.nameSpeakers('meeting-1', 'org-1', oneOnOne)).resolves.toEqual(new Map());
+  });
+
+  it('shortcuts a live meeting when every reused-link event has the same people', async () => {
     const { naming } = service({
-      meetings: [roomMeeting('10:28', null)],
+      meetings: [roomMeeting('10:29', null)],
       user: [owner],
       meeting_participants: [],
-      calendar_events: [roomEvent('Bob', '10:30', '11:00'), roomEvent('Alice', '10:00', '10:30')],
+      calendar_events: [roomEvent('Bob', '10:30', '11:00'), roomEvent('Bob', '10:00', '10:30')],
     });
 
     const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
 
-    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Alice' });
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Bob' });
   });
 
   it('does not shortcut when two reused-link events with different people are running at a live start', async () => {
@@ -906,6 +919,42 @@ describe('SpeakerNamingService', () => {
 
     expect(names.size).toBe(0);
     expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the shortcut for a 1:1 organized by an account that does not attend', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const doersEvent = calendarEvent({
+      organizerEmail: 'hello@doers.com',
+      organizerDisplayName: 'The Doers Company',
+    });
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [doersEvent],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez' });
+    expect(generateText).not.toHaveBeenCalled();
+
+    // When the model runs instead (Sarah's voice is already named), it still
+    // sees the organizer as a candidate.
+    const split = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [doersEvent],
+    });
+    await split.naming.nameSpeakers('meeting-1', 'org-1', [
+      chunk('them-0', 'Sarah here.', { speakerDisplayName: 'Sarah Lopez' }),
+      chunk('them-1', 'hello'),
+    ]);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual([
+      'Sarah Lopez',
+      'The Doers Company',
+    ]);
   });
 
   it('does not count an organizer twice when they are also an attendee under another spelling', async () => {

@@ -49,7 +49,10 @@ interface NamingContext {
   ownerName: string | null;
   /** Names offered to the model, which must quote transcript evidence. */
   remoteCandidates: string[];
-  /** Names known to belong to this call; one of them can name the dominant voice without evidence. */
+  /**
+   * The one name that may label the dominant voice without evidence, when
+   * exactly one remote person is known to be on this call; empty otherwise.
+   */
   shortcutCandidates: string[];
 }
 
@@ -59,8 +62,10 @@ interface CallPerson {
 }
 
 interface CalendarNames {
-  /** Attendee and organizer names of the best-matching event, offered to the model. */
+  /** Attendee names of the best-matching event, offered to the model. */
   names: string[];
+  /** Organizer missing from the attendees, offered to the model only. */
+  organizerName: string | null;
   /** Attendees (never the organizer) of an event linked to this meeting by its link; empty otherwise. */
   linkedPeople: CallPerson[];
 }
@@ -91,11 +96,7 @@ export class SpeakerNamingService {
       const unusedShortcut = context.shortcutCandidates.filter(
         (name) => !existingKeys.has(name.toLocaleLowerCase()),
       );
-      if (
-        context.mode === 'STANDARD' &&
-        context.remoteCandidates.length === 1 &&
-        unusedShortcut.length === 1
-      ) {
+      if (context.mode === 'STANDARD' && unusedShortcut.length === 1) {
         const dominant = dominantRemoteLabel(chunks, allRemoteLabels(chunks));
         if (dominant && labels.includes(dominant)) {
           return new Map([[dominant, unusedShortcut[0]!]]);
@@ -191,7 +192,7 @@ export class SpeakerNamingService {
 
     const calendar: CalendarNames = meeting.createdBy
       ? await this.calendarAttendeeNames(meeting.createdBy, ownerEmail, meeting)
-      : { names: [], linkedPeople: [] };
+      : { names: [], organizerName: null, linkedPeople: [] };
 
     const ownerFirstName = owner?.name?.trim().toLocaleLowerCase().split(/\s+/u)[0];
     const notOwner = (name: string) =>
@@ -201,10 +202,13 @@ export class SpeakerNamingService {
         participant.matchedUserId !== meeting.createdBy &&
         participant.email?.toLocaleLowerCase() !== ownerEmail,
     );
-    const remoteCandidates = uniqueNames([
+    const attendeeCandidates = uniqueNames([
       ...remoteParticipants.map((participant) => participant.displayName),
       ...calendar.names,
     ]).filter(notOwner);
+    const remoteCandidates = uniqueNames([...attendeeCandidates, calendar.organizerName]).filter(
+      notOwner,
+    );
 
     // The evidence-free shortcut needs exactly one remote person known to be on
     // this call, counted by email: participants, and attendees of a calendar
@@ -221,7 +225,11 @@ export class SpeakerNamingService {
       if (email) callPeople.set(email, callPeople.get(email) || person.name);
     }
     const [onlyPersonName] = callPeople.size === 1 ? [...callPeople.values()] : [];
-    const shortcutCandidates = uniqueNames([onlyPersonName]).filter(notOwner);
+    // Any other remote name (a participant without an email, an unlinked
+    // event's attendee) blocks the shortcut. The organizer doesn't: they may
+    // not attend at all (an assistant or a company account).
+    const shortcutCandidates =
+      attendeeCandidates.length === 1 ? uniqueNames([onlyPersonName]).filter(notOwner) : [];
 
     return {
       mode: meeting.mode,
@@ -276,8 +284,6 @@ export class SpeakerNamingService {
     const overlaps = (event: CalendarEventRow) => overlap(event) > 0 && overlap(event) >= required;
     const byOverlap = (left: CalendarEventRow, right: CalendarEventRow) =>
       overlap(right) - overlap(left);
-    const containsStart = (event: CalendarEventRow) =>
-      event.startTime.getTime() <= start.getTime() && start.getTime() < event.endTime.getTime();
     const meetingKey = meetingUrlKey(meeting.meetingUrl);
     const linked = events.filter(
       (event) => meetingKey !== null && meetingUrlKey(event.meetingUrl) === meetingKey,
@@ -286,16 +292,11 @@ export class SpeakerNamingService {
     // Links get reused (Zoom personal rooms, standing Teams links), so several
     // events can share this meeting's link. Once the meeting has an end, take
     // the linked event that overlaps it most. A live meeting has no end yet, so
-    // prefer the linked event running at its start, then the closest one.
-    const runningAtStart = linked.filter(containsStart);
+    // every linked event in the query window qualifies (closest start first).
     const linkedMatches =
-      meeting.actualEnd || meeting.scheduledEnd
-        ? linked.filter(overlaps).sort(byOverlap)
-        : runningAtStart.length > 0
-          ? runningAtStart
-          : linked;
+      meeting.actualEnd || meeting.scheduledEnd ? linked.filter(overlaps).sort(byOverlap) : linked;
     const best = linkedMatches[0] ?? events.filter(overlaps).sort(byOverlap)[0];
-    if (!best) return { names: [], linkedPeople: [] };
+    if (!best) return { names: [], organizerName: null, linkedPeople: [] };
 
     const isPerson = (event: CalendarEventRow, email: string) =>
       email !== ownerEmail &&
@@ -325,10 +326,8 @@ export class SpeakerNamingService {
       isPerson(best, organizerEmail) &&
       !attendees.some((profile) => profile.email.toLocaleLowerCase() === organizerEmail);
     return {
-      names: uniqueNames([
-        ...attendees.map((profile) => profile.displayName),
-        offerOrganizer ? best.organizerDisplayName : null,
-      ]),
+      names: uniqueNames(attendees.map((profile) => profile.displayName)),
+      organizerName: offerOrganizer ? best.organizerDisplayName : null,
       linkedPeople:
         linkedMatches.includes(best) && !ambiguous
           ? attendees.map((profile) => ({ email: profile.email, name: profile.displayName }))
