@@ -85,20 +85,36 @@ export function uniqueNames(names: Array<string | null | undefined>): string[] {
   return [...byKey.values()];
 }
 
-const MEET_CODE_PATH = /^\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:\/|$)/iu;
+const MEET_CODE = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/iu;
 const ZOOM_HOST = /(?:^|\.)(?:zoom\.us|zoomgov\.com)$/u;
 const ZOOM_MEETING_PATH = /^\/(?:j|s|w|wc(?:\/join)?)\/(\d+)(?:\/|$)/u;
 const TEAMS_HOST = /(?:^|\.)teams\.(?:microsoft\.com|microsoft\.us|live\.com)$/u;
 const TEAMS_MEETUP_JOIN = /\/l\/meetup-join\/([^/?#]+)/u;
+const TEAMS_MEET_PATH = /^\/meet\/([^/?#]+)/u;
+
+/** Decodes up to three times, for links that were encoded more than once. */
+function safeDecode(value: string): string {
+  let decoded = value;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    } catch {
+      break;
+    }
+  }
+  return decoded;
+}
 
 /**
  * Comparable form of a meeting link, so the same call matches across the
  * calendar and the recording:
- * - Google Meet by meeting code,
+ * - Google Meet by meeting code, in any path segment (`/_meet/<code>`),
  * - Zoom (and ZoomGov) by numeric meeting ID, across regional, vanity and
  *   web-client links,
  * - Teams by the meetup-join thread, also when it sits in the fragment of a
- *   web-client link. Other Teams links return null.
+ *   web-client link, or by the `/meet/<id>` ID. Other Teams links return null.
  * Anything else compares by host (lowercased, without `www.`), path without a
  * trailing slash, and the full query string, since links like Webex
  * `j.php?MTID=…` carry the meeting in the query.
@@ -111,7 +127,10 @@ export function meetingUrlKey(value: string | null | undefined): string | null {
     const host = url.hostname.toLowerCase().replace(/^www\./u, '');
     if (!host) return null;
 
-    const meetCode = host === 'meet.google.com' ? MEET_CODE_PATH.exec(url.pathname)?.[1] : null;
+    const meetCode =
+      host === 'meet.google.com'
+        ? url.pathname.split('/').find((segment) => MEET_CODE.test(segment))
+        : null;
     if (meetCode) return `meet:${meetCode.toLowerCase()}`;
 
     if (ZOOM_HOST.test(host)) {
@@ -126,7 +145,9 @@ export function meetingUrlKey(value: string | null | undefined): string | null {
     if (TEAMS_HOST.test(host)) {
       const thread =
         TEAMS_MEETUP_JOIN.exec(url.pathname)?.[1] ?? TEAMS_MEETUP_JOIN.exec(url.hash)?.[1];
-      return thread ? `teams:${decodeURIComponent(thread).toLowerCase()}` : null;
+      if (thread) return `teams:${safeDecode(thread).toLowerCase()}`;
+      const meetId = TEAMS_MEET_PATH.exec(url.pathname)?.[1];
+      return meetId ? `teams:meet:${meetId}` : null;
     }
 
     return `${host}${url.pathname.replace(/\/+$/u, '')}${url.search}`;

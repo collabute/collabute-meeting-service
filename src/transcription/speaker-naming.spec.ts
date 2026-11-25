@@ -101,6 +101,7 @@ describe('speaker naming utils', () => {
       'meet:abc-defg-hij',
     );
     expect(meetingUrlKey('meet.google.com/ABC-defg-hij/')).toBe('meet:abc-defg-hij');
+    expect(meetingUrlKey('meet.google.com/_meet/abc-defg-hij?ijlm=1')).toBe('meet:abc-defg-hij');
     expect(meetingUrlKey('HTTP://www.Example.com/Room/?x=1#y')).toBe('example.com/Room?x=1');
     expect(meetingUrlKey('https://zoom.us/profile')).toBe('zoom.us/profile');
     expect(meetingUrlKey('https://acme.webex.com/acme/j.php?MTID=m111')).not.toBe(
@@ -133,6 +134,7 @@ describe('speaker naming utils', () => {
       `https://teams.microsoft.com/l/meetup-join/${encodeURIComponent(thread)}/0?context=%7b%7d`,
       `https://teams.microsoft.com/v2/?meetingjoin=true#/l/meetup-join/${encodeURIComponent(thread)}/0?anon=true`,
       `https://teams.microsoft.com/l/meetup-join/${thread.toUpperCase()}/0`,
+      'https://teams.microsoft.com/l/meetup-join/19%253ameeting_abc123%2540thread.v2/0',
     ]) {
       expect(meetingUrlKey(teams)).toBe(`teams:${thread}`);
     }
@@ -143,6 +145,13 @@ describe('speaker naming utils', () => {
       meetingUrlKey('https://teams.microsoft.com/v2/?meetingjoin=true#/conversations'),
     ).toBeNull();
     expect(meetingUrlKey('https://teams.microsoft.com/v2/')).toBeNull();
+    expect(meetingUrlKey('https://teams.microsoft.com/meet/2345678901?p=abcDEF')).toBe(
+      'teams:meet:2345678901',
+    );
+    expect(meetingUrlKey('teams.live.com/meet/2345678901/')).toBe('teams:meet:2345678901');
+    expect(meetingUrlKey('https://teams.live.com/meet/2345678900')).not.toBe(
+      'teams:meet:2345678901',
+    );
   });
 
   it('only asks about remote labels that have no name yet', () => {
@@ -822,6 +831,97 @@ describe('SpeakerNamingService', () => {
 
     expect(names.size).toBe(0);
     expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual([]);
+  });
+
+  const personalRoom = 'https://us06web.zoom.us/j/8123456789';
+  const roomEvent = (person: string, start: string, end: string) =>
+    calendarEvent({
+      meetingUrl: `${personalRoom}?pwd=x`,
+      startTime: new Date(`2026-10-17T${start}:00Z`),
+      endTime: new Date(`2026-10-17T${end}:00Z`),
+      attendeeProfiles: [
+        { email: 'behrooz@collabute.ai', displayName: 'Behrooz Evans', avatarUrl: null },
+        { email: `${person.toLowerCase()}@acme.com`, displayName: person, avatarUrl: null },
+      ],
+    });
+  const roomMeeting = (start: string, end: string | null) => ({
+    ...meeting,
+    meetingUrl: personalRoom,
+    actualStart: new Date(`2026-10-17T${start}:00Z`),
+    actualEnd: end ? new Date(`2026-10-17T${end}:00Z`) : null,
+  });
+
+  it('picks the reused-link event that overlaps an ended meeting most, not the first row', async () => {
+    const { naming } = service({
+      meetings: [roomMeeting('10:05', '10:33')],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [roomEvent('Bob', '10:30', '11:00'), roomEvent('Alice', '10:00', '10:30')],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Alice' });
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('does not shortcut when an ended meeting overlaps two reused-link events with different people', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [roomMeeting('10:16', '10:40')],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [roomEvent('Bob', '10:30', '11:00'), roomEvent('Alice', '10:00', '10:30')],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(JSON.parse(generateText.mock.calls[0][0].prompt).participants).toEqual(['Alice']);
+  });
+
+  it('picks the reused-link event running when a live meeting started', async () => {
+    const { naming } = service({
+      meetings: [roomMeeting('10:28', null)],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [roomEvent('Bob', '10:30', '11:00'), roomEvent('Alice', '10:00', '10:30')],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Alice' });
+  });
+
+  it('does not shortcut when two reused-link events with different people are running at a live start', async () => {
+    generateText.mockResolvedValue({ output: { speakers: [] } });
+    const { naming } = service({
+      meetings: [roomMeeting('10:16', null)],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [roomEvent('Bob', '10:15', '10:45'), roomEvent('Alice', '10:00', '10:30')],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(names.size).toBe(0);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count an organizer twice when they are also an attendee under another spelling', async () => {
+    const { naming } = service({
+      meetings: [meeting],
+      user: [owner],
+      meeting_participants: [],
+      calendar_events: [
+        calendarEvent({ organizerEmail: 'Sarah@acme.com', organizerDisplayName: 'Sarah L.' }),
+      ],
+    });
+
+    const names = await naming.nameSpeakers('meeting-1', 'org-1', oneOnOne);
+
+    expect(Object.fromEntries(names)).toEqual({ 'them-0': 'Sarah Lopez' });
+    expect(generateText).not.toHaveBeenCalled();
   });
 
   it('ignores an unlinked calendar event that does not really overlap the recording', async () => {

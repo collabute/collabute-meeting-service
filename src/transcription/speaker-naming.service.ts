@@ -268,46 +268,71 @@ export class SpeakerNamingService {
       )
       .limit(10);
 
-    const overlap = (event: { startTime: Date; endTime: Date }) =>
+    type CalendarEventRow = (typeof events)[number];
+    const overlap = (event: CalendarEventRow) =>
       Math.min(event.endTime.getTime(), end.getTime()) -
       Math.max(event.startTime.getTime(), start.getTime());
     const required = Math.min(MIN_CALENDAR_OVERLAP_MS, (end.getTime() - start.getTime()) / 2);
+    const overlaps = (event: CalendarEventRow) => overlap(event) > 0 && overlap(event) >= required;
+    const byOverlap = (left: CalendarEventRow, right: CalendarEventRow) =>
+      overlap(right) - overlap(left);
+    const containsStart = (event: CalendarEventRow) =>
+      event.startTime.getTime() <= start.getTime() && start.getTime() < event.endTime.getTime();
     const meetingKey = meetingUrlKey(meeting.meetingUrl);
-    const isLinked = (event: { meetingUrl: string | null }) =>
-      meetingKey !== null && meetingUrlKey(event.meetingUrl) === meetingKey;
-    const overlaps = (event: { startTime: Date; endTime: Date }) =>
-      overlap(event) > 0 && overlap(event) >= required;
-    // A live meeting has no end yet, so it overlaps nothing: take the linked
-    // event closest to its start. Once it has an end, a linked event must
-    // overlap too, so a back-to-back meeting reusing the link isn't picked.
-    const hasEnd = Boolean(meeting.actualEnd ?? meeting.scheduledEnd);
-    const best =
-      events.find((event) => isLinked(event) && (!hasEnd || overlaps(event))) ??
-      events.filter(overlaps).sort((left, right) => overlap(right) - overlap(left))[0];
+    const linked = events.filter(
+      (event) => meetingKey !== null && meetingUrlKey(event.meetingUrl) === meetingKey,
+    );
+
+    // Links get reused (Zoom personal rooms, standing Teams links), so several
+    // events can share this meeting's link. Once the meeting has an end, take
+    // the linked event that overlaps it most. A live meeting has no end yet, so
+    // prefer the linked event running at its start, then the closest one.
+    const runningAtStart = linked.filter(containsStart);
+    const linkedMatches =
+      meeting.actualEnd || meeting.scheduledEnd
+        ? linked.filter(overlaps).sort(byOverlap)
+        : runningAtStart.length > 0
+          ? runningAtStart
+          : linked;
+    const best = linkedMatches[0] ?? events.filter(overlaps).sort(byOverlap)[0];
     if (!best) return { names: [], linkedPeople: [] };
 
-    const selfEmails = new Set(
-      [ownerEmail, best.selfAttendeeEmail?.toLocaleLowerCase()].filter(Boolean),
-    );
-    const attendees = (best.attendeeProfiles ?? []).filter((profile) => {
-      const email = profile.email.toLocaleLowerCase();
-      return !selfEmails.has(email) && !NON_PERSON_EMAIL.test(email);
-    });
+    const isPerson = (event: CalendarEventRow, email: string) =>
+      email !== ownerEmail &&
+      email !== event.selfAttendeeEmail?.toLocaleLowerCase() &&
+      !NON_PERSON_EMAIL.test(email);
+    const personAttendees = (event: CalendarEventRow) =>
+      (event.attendeeProfiles ?? []).filter((profile) =>
+        isPerson(event, profile.email.toLocaleLowerCase()),
+      );
+    const attendeeKey = (event: CalendarEventRow) =>
+      personAttendees(event)
+        .map((profile) => profile.email.toLocaleLowerCase())
+        .sort()
+        .join(',');
+    // When linked events with different people all qualify, we can't tell
+    // which one this call is: leave naming to the evidence-gated model.
+    const ambiguous = new Set(linkedMatches.map(attendeeKey)).size > 1;
+
+    const attendees = personAttendees(best);
     // Outlook and CalDAV often leave the organizer out of the attendees. Offer
     // them to the model when they look like a person, but never use them for
-    // the evidence-free shortcut: the organizer can be a shared calendar.
+    // the evidence-free shortcut: the organizer can be a shared calendar. An
+    // organizer who is also an attendee is already offered under that name.
     const organizerEmail = best.organizerEmail?.toLocaleLowerCase();
-    const organizerIsPerson = organizerEmail
-      ? !selfEmails.has(organizerEmail) && !NON_PERSON_EMAIL.test(organizerEmail)
-      : false;
+    const offerOrganizer =
+      !!organizerEmail &&
+      isPerson(best, organizerEmail) &&
+      !attendees.some((profile) => profile.email.toLocaleLowerCase() === organizerEmail);
     return {
       names: uniqueNames([
         ...attendees.map((profile) => profile.displayName),
-        organizerIsPerson ? best.organizerDisplayName : null,
+        offerOrganizer ? best.organizerDisplayName : null,
       ]),
-      linkedPeople: isLinked(best)
-        ? attendees.map((profile) => ({ email: profile.email, name: profile.displayName }))
-        : [],
+      linkedPeople:
+        linkedMatches.includes(best) && !ambiguous
+          ? attendees.map((profile) => ({ email: profile.email, name: profile.displayName }))
+          : [],
     };
   }
 }
