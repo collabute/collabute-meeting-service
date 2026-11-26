@@ -72,6 +72,74 @@ describe('ShareLinkService', () => {
     expect(transcriptionService.getTranscription).not.toHaveBeenCalled();
   });
 
+  it('fills speaker names on a private share transcript', async () => {
+    const share = {
+      token: 'abcdefghijklmnopqrstu',
+      meetingId: 'meeting-1',
+      organizationId: 'org-1',
+      accessMode: 'private',
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      sharedTitle: 'Intro call',
+      sharedSummary: 'We met.',
+      sharedParticipants: null,
+      sharedTopics: null,
+      sharedMeetingDate: null,
+      sharedDuration: null,
+      sharedQualityScore: null,
+    };
+    const chain = (result: unknown, terminal: 'limit' | 'where') => {
+      const query: Record<string, jest.Mock> = {
+        from: jest.fn(),
+        innerJoin: jest.fn(),
+        where: jest.fn(),
+        limit: jest.fn(),
+      };
+      for (const key of Object.keys(query)) {
+        query[key].mockReturnValue(key === terminal ? Promise.resolve(result) : query);
+      }
+      return query;
+    };
+    const select = jest
+      .fn()
+      .mockReturnValueOnce(chain([share], 'limit'))
+      .mockReturnValueOnce(chain([{ name: 'Sam Rivera' }], 'limit'))
+      .mockReturnValueOnce(
+        chain(
+          [
+            { displayName: 'Sam Rivera', matchedUserId: 'user-owner' },
+            { displayName: 'Ava Johnson', matchedUserId: null },
+          ],
+          'where',
+        ),
+      );
+    const transcriptionService = {
+      getTranscription: jest.fn().mockResolvedValue({
+        meetingId: 'meeting-1',
+        fullText: 'Hi. Hello.',
+        language: 'en',
+        wordCount: 2,
+        durationSeconds: 4,
+        segments: [
+          { text: 'Hi.', startTime: 0, endTime: 1, speakerLabel: 'me' },
+          { text: 'Hello.', startTime: 1, endTime: 2, speakerLabel: 'them-0' },
+        ],
+      }),
+    };
+    const service = new ShareLinkService(
+      { db: { select } } as never,
+      transcriptionService as never,
+    );
+
+    const result = await service.getAuthenticatedSharedContent('abcdefghijklmnopqrstu', 'org-1');
+
+    expect(transcriptionService.getTranscription).toHaveBeenCalledWith('meeting-1', 'org-1');
+    expect(result.transcript?.segments).toEqual([
+      expect.objectContaining({ speakerLabel: 'me', speakerDisplayName: 'Sam' }),
+      expect.objectContaining({ speakerLabel: 'them-0', speakerDisplayName: 'Ava Johnson' }),
+    ]);
+  });
+
   it('rejects malformed tokens before querying storage', async () => {
     const select = jest.fn();
     const service = new ShareLinkService(

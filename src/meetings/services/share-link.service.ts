@@ -14,8 +14,14 @@ import {
   meetingSummaries,
   meetingShares,
   transcriptions,
+  users,
   type MeetingStatus,
 } from '../../database';
+import {
+  buildSpeakerNamingContext,
+  resolveSharedSpeakerName,
+  type SpeakerNamingContext,
+} from '../lib/shared-speaker-names';
 import { TranscriptionService } from '../../transcription';
 import type {
   CreateShareLinkInput,
@@ -271,6 +277,8 @@ export class ShareLinkService {
       return null;
     }
 
+    const namingContext = await this.loadSpeakerNamingContext(meetingId, organizationId);
+
     return {
       meetingId: result.meetingId,
       fullText: result.fullText,
@@ -283,9 +291,32 @@ export class ShareLinkService {
         endTime: segment.endTime,
         speakerLabel: segment.speakerLabel,
         speakerId: segment.speakerId,
-        speakerDisplayName: segment.speakerDisplayName,
+        speakerDisplayName: resolveSharedSpeakerName(segment, namingContext),
       })),
     };
+  }
+
+  private async loadSpeakerNamingContext(
+    meetingId: string,
+    organizationId: string,
+  ): Promise<SpeakerNamingContext> {
+    const [ownerRows, participants] = await Promise.all([
+      this.drizzle.db
+        .select({ name: users.name })
+        .from(meetings)
+        .innerJoin(users, eq(users.id, meetings.createdBy))
+        .where(and(eq(meetings.id, meetingId), eq(meetings.organizationId, organizationId)))
+        .limit(1),
+      this.drizzle.db
+        .select({
+          displayName: meetingParticipants.displayName,
+          matchedUserId: meetingParticipants.matchedUserId,
+        })
+        .from(meetingParticipants)
+        .where(eq(meetingParticipants.meetingId, meetingId)),
+    ]);
+
+    return buildSpeakerNamingContext({ ownerName: ownerRows[0]?.name, participants });
   }
 
   private async revokeActiveLinks(meetingId: string): Promise<void> {
