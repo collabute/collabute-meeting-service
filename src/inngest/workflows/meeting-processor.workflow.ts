@@ -4,7 +4,7 @@ import {
   meetingParticipants,
   transcriptionSegments,
 } from '../../database';
-import { and, eq, or } from 'drizzle-orm';
+import { and, asc, eq, or } from 'drizzle-orm';
 import type { MeetingProcessingResult } from '../inngest.types';
 import type { InngestDependencies } from '../inngest.functions';
 import { meetingProcessingStarted } from '../inngest.events';
@@ -769,7 +769,11 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
                 speakerLabel: transcriptionSegments.speakerLabel,
               })
               .from(transcriptionSegments)
-              .where(eq(transcriptionSegments.transcriptionId, transcription.id));
+              .where(eq(transcriptionSegments.transcriptionId, transcription.id))
+              .orderBy(
+                asc(transcriptionSegments.sequenceNumber),
+                asc(transcriptionSegments.startTime),
+              );
             const actions = await deps.actionDetector.detectActions({
               meetingId,
               transcriptionId: transcription.id,

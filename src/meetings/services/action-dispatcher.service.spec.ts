@@ -170,8 +170,10 @@ describe('ActionDispatcherService', () => {
         'Meeting action item id: act_1',
       ].join('\n'),
     });
-    // Nothing was created, so the action stays a suggestion: no claim, no EXECUTED.
-    expect(set).not.toHaveBeenCalled();
+    // Nothing was created, so the action stays a suggestion: no claim, no
+    // EXECUTED. Only updatedAt is touched, so the final detection pass keeps it.
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(Object.keys((set.mock.calls as unknown as Array<[object]>)[0]![0])).toEqual(['updatedAt']);
   });
 
   it('hands an action item over again on a repeat click', async () => {
@@ -184,7 +186,10 @@ describe('ActionDispatcherService', () => {
       success: true,
       chatPrompt: expect.any(String),
     });
-    expect(set).not.toHaveBeenCalled();
+    expect(set).toHaveBeenCalledTimes(2);
+    for (const [values] of set.mock.calls as unknown as Array<[object]>) {
+      expect(Object.keys(values)).toEqual(['updatedAt']);
+    }
   });
 
   it('shows an action item that was already filed instead of offering to file it again', async () => {
@@ -242,17 +247,19 @@ describe('ActionDispatcherService', () => {
       status: 'PENDING',
       chatPrompt: expect.stringContaining('Meeting action item id: act_1'),
     });
-    // Stored as PENDING too, so it can be dismissed; only while still DISPATCHING.
-    expect(drizzle.db.update).toHaveBeenCalledTimes(1);
+    // Touched first, then stored as PENDING too, so it can be dismissed; only
+    // while still DISPATCHING.
+    expect(drizzle.db.update).toHaveBeenCalledTimes(2);
     expect(set).toHaveBeenCalledWith({ status: 'PENDING' });
-    const { sql, params } = renderCondition(updateWhere.mock.calls[0][0]);
+    const { sql, params } = renderCondition(updateWhere.mock.calls[1][0]);
     expect(sql).toContain('"status" = $');
     expect(params).toEqual(['act_1', 'DISPATCHING']);
   });
 
   it('still hands a stuck action item off when reopening it fails', async () => {
     const { service, updateWhere } = setup(actionRow({ status: 'DISPATCHING', result: null }));
-    updateWhere.mockImplementationOnce(() => {
+    const touch = updateWhere.getMockImplementation()!;
+    updateWhere.mockImplementationOnce(touch).mockImplementationOnce(() => {
       throw new Error('db down');
     });
 
@@ -261,12 +268,26 @@ describe('ActionDispatcherService', () => {
     expect(response).toMatchObject({ success: true, status: 'PENDING' });
   });
 
-  it('does not write anything when handing off a PENDING action item', async () => {
-    const { service, drizzle } = setup(actionRow());
+  it('only touches updatedAt when handing off a PENDING action item', async () => {
+    const { service, drizzle, set, updateWhere } = setup(actionRow());
 
     await service.dispatch('meeting_1', 'act_1', user);
 
-    expect(drizzle.db.update).not.toHaveBeenCalled();
+    expect(drizzle.db.update).toHaveBeenCalledTimes(1);
+    expect(Object.keys((set.mock.calls as unknown as Array<[object]>)[0]![0])).toEqual(['updatedAt']);
+    const { params } = renderCondition(updateWhere.mock.calls[0][0]);
+    expect(params).toEqual(['act_1', 'meeting_1', 'org_1']);
+  });
+
+  it('hands nothing to Flow when the final detection pass already replaced the item', async () => {
+    const { service, claimReturning, redis } = setup(actionRow());
+    claimReturning.mockResolvedValueOnce([]);
+
+    const response = await service.dispatch('meeting_1', 'act_1', user);
+
+    expect(response).toMatchObject({ success: false, status: 'PENDING' });
+    expect(response.chatPrompt).toBeUndefined();
+    expect(redis.setJSON).not.toHaveBeenCalled();
   });
 
   it('records the handoff for this user, so Flow can link only an item it was handed', async () => {
