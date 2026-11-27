@@ -16,6 +16,7 @@ import { RedisService } from '../../redis';
 import { MeetingAccessService, type MeetingViewerContext } from './meeting-access.service';
 import { toWireDetectedAction } from '../lib/detected-action.mapper';
 import { filedIssueFromConnectorResult } from '../lib/filed-issue';
+import { flowHandoffKey } from '../lib/flow-handoff-key';
 import {
   resolveMessageTarget,
   slackChannelMessageUrl,
@@ -53,7 +54,6 @@ const HANDOFF_KINDS = new Set(['ASK_AI', 'CREATE_TASK']);
  * was never handed.
  */
 const FLOW_HANDOFF_TTL_SECONDS = 24 * 60 * 60;
-const FLOW_HANDOFF_KEY_PREFIX = 'flow:handoff:';
 
 /** Action items Flow may still mark filed: never a dismissed or filed one. */
 const FILEABLE_STATUSES = ['PENDING', 'DISPATCHING'];
@@ -68,10 +68,6 @@ export interface FlowTaskHandoff {
   /** The chat the action went to, when the handoff knows it. */
   conversationId: string | null;
   handedOffAt: string;
-}
-
-function flowHandoffKey(userId: string, actionId: string): string {
-  return `${FLOW_HANDOFF_KEY_PREFIX}${userId}:${actionId}`;
 }
 
 /** True when a stored result names the issue that was filed. */

@@ -1,8 +1,12 @@
 jest.mock('@paralleldrive/cuid2', () => ({ createId: () => 'action_1' }));
 
 import { MockLanguageModelV3 } from 'ai/test';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { VercelAiService } from '../ai/vercel-ai.service';
 import type { DrizzleService } from '../database/drizzle.service';
+import { meetings } from '../database/schema/meetings';
+import type { RedisService } from '../redis';
 import { ActionDetectorService } from './action-detector.service';
 
 const ACTION_PROPERTIES = [
@@ -33,6 +37,159 @@ const NULLABLE_ACTION_PROPERTIES = [
   'attendees',
   'prompt',
 ] as const;
+
+
+interface ExistingRow {
+  id: string;
+  intent: string;
+  kind: string;
+  status: string;
+  spanQuote: string;
+  spanSegmentId: string | null;
+  proposal: { title: string };
+  result: unknown;
+  executedAt: Date | null;
+}
+
+function existingRow(overrides: Partial<ExistingRow> & { id: string; title: string }): ExistingRow {
+  const { title, ...rest } = overrides;
+  return {
+    intent: 'COMMITMENT',
+    kind: 'CREATE_TASK',
+    status: 'PENDING',
+    spanQuote: '',
+    spanSegmentId: null,
+    result: null,
+    executedAt: null,
+    ...rest,
+    proposal: { title },
+  };
+}
+
+function detectedItem(overrides: Record<string, unknown>) {
+  return {
+    intent: 'COMMITMENT',
+    kind: 'CREATE_TASK',
+    routing: 'DIRECT',
+    confidence: 0.9,
+    quote: '',
+    sourceSpeakerLabel: null,
+    title: '',
+    assigneeName: null,
+    dueDate: null,
+    channel: null,
+    recipientName: null,
+    runAt: null,
+    endTime: null,
+    rrule: null,
+    scheduleKind: null,
+    attendees: null,
+    prompt: null,
+    ...overrides,
+  };
+}
+
+/** A model that returns these actions and remembers the prompt it was sent. */
+function modelReturning(actions: unknown[]) {
+  const calls: { prompt: string }[] = [];
+  const model = new MockLanguageModelV3({
+    doGenerate: async (options) => {
+      calls.push({ prompt: JSON.stringify(options.prompt) });
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ actions }) }],
+        finishReason: { unified: 'stop', raw: undefined },
+        usage: {
+          inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
+          outputTokens: { total: 50, text: 50, reasoning: undefined },
+        },
+        warnings: [],
+      };
+    },
+  });
+  const aiService = {
+    isAvailable: () => true,
+    getGateway: () => ({}),
+    getLanguageModel: () => model,
+  } as unknown as VercelAiService;
+  return { aiService, calls };
+}
+
+/**
+ * An in-memory stand-in for the meeting's detected-action rows: answers the
+ * existing-rows read, the meeting fence lock, the final pass's delete (by the
+ * ids in its WHERE) and the insert.
+ */
+function fakeDb(existing: ExistingRow[]) {
+  const dialect = new PgDialect();
+  const inserted: Array<Record<string, unknown>> = [];
+  const deletedIds: string[] = [];
+  const lock = jest.fn().mockResolvedValue([{ id: 'meeting_1' }]);
+  const select = jest.fn(() => ({
+    from: jest.fn((table: unknown) => ({
+      where: jest.fn(() =>
+        Object.assign(Promise.resolve(table === meetings ? [] : existing), {
+          limit: jest.fn(() => ({ for: lock })),
+        }),
+      ),
+    })),
+  }));
+  const del = jest.fn(() => ({
+    where: (condition: SQL) => ({
+      returning: async () => {
+        const params = new Set(dialect.sqlToQuery(condition).params);
+        const hit = existing.filter((row) => params.has(row.id));
+        deletedIds.push(...hit.map((row) => row.id));
+        return hit.map((row) => ({ id: row.id }));
+      },
+    }),
+  }));
+  const insert = jest.fn(() => ({
+    values: (values: Array<Record<string, unknown>>) => {
+      inserted.push(...values);
+      return {
+        returning: async () =>
+          values.map((row) => ({
+            suggestionId: null,
+            result: null,
+            executedAt: null,
+            createdAt: new Date('2026-11-27T00:00:00.000Z'),
+            updatedAt: new Date('2026-11-27T00:00:00.000Z'),
+            ...row,
+          })),
+      };
+    },
+  }));
+  const tx = { select, insert, delete: del };
+  const transaction = jest.fn(async (operation: (t: typeof tx) => Promise<unknown>) =>
+    operation(tx),
+  );
+  const drizzle = { db: { select, transaction } } as unknown as DrizzleService;
+  return { drizzle, inserted, deletedIds, lock, insert, transaction };
+}
+
+const LONG_SEGMENTS = [
+  {
+    id: 'segment_1',
+    text: 'I will send the transcript and the regional model details after this call.',
+    speakerLabel: 'Speaker 1',
+    startTime: 0,
+    endTime: 10,
+  },
+  {
+    id: 'segment_2',
+    text: 'Okay, and I will tell Priya about the new pricing tiers before Friday.',
+    speakerLabel: 'Speaker 2',
+    startTime: 10,
+    endTime: 20,
+  },
+  {
+    id: 'segment_3',
+    text: 'We are going with the regional model for the launch, that is final.',
+    speakerLabel: 'Speaker 1',
+    startTime: 20,
+    endTime: 30,
+  },
+];
 
 describe('ActionDetectorService', () => {
   it('sends a strict-compatible action schema with every property required', async () => {
@@ -65,7 +222,7 @@ describe('ActionDetectorService', () => {
       getGateway: () => ({}),
       getLanguageModel: () => model,
     } as unknown as VercelAiService;
-    const service = new ActionDetectorService(aiService, {} as unknown as DrizzleService);
+    const service = new ActionDetectorService(aiService, fakeDb([]).drizzle);
 
     await service.detectActions({
       meetingId: 'meeting_1',
@@ -171,61 +328,9 @@ describe('ActionDetectorService', () => {
       getGateway: () => ({}),
       getLanguageModel: () => model,
     } as unknown as VercelAiService;
-    let persistedValues: unknown;
-    const insertedRow = {
-      id: 'action_1',
-      meetingId: 'meeting_1',
-      transcriptionId: 'transcription_1',
-      organizationId: 'organization_1',
-      intent: 'SCHEDULE',
-      kind: 'CREATE_SCHEDULE',
-      routing: 'DIRECT',
-      status: 'PENDING',
-      confidence: 0.9,
-      spanSegmentId: 'segment_1',
-      spanStartTime: 0,
-      spanEndTime: 10,
-      spanQuote: 'We will review the launch plan together next week.',
-      overviewRef: 'schedule',
-      proposal: {
-        kind: 'CREATE_SCHEDULE',
-        title: 'Review launch plan',
-        body: null,
-        assigneeName: null,
-        dueDate: null,
-        channel: null,
-        recipientName: null,
-        providerType: null,
-        runAt: null,
-        endTime: null,
-        rrule: null,
-        scheduleKind: null,
-        attendees: null,
-      },
-      suggestionId: null,
-      fromLivePass: false,
-      aiModel: 'test-model',
-      createdAt: new Date('2026-09-09T00:00:00.000Z'),
-    };
-    const insert = jest.fn(() => ({
-      values: (values: unknown) => {
-        persistedValues = values;
-        return { returning: async () => [insertedRow] };
-      },
-    }));
-    const lock = jest.fn().mockResolvedValue([{ id: 'meeting_1' }]);
-    const select = jest.fn(() => ({
-      from: jest.fn(() => ({
-        where: jest.fn(() => ({
-          limit: jest.fn(() => ({ for: lock })),
-        })),
-      })),
-    }));
-    const transaction = jest.fn(
-      async (operation: (tx: { select: typeof select; insert: typeof insert }) => Promise<unknown>) =>
-        operation({ select, insert }),
-    );
-    const drizzle = { db: { transaction } } as unknown as DrizzleService;
+    const db = fakeDb([]);
+    const { lock, insert, transaction } = db;
+    const drizzle = db.drizzle;
     const service = new ActionDetectorService(aiService, drizzle);
 
     const actions = await service.detectActions({
@@ -256,7 +361,7 @@ describe('ActionDetectorService', () => {
       insert.mock.invocationCallOrder[0]!,
     );
     expect(transaction).toHaveBeenCalledTimes(1);
-    const [persistedAction] = persistedValues as Array<{
+    const [persistedAction] = db.inserted as unknown as Array<{
       proposal: {
         runAt: string | null;
         endTime: string | null;
@@ -348,5 +453,193 @@ describe('ActionDetectorService', () => {
       ),
     ).rejects.toMatchObject({ name: 'SupersededMeetingProcessingError' });
     expect(insert).not.toHaveBeenCalled();
+  });
+
+  it('persists only the unique new item when a batch repeats itself and existing rows', async () => {
+    const { aiService, calls } = modelReturning([
+      // Same task as the existing row, punctuation aside.
+      detectedItem({
+        quote: 'I will send the transcript and the regional model details',
+        title: 'Send transcript & regional model details!',
+      }),
+      // The same again inside the batch, different quote.
+      detectedItem({
+        quote: 'the regional model details after this call',
+        title: 'send transcript and regional model details',
+      }),
+      // A different intent whose quote is inside the existing row's quote.
+      detectedItem({
+        intent: 'REFERENCE',
+        kind: 'SAVE_NOTE',
+        quote: 'the regional model details',
+        title: 'Regional model details',
+      }),
+      // The one new item.
+      detectedItem({
+        intent: 'FOLLOW_UP',
+        kind: 'SEND_MESSAGE',
+        quote: 'I will tell Priya about the new pricing tiers',
+        title: 'Tell Priya about pricing tiers',
+      }),
+      // Same follow-up anchored on the same segment, reworded.
+      detectedItem({
+        intent: 'FOLLOW_UP',
+        kind: 'SEND_MESSAGE',
+        quote: 'tell Priya about the new pricing tiers before Friday',
+        title: 'Loop Priya in on pricing',
+      }),
+      // Too soft for a transcript pass.
+      detectedItem({
+        intent: 'DECISION',
+        kind: 'LOG_DECISION',
+        confidence: 0.6,
+        quote: 'We are going with the regional model for the launch',
+        title: 'Use the regional model',
+      }),
+    ]);
+    const db = fakeDb([
+      existingRow({
+        id: 'live_1',
+        title: 'Send transcript and regional model details',
+        spanQuote: 'I will send the transcript and the regional model details after this call.',
+        spanSegmentId: 'segment_1',
+      }),
+    ]);
+    const service = new ActionDetectorService(aiService, db.drizzle);
+
+    const actions = await service.detectActions({
+      meetingId: 'meeting_1',
+      transcriptionId: 'transcription_1',
+      organizationId: 'organization_1',
+      fullText: 'unused',
+      segments: LONG_SEGMENTS,
+      fromLivePass: true,
+    });
+
+    expect(db.inserted.map((row) => (row.proposal as { title: string }).title)).toEqual([
+      'Tell Priya about pricing tiers',
+    ]);
+    expect(actions).toHaveLength(1);
+    expect(db.deletedIds).toEqual([]);
+    expect(calls[0]?.prompt).toContain('Do NOT re-emit');
+    expect(calls[0]?.prompt).toContain('I will send the transcript and the regional model details');
+  });
+
+  it('final pass replaces stale PENDING rows and keeps rows the user acted on', async () => {
+    const { aiService, calls } = modelReturning([
+      // Duplicates the dismissed row: must not come back.
+      detectedItem({
+        quote: 'I will send the transcript and the regional model details',
+        title: 'Send transcript and regional model details',
+      }),
+      // Redetected from the stale live row, which is deleted first.
+      detectedItem({
+        intent: 'FOLLOW_UP',
+        kind: 'SEND_MESSAGE',
+        quote: 'I will tell Priya about the new pricing tiers',
+        title: 'Tell Priya about pricing tiers',
+      }),
+      detectedItem({
+        intent: 'DECISION',
+        kind: 'LOG_DECISION',
+        quote: 'We are going with the regional model for the launch',
+        title: 'Use the regional model for launch',
+      }),
+    ]);
+    const db = fakeDb([
+      existingRow({
+        id: 'stale_1',
+        intent: 'FOLLOW_UP',
+        kind: 'SEND_MESSAGE',
+        title: 'Tell Priya about pricing tiers',
+        spanQuote: 'I will tell Priya about the new pricing tiers before Friday.',
+        spanSegmentId: 'segment_2',
+      }),
+      existingRow({
+        id: 'stale_2',
+        title: 'Go ahead and see how the transcript works',
+        spanQuote: 'go ahead and see how the transcript works',
+      }),
+      existingRow({
+        id: 'handed_off',
+        title: 'File the onboarding bug',
+        spanQuote: 'I will file the onboarding bug today',
+      }),
+      existingRow({
+        id: 'dismissed_1',
+        status: 'DISMISSED',
+        title: 'Send transcript and regional model details',
+        spanQuote: 'I will send the transcript and the regional model details after this call.',
+        spanSegmentId: 'segment_1',
+      }),
+      existingRow({
+        id: 'executed_1',
+        intent: 'REFERENCE',
+        kind: 'SAVE_NOTE',
+        status: 'EXECUTED',
+        title: 'Rate limit is 100 req/s',
+        spanQuote: 'the cap is one hundred requests a second',
+        executedAt: new Date('2026-11-27T00:00:00.000Z'),
+      }),
+    ]);
+    const redis = {
+      isAvailable: () => true,
+      keys: jest.fn().mockResolvedValue(['flow:handoff:user_1:handed_off']),
+    } as unknown as RedisService;
+    const service = new ActionDetectorService(aiService, db.drizzle, redis);
+
+    const actions = await service.detectActions({
+      meetingId: 'meeting_1',
+      transcriptionId: 'transcription_1',
+      organizationId: 'organization_1',
+      fullText: 'unused',
+      segments: LONG_SEGMENTS,
+      fromLivePass: false,
+      processingFence: {
+        meetingId: 'meeting_1',
+        organizationId: 'organization_1',
+        processingGeneration: 4,
+      },
+    });
+
+    expect(db.lock).toHaveBeenCalledWith('update');
+    expect(db.deletedIds.sort()).toEqual(['stale_1', 'stale_2']);
+    expect(db.inserted.map((row) => (row.proposal as { title: string }).title)).toEqual([
+      'Tell Priya about pricing tiers',
+      'Use the regional model for launch',
+    ]);
+    expect(actions.map((action) => action.status)).toEqual(['PENDING', 'PENDING']);
+    // The model is told about the rows that stay, not the ones it redetects.
+    const prompt = calls[0]?.prompt ?? '';
+    expect(prompt).toContain('I will send the transcript and the regional model details');
+    expect(prompt).toContain('I will file the onboarding bug today');
+    expect(prompt).not.toContain('go ahead and see how the transcript works');
+  });
+
+  it('final pass keeps pending action items when Flow handoffs cannot be read', async () => {
+    const { aiService } = modelReturning([]);
+    const db = fakeDb([
+      existingRow({ id: 'task_1', title: 'File the bug', spanQuote: 'I will file the bug' }),
+      existingRow({
+        id: 'note_1',
+        intent: 'REFERENCE',
+        kind: 'SAVE_NOTE',
+        title: 'Cap is 100',
+        spanQuote: 'the cap is one hundred',
+      }),
+    ]);
+    const service = new ActionDetectorService(aiService, db.drizzle);
+
+    await service.detectActions({
+      meetingId: 'meeting_1',
+      transcriptionId: 'transcription_1',
+      organizationId: 'organization_1',
+      fullText: 'unused',
+      segments: LONG_SEGMENTS,
+      fromLivePass: false,
+    });
+
+    expect(db.deletedIds).toEqual(['note_1']);
+    expect(db.inserted).toEqual([]);
   });
 });
