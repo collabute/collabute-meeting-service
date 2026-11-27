@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
-import { and, eq, inArray, lt, notInArray, or } from 'drizzle-orm';
+import { and, eq, inArray, lt, notInArray, or, sql } from 'drizzle-orm';
 import { DrizzleService } from '../../database/drizzle.service';
 import {
   meetingDetectedActions,
@@ -419,6 +419,25 @@ export class ActionDispatcherService {
       ...details,
       `Meeting action item id: ${action.id}`,
     ].join('\n');
+    // Touch the row first. The meeting's final detection pass replaces only
+    // rows nobody touched (updatedAt = createdAt), and Flow marks this one
+    // filed by its id, so it must survive. If the pass already replaced it,
+    // hand nothing off: filing it would leave the new copy open to be filed
+    // a second time.
+    const touched = await this.drizzle.db
+      .update(meetingDetectedActions)
+      .set({ updatedAt: sql`now()` })
+      .where(
+        and(
+          eq(meetingDetectedActions.id, action.id),
+          eq(meetingDetectedActions.meetingId, meetingId),
+          eq(meetingDetectedActions.organizationId, user.organizationId),
+        ),
+      )
+      .returning({ id: meetingDetectedActions.id });
+    if (touched.length === 0) {
+      return pending('This action item was updated. Refresh the meeting and try again.');
+    }
     await this.recordFlowHandoff(action, meetingId, user);
     // A row a cut-off dispatch of the old task-service path left DISPATCHING
     // is open again, not running. Store that too, or it can't be dismissed.
