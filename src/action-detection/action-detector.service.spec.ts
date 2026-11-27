@@ -6,7 +6,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { VercelAiService } from '../ai/vercel-ai.service';
 import type { DrizzleService } from '../database/drizzle.service';
 import { meetings } from '../database/schema/meetings';
-import type { RedisService } from '../redis';
+import { isReplaceableAction } from './action-dedupe';
 import { ActionDetectorService } from './action-detector.service';
 
 const ACTION_PROPERTIES = [
@@ -49,7 +49,13 @@ interface ExistingRow {
   proposal: { title: string };
   result: unknown;
   executedAt: Date | null;
+  overviewRef: string | null;
+  createdAt: Date;
+  updatedAt: Date;
 }
+
+const WRITTEN_AT = new Date('2026-11-27T10:00:00.000Z');
+const TOUCHED_AT = new Date('2026-11-27T10:05:00.000Z');
 
 function existingRow(overrides: Partial<ExistingRow> & { id: string; title: string }): ExistingRow {
   const { title, ...rest } = overrides;
@@ -61,6 +67,9 @@ function existingRow(overrides: Partial<ExistingRow> & { id: string; title: stri
     spanSegmentId: null,
     result: null,
     executedAt: null,
+    overviewRef: 'commitment',
+    createdAt: WRITTEN_AT,
+    updatedAt: WRITTEN_AT,
     ...rest,
     proposal: { title },
   };
@@ -89,12 +98,16 @@ function detectedItem(overrides: Record<string, unknown>) {
   };
 }
 
-/** A model that returns these actions and remembers the prompt it was sent. */
-function modelReturning(actions: unknown[]) {
+/**
+ * A model that returns these actions and remembers the prompt it was sent.
+ * onGenerate runs while the model "thinks", after the pass read the rows.
+ */
+function modelReturning(actions: unknown[], onGenerate?: () => void) {
   const calls: { prompt: string }[] = [];
   const model = new MockLanguageModelV3({
     doGenerate: async (options) => {
       calls.push({ prompt: JSON.stringify(options.prompt) });
+      onGenerate?.();
       return {
         content: [{ type: 'text', text: JSON.stringify({ actions }) }],
         finishReason: { unified: 'stop', raw: undefined },
@@ -116,28 +129,39 @@ function modelReturning(actions: unknown[]) {
 
 /**
  * An in-memory stand-in for the meeting's detected-action rows: answers the
- * existing-rows read, the meeting fence lock, the final pass's delete (by the
- * ids in its WHERE) and the insert.
+ * existing-rows read (a snapshot), the meeting lock, the final pass's delete
+ * and the insert. The delete applies its WHERE to the rows as they are at
+ * delete time: the ids it names, still replaceable.
  */
-function fakeDb(existing: ExistingRow[]) {
+function fakeDb(
+  existing: ExistingRow[],
+  options: { meetingStatus?: string; beforeDelete?: () => void } = {},
+) {
   const dialect = new PgDialect();
   const inserted: Array<Record<string, unknown>> = [];
   const deletedIds: string[] = [];
-  const lock = jest.fn().mockResolvedValue([{ id: 'meeting_1' }]);
+  const deleteSql: string[] = [];
+  const lock = jest
+    .fn()
+    .mockResolvedValue([{ id: 'meeting_1', status: options.meetingStatus ?? 'IN_PROGRESS' }]);
   const select = jest.fn(() => ({
     from: jest.fn((table: unknown) => ({
       where: jest.fn(() =>
-        Object.assign(Promise.resolve(table === meetings ? [] : existing), {
-          limit: jest.fn(() => ({ for: lock })),
-        }),
+        Object.assign(
+          Promise.resolve(table === meetings ? [] : existing.map((row) => ({ ...row }))),
+          { limit: jest.fn(() => ({ for: lock })) },
+        ),
       ),
     })),
   }));
   const del = jest.fn(() => ({
     where: (condition: SQL) => ({
       returning: async () => {
-        const params = new Set(dialect.sqlToQuery(condition).params);
-        const hit = existing.filter((row) => params.has(row.id));
+        options.beforeDelete?.();
+        const query = dialect.sqlToQuery(condition);
+        deleteSql.push(query.sql);
+        const params = new Set(query.params);
+        const hit = existing.filter((row) => params.has(row.id) && isReplaceableAction(row));
         deletedIds.push(...hit.map((row) => row.id));
         return hit.map((row) => ({ id: row.id }));
       },
@@ -164,7 +188,7 @@ function fakeDb(existing: ExistingRow[]) {
     operation(tx),
   );
   const drizzle = { db: { select, transaction } } as unknown as DrizzleService;
-  return { drizzle, inserted, deletedIds, lock, insert, transaction };
+  return { drizzle, inserted, deletedIds, deleteSql, lock, insert, transaction };
 }
 
 const LONG_SEGMENTS = [
@@ -481,12 +505,12 @@ describe('ActionDetectorService', () => {
         quote: 'I will tell Priya about the new pricing tiers',
         title: 'Tell Priya about pricing tiers',
       }),
-      // Same follow-up anchored on the same segment, reworded.
+      // Same follow-up anchored on the same segment, reworded a little.
       detectedItem({
         intent: 'FOLLOW_UP',
         kind: 'SEND_MESSAGE',
         quote: 'tell Priya about the new pricing tiers before Friday',
-        title: 'Loop Priya in on pricing',
+        title: 'Tell Priya about the pricing tiers',
       }),
       // Too soft for a transcript pass.
       detectedItem({
@@ -560,10 +584,19 @@ describe('ActionDetectorService', () => {
         title: 'Go ahead and see how the transcript works',
         spanQuote: 'go ahead and see how the transcript works',
       }),
+      // Handed to Flow during the meeting: still PENDING, but touched.
       existingRow({
         id: 'handed_off',
         title: 'File the onboarding bug',
         spanQuote: 'I will file the onboarding bug today',
+        updatedAt: TOUCHED_AT,
+      }),
+      // Made by the user from a selection.
+      existingRow({
+        id: 'selection_1',
+        title: 'Check the invoice totals',
+        spanQuote: 'can someone check the invoice totals',
+        overviewRef: null,
       }),
       existingRow({
         id: 'dismissed_1',
@@ -571,6 +604,7 @@ describe('ActionDetectorService', () => {
         title: 'Send transcript and regional model details',
         spanQuote: 'I will send the transcript and the regional model details after this call.',
         spanSegmentId: 'segment_1',
+        updatedAt: TOUCHED_AT,
       }),
       existingRow({
         id: 'executed_1',
@@ -579,14 +613,11 @@ describe('ActionDetectorService', () => {
         status: 'EXECUTED',
         title: 'Rate limit is 100 req/s',
         spanQuote: 'the cap is one hundred requests a second',
-        executedAt: new Date('2026-11-27T00:00:00.000Z'),
+        executedAt: TOUCHED_AT,
+        updatedAt: TOUCHED_AT,
       }),
     ]);
-    const redis = {
-      isAvailable: () => true,
-      keys: jest.fn().mockResolvedValue(['flow:handoff:user_1:handed_off']),
-    } as unknown as RedisService;
-    const service = new ActionDetectorService(aiService, db.drizzle, redis);
+    const service = new ActionDetectorService(aiService, db.drizzle);
 
     const actions = await service.detectActions({
       meetingId: 'meeting_1',
@@ -609,25 +640,35 @@ describe('ActionDetectorService', () => {
       'Use the regional model for launch',
     ]);
     expect(actions.map((action) => action.status)).toEqual(['PENDING', 'PENDING']);
+    // The DELETE itself re-checks that each row is an untouched transcript row.
+    expect(db.deleteSql[0]).toContain('"overview_ref" is not null');
+    expect(db.deleteSql[0]).toContain(
+      '"meeting_detected_actions"."updated_at" = "meeting_detected_actions"."created_at"',
+    );
     // The model is told about the rows that stay, not the ones it redetects.
     const prompt = calls[0]?.prompt ?? '';
     expect(prompt).toContain('I will send the transcript and the regional model details');
     expect(prompt).toContain('I will file the onboarding bug today');
+    expect(prompt).toContain('can someone check the invoice totals');
     expect(prompt).not.toContain('go ahead and see how the transcript works');
   });
 
-  it('final pass keeps pending action items when Flow handoffs cannot be read', async () => {
-    const { aiService } = modelReturning([]);
-    const db = fakeDb([
-      existingRow({ id: 'task_1', title: 'File the bug', spanQuote: 'I will file the bug' }),
+  it('final pass keeps an action item handed to Flow after the pass read the rows', async () => {
+    const rows = [
       existingRow({
-        id: 'note_1',
-        intent: 'REFERENCE',
-        kind: 'SAVE_NOTE',
-        title: 'Cap is 100',
-        spanQuote: 'the cap is one hundred',
+        id: 'task_1',
+        title: 'File the onboarding bug',
+        spanQuote: 'I will file the onboarding bug today',
       }),
-    ]);
+    ];
+    // Handed off while the model runs: the handoff touches the row.
+    const { aiService } = modelReturning(
+      [detectedItem({ quote: 'I will file the onboarding bug today', title: 'File the onboarding bug' })],
+      () => {
+        rows[0]!.updatedAt = TOUCHED_AT;
+      },
+    );
+    const db = fakeDb(rows);
     const service = new ActionDetectorService(aiService, db.drizzle);
 
     await service.detectActions({
@@ -639,7 +680,84 @@ describe('ActionDetectorService', () => {
       fromLivePass: false,
     });
 
-    expect(db.deletedIds).toEqual(['note_1']);
+    expect(db.deletedIds).toEqual([]);
     expect(db.inserted).toEqual([]);
+  });
+
+  it('final pass keeps a row touched between its read and its delete', async () => {
+    const rows = [
+      existingRow({
+        id: 'task_1',
+        title: 'File the onboarding bug',
+        spanQuote: 'I will file the onboarding bug today',
+      }),
+    ];
+    const { aiService } = modelReturning([
+      detectedItem({ quote: 'I will file the onboarding bug today', title: 'File the onboarding bug' }),
+    ]);
+    const db = fakeDb(rows, {
+      beforeDelete: () => {
+        rows[0]!.updatedAt = TOUCHED_AT;
+      },
+    });
+    const service = new ActionDetectorService(aiService, db.drizzle);
+
+    await service.detectActions({
+      meetingId: 'meeting_1',
+      transcriptionId: 'transcription_1',
+      organizationId: 'organization_1',
+      fullText: 'unused',
+      segments: LONG_SEGMENTS,
+      fromLivePass: false,
+    });
+
+    expect(db.deletedIds).toEqual([]);
+    // The surviving row still counts, so its redetected copy is dropped.
+    expect(db.inserted).toEqual([]);
+  });
+
+  it('live pass writes nothing once the meeting stopped recording', async () => {
+    const { aiService } = modelReturning([
+      detectedItem({ quote: 'I will tell Priya about the new pricing tiers', title: 'Tell Priya' }),
+    ]);
+    const db = fakeDb([], { meetingStatus: 'TRANSCRIPT_READY' });
+    const service = new ActionDetectorService(aiService, db.drizzle);
+
+    const actions = await service.detectActions({
+      meetingId: 'meeting_1',
+      transcriptionId: 'transcription_1',
+      organizationId: 'organization_1',
+      fullText: 'unused',
+      segments: LONG_SEGMENTS,
+      fromLivePass: true,
+    });
+
+    expect(db.lock).toHaveBeenCalledWith('update');
+    expect(actions).toEqual([]);
+    expect(db.insert).not.toHaveBeenCalled();
+  });
+
+  it('does not anchor an unmatched quote to a short or empty segment', async () => {
+    const { aiService } = modelReturning([
+      detectedItem({ quote: 'a sentence that is nowhere in the transcript', title: 'Phantom task' }),
+    ]);
+    const db = fakeDb([]);
+    const service = new ActionDetectorService(aiService, db.drizzle);
+
+    await service.detectActions({
+      meetingId: 'meeting_1',
+      transcriptionId: 'transcription_1',
+      organizationId: 'organization_1',
+      fullText: 'unused',
+      segments: [
+        { id: 'empty', text: '', speakerLabel: null, startTime: 0, endTime: 1 },
+        { id: 'short', text: 'a sentence', speakerLabel: null, startTime: 1, endTime: 2 },
+        ...LONG_SEGMENTS,
+      ],
+      fromLivePass: true,
+    });
+
+    expect(db.inserted).toHaveLength(1);
+    expect(db.inserted[0]?.spanSegmentId).toBeNull();
   });
 });

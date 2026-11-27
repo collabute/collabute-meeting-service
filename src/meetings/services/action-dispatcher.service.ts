@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
-import { and, eq, inArray, lt, notInArray, or } from 'drizzle-orm';
+import { and, eq, inArray, lt, notInArray, or, sql } from 'drizzle-orm';
 import { DrizzleService } from '../../database/drizzle.service';
 import {
   meetingDetectedActions,
@@ -16,7 +16,6 @@ import { RedisService } from '../../redis';
 import { MeetingAccessService, type MeetingViewerContext } from './meeting-access.service';
 import { toWireDetectedAction } from '../lib/detected-action.mapper';
 import { filedIssueFromConnectorResult } from '../lib/filed-issue';
-import { flowHandoffKey } from '../lib/flow-handoff-key';
 import {
   resolveMessageTarget,
   slackChannelMessageUrl,
@@ -54,6 +53,7 @@ const HANDOFF_KINDS = new Set(['ASK_AI', 'CREATE_TASK']);
  * was never handed.
  */
 const FLOW_HANDOFF_TTL_SECONDS = 24 * 60 * 60;
+const FLOW_HANDOFF_KEY_PREFIX = 'flow:handoff:';
 
 /** Action items Flow may still mark filed: never a dismissed or filed one. */
 const FILEABLE_STATUSES = ['PENDING', 'DISPATCHING'];
@@ -68,6 +68,10 @@ export interface FlowTaskHandoff {
   /** The chat the action went to, when the handoff knows it. */
   conversationId: string | null;
   handedOffAt: string;
+}
+
+function flowHandoffKey(userId: string, actionId: string): string {
+  return `${FLOW_HANDOFF_KEY_PREFIX}${userId}:${actionId}`;
 }
 
 /** True when a stored result names the issue that was filed. */
@@ -415,6 +419,25 @@ export class ActionDispatcherService {
       ...details,
       `Meeting action item id: ${action.id}`,
     ].join('\n');
+    // Touch the row first. The meeting's final detection pass replaces only
+    // rows nobody touched (updatedAt = createdAt), and Flow marks this one
+    // filed by its id, so it must survive. If the pass already replaced it,
+    // hand nothing off: filing it would leave the new copy open to be filed
+    // a second time.
+    const touched = await this.drizzle.db
+      .update(meetingDetectedActions)
+      .set({ updatedAt: sql`now()` })
+      .where(
+        and(
+          eq(meetingDetectedActions.id, action.id),
+          eq(meetingDetectedActions.meetingId, meetingId),
+          eq(meetingDetectedActions.organizationId, user.organizationId),
+        ),
+      )
+      .returning({ id: meetingDetectedActions.id });
+    if (touched.length === 0) {
+      return pending('This action item was updated. Refresh the meeting and try again.');
+    }
     await this.recordFlowHandoff(action, meetingId, user);
     // A row a cut-off dispatch of the old task-service path left DISPATCHING
     // is open again, not running. Store that too, or it can't be dismissed.

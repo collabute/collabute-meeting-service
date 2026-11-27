@@ -14,10 +14,14 @@ export interface ActionFingerprint {
 
 /** What the final pass needs to know about a row already on the meeting. */
 export interface ExistingActionState {
-  id: string;
   status: string;
   result: unknown;
   executedAt: Date | null;
+  /** Set by transcript passes; null on a row made from a hand-picked selection. */
+  overviewRef: string | null;
+  createdAt: Date;
+  /** Equal to createdAt until anything updates the row (a dismiss, a Flow handoff). */
+  updatedAt: Date;
 }
 
 /**
@@ -35,17 +39,34 @@ export function normalizeActionText(value: string | null | undefined): string {
     .trim();
 }
 
+/** Words of a title that carry meaning: four letters or more. */
+function significantWords(title: string): Set<string> {
+  return new Set(normalizeActionText(title).split(' ').filter((word) => word.length >= 4));
+}
+
+/** More than half of the shorter title's significant words appear in the other. */
+function titlesOverlap(a: string, b: string): boolean {
+  const wordsA = significantWords(a);
+  const wordsB = significantWords(b);
+  const [shorter, longer] = wordsA.size <= wordsB.size ? [wordsA, wordsB] : [wordsB, wordsA];
+  if (shorter.size === 0) return false;
+  const shared = [...shorter].filter((word) => longer.has(word)).length;
+  return shared / shorter.size > 0.5;
+}
+
 /**
  * Two actions are the same when they share an intent and a normalized title,
- * share an intent and the transcript segment they are anchored to, or one
- * normalized quote contains the other.
+ * share an intent and an anchored segment and their titles mostly overlap, or
+ * one normalized quote contains the other. Two different promises made in one
+ * utterance share a segment but not a title, so both are kept.
  */
 export function isDuplicateAction(a: ActionFingerprint, b: ActionFingerprint): boolean {
-  const sameIntent = a.intent === b.intent;
-  if (sameIntent) {
+  if (a.intent === b.intent) {
     const titleA = normalizeActionText(a.title);
     if (titleA !== '' && titleA === normalizeActionText(b.title)) return true;
-    if (a.segmentId !== null && a.segmentId === b.segmentId) return true;
+    if (a.segmentId !== null && a.segmentId === b.segmentId && titlesOverlap(a.title, b.title)) {
+      return true;
+    }
   }
   const quoteA = normalizeActionText(a.quote);
   const quoteB = normalizeActionText(b.quote);
@@ -74,18 +95,19 @@ export function dedupeActions<T>(
 }
 
 /**
- * Whether the final pass may delete and redetect this row: it is still a
- * suggestion nobody acted on (PENDING, no result, never executed) and is not
- * held by something outside the table, such as an open Flow handoff.
+ * Whether the final pass may delete and redetect this row: a transcript pass
+ * wrote it and nobody has touched it since. A row the user made from a
+ * selection is never replaced, and neither is one that was ever updated,
+ * such as a PENDING action item handed to Flow (the handoff bumps updatedAt,
+ * and Flow later marks the row filed by its id). The final pass's DELETE
+ * repeats these checks in SQL, so a row touched after the pass read it stays.
  */
-export function isReplaceableAction(
-  row: ExistingActionState,
-  heldIds: ReadonlySet<string>,
-): boolean {
+export function isReplaceableAction(row: ExistingActionState): boolean {
   return (
+    row.overviewRef != null &&
     row.status === 'PENDING' &&
     row.result == null &&
     row.executedAt == null &&
-    !heldIds.has(row.id)
+    row.updatedAt.getTime() === row.createdAt.getTime()
   );
 }

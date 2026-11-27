@@ -33,17 +33,24 @@ describe('action dedupe', () => {
     ).toBe(false);
   });
 
-  it('matches the same intent anchored to the same segment', () => {
+  it('matches the same intent on the same segment only when the titles overlap', () => {
     expect(
       isDuplicateAction(
-        print({ title: 'One', segmentId: 'segment_1' }),
-        print({ title: 'Two', segmentId: 'segment_1' }),
+        print({ title: 'Tell Priya about pricing tiers', segmentId: 'segment_1' }),
+        print({ title: 'Tell Priya about the pricing tiers', segmentId: 'segment_1' }),
       ),
     ).toBe(true);
+    // Two promises in one utterance: same segment, different tasks.
     expect(
       isDuplicateAction(
-        print({ title: 'One', segmentId: 'segment_1' }),
-        print({ intent: 'DECISION', title: 'Two', segmentId: 'segment_1' }),
+        print({ title: 'Send the deck', segmentId: 'segment_1' }),
+        print({ title: 'Send the report', segmentId: 'segment_1' }),
+      ),
+    ).toBe(false);
+    expect(
+      isDuplicateAction(
+        print({ title: 'Tell Priya about pricing tiers', segmentId: 'segment_1' }),
+        print({ title: 'Tell Priya about pricing tiers!', segmentId: 'segment_2', intent: 'DECISION' }),
       ),
     ).toBe(false);
   });
@@ -74,12 +81,25 @@ describe('action dedupe', () => {
     expect(kept.map((item) => item.title)).toEqual(['Send deck', 'Call Priya']);
   });
 
-  it('only replaces untouched pending rows that nothing holds', () => {
-    const base = { id: 'a', status: 'PENDING', result: null, executedAt: null };
-    expect(isReplaceableAction(base, new Set())).toBe(true);
-    expect(isReplaceableAction(base, new Set(['a']))).toBe(false);
-    expect(isReplaceableAction({ ...base, status: 'DISMISSED' }, new Set())).toBe(false);
-    expect(isReplaceableAction({ ...base, result: { noteId: 'n' } }, new Set())).toBe(false);
-    expect(isReplaceableAction({ ...base, executedAt: new Date() }, new Set())).toBe(false);
+  it('only replaces untouched pending rows a transcript pass wrote', () => {
+    const at = new Date('2026-11-27T10:00:00.000Z');
+    const base = {
+      status: 'PENDING',
+      result: null,
+      executedAt: null,
+      overviewRef: 'commitment',
+      createdAt: at,
+      updatedAt: new Date(at),
+    };
+    expect(isReplaceableAction(base)).toBe(true);
+    // Made from a selection.
+    expect(isReplaceableAction({ ...base, overviewRef: null })).toBe(false);
+    // Touched since it was written, e.g. handed to Flow.
+    expect(
+      isReplaceableAction({ ...base, updatedAt: new Date('2026-11-27T10:05:00.000Z') }),
+    ).toBe(false);
+    expect(isReplaceableAction({ ...base, status: 'DISMISSED' })).toBe(false);
+    expect(isReplaceableAction({ ...base, result: { noteId: 'n' } })).toBe(false);
+    expect(isReplaceableAction({ ...base, executedAt: new Date() })).toBe(false);
   });
 });

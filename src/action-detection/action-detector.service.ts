@@ -1,7 +1,7 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { createId } from '@paralleldrive/cuid2';
 import { generateText, Output } from 'ai';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { VercelAiService, type LlmAnalyticsContext } from '../ai/vercel-ai.service';
 import { ACTION_DETECTION_MODEL } from '../common/constants';
@@ -14,11 +14,6 @@ import {
 } from '../inngest/meeting-processing-generation';
 import { toWireDetectedAction } from '../meetings/lib/detected-action.mapper';
 import type { DetectedAction } from '../meetings/lib/detected-action.types';
-import {
-  actionIdFromFlowHandoffKey,
-  FLOW_HANDOFF_KEY_PREFIX,
-} from '../meetings/lib/flow-handoff-key';
-import { RedisService } from '../redis';
 import {
   type ActionFingerprint,
   dedupeActions,
@@ -103,6 +98,9 @@ const DB_COLUMNS = {
   proposal: meetingDetectedActions.proposal,
   result: meetingDetectedActions.result,
   executedAt: meetingDetectedActions.executedAt,
+  overviewRef: meetingDetectedActions.overviewRef,
+  createdAt: meetingDetectedActions.createdAt,
+  updatedAt: meetingDetectedActions.updatedAt,
 };
 
 type ExistingActionRow = {
@@ -115,7 +113,13 @@ type ExistingActionRow = {
   proposal: { title: string };
   result: unknown;
   executedAt: Date | null;
+  overviewRef: string | null;
+  createdAt: Date;
+  updatedAt: Date;
 };
+
+/** Shortest segment text the anchor fallback may match a quote against. */
+const MIN_ANCHOR_SEGMENT_LENGTH = 12;
 
 type Db = DrizzleService['db'];
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
@@ -184,7 +188,6 @@ export class ActionDetectorService {
   constructor(
     private readonly aiService: VercelAiService,
     private readonly drizzle: DrizzleService,
-    @Optional() private readonly redis?: RedisService,
   ) {}
 
   isAvailable(): boolean {
@@ -206,9 +209,15 @@ export class ActionDetectorService {
 
   private anchor(quote: string, segments: ActionSegment[]) {
     const needle = quote.trim().toLowerCase().slice(0, 60);
+    if (needle === '') return { segmentId: null, startTime: null, endTime: null };
+    // The fallback matches a segment's opening inside the quote. A short or
+    // empty segment would match almost any quote, so it is never used.
     const hit =
       segments.find((s) => s.text.trim().toLowerCase().includes(needle)) ??
-      segments.find((s) => needle.includes(s.text.trim().toLowerCase().slice(0, 40)));
+      segments.find((s) => {
+        const opening = s.text.trim().toLowerCase().slice(0, 40);
+        return opening.length >= MIN_ANCHOR_SEGMENT_LENGTH && needle.includes(opening);
+      });
     return {
       segmentId: hit?.id ?? null,
       startTime: hit?.startTime ?? null,
@@ -269,60 +278,31 @@ export class ActionDetectorService {
   }
 
   /**
-   * Pending action items a user handed to Flow. Flow marks the item filed by
-   * its id once the user confirms the issue, so those rows must survive the
-   * final pass. When Redis can't say, every pending action item is kept.
-   */
-  private async flowHandoffIds(existing: ExistingActionRow[]): Promise<Set<string>> {
-    const pendingTaskIds = new Set(
-      existing
-        .filter((row) => row.kind === 'CREATE_TASK' && isReplaceableAction(row, new Set()))
-        .map((row) => row.id),
-    );
-    if (pendingTaskIds.size === 0) return pendingTaskIds;
-    if (!this.redis?.isAvailable()) return pendingTaskIds;
-    try {
-      const keys = await this.redis.keys(`${FLOW_HANDOFF_KEY_PREFIX}*`);
-      return new Set(
-        keys.map(actionIdFromFlowHandoffKey).filter((id) => pendingTaskIds.has(id)),
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Could not read Flow handoffs; keeping pending action items: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return pendingTaskIds;
-    }
-  }
-
-  /**
    * Writes a pass's items. Items that duplicate each other or a row the pass
    * keeps are dropped. The live pass keeps every existing row. The final pass
-   * replaces the rows nobody acted on: it deletes them and writes its own set,
-   * and keeps anything already approved, dismissed, dispatched or held.
+   * replaces the transcript-pass rows nobody touched: it deletes them and
+   * writes its own set, and keeps anything acted on, handed to Flow, or made
+   * from a selection.
    */
-  private async writeRows(
-    db: Tx,
-    items: DetectedItem[],
-    input: DetectActionsInput,
-    heldIds: ReadonlySet<string>,
-  ) {
+  private async writeRows(db: Tx, items: DetectedItem[], input: DetectActionsInput) {
     const existing = await this.loadExisting(db, input);
     let kept = existing;
     if (!input.fromLivePass) {
-      const staleIds = existing
-        .filter((row) => isReplaceableAction(row, heldIds))
-        .map((row) => row.id);
+      const staleIds = existing.filter(isReplaceableAction).map((row) => row.id);
       if (staleIds.length > 0) {
-        // Re-checked here: a row someone acted on since it was read stays.
+        // The same checks in SQL, so a row touched since it was read (a
+        // dismiss, a Flow handoff) stays.
         const deleted = await db
           .delete(meetingDetectedActions)
           .where(
             and(
               inArray(meetingDetectedActions.id, staleIds),
               eq(meetingDetectedActions.meetingId, input.meetingId),
+              isNotNull(meetingDetectedActions.overviewRef),
               eq(meetingDetectedActions.status, 'PENDING'),
               isNull(meetingDetectedActions.result),
               isNull(meetingDetectedActions.executedAt),
+              eq(meetingDetectedActions.updatedAt, meetingDetectedActions.createdAt),
             ),
           )
           .returning({ id: meetingDetectedActions.id });
@@ -339,18 +319,23 @@ export class ActionDetectorService {
     return db.insert(meetingDetectedActions).values(rows).returning();
   }
 
-  private async persist(
-    items: DetectedItem[],
-    input: DetectActionsInput,
-    heldIds: ReadonlySet<string> = new Set(),
-  ): Promise<DetectedAction[]> {
+  private async persist(items: DetectedItem[], input: DetectActionsInput): Promise<DetectedAction[]> {
     // The live pass only adds; with nothing to add there is nothing to do.
     // The final pass still runs, to clear the rows it replaces.
     if (items.length === 0 && input.fromLivePass) return [];
     if (!input.processingFence) {
-      const inserted = await this.drizzle.db.transaction((tx) =>
-        this.writeRows(tx, items, input, heldIds),
-      );
+      const inserted = await this.drizzle.db.transaction(async (tx) => {
+        // A live tick can outlast the recording. Once the meeting has left
+        // IN_PROGRESS the final pass owns its actions, so a late tick writes
+        // nothing.
+        if (input.fromLivePass && !(await this.lockRecordingMeeting(tx, input))) {
+          this.logger.log(
+            `Live action detection: meeting ${input.meetingId} is no longer recording; dropping late results`,
+          );
+          return [];
+        }
+        return this.writeRows(tx, items, input);
+      });
       return inserted.map(toWireDetectedAction);
     }
     const fence = input.processingFence;
@@ -375,9 +360,22 @@ export class ActionDetectorService {
         .limit(1)
         .for('update');
       if (!meeting) throw new SupersededMeetingProcessingError();
-      return this.writeRows(tx, items, input, heldIds);
+      return this.writeRows(tx, items, input);
     });
     return inserted.map(toWireDetectedAction);
+  }
+
+  /** Locks the meeting row; true when it is still recording. */
+  private async lockRecordingMeeting(tx: Tx, input: DetectActionsInput): Promise<boolean> {
+    const [meeting] = await tx
+      .select({ status: meetings.status })
+      .from(meetings)
+      .where(
+        and(eq(meetings.id, input.meetingId), eq(meetings.organizationId, input.organizationId)),
+      )
+      .limit(1)
+      .for('update');
+    return meeting?.status === 'IN_PROGRESS';
   }
 
   async detectActions(input: DetectActionsInput): Promise<DetectedAction[]> {
@@ -395,15 +393,12 @@ export class ActionDetectorService {
       return [];
     }
 
-    // The final pass redetects every row nobody acted on, so only the rows it
+    // The final pass redetects every row nobody touched, so only the rows it
     // keeps are off limits to the model. The live pass keeps everything.
     const existing = await this.loadExisting(this.drizzle.db, input);
-    const heldIds = input.fromLivePass
-      ? new Set<string>()
-      : await this.flowHandoffIds(existing);
     const keptRows = input.fromLivePass
       ? existing
-      : existing.filter((row) => !isReplaceableAction(row, heldIds));
+      : existing.filter((row) => !isReplaceableAction(row));
     const excludeQuotes = [
       ...new Set(
         [...(input.excludeQuotes ?? []), ...keptRows.map((row) => row.spanQuote)].filter(
@@ -433,7 +428,7 @@ export class ActionDetectorService {
     const items = (output?.actions ?? []).filter(
       (a) => a.confidence >= TRANSCRIPT_MIN_CONFIDENCE,
     );
-    return this.persist(items, input, heldIds);
+    return this.persist(items, input);
   }
 
   async detectFromSelection(input: {
