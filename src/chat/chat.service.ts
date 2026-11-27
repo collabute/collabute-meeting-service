@@ -1058,7 +1058,12 @@ export class ChatService {
       conversationId,
       backgroundJobId: replayOptions?.backgroundJobId,
       unattended: unattendedRun,
-      untrustedInput,
+      // The meeting section is what participants said: it taints memory
+      // writes, and every later turn of this meeting chat carries it too.
+      untrustedInput: meetingContextSection
+        ? [untrustedInput, 'meeting transcript'].filter(Boolean).join(', ')
+        : untrustedInput,
+      ...(meetingContextSection ? { untrustedInputPersists: true } : {}),
       memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
       macAgents,
       letterSurfaces: replayOptions?.letterSurfaces === true,
@@ -1271,23 +1276,27 @@ export class ChatService {
                     },
                   },
                 }),
-          analytics: this.buildHomepageAnalyticsContext(userContext, {
-            traceId: conversationId,
-            surface: 'homepage-chat',
-            properties: {
-              intent: plan.intent,
-              primaryIntent: plan.primaryIntent,
-              candidateIntents: plan.candidateIntents,
-              routeReason: plan.routeReason,
-              eligibleToolNames: plan.eligibleToolNames,
-              selectedToolNames: plan.selectedTools,
-              meetingId: input.meetingId,
-              scheduleId: input.scheduleId,
-              retryCount: currentRetryCount,
-              unavailableToolName: currentUnavailableToolName,
-              toolCount: Object.keys(attemptTools).length,
-            },
-          }),
+          analytics: {
+            ...this.buildHomepageAnalyticsContext(userContext, {
+              traceId: conversationId,
+              surface: 'homepage-chat',
+              properties: {
+                intent: plan.intent,
+                primaryIntent: plan.primaryIntent,
+                candidateIntents: plan.candidateIntents,
+                routeReason: plan.routeReason,
+                eligibleToolNames: plan.eligibleToolNames,
+                selectedToolNames: plan.selectedTools,
+                meetingId: input.meetingId,
+                scheduleId: input.scheduleId,
+                retryCount: currentRetryCount,
+                unavailableToolName: currentUnavailableToolName,
+                toolCount: Object.keys(attemptTools).length,
+              },
+            }),
+            // A meeting chat's prompt carries the transcript: keep it out of LLM tracing.
+            ...(meetingContextSection ? { privacyMode: true } : {}),
+          },
           abortSignal,
         });
       };

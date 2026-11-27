@@ -1,5 +1,4 @@
 import type { UserContext } from './chat.types';
-import type { MeetingViewerContext } from '../meetings/services/meeting-access.service';
 import { createNotConnectedResponse, checkGmailConnection } from './chat-connections';
 import { mapSearchMeetingToArtifact } from './map-search-meeting-artifact';
 import type { ChatService } from './chat.service';
@@ -7,7 +6,9 @@ import {
   LIVE_MEETING_STATUSES,
   SUMMARY_LIVE_TRANSCRIPT_MAX_CHARS,
   loadMeetingTranscriptForAi,
+  sanitizeTranscriptLines,
   tailTranscript,
+  toMeetingViewerContext,
 } from './chat-meeting-context';
 
 /**
@@ -15,14 +16,7 @@ import {
  * tools. Split out of ChatService.
  */
 
-export function toMeetingViewerContext(userContext: UserContext): MeetingViewerContext {
-  return {
-    userId: userContext.userId,
-    organizationId: userContext.organizationId,
-    email: userContext.userEmail,
-    role: null,
-  };
-}
+export { toMeetingViewerContext };
 
 /**
  * Execute calendar tool - fetches upcoming events
@@ -381,25 +375,64 @@ export async function executeMeetingSummaryTool(
     // was said so far instead of a dead end.
     const transcript = await loadMeetingTranscriptForAi(svc, meeting.id);
     const live = meeting.status === 'IN_PROGRESS';
-    const tail = transcript ? tailTranscript(transcript, SUMMARY_LIVE_TRANSCRIPT_MAX_CHARS) : null;
     const why = live
       ? 'This meeting is still in progress, so it has no summary yet.'
       : 'This meeting has no summary yet.';
+    const tail =
+      transcript.state === 'available'
+        ? tailTranscript(transcript.text, SUMMARY_LIVE_TRANSCRIPT_MAX_CHARS)
+        : null;
+    // Line by line, so one flagged line doesn't withhold the whole transcript.
+    const sanitized = tail
+      ? sanitizeTranscriptLines(tail.text, (line) =>
+          svc.sanitizeUntrustedText(line, {
+            source: 'meeting_summary_live_transcript',
+            userContext,
+          }),
+        )
+      : null;
+
+    if (tail && sanitized && !sanitized.fullyRedacted) {
+      return {
+        type: 'meeting_summary',
+        meeting: {
+          ...base,
+          summaryStatus: 'not_ready',
+          transcriptStatus: 'available',
+          note: `${why} Answer from the transcript below (${live ? 'what has been said so far' : 'what was said'}). ${
+            tail.truncated
+              ? `It is the latest part only; call getMeetingTranscript with meetingId "${meeting.id}" for the rest.`
+              : 'It is the whole transcript.'
+          } Do not say you have no access to the meeting.`,
+          liveTranscript: {
+            text: sanitized.lines.join('\n'),
+            truncated: tail.truncated,
+            totalLength: tail.totalLength,
+          },
+        },
+      };
+    }
+    if (transcript.state === 'none') {
+      return {
+        type: 'meeting_summary',
+        meeting: {
+          ...base,
+          summaryStatus: 'not_ready',
+          transcriptStatus: 'none',
+          note: `${why} Nothing has been transcribed ${live ? 'yet' : 'for it'}, so there is nothing said to go on. Say that plainly.`,
+          liveTranscript: null,
+        },
+      };
+    }
+    // The store failed, or the injection guard withheld every line.
     return {
       type: 'meeting_summary',
       meeting: {
         ...base,
         summaryStatus: 'not_ready',
-        note: tail
-          ? `${why} Answer from the transcript below (${live ? 'what has been said so far' : 'what was said'}). ${
-              tail.truncated
-                ? `It is the latest part only; call getMeetingTranscript with meetingId "${meeting.id}" for the rest.`
-                : 'It is the whole transcript.'
-            } Do not say you have no access to the meeting.`
-          : `${why} Nothing has been transcribed ${live ? 'yet' : 'for it'}, so there is nothing said to go on. Say that plainly.`,
-        liveTranscript: tail
-          ? { text: tail.text, truncated: tail.truncated, totalLength: tail.totalLength }
-          : null,
+        transcriptStatus: 'unavailable',
+        note: `${why} Its transcript couldn't be loaded right now. Say that plainly and suggest asking again in a moment; don't say nothing has been said.`,
+        liveTranscript: null,
       },
     };
   } catch (error) {
@@ -466,11 +499,25 @@ export async function executeMeetingTranscriptTool(
     // and action items; in a live meeting it is what is being said now). Caller
     // is told it was truncated.
     const tail = tailTranscript(transcript, MAX_TRANSCRIPT_CHARS);
+    // Line by line, so one flagged line doesn't withhold the whole transcript.
+    const sanitized = sanitizeTranscriptLines(tail.text, (line) =>
+      svc.sanitizeUntrustedText(line, { source: 'meeting_transcript', userContext }),
+    );
+    if (sanitized.fullyRedacted) {
+      return {
+        type: 'meeting_transcript',
+        meeting: meetingInfo,
+        transcript: null,
+        truncated: false,
+        live,
+        error: "The transcript couldn't be loaded right now. Try again in a moment.",
+      };
+    }
 
     return {
       type: 'meeting_transcript',
       meeting: meetingInfo,
-      transcript: tail.text,
+      transcript: sanitized.lines.join('\n'),
       truncated: tail.truncated,
       totalLength: tail.totalLength,
       live,

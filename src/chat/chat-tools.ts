@@ -2,6 +2,7 @@ import { type ToolDefinition, PosthogAnalyticsService, type ToolExecuteOptions }
 import type { UserContext } from './chat.types';
 import { type OrganizationToolSettings, authorizeToolAccess } from './tool-authorization';
 import type { ChatToolSessionContext } from './chat-service.types';
+import { redactMeetingTranscriptTracePayload } from './chat-meeting-context';
 import {
   COMPANY_BRAIN_TOOL_NAMES,
   redactCompanyBrainTracePayload,
@@ -184,7 +185,7 @@ export function buildTools(
       ? redactCompanyBrainTracePayload(payload)
       : BROWSER_TOOL_NAME_SET.has(toolName)
         ? redactBrowserTracePayload(payload)
-        : payload;
+        : redactMeetingTranscriptTracePayload(toolName, payload);
   const unattended = Boolean(sessionContext?.backgroundJobId || sessionContext?.unattended);
   // This turn's memory writes: refused once outside content reached the model.
   const memoryGuard = new MemoryWriteGuard({
