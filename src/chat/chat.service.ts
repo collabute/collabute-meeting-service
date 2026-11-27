@@ -145,6 +145,7 @@ import {
 import { isVercelBillingChatEnabled } from './chat-vercel-tools';
 import { isProductInsightsChatEnabled } from './chat-product-insights-tools';
 import { executeCalendarDateTool, executeMeetingTranscriptTool } from './chat-read-tools';
+import { buildMeetingContextPromptSection } from './chat-meeting-context';
 import {
   redactCompanyBrainToolCalls,
   executePrepareCompanyBrainIngestion,
@@ -684,6 +685,13 @@ export class ChatService {
     });
     // Early returns below never await it.
     memoryPromise.catch(() => undefined);
+    // A chat scoped to a meeting gets that meeting's state and transcript so
+    // far in its prompt (access-checked); started now so it loads alongside.
+    const meetingContextPromise = input.meetingId
+      ? this.buildMeetingContextPromptSection(userContext, input.meetingId, conversationId).catch(
+          () => null,
+        )
+      : Promise.resolve(null);
 
     yield createProgressStep(
       this,
@@ -943,9 +951,12 @@ export class ChatService {
       .addFromAgentUserContext(memory.userContext, userContext.userId)
       .prune(MAX_EVIDENCE_PROMPT_TOKENS);
     await this.appendEvidenceItemsToRun(run, memoryEvidenceBuilder.getCollection().items);
-    const prepGoalSection = input.meetingId
-      ? await this.buildPrepGoalPromptSection(userContext, input.meetingId, conversationId)
-      : null;
+    const [prepGoalSection, meetingContextSection] = await Promise.all([
+      input.meetingId
+        ? this.buildPrepGoalPromptSection(userContext, input.meetingId, conversationId)
+        : Promise.resolve(null),
+      meetingContextPromise,
+    ]);
     const folderInstructionsSection = await this.buildFolderInstructionsPromptSection(
       userContext,
       {
@@ -969,6 +980,7 @@ export class ChatService {
           isCoreRoute(effectiveRoutedPlan.routeReason) ? { heading: CORE_MEMORY_HEADING } : {},
         ),
         buildMemoryIndexPromptSection(memory.memoryIndex, { memoryReadAvailable }),
+        meetingContextSection,
         buildDocumentExcerptsPromptSection(this, input.documents, userContext, conversationId),
         prepGoalSection,
         folderInstructionsSection,
@@ -1046,7 +1058,18 @@ export class ChatService {
       conversationId,
       backgroundJobId: replayOptions?.backgroundJobId,
       unattended: unattendedRun,
-      untrustedInput,
+      // The meeting section is what participants said: it taints memory
+      // writes, and every later turn of this meeting chat carries it too.
+      untrustedInput: meetingContextSection
+        ? [untrustedInput, 'meeting transcript'].filter(Boolean).join(', ')
+        : untrustedInput,
+      ...(meetingContextSection
+        ? {
+            untrustedInputPersists: true,
+            // They are already in the app: the Home chat has no meeting in it.
+            untrustedInputConfirmElsewhere: 'in the Home chat',
+          }
+        : {}),
       memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
       macAgents,
       letterSurfaces: replayOptions?.letterSurfaces === true,
@@ -1259,23 +1282,27 @@ export class ChatService {
                     },
                   },
                 }),
-          analytics: this.buildHomepageAnalyticsContext(userContext, {
-            traceId: conversationId,
-            surface: 'homepage-chat',
-            properties: {
-              intent: plan.intent,
-              primaryIntent: plan.primaryIntent,
-              candidateIntents: plan.candidateIntents,
-              routeReason: plan.routeReason,
-              eligibleToolNames: plan.eligibleToolNames,
-              selectedToolNames: plan.selectedTools,
-              meetingId: input.meetingId,
-              scheduleId: input.scheduleId,
-              retryCount: currentRetryCount,
-              unavailableToolName: currentUnavailableToolName,
-              toolCount: Object.keys(attemptTools).length,
-            },
-          }),
+          analytics: {
+            ...this.buildHomepageAnalyticsContext(userContext, {
+              traceId: conversationId,
+              surface: 'homepage-chat',
+              properties: {
+                intent: plan.intent,
+                primaryIntent: plan.primaryIntent,
+                candidateIntents: plan.candidateIntents,
+                routeReason: plan.routeReason,
+                eligibleToolNames: plan.eligibleToolNames,
+                selectedToolNames: plan.selectedTools,
+                meetingId: input.meetingId,
+                scheduleId: input.scheduleId,
+                retryCount: currentRetryCount,
+                unavailableToolName: currentUnavailableToolName,
+                toolCount: Object.keys(attemptTools).length,
+              },
+            }),
+            // A meeting chat's prompt carries the transcript: keep it out of LLM tracing.
+            ...(meetingContextSection ? { privacyMode: true } : {}),
+          },
           abortSignal,
         });
       };
@@ -2495,6 +2522,8 @@ export class ChatService {
     cacheKey: string,
     ttlSeconds: number,
     execute: () => Promise<T>,
+    /** Return false for a result that must not be cached, such as a live meeting's. */
+    shouldCache?: (result: T) => boolean,
   ): Promise<T> {
     // Check Cache: Lookup in Redis
     if (!this.redis.isAvailable()) {
@@ -2512,6 +2541,9 @@ export class ChatService {
 
       // Cache Miss: Execute tool
       const result = await execute();
+      if (shouldCache && !shouldCache(result)) {
+        return result;
+      }
 
       // Cache Results: Store in Redis with TTL
       await this.redis.set(cacheKey, JSON.stringify(result), ttlSeconds);
@@ -2792,6 +2824,14 @@ export class ChatService {
     traceId: string,
   ): Promise<string | null> {
     return buildPrepGoalPromptSection(this, userContext, meetingId, traceId);
+  }
+
+  buildMeetingContextPromptSection(
+    userContext: UserContext,
+    meetingId: string,
+    traceId: string,
+  ): Promise<string | null> {
+    return buildMeetingContextPromptSection(this, userContext, meetingId, traceId);
   }
 
   buildFolderInstructionsPromptSection(

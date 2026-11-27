@@ -127,7 +127,7 @@ const FIXTURES: Record<string, Fixture> = {
   getMeetingTranscript: () => ({
     type: 'meeting_transcript',
     meeting: { id: PRICING_MEETING.id, title: PRICING_MEETING.title },
-    transcript: PRICING_TRANSCRIPT,
+    transcriptLines: PRICING_TRANSCRIPT.split('\n').filter((line) => line.trim()),
     totalLength: PRICING_TRANSCRIPT.length,
     truncated: false,
   }),

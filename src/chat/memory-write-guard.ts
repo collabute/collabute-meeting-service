@@ -62,6 +62,11 @@ export interface MemoryWriteGuardOptions {
    * Slack or Teams thread's history), so the user can't confirm here.
    */
   taintPersists?: boolean;
+  /**
+   * Where the user can ask for the change instead, when `taintPersists`
+   * (e.g. "the Home chat" for a meeting chat). Defaults to the app or a new DM.
+   */
+  confirmElsewhere?: string;
   /** Nobody is watching the run: memories are never changed. */
   unattended?: boolean;
   /** Names from the turn's memory index, to tell a new memory from an overwrite. */
@@ -259,7 +264,10 @@ export class MemoryWriteGuard {
   /** How the model should get the user's go-ahead for a refused change. */
   private askUser(question: string, action: string, verb: string): string {
     if (this.options.taintPersists) {
-      return `Every message in this conversation carries that content, so confirming here won't work either. Tell the user in plain language what you would ${verb}, and that they can ask for it in the Collabute app or in a new direct message to Flow.`;
+      const elsewhere =
+        this.options.confirmElsewhere ??
+        'in the Collabute app or in a new direct message to Flow';
+      return `Every message in this conversation carries that content, so confirming here won't work either. Tell the user in plain language what you would ${verb}, and that they can ask for it ${elsewhere}.`;
     }
     return `Ask the user in plain language ${question} and ${action} only after they confirm in their next message.`;
   }
