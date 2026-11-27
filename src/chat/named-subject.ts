@@ -157,6 +157,8 @@ export function omitUnrelatedMeetingBrief<T extends { type?: unknown; meeting?: 
 
   const meetingRecord = { ...(meeting as Record<string, unknown>) };
   delete meetingRecord.brief;
+  delete meetingRecord.liveTranscript;
+  delete meetingRecord.note;
 
   return {
     ...result,

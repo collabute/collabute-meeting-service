@@ -3,6 +3,12 @@ import type { MeetingViewerContext } from '../meetings/services/meeting-access.s
 import { createNotConnectedResponse, checkGmailConnection } from './chat-connections';
 import { mapSearchMeetingToArtifact } from './map-search-meeting-artifact';
 import type { ChatService } from './chat.service';
+import {
+  LIVE_MEETING_STATUSES,
+  SUMMARY_LIVE_TRANSCRIPT_MAX_CHARS,
+  loadMeetingTranscriptForAi,
+  tailTranscript,
+} from './chat-meeting-context';
 
 /**
  * Executors behind the read-only calendar, meeting, transcript and Gmail chat
@@ -356,18 +362,44 @@ export async function executeMeetingSummaryTool(
       toMeetingViewerContext(userContext),
     );
 
+    const base = {
+      id: meeting.id,
+      title: meeting.title || 'Untitled Meeting',
+      status: meeting.status,
+      actualStart: safeISOString(meeting.actualStart),
+      scheduledStart: safeISOString(meeting.scheduledStart),
+      createdAt: safeISOString(meeting.createdAt) || new Date().toISOString(),
+      participantCount: meeting.participants.length,
+      hasTranscription: meeting.hasTranscription,
+      brief: meeting.brief,
+    };
+    if (meeting.brief?.trim()) {
+      return { type: 'meeting_summary', meeting: base };
+    }
+
+    // No summary yet (a live meeting, or one still processing): hand over what
+    // was said so far instead of a dead end.
+    const transcript = await loadMeetingTranscriptForAi(svc, meeting.id);
+    const live = meeting.status === 'IN_PROGRESS';
+    const tail = transcript ? tailTranscript(transcript, SUMMARY_LIVE_TRANSCRIPT_MAX_CHARS) : null;
+    const why = live
+      ? 'This meeting is still in progress, so it has no summary yet.'
+      : 'This meeting has no summary yet.';
     return {
       type: 'meeting_summary',
       meeting: {
-        id: meeting.id,
-        title: meeting.title || 'Untitled Meeting',
-        status: meeting.status,
-        actualStart: safeISOString(meeting.actualStart),
-        scheduledStart: safeISOString(meeting.scheduledStart),
-        createdAt: safeISOString(meeting.createdAt) || new Date().toISOString(),
-        participantCount: meeting.participants.length,
-        hasTranscription: meeting.hasTranscription,
-        brief: meeting.brief,
+        ...base,
+        summaryStatus: 'not_ready',
+        note: tail
+          ? `${why} Answer from the transcript below (${live ? 'what has been said so far' : 'what was said'}). ${
+              tail.truncated
+                ? `It is the latest part only; call getMeetingTranscript with meetingId "${meeting.id}" for the rest.`
+                : 'It is the whole transcript.'
+            } Do not say you have no access to the meeting.`
+          : `${why} Nothing has been transcribed ${live ? 'yet' : 'for it'}, so there is nothing said to go on. Say that plainly.`,
+        liveTranscript: tail
+          ? { text: tail.text, truncated: tail.truncated, totalLength: tail.totalLength }
+          : null,
       },
     };
   } catch (error) {
@@ -408,35 +440,43 @@ export async function executeMeetingTranscriptTool(
       toMeetingViewerContext(userContext),
     );
 
+    // While the meeting runs this is the live copy: everything said so far.
     const transcript = await svc.transcriptStore.getTranscriptForAi(meetingId);
+    const live = LIVE_MEETING_STATUSES.has(meeting.status);
+    const meetingInfo = {
+      id: meeting.id,
+      title: meeting.title || 'Untitled Meeting',
+      status: meeting.status,
+    };
 
-    if (!transcript) {
+    if (!transcript?.trim()) {
       return {
         type: 'meeting_transcript',
-        meeting: {
-          id: meeting.id,
-          title: meeting.title || 'Untitled Meeting',
-        },
+        meeting: meetingInfo,
         transcript: null,
         truncated: false,
-        error: 'No transcript is available for this meeting yet.',
+        live,
+        error: live
+          ? 'Nothing has been transcribed in this meeting yet.'
+          : 'No transcript is available for this meeting yet.',
       };
     }
 
-    const truncated = transcript.length > MAX_TRANSCRIPT_CHARS;
     // When truncating prefer the tail (closing remarks usually carry decisions
-    // and action items). Caller is told it was truncated.
-    const text = truncated ? transcript.slice(-MAX_TRANSCRIPT_CHARS) : transcript;
+    // and action items; in a live meeting it is what is being said now). Caller
+    // is told it was truncated.
+    const tail = tailTranscript(transcript, MAX_TRANSCRIPT_CHARS);
 
     return {
       type: 'meeting_transcript',
-      meeting: {
-        id: meeting.id,
-        title: meeting.title || 'Untitled Meeting',
-      },
-      transcript: text,
-      truncated,
-      totalLength: transcript.length,
+      meeting: meetingInfo,
+      transcript: tail.text,
+      truncated: tail.truncated,
+      totalLength: tail.totalLength,
+      live,
+      ...(live
+        ? { note: 'The meeting is still in progress: this is the transcript so far.' }
+        : {}),
     };
   } catch (error) {
     svc.logger.error(`Meeting transcript tool error: ${error}`);

@@ -535,6 +535,80 @@ describe('ChatService smart routing', () => {
     );
   });
 
+  describe('meeting-scoped chat context', () => {
+    const liveMeeting = {
+      id: 'meeting_1',
+      title: 'Pricing sync',
+      status: 'IN_PROGRESS',
+      actualStart: new Date('2026-11-24T09:30:00.000Z'),
+      scheduledStart: null,
+      actualEnd: null,
+      participantCount: 2,
+      participants: [{ displayName: 'Sam' }, { displayName: 'Alex' }],
+      brief: null,
+    };
+
+    const systemPromptFor = async (input: Record<string, unknown>): Promise<string> => {
+      service.aiService.streamChatWithTools.mockReturnValueOnce(
+        makeAsyncGenerator([{ type: 'chunk', content: 'Pricing.' }, { type: 'done' }]),
+      );
+      for await (const _event of service.streamChat(input, userContext)) {
+        // Drain the stream.
+      }
+      const request = service.aiService.streamChatWithTools.mock.calls[0][0] as {
+        messages: Array<{ role: string; content: unknown }>;
+      };
+      return String(request.messages[0].content);
+    };
+
+    it('puts an in-progress meeting and its transcript so far in the prompt', async () => {
+      service.meetingsService = { findById: jest.fn().mockResolvedValue(liveMeeting) };
+      service.transcriptStore = {
+        getTranscriptForAi: jest
+          .fn()
+          .mockResolvedValue('Speaker 2: We should cap the free tier at three seats.'),
+      };
+
+      const system = await systemPromptFor({
+        message: 'what are we talking about',
+        meetingId: 'meeting_1',
+      });
+
+      expect(service.meetingsService.findById).toHaveBeenCalledWith(
+        'meeting_1',
+        expect.objectContaining({ userId: 'user_1', organizationId: 'org_1' }),
+      );
+      expect(system).toContain('## Current Meeting (reference data)');
+      expect(system).toContain('"status":"IN_PROGRESS"');
+      expect(system).toContain('We should cap the free tier at three seats.');
+      expect(system).toContain('Never say you have no access');
+    });
+
+    it('leaves the meeting out when the user cannot open it', async () => {
+      service.meetingsService = {
+        findById: jest.fn().mockRejectedValue(new Error('Meeting not found')),
+      };
+      service.transcriptStore = { getTranscriptForAi: jest.fn() };
+
+      const system = await systemPromptFor({
+        message: 'what are we talking about',
+        meetingId: 'meeting_1',
+      });
+
+      expect(system).not.toContain('## Current Meeting (reference data)');
+      expect(service.transcriptStore.getTranscriptForAi).not.toHaveBeenCalled();
+    });
+
+    it('adds no meeting section to a chat without a meeting', async () => {
+      service.meetingsService = { findById: jest.fn() };
+
+      const system = await systemPromptFor({ message: 'what are we talking about' });
+
+      expect(system).not.toContain('## Current Meeting (reference data)');
+      expect(service.meetingsService.findById).not.toHaveBeenCalled();
+    });
+  });
+
   describe('notifyUser', () => {
     type NotifySession = {
       notifyUser?: boolean;
