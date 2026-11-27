@@ -22,6 +22,8 @@ export interface ChatToolSessionContext {
   untrustedInput?: string | null;
   /** Every follow-up carries `untrustedInput` too (a Slack or Teams thread's history). */
   untrustedInputPersists?: boolean;
+  /** Where to send the user for a memory change this conversation can't confirm. */
+  untrustedInputConfirmElsewhere?: string;
   /** Memory names from the turn's memory index, for the memory-write guard. */
   memoryIndexNames?: MemoryIndexNames | null;
   /** The user's Mac, when it's online with a signed-in coding agent (Codex, Claude, Grok). */

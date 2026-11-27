@@ -2,6 +2,7 @@ import { type ToolDefinition, PosthogAnalyticsService, type ToolExecuteOptions }
 import type { UserContext } from './chat.types';
 import { type OrganizationToolSettings, authorizeToolAccess } from './tool-authorization';
 import type { ChatToolSessionContext } from './chat-service.types';
+import { redactMeetingTranscriptTracePayload } from './chat-meeting-context';
 import {
   COMPANY_BRAIN_TOOL_NAMES,
   redactCompanyBrainTracePayload,
@@ -184,12 +185,13 @@ export function buildTools(
       ? redactCompanyBrainTracePayload(payload)
       : BROWSER_TOOL_NAME_SET.has(toolName)
         ? redactBrowserTracePayload(payload)
-        : payload;
+        : redactMeetingTranscriptTracePayload(toolName, payload);
   const unattended = Boolean(sessionContext?.backgroundJobId || sessionContext?.unattended);
   // This turn's memory writes: refused once outside content reached the model.
   const memoryGuard = new MemoryWriteGuard({
     taintedBy: sessionContext?.untrustedInput ?? null,
     taintPersists: sessionContext?.untrustedInputPersists ?? false,
+    confirmElsewhere: sessionContext?.untrustedInputConfirmElsewhere,
     unattended,
     memoryIndex: sessionContext?.memoryIndexNames ?? null,
   });
@@ -560,7 +562,7 @@ export function buildTools(
 
     getMeetingSummary: {
       description:
-        'Get the summary of one meeting the user asked about (topics, decisions, action items). Pass a meetingId already resolved for that subject. Do not call it for a topically nearby meeting, and do not omit meetingId to mean the latest meeting when the user named a different event.',
+        'Get the summary of one meeting the user asked about (topics, decisions, action items). A meeting with no summary yet (still in progress or processing) returns its transcript so far instead: answer from that. Pass a meetingId already resolved for that subject. Do not call it for a topically nearby meeting, and do not omit meetingId to mean the latest meeting when the user named a different event.',
       inputSchema: z.object({
         meetingId: z
           .string()
@@ -588,8 +590,12 @@ export function buildTools(
           };
         }
         const cacheKey = `tool:meeting:summary:${userContext.userId}:${meetingId || 'recent'}`;
-        const result = await svc.getCachedOrExecute(cacheKey, 300, () =>
-          executeMeetingSummaryTool(svc, userContext, meetingId),
+        // A meeting without its summary yet carries its live transcript: never cache that.
+        const result = await svc.getCachedOrExecute(
+          cacheKey,
+          300,
+          () => executeMeetingSummaryTool(svc, userContext, meetingId),
+          (summary) => Boolean(summary.meeting?.brief?.trim()),
         );
         return omitUnrelatedMeetingBrief(result, userMessage, userContext.userName ?? undefined);
       }),
@@ -597,7 +603,7 @@ export function buildTools(
 
     getMeetingTranscript: {
       description:
-        'Fetch the full transcript text of a specific meeting. Use when the brief/summary is insufficient and you need verbatim quotes, exact wording, or detail not present in the summary. Prefer the meetingId from the current scope when the user is on a meeting page.',
+        'Fetch the full transcript text of a specific meeting. Use when the brief/summary is insufficient or not ready yet, or you need verbatim quotes, exact wording, or detail not present in the summary. Works while the meeting is still in progress: it returns what has been said so far. Prefer the meetingId from the current scope when the user is on a meeting page.',
       inputSchema: z.object({
         meetingId: z
           .string()
@@ -610,8 +616,13 @@ export function buildTools(
         const { meetingId } = args as { meetingId?: string };
         const targetId = meetingId?.trim() || sessionContext?.meetingId?.trim() || undefined;
         const cacheKey = `tool:meeting:transcript:${userContext.userId}:${targetId || 'none'}`;
-        return svc.getCachedOrExecute(cacheKey, 300, () =>
-          svc.executeMeetingTranscriptTool(userContext, targetId),
+        // A live meeting's transcript grows every few seconds: cache only a finished one.
+        return svc.getCachedOrExecute(
+          cacheKey,
+          300,
+          () => svc.executeMeetingTranscriptTool(userContext, targetId),
+          (result: { transcriptLines?: string[] | null; live?: boolean }) =>
+            Boolean(result.transcriptLines?.length) && result.live === false,
         );
       }),
     },
