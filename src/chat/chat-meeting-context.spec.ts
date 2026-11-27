@@ -283,7 +283,7 @@ describe('executeMeetingSummaryTool', () => {
     expect(result.meeting.note).toContain('still in progress, so it has no summary yet');
     expect(result.meeting.note).toContain('Answer from the transcript below');
     expect(result.meeting.liveTranscript).toEqual({
-      text: LIVE_TRANSCRIPT,
+      lines: LIVE_TRANSCRIPT.split('\n'),
       truncated: false,
       totalLength: LIVE_TRANSCRIPT.length,
     });
@@ -294,11 +294,11 @@ describe('executeMeetingSummaryTool', () => {
     const { service } = createService({ transcript: long });
 
     const result = (await executeMeetingSummaryTool(service, userContext, 'meeting_1')) as {
-      meeting: { note: string; liveTranscript: { truncated: boolean; text: string } };
+      meeting: { note: string; liveTranscript: { truncated: boolean; lines: string[] } };
     };
 
     expect(result.meeting.liveTranscript.truncated).toBe(true);
-    expect(result.meeting.liveTranscript.text).toContain('point 999');
+    expect(result.meeting.liveTranscript.lines.at(-1)).toBe('Speaker 1: point 999');
     expect(result.meeting.note).toContain('call getMeetingTranscript with meetingId "meeting_1"');
   });
 
@@ -337,13 +337,14 @@ describe('executeMeetingSummaryTool', () => {
     });
 
     const result = (await executeMeetingSummaryTool(service, userContext, 'meeting_1')) as {
-      meeting: { transcriptStatus: string; liveTranscript: { text: string } };
+      meeting: { transcriptStatus: string; liveTranscript: { lines: string[] } };
     };
 
     expect(result.meeting.transcriptStatus).toBe('available');
-    expect(result.meeting.liveTranscript.text).toBe(
-      `${REFUSED_TEXT}\nSam: The queue needs a dead-letter topic.`,
-    );
+    expect(result.meeting.liveTranscript.lines).toEqual([
+      REFUSED_TEXT,
+      'Sam: The queue needs a dead-letter topic.',
+    ]);
   });
 
   it('reports the transcript unavailable when every line was withheld', async () => {
@@ -418,7 +419,7 @@ describe('executeMeetingTranscriptTool', () => {
     expect(result).toMatchObject({
       type: 'meeting_transcript',
       meeting: { id: 'meeting_1', status: 'IN_PROGRESS' },
-      transcript: LIVE_TRANSCRIPT,
+      transcriptLines: LIVE_TRANSCRIPT.split('\n'),
       truncated: false,
       live: true,
     });
@@ -444,23 +445,23 @@ describe('redactMeetingTranscriptTracePayload', () => {
   it('keeps transcript text out of meeting tool trace spans', () => {
     expect(
       redactMeetingTranscriptTracePayload('getMeetingTranscript', {
-        transcript: 'secret words',
+        transcriptLines: ['secret', 'words'],
         live: true,
       }),
-    ).toEqual({ transcript: '[redacted 12 characters]', live: true });
+    ).toEqual({ transcriptLines: '[redacted 2 lines]', live: true });
     expect(
       redactMeetingTranscriptTracePayload('getMeetingSummary', {
-        meeting: { id: 'meeting_1', liveTranscript: { text: 'secret', truncated: false } },
+        meeting: { id: 'meeting_1', liveTranscript: { lines: ['secret'], truncated: false } },
       }),
     ).toEqual({
       meeting: {
         id: 'meeting_1',
-        liveTranscript: { text: '[redacted 6 characters]', truncated: false },
+        liveTranscript: { lines: '[redacted 1 lines]', truncated: false },
       },
     });
-    expect(redactMeetingTranscriptTracePayload('searchMeetings', { transcript: 'x' })).toEqual({
-      transcript: 'x',
-    });
+    expect(
+      redactMeetingTranscriptTracePayload('searchMeetings', { transcriptLines: ['x'] }),
+    ).toEqual({ transcriptLines: ['x'] });
   });
 });
 

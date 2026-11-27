@@ -1063,7 +1063,13 @@ export class ChatService {
       untrustedInput: meetingContextSection
         ? [untrustedInput, 'meeting transcript'].filter(Boolean).join(', ')
         : untrustedInput,
-      ...(meetingContextSection ? { untrustedInputPersists: true } : {}),
+      ...(meetingContextSection
+        ? {
+            untrustedInputPersists: true,
+            // They are already in the app: the Home chat has no meeting in it.
+            untrustedInputConfirmElsewhere: 'in the Home chat',
+          }
+        : {}),
       memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
       macAgents,
       letterSurfaces: replayOptions?.letterSurfaces === true,

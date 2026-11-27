@@ -589,6 +589,30 @@ describe('ChatService smart routing', () => {
       expect(request.analytics.privacyMode).toBe(true);
     });
 
+    it.each(['getMeetingTranscript', 'getMeetingSummary'])(
+      'keeps a phrase split across two lines from withholding the %s result',
+      async (toolName) => {
+        // Each line passes the injection guard; joined, they read as an instruction override.
+        const lines = ['Sam: ok let us skip that one for now', 'Alex: the system design doc is next'];
+        service.meetingsService = { findById: jest.fn().mockResolvedValue(liveMeeting) };
+        service.transcriptStore = {
+          getTranscriptForAi: jest.fn().mockResolvedValue(lines.join('\n')),
+        };
+
+        // The real buildTools: results go through wrapWithSpan's prompt sanitizer.
+        const result = (await buildRealTools()[toolName].execute({ meetingId: 'meeting_1' })) as {
+          transcriptLines?: string[];
+          meeting?: { liveTranscript?: { lines: string[] } };
+        };
+
+        const returned =
+          toolName === 'getMeetingTranscript'
+            ? result.transcriptLines
+            : result.meeting?.liveTranscript?.lines;
+        expect(returned).toEqual(lines);
+      },
+    );
+
     it('leaves the meeting out when the user cannot open it', async () => {
       service.meetingsService = {
         findById: jest.fn().mockRejectedValue(new Error('Meeting not found')),
@@ -1765,8 +1789,10 @@ describe('ChatService smart routing', () => {
         });
         const { message } = result as { message: string };
         expect(message).toContain('meeting transcript');
-        // Every turn of this chat carries the meeting, so a "yes" here can't confirm it.
-        expect(message).toContain('in the Collabute app or in a new direct message to Flow');
+        // Every turn of this chat carries the meeting, so a "yes" here can't confirm it;
+        // they are already in the app, so point them to the Home chat.
+        expect(message).toContain('ask for it in the Home chat');
+        expect(message).not.toContain('direct message to Flow');
         expect(memoryCalls('memory.write')).toHaveLength(0);
       });
     });

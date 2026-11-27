@@ -404,8 +404,10 @@ export async function executeMeetingSummaryTool(
               ? `It is the latest part only; call getMeetingTranscript with meetingId "${meeting.id}" for the rest.`
               : 'It is the whole transcript.'
           } Do not say you have no access to the meeting.`,
+          // One item per line: the tool-result sanitizer checks each on its own,
+          // so a phrase split across two lines can't withhold the whole transcript.
           liveTranscript: {
-            text: sanitized.lines.join('\n'),
+            lines: sanitized.lines,
             truncated: tail.truncated,
             totalLength: tail.totalLength,
           },
@@ -486,7 +488,7 @@ export async function executeMeetingTranscriptTool(
       return {
         type: 'meeting_transcript',
         meeting: meetingInfo,
-        transcript: null,
+        transcriptLines: null,
         truncated: false,
         live,
         error: live
@@ -507,7 +509,7 @@ export async function executeMeetingTranscriptTool(
       return {
         type: 'meeting_transcript',
         meeting: meetingInfo,
-        transcript: null,
+        transcriptLines: null,
         truncated: false,
         live,
         error: "The transcript couldn't be loaded right now. Try again in a moment.",
@@ -517,7 +519,9 @@ export async function executeMeetingTranscriptTool(
     return {
       type: 'meeting_transcript',
       meeting: meetingInfo,
-      transcript: sanitized.lines.join('\n'),
+      // One item per line: the tool-result sanitizer checks each on its own,
+      // so a phrase split across two lines can't withhold the whole transcript.
+      transcriptLines: sanitized.lines,
       truncated: tail.truncated,
       totalLength: tail.totalLength,
       live,

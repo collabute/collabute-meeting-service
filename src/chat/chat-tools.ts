@@ -191,6 +191,7 @@ export function buildTools(
   const memoryGuard = new MemoryWriteGuard({
     taintedBy: sessionContext?.untrustedInput ?? null,
     taintPersists: sessionContext?.untrustedInputPersists ?? false,
+    confirmElsewhere: sessionContext?.untrustedInputConfirmElsewhere,
     unattended,
     memoryIndex: sessionContext?.memoryIndexNames ?? null,
   });
@@ -620,8 +621,8 @@ export function buildTools(
           cacheKey,
           300,
           () => svc.executeMeetingTranscriptTool(userContext, targetId),
-          (result: { transcript?: string | null; live?: boolean }) =>
-            Boolean(result.transcript) && result.live === false,
+          (result: { transcriptLines?: string[] | null; live?: boolean }) =>
+            Boolean(result.transcriptLines?.length) && result.live === false,
         );
       }),
     },

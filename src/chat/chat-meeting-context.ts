@@ -96,13 +96,13 @@ function redactTranscriptFields(value: unknown): unknown {
   if (!value || typeof value !== 'object') return value;
   const redacted: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (key === 'transcript' && typeof item === 'string') {
-      redacted[key] = `[redacted ${item.length} characters]`;
+    if (key === 'transcriptLines' && Array.isArray(item)) {
+      redacted[key] = `[redacted ${item.length} lines]`;
     } else if (key === 'liveTranscript' && item && typeof item === 'object') {
-      const text = (item as { text?: unknown }).text;
+      const lines = (item as { lines?: unknown }).lines;
       redacted[key] = {
         ...(item as Record<string, unknown>),
-        text: typeof text === 'string' ? `[redacted ${text.length} characters]` : text,
+        lines: Array.isArray(lines) ? `[redacted ${lines.length} lines]` : lines,
       };
     } else {
       redacted[key] = redactTranscriptFields(item);
