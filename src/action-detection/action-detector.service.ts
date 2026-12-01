@@ -203,7 +203,6 @@ export class ActionDetectorService {
       distinctId: userId ?? organizationId,
       properties: { feature: 'action_detection', meetingId, organizationId },
       groups: { organization: organizationId },
-      privacyMode: true,
     };
   }
 

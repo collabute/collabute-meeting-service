@@ -193,7 +193,6 @@ export class MeetingAiService {
       distinctId: userId,
       traceId: meetingId ? `meeting_${meetingId}_${flow}` : `meeting_${flow}`,
       groups: organizationId ? { organization: organizationId } : undefined,
-      privacyMode: true,
       properties: {
         aiSurface: 'meeting-processing',
         flow,

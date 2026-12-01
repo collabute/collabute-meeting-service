@@ -119,7 +119,6 @@ export class SpeakerNamingService {
           traceId: `speaker_naming_${meetingId}`,
           groups: { organization: organizationId },
           properties: { meetingId, labels: labels.length, candidates: candidates.length },
-          privacyMode: true,
         }),
         instructions: SPEAKER_NAMING_PROMPT,
         prompt: JSON.stringify({

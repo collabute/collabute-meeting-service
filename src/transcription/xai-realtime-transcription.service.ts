@@ -450,7 +450,6 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
         source: session.source,
         speaker,
         textLength: text.length,
-        textPreview: text.slice(0, 200),
       });
     } else if (isFinal) {
       this.logger.log(`[xAI] is_final=true speech_final=false (${session.source}) text="${text}"`);
