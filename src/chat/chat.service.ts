@@ -41,6 +41,7 @@ import { isConnectorWriteToolName } from '../common/clients/mcp-connector-tools'
 import { FLOW_MEMORY_READ_TOOL_NAME } from '../common/clients/mcp-memory-tools';
 import { DEFAULT_CHAT_MODEL } from '../common/constants';
 import { chatTurnReasoningEffort, PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
+import { summarizeError } from '../ai/posthog-privacy';
 import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { MAC_AGENT_LABELS, MacAgentsService } from './client-tools/mac-agents.service';
@@ -1300,8 +1301,6 @@ export class ChatService {
                 toolCount: Object.keys(attemptTools).length,
               },
             }),
-            // A meeting chat's prompt carries the transcript: keep it out of LLM tracing.
-            ...(meetingContextSection ? { privacyMode: true } : {}),
           },
           abortSignal,
         });
@@ -1736,7 +1735,7 @@ export class ChatService {
           totalDurationMs: Date.now() - requestStartedAt,
         },
       });
-      trace?.end(message);
+      trace?.end(summarizeError(error));
       this.analytics.flush().catch(() => {});
       this.aiService.flushLlmAnalytics().catch(() => {});
       yield { type: 'error', error: 'Failed to generate response' };
@@ -1847,7 +1846,6 @@ export class ChatService {
         distinctId: userContext.userId,
         traceId: `follow_up_${conversationId}`,
         groups: { organization: userContext.organizationId },
-        privacyMode: true,
         properties: { aiSurface: 'homepage-follow-ups' },
       });
       return await generateFollowUpSuggestions({
@@ -1939,7 +1937,6 @@ export class ChatService {
         organizationId: userContext.organizationId,
         userName: userContext.userName,
         source,
-        channelContext: safeChannelContext,
       },
     });
 

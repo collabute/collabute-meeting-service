@@ -8046,7 +8046,6 @@ exports[`ChatService model-facing surface follow-up prompt plainWords=false 1`] 
         "groups": {
           "organization": "org_1",
         },
-        "privacyMode": true,
         "properties": {
           "aiSurface": "homepage-follow-ups",
         },
@@ -8100,7 +8099,6 @@ exports[`ChatService model-facing surface follow-up prompt plainWords=true 1`] =
         "groups": {
           "organization": "org_1",
         },
-        "privacyMode": true,
         "properties": {
           "aiSurface": "homepage-follow-ups",
         },

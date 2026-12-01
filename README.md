@@ -132,16 +132,15 @@ Reads from (owned by API Gateway):
 
 ## Deployment (AWS)
 
-Infrastructure lives in `collabute-infra` (CDK). Pushing to `develop` or
-`master` runs `.github/workflows/deploy-aws.yml`, which builds the image,
-pushes it to ECR, and rolls it out:
+Infrastructure lives in `collabute-infra` (CDK). Pushing to `master` runs
+`.github/workflows/deploy-aws.yml`, which builds the image, pushes it to ECR,
+and rolls it out to PROD: ECS Fargate service `meeting-service`, public at
+`https://meeting-api.collabute.ai`. The pre-meeting briefing cron
+(`node dist/src/jobs/cron-runner.job.js`) runs every 5 minutes via
+EventBridge Scheduler.
 
-- **PROD** (`master`): ECS Fargate service `meeting-service`, public at
-  `https://meeting-api.collabute.ai`. The pre-meeting briefing cron
-  (`node dist/src/jobs/cron-runner.job.js`) runs every 5 minutes via
-  EventBridge Scheduler.
-- **DEV** (`develop`): docker compose on the DEV EC2 host behind Caddy, public
-  at `https://meeting-api-dev.collabute.ai`; the cron runs from a systemd timer.
+There is no DEV environment: merges to `develop` deploy nothing. Changes reach
+PROD through the release PR (`develop` → `master`).
 
 Environment variables come from SSM Parameter Store (managed in
 `collabute-infra`); service URLs, `REDIS_URL`, and Inngest settings are

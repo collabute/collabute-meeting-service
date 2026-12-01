@@ -8,8 +8,7 @@ import { CalendarNotificationService } from '../calendar/calendar-notification.s
  * Cron entrypoint for the meeting-service.
  *
  * Runs every 5 minutes as its own container with this command: an EventBridge
- * Scheduler task in PROD, a systemd timer on the DEV host (collabute-infra,
- * process `meeting-cron`). Each run boots a standalone Nest application
+ * Scheduler task in PROD (collabute-infra, process `meeting-cron`). Each run boots a standalone Nest application
  * context (no HTTP server, no Inngest), dispatches the enabled task(s), and
  * exits. This intentionally takes the pre-meeting briefing off the Inngest cron.
  *

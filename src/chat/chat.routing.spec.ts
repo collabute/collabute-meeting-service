@@ -582,11 +582,8 @@ describe('ChatService smart routing', () => {
       expect(system).toContain('"status":"IN_PROGRESS"');
       expect(system).toContain('We should cap the free tier at three seats.');
       expect(system).toContain('Never say you have no access');
-      const request = service.aiService.streamChatWithTools.mock.calls[0][0] as {
-        analytics: { privacyMode?: boolean };
-      };
-      // The transcript stays out of PostHog LLM tracing.
-      expect(request.analytics.privacyMode).toBe(true);
+      // PostHog LLM tracing is always in privacy mode (VercelAiService), so
+      // the transcript in this prompt never reaches PostHog.
     });
 
     it.each(['getMeetingTranscript', 'getMeetingSummary'])(
@@ -635,10 +632,6 @@ describe('ChatService smart routing', () => {
 
       expect(system).not.toContain('## Current Meeting (reference data)');
       expect(service.meetingsService.findById).not.toHaveBeenCalled();
-      const request = service.aiService.streamChatWithTools.mock.calls[0][0] as {
-        analytics: { privacyMode?: boolean };
-      };
-      expect(request.analytics.privacyMode).toBeUndefined();
     });
   });
 

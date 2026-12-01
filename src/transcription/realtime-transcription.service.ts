@@ -557,7 +557,6 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
               speaker,
               confidence: alternative.confidence ?? 0,
               textLength: unit.text.length,
-              textPreview: unit.text.slice(0, 200),
             });
             callback?.(payload);
 

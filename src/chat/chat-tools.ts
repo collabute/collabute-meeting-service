@@ -38,6 +38,7 @@ import {
   connectorPreviewRecord,
 } from './chat-prepare-actions';
 import type { JsonValue } from '../ai/vercel-ai.service';
+import { summarizeError } from '../ai/posthog-privacy';
 import { FLOW_MEMORY_WRITE_TOOL_NAMES } from '../common/clients/mcp-memory-tools';
 import { z } from 'zod';
 import {
@@ -212,7 +213,7 @@ export function buildTools(
               toolName,
               authorization.reason,
             ) as T;
-            span?.end({ output: unauthorizedResult, statusMessage: authorization.reason });
+            span?.end({ output: unauthorizedResult, statusMessage: 'tool_unauthorized' });
             return unauthorizedResult;
           }
         }
@@ -254,7 +255,7 @@ export function buildTools(
         span?.end({ output: redactTracePayload(toolName, result) });
         return withUnsanitizedConnectorPreviewArguments(toolName, raw, result);
       } catch (error) {
-        span?.end({ output: null, statusMessage: String(error) });
+        span?.end({ output: null, statusMessage: summarizeError(error) });
         throw error;
       }
     };
