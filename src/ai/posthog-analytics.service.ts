@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { createId } from '@paralleldrive/cuid2';
 import { PostHog } from 'posthog-node';
 import { redactPiiInUnknown } from '../chat/pii-redact';
+import { limitStatusMessage, summarizeTracePayload } from './posthog-privacy';
 
 type TraceIdentifiers = {
   distinctId?: string;
@@ -34,10 +35,10 @@ class PosthogSpanHandle {
       spanName: this.name,
       spanKind: this.kind,
       durationMs,
-      input: this.input,
-      output: payload?.output,
-      statusMessage: payload?.statusMessage,
-      ...payload?.metadata,
+      input: summarizeTracePayload(this.input),
+      output: summarizeTracePayload(payload?.output),
+      statusMessage: limitStatusMessage(payload?.statusMessage),
+      ...summarizeTracePayload(payload?.metadata),
     });
   }
 }
@@ -96,13 +97,14 @@ export class PosthogTraceHandle {
   }
 
   update(payload: { output?: unknown; metadata?: Record<string, unknown> }): void {
-    if (payload.output !== undefined) {
-      this.latestOutput = payload.output;
+    const output = summarizeTracePayload(payload.output);
+    if (output !== undefined) {
+      this.latestOutput = output;
     }
     this.analytics.captureEvent('ai_trace_updated', this.identifiers, {
       traceName: this.name,
-      output: payload.output,
-      ...payload.metadata,
+      output,
+      ...summarizeTracePayload(payload.metadata),
     });
   }
 
@@ -115,7 +117,7 @@ export class PosthogTraceHandle {
         traceName: this.name,
         input: this.input,
         durationMs,
-        statusMessage,
+        statusMessage: limitStatusMessage(statusMessage),
       },
     );
     this.analytics.captureEvent('$ai_trace', this.identifiers, {
@@ -125,7 +127,7 @@ export class PosthogTraceHandle {
       $ai_output_state: this.latestOutput,
       $ai_latency: durationMs / 1_000,
       $ai_is_error: Boolean(statusMessage),
-      ...(statusMessage ? { $ai_error: statusMessage } : {}),
+      ...(statusMessage ? { $ai_error: limitStatusMessage(statusMessage) } : {}),
     });
   }
 }
@@ -182,7 +184,8 @@ export class PosthogAnalyticsService implements OnModuleDestroy {
       string,
       unknown
     >;
-    const sanitizedInput = this.sanitizeAnalyticsValue(options.input);
+    // Only the shape of the input (sizes, counts) is kept, never its text.
+    const sanitizedInput = summarizeTracePayload(options.input);
 
     this.identifyDistinctId(options.userId, sanitizedMetadata);
     const identifiers: TraceIdentifiers = {

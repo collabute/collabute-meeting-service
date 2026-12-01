@@ -1300,8 +1300,6 @@ export class ChatService {
                 toolCount: Object.keys(attemptTools).length,
               },
             }),
-            // A meeting chat's prompt carries the transcript: keep it out of LLM tracing.
-            ...(meetingContextSection ? { privacyMode: true } : {}),
           },
           abortSignal,
         });
@@ -1847,7 +1845,6 @@ export class ChatService {
         distinctId: userContext.userId,
         traceId: `follow_up_${conversationId}`,
         groups: { organization: userContext.organizationId },
-        privacyMode: true,
         properties: { aiSurface: 'homepage-follow-ups' },
       });
       return await generateFollowUpSuggestions({

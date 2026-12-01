@@ -132,51 +132,90 @@ function requestUrl(input: RequestInfo | URL): string {
   return input.url;
 }
 
+/**
+ * Data-handling rules forced onto every OpenRouter request (chat, embeddings,
+ * artifacts): only zero-data-retention endpoints, and only providers that do
+ * not collect or train on request data. Applied last, so a caller's
+ * providerOptions cannot turn them off.
+ */
+export const OPENROUTER_PRIVACY_PROVIDER = {
+  zdr: true,
+  data_collection: 'deny',
+} as const;
+
+function requestMethod(input: RequestInfo | URL, init?: RequestInit): string {
+  const method = init?.method ?? (input instanceof Request ? input.method : undefined) ?? 'GET';
+  return method.toUpperCase();
+}
+
+/**
+ * Rewrites one OpenRouter JSON body. Returns null when the body cannot carry
+ * the privacy rules (not a JSON object), so the caller refuses to send it.
+ */
+function routeOpenRouterBody(url: string, body: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!isJsonObject(parsed)) return null;
+
+  const provider = isJsonObject(parsed.provider) ? parsed.provider : {};
+  if (!url.includes('/chat/completions')) {
+    return JSON.stringify({
+      ...parsed,
+      provider: { ...provider, ...OPENROUTER_PRIVACY_PROVIDER },
+    });
+  }
+
+  const isChatModel = parsed.model === OPENROUTER_CHAT_MODEL;
+  const request = { ...parsed };
+  if (isChatModel) {
+    for (const param of CHAT_MODEL_UNSUPPORTED_PARAMS) delete request[param];
+    const reasoning: Record<string, unknown> = {
+      ...chatReasoning(),
+      ...(isJsonObject(parsed.reasoning) ? parsed.reasoning : {}),
+    };
+    request.reasoning =
+      reasoning.effort === 'none' || reasoning.enabled === false ? { enabled: false } : reasoning;
+  }
+  return JSON.stringify({
+    ...request,
+    ...(isChatModel && parsed.models === undefined
+      ? { models: [OPENROUTER_CHAT_MODEL, ...OPENROUTER_CHAT_FALLBACK_MODELS] }
+      : {}),
+    service_tier: parsed.service_tier ?? OPENROUTER_SERVICE_TIER,
+    provider: {
+      ...provider,
+      allow_fallbacks: provider.allow_fallbacks ?? true,
+      ...OPENROUTER_PRIVACY_PROVIDER,
+    },
+  });
+}
+
+/**
+ * Fetch for the OpenRouter providers. Every request that sends a body gets
+ * OPENROUTER_PRIVACY_PROVIDER; chat completions also get the service tier,
+ * model fallbacks and reasoning defaults. A body that cannot carry the
+ * privacy rules is refused rather than sent without them.
+ */
 export function createOpenRouterFetch(baseFetch: typeof fetch = fetch): typeof fetch {
   return async (input, init) => {
+    const method = requestMethod(input, init);
+    if (method === 'GET' || method === 'HEAD') {
+      return baseFetch(input, init);
+    }
+
     const url = requestUrl(input);
     const body = init?.body;
-    if (!url.includes('/chat/completions') || typeof body !== 'string') {
-      return baseFetch(input, init);
+    const routed = typeof body === 'string' ? routeOpenRouterBody(url, body) : null;
+    if (routed === null) {
+      throw new Error(
+        `Refusing to send OpenRouter ${method} ${url}: the body cannot carry the zero-data-retention rules`,
+      );
     }
-
-    try {
-      const parsed: unknown = JSON.parse(body);
-      if (!isJsonObject(parsed)) {
-        return baseFetch(input, init);
-      }
-
-      const provider = isJsonObject(parsed.provider) ? parsed.provider : {};
-      const isChatModel = parsed.model === OPENROUTER_CHAT_MODEL;
-      const request = { ...parsed };
-      if (isChatModel) {
-        for (const param of CHAT_MODEL_UNSUPPORTED_PARAMS) delete request[param];
-        const reasoning: Record<string, unknown> = {
-          ...chatReasoning(),
-          ...(isJsonObject(parsed.reasoning) ? parsed.reasoning : {}),
-        };
-        request.reasoning =
-          reasoning.effort === 'none' || reasoning.enabled === false
-            ? { enabled: false }
-            : reasoning;
-      }
-      return baseFetch(input, {
-        ...init,
-        body: JSON.stringify({
-          ...request,
-          ...(isChatModel && parsed.models === undefined
-            ? { models: [OPENROUTER_CHAT_MODEL, ...OPENROUTER_CHAT_FALLBACK_MODELS] }
-            : {}),
-          service_tier: parsed.service_tier ?? OPENROUTER_SERVICE_TIER,
-          provider: {
-            ...provider,
-            allow_fallbacks: provider.allow_fallbacks ?? true,
-          },
-        }),
-      });
-    } catch {
-      return baseFetch(input, init);
-    }
+    return baseFetch(input, { ...init, body: routed });
   };
 }
 

@@ -29,6 +29,7 @@ import {
   type ToolCompletionRecord,
 } from './tool-completion';
 import { StreamIdleWatchdog, type StreamIdleTimeout } from './stream-idle-watchdog';
+import { scrubLlmAnalyticsEvent } from './posthog-privacy';
 
 // Content part types for multimodal messages
 export type TextContentPart = { type: 'text'; text: string };
@@ -95,7 +96,6 @@ export interface LlmAnalyticsContext {
   traceId?: string;
   properties?: Record<string, unknown>;
   groups?: Record<string, string>;
-  privacyMode?: boolean;
 }
 
 type PosthogTracedModel = Parameters<typeof withTracing>[0];
@@ -271,6 +271,7 @@ export class VercelAiService implements OnModuleDestroy {
     } else {
       this.posthogClient = new PostHog(posthogApiKey, {
         host: posthogHost,
+        before_send: scrubLlmAnalyticsEvent,
       });
       this.logger.log('PostHog LLM analytics enabled');
     }
@@ -319,7 +320,9 @@ export class VercelAiService implements OnModuleDestroy {
       posthogTraceId: sanitizedAnalytics?.traceId,
       posthogProperties: sanitizedAnalytics?.properties,
       posthogGroups: sanitizedAnalytics?.groups,
-      posthogPrivacyMode: sanitizedAnalytics?.privacyMode ?? false,
+      // Always on: PostHog gets token counts, latency, model, cost and trace
+      // IDs, never prompts or outputs. Not a per-call option.
+      posthogPrivacyMode: true,
     }) as TModel;
   }
 
