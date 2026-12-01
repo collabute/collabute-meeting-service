@@ -1,7 +1,8 @@
 import type { EventMessage } from 'posthog-node';
 import {
-  limitStatusMessage,
   scrubLlmAnalyticsEvent,
+  summarizeError,
+  summarizeStatusMessage,
   summarizeTracePayload,
 } from './posthog-privacy';
 
@@ -118,9 +119,62 @@ describe('summarizeTracePayload', () => {
     expect(summarizeTracePayload(null)).toBeUndefined();
   });
 
-  it('cuts long status messages', () => {
-    expect(limitStatusMessage('rate_limited')).toBe('rate_limited');
-    expect(limitStatusMessage('x'.repeat(500))?.length).toBe(201);
-    expect(limitStatusMessage(undefined)).toBeUndefined();
+  it('keeps label fields dashboards need, but never free text under them', () => {
+    const summary = summarizeTracePayload({
+      organizationId: 'org_1',
+      intent: 'meeting_qa',
+      routeReason: 'rule:single_candidate:meeting_qa+provider_mentions:linear|slack',
+      candidateIntents: ['meeting_qa', 'general'],
+      eligibleToolNames: ['getMeetingTranscript', 'searchWeb'],
+      source: 'slack',
+      userName: 'Dana Smith',
+      // A label key holding free text is sent as its length only.
+      feature: SECRET,
+      selectedToolNames: [SECRET],
+      channelContext: { prepAnswer: { meetingTitle: SECRET } },
+    });
+
+    expect(JSON.stringify(summary)).not.toContain(SECRET);
+    expect(JSON.stringify(summary)).not.toContain('Dana');
+    expect(summary).toEqual({
+      organizationId: 'org_1',
+      intent: 'meeting_qa',
+      routeReason: 'rule:single_candidate:meeting_qa+provider_mentions:linear|slack',
+      candidateIntents: ['meeting_qa', 'general'],
+      eligibleToolNames: ['getMeetingTranscript', 'searchWeb'],
+      source: 'slack',
+      userNameLength: 'Dana Smith'.length,
+      featureLength: SECRET.length,
+      selectedToolNamesCount: 1,
+    });
+  });
+});
+
+describe('error summaries', () => {
+  it('reduces an error to its name, code and status, never its message', () => {
+    const validation = Object.assign(new Error(`Type validation failed: Value: "${SECRET}"`), {
+      name: 'AI_TypeValidationError',
+    });
+    const apiCall = Object.assign(new Error(SECRET), {
+      name: 'AI_APICallError',
+      statusCode: 429,
+      requestBodyValues: { messages: [{ content: SECRET }] },
+    });
+    const network = Object.assign(new Error(SECRET), { code: 'ECONNRESET' });
+
+    expect(summarizeError(validation)).toBe('AI_TypeValidationError');
+    expect(summarizeError(apiCall)).toBe('AI_APICallError:429');
+    expect(summarizeError(network)).toBe('Error:ECONNRESET');
+    expect(summarizeError(SECRET)).toBe('Error');
+  });
+
+  it('keeps short status codes and reduces messages to the error name they start with', () => {
+    expect(summarizeStatusMessage('rate_limited')).toBe('rate_limited');
+    expect(summarizeStatusMessage('AI_APICallError:429')).toBe('AI_APICallError:429');
+    expect(summarizeStatusMessage(`AI_JSONParseError: JSON parsing failed: ${SECRET}`)).toBe(
+      'AI_JSONParseError',
+    );
+    expect(summarizeStatusMessage(`MCP tool failed: ${SECRET}`)).toBe('error');
+    expect(summarizeStatusMessage(undefined)).toBeUndefined();
   });
 });

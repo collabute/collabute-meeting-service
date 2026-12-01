@@ -104,4 +104,76 @@ describe('PosthogAnalyticsService AI traces', () => {
       }),
     );
   });
+
+  function enabledService(): PosthogAnalyticsService {
+    return new PosthogAnalyticsService({
+      get: jest.fn((key: string, fallback?: unknown) => {
+        if (key === 'POSTHOG_PROJECT_API_KEY') return 'phc_test';
+        return fallback;
+      }),
+    } as unknown as ConfigService);
+  }
+
+  it('never sends free text from trace metadata, such as a channel context meeting title', () => {
+    const meetingTitle = 'Acquisition talks with Globex';
+    const trace = enabledService().createTrace({
+      name: 'agent-chat',
+      userId: 'user_1',
+      sessionId: 'conv_1',
+      input: { message: 'prep me', channelContext: { prepAnswer: { meetingTitle } } },
+      metadata: {
+        organizationId: 'org_1',
+        userName: 'Dana Smith',
+        source: 'slack',
+        intent: 'event_prep',
+        channelContext: { channelName: 'deals', prepAnswer: { meetingTitle } },
+      },
+    });
+    trace?.span({ name: 'tool:prep', metadata: { note: meetingTitle } }).end({
+      metadata: { meetingTitle },
+    });
+    trace?.update({ output: { response: 'done' }, metadata: { meetingTitle } });
+    trace?.end();
+
+    const sent = JSON.stringify(mockCapture.mock.calls);
+    expect(sent).not.toContain('Globex');
+    expect(sent).not.toContain('Dana');
+    expect(sent).not.toContain('deals');
+    expect(mockCapture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'ai_trace_started',
+        groups: { organization: 'org_1' },
+        properties: expect.objectContaining({
+          organizationId: 'org_1',
+          source: 'slack',
+          intent: 'event_prep',
+        }),
+      }),
+    );
+  });
+
+  it('sends only the error name and code, never an error message with content', () => {
+    const leaked = 'Value: {"summary":"Globex acquisition at $40M"}';
+    const trace = enabledService().createTrace({ name: 'chat', userId: 'user_1', sessionId: 'c' });
+    trace?.span({ name: 'tool:x' }).end({ statusMessage: `MCP tool error: ${leaked}` });
+    trace?.end(`AI_TypeValidationError: Type validation failed: ${leaked}`);
+
+    const sent = JSON.stringify(mockCapture.mock.calls);
+    expect(sent).not.toContain('Globex');
+    expect(mockCapture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'ai_span_failed',
+        properties: expect.objectContaining({ statusMessage: 'error' }),
+      }),
+    );
+    expect(mockCapture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: '$ai_trace',
+        properties: expect.objectContaining({
+          $ai_is_error: true,
+          $ai_error: 'AI_TypeValidationError',
+        }),
+      }),
+    );
+  });
 });

@@ -63,23 +63,65 @@ export function scrubLlmAnalyticsEvent(event: EventMessage | null): EventMessage
   return { ...event, properties };
 }
 
-/** String fields that name a model, role or tool rather than hold content. */
-const TRACE_LABEL_KEYS = new Set(['model', 'role', 'toolName', 'unavailableToolName']);
+/**
+ * A label is a short, space-free identifier: an ID, enum value, model or tool
+ * name, or a route reason like `rule:single_candidate:meeting_qa`. Free text
+ * (sentences, titles, names) never matches.
+ */
+const LABEL_PATTERN = /^[A-Za-z0-9_.:+|/@-]{1,200}$/;
 
-const STATUS_MESSAGE_MAX_LENGTH = 200;
+function isLabel(value: unknown): value is string {
+  return typeof value === 'string' && LABEL_PATTERN.test(value);
+}
+
+/**
+ * Fields whose label values PostHog keeps (dashboards group by them). Any
+ * other string, and any value here that is not a label, is sent as its length.
+ */
+const TRACE_LABEL_KEYS = new Set([
+  'model',
+  'role',
+  'toolName',
+  'unavailableToolName',
+  'organizationId',
+  'meetingId',
+  'scheduleId',
+  'eventId',
+  'conversationId',
+  'intent',
+  'primaryIntent',
+  'routeReason',
+  'retryMode',
+  'source',
+  'feature',
+  'flow',
+  'surface',
+  'aiSurface',
+  'kind',
+  'replayOfRunId',
+  'requestedIntentOverride',
+  'requestedModelOverride',
+]);
+
+/** List fields kept when every item is a label (intents, tool names). */
+const TRACE_LABEL_LIST_KEYS = new Set([
+  'candidateIntents',
+  'eligibleToolNames',
+  'selectedToolNames',
+]);
 
 function toolNames(items: unknown[]): string[] {
   return items
-    .map((item) => (isRecord(item) && typeof item.toolName === 'string' ? item.toolName : null))
+    .map((item) => (isRecord(item) && isLabel(item.toolName) ? item.toolName : null))
     .filter((name): name is string => name !== null);
 }
 
 /**
- * Content-free summary of a trace payload (a user message, chat history, a
- * response, tool arguments or results). Top-level numbers and booleans
- * (counts, durations, flags) and label strings stay; other strings become
- * their length, arrays their count (plus tool names), and nested objects are
- * dropped.
+ * Content-free summary of a trace payload or trace metadata (a user message,
+ * chat history, a response, tool arguments or results, routing details).
+ * Top-level numbers and booleans (counts, durations, flags) and label fields
+ * stay; other strings become their length, arrays their count (plus tool
+ * names), and nested objects are dropped.
  */
 export function summarizeTracePayload(value: unknown): Record<string, unknown> | undefined {
   if (value === undefined || value === null) return undefined;
@@ -96,9 +138,13 @@ export function summarizeTracePayload(value: unknown): Record<string, unknown> |
     if (typeof entry === 'number' || typeof entry === 'boolean') {
       summary[key] = entry;
     } else if (typeof entry === 'string') {
-      if (TRACE_LABEL_KEYS.has(key)) summary[key] = entry;
+      if (TRACE_LABEL_KEYS.has(key) && isLabel(entry)) summary[key] = entry;
       else summary[`${key}Length`] = entry.length;
     } else if (Array.isArray(entry)) {
+      if (TRACE_LABEL_LIST_KEYS.has(key) && entry.every(isLabel)) {
+        summary[key] = entry;
+        continue;
+      }
       summary[`${key}Count`] = entry.length;
       const names = toolNames(entry);
       if (names.length) summary[`${key}ToolNames`] = names;
@@ -107,10 +153,30 @@ export function summarizeTracePayload(value: unknown): Record<string, unknown> |
   return summary;
 }
 
-/** Status messages are short codes and error messages; long ones are cut. */
-export function limitStatusMessage(message: string | undefined): string | undefined {
+const ERROR_NAME_PATTERN = /^\s*([A-Za-z_$][\w$]*(?:Error|Exception))\b/;
+
+/**
+ * An error as `name[:code][:status]`, e.g. `AI_APICallError:400`. Never the
+ * message: AI SDK validation and parse errors embed model output, and tool
+ * errors can echo their arguments.
+ */
+export function summarizeError(error: unknown): string {
+  const record =
+    isRecord(error) || error instanceof Error ? (error as Record<string, unknown>) : {};
+  const name = isLabel(record.name) ? record.name : 'Error';
+  const parts = [name];
+  if (isLabel(record.code) || typeof record.code === 'number') parts.push(String(record.code));
+  if (typeof record.statusCode === 'number') parts.push(String(record.statusCode));
+  return parts.join(':');
+}
+
+/**
+ * A status message as PostHog sees it: short codes (`rate_limited`,
+ * `memory_quota`, `AI_APICallError:400`) stay; anything else is reduced to
+ * the error name it starts with, or `error`.
+ */
+export function summarizeStatusMessage(message: string | undefined): string | undefined {
   if (message === undefined) return undefined;
-  return message.length > STATUS_MESSAGE_MAX_LENGTH
-    ? `${message.slice(0, STATUS_MESSAGE_MAX_LENGTH)}…`
-    : message;
+  if (isLabel(message) && message.length <= 64) return message;
+  return ERROR_NAME_PATTERN.exec(message)?.[1] ?? 'error';
 }
