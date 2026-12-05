@@ -15,6 +15,7 @@ import type {
   SpeakerLabel,
 } from './transcription.types';
 import type { XaiTranscriptionLanguage } from '../config/xai-transcription.config';
+import { outboundWebSocketOptions } from './outbound-tls';
 
 /**
  * One live session per (meetingId, source) pair — mirrors the Deepgram service.
@@ -261,9 +262,12 @@ export class XaiRealtimeTranscriptionService implements LiveTranscriptionProvide
 
     const sessionKey = this.getSessionKey(meetingId, source, generation);
     try {
-      const ws = new WebSocket(buildXaiStreamingUrl(language), {
-        headers: { Authorization: `Bearer ${this.apiKey}` },
-      });
+      const ws = new WebSocket(
+        buildXaiStreamingUrl(language),
+        outboundWebSocketOptions({
+          headers: { Authorization: `Bearer ${this.apiKey}` },
+        }),
+      );
 
       const session: XaiSession = {
         meetingId,

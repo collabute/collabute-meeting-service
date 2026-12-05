@@ -5,6 +5,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { TranscriptStoreService } from '../transcript-store';
 import { PosthogAnalyticsService, PosthogLogsService } from '../ai';
 import { DEEPGRAM_STREAMING_DIARIZATION_QUERY } from './deepgram-diarization-options';
+import { installDeepgramWebSocketGroups } from './outbound-tls';
 import { RoomAudioRecorderService } from '../audio/room-audio-recorder.service';
 import { AudioClock } from './audio-clock';
 import {
@@ -379,6 +380,7 @@ export class RealtimeTranscriptionService implements OnModuleDestroy {
     const sessionKey = this.getSessionKey(meetingId, source, generation);
 
     try {
+      installDeepgramWebSocketGroups();
       const connection = await this.client.listen.v1.connect({
         Authorization: `Token ${this.apiKey}`,
         model: 'nova-3',

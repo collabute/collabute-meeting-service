@@ -1,5 +1,5 @@
 # Build stage
-FROM node:22-slim AS builder
+FROM node:22.23.5-slim AS builder
 
 RUN corepack enable
 
@@ -17,7 +17,7 @@ COPY . .
 RUN pnpm run build
 
 # Production stage
-FROM node:22-slim AS production
+FROM node:22.23.5-slim AS production
 
 WORKDIR /app
 
