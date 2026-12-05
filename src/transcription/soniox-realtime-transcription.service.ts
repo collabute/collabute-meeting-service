@@ -13,6 +13,7 @@ import {
 } from '../speaker-attribution/browser-speaker-attribution.types';
 import { TranscriptStoreService } from '../transcript-store';
 import { AudioClock } from './audio-clock';
+import { outboundWebSocketOptions } from './outbound-tls';
 import type {
   AudioChunkPayload,
   LiveTranscriptChunk,
@@ -475,7 +476,7 @@ export class SonioxRealtimeTranscriptionService
   private openSocket(session: SonioxSession): Promise<void> {
     if (!this.apiKey) return Promise.reject(new Error('Soniox not available'));
     return new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(this.websocketUrl);
+      const socket = new WebSocket(this.websocketUrl, outboundWebSocketOptions());
       session.ws = socket;
       let settled = false;
       const finish = (error?: Error): void => {

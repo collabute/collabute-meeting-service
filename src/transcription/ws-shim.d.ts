@@ -23,6 +23,9 @@ declare module 'ws' {
 
   interface ClientOptions {
     headers?: Record<string, string>;
+    /** TLS groups, colon-separated. Node applies this with SSL_CTX_set1_curves_list. */
+    ecdhCurve?: string;
+    rejectUnauthorized?: boolean;
   }
 
   class WebSocket {
@@ -33,7 +36,8 @@ declare module 'ws' {
 
     readonly readyState: 0 | 1 | 2 | 3;
 
-    constructor(address: string, options?: ClientOptions);
+    constructor(address: string | URL, options?: ClientOptions);
+    constructor(address: string | URL, protocols?: string | string[], options?: ClientOptions);
 
     on(event: 'open', listener: () => void): this;
     on(event: 'message', listener: (data: WebSocket.RawData, isBinary: boolean) => void): this;
