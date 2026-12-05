@@ -17,7 +17,8 @@ overrides:
   esbuild: '>=0.28.1'
   fast-uri: 3.1.9
   # GHSA-474x-hrwr-fgx4: fast-xml-parser 5.7.3 → 5.12.0.
-  fast-xml-parser: 5.12.0
+  # GHSA-7cfw-w2rf-f3jc: 5.12.0 → 5.12.1.
+  fast-xml-parser: 5.12.1
   form-data: ^4.0.6
   'js-yaml@>=3.0.0 <4.0.0': 3.15.2
   'js-yaml@>=4.0.0 <5.0.0': 4.3.2
