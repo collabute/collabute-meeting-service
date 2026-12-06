@@ -10,6 +10,7 @@ import {
   Query,
   NotFoundException,
   ForbiddenException,
+  ConflictException,
   Inject,
   Headers,
   forwardRef,
@@ -252,12 +253,7 @@ export class MeetingsController {
   @Get(':id/notes')
   @RequirePermissions(Permission.MEETING_VIEW)
   async getNotes(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
-    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
-      userId: user.id,
-      organizationId: user.organizationId,
-      email: user.email,
-      role: user.role,
-    });
+    await this.assertCanKeepNotes(user, meetingId);
     return this.userNotes.getNote(user.organizationId, user.id, meetingId);
   }
 
@@ -268,13 +264,17 @@ export class MeetingsController {
     @Param('id') meetingId: string,
     @Body(new ZodValidationPipe(SaveMeetingUserNoteSchema)) input: SaveMeetingUserNoteInput,
   ) {
-    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
-      userId: user.id,
-      organizationId: user.organizationId,
-      email: user.email,
-      role: user.role,
-    });
-    return this.userNotes.saveNote(user.organizationId, user.id, meetingId, input.content);
+    await this.assertCanKeepNotes(user, meetingId);
+    const result = await this.userNotes.saveNote(
+      user.organizationId,
+      user.id,
+      meetingId,
+      input.content,
+      input.baseUpdatedAt ? new Date(input.baseUpdatedAt) : undefined,
+    );
+    // The stored note changed since the client read it: send it back to merge.
+    if (!result.saved) throw new ConflictException(result.current);
+    return result.note;
   }
 
   @Get(':id')
@@ -371,6 +371,21 @@ export class MeetingsController {
   async regenerateSummary(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     await this.assertMeetingWriteAccess(user, meetingId, 'regenerate summary');
     return this.meetingsService.regenerateSummary(meetingId, user.organizationId);
+  }
+
+  /**
+   * Notes rows reference the meeting within the caller's organization, so a
+   * meeting shared in from another organization 404s like any it can't open.
+   */
+  private async assertCanKeepNotes(user: RequestUser, meetingId: string): Promise<void> {
+    const viewer = {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    };
+    await this.accessService.assertMeetingBelongsToViewerOrganization(meetingId, viewer);
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, viewer);
   }
 
   private async assertMeetingWriteAccess(

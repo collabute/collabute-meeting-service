@@ -521,6 +521,31 @@ describe('ChatService smart routing', () => {
     );
   });
 
+  it.each([
+    'add bring the pricing deck to my notes for the Acme call',
+    'add a note to my meeting with Sara',
+    "add a note to tomorrow's design review",
+  ])('gives "%s" addMeetingNote and the calendar reads to find the event', async (message) => {
+    const plan = await (
+      service as {
+        planToolsForMessage(
+          message: string,
+          scope: Record<string, unknown>,
+          tools: Record<string, ToolDefinition>,
+        ): Promise<{ candidateIntents: string[]; selectedTools: string[] }>;
+      }
+    ).planToolsForMessage(message, {}, { ...allTools, addMeetingNote: makeTool() });
+
+    expect(plan.candidateIntents).toContain('meeting');
+    expect(plan.selectedTools).toEqual(
+      expect.arrayContaining([
+        'addMeetingNote',
+        'getUpcomingCalendarEvents',
+        'getCalendarEventsForDate',
+      ]),
+    );
+  });
+
   describe('meeting-scoped chat context', () => {
     const liveMeeting = {
       id: 'meeting_1',

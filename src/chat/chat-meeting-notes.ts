@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { RequestUser } from '../common';
 import { Permission } from '../common/guards/permissions.guard';
+import { MEETING_USER_NOTE_MAX_BYTES } from '../meetings/meetings.types';
 import type { MeetingSource } from '../database';
 import type { ChatService } from './chat.service';
 import type { UserContext } from './chat.types';
@@ -42,19 +43,25 @@ export const addMeetingNoteInputSchema = z.object({
   title: z
     .string()
     .optional()
-    .describe("The event's title. Only used when the event has no meeting page yet."),
+    .describe("The event's title. Only a fallback for when the synced calendar event lacks it."),
   startTime: z
     .string()
     .optional()
-    .describe("The event's ISO start time. Only used when the event has no meeting page yet."),
+    .describe(
+      "The event's ISO start time. Only a fallback for when the synced calendar event lacks it.",
+    ),
   endTime: z
     .string()
     .optional()
-    .describe("The event's ISO end time. Only used when the event has no meeting page yet."),
+    .describe(
+      "The event's ISO end time. Only a fallback for when the synced calendar event lacks it.",
+    ),
   meetingUrl: z
     .string()
     .optional()
-    .describe("The event's video call link. Only used when the event has no meeting page yet."),
+    .describe(
+      "The event's video call link. Only a fallback for when the synced calendar event lacks it.",
+    ),
 });
 
 export type AddMeetingNoteResult =
@@ -74,6 +81,9 @@ const optionalDate = (value: unknown): Date | undefined => {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? undefined : parsed;
 };
+
+const validDate = (value: Date | null | undefined): Date | undefined =>
+  value instanceof Date && !Number.isNaN(value.getTime()) ? value : undefined;
 
 const optionalUrl = (value: unknown): string | undefined => {
   const text = optionalText(value, 2048);
@@ -160,7 +170,9 @@ export async function executeAddMeetingNote(
             error: "This user can't create meetings, so the event has no notes page yet.",
           };
         }
-        const meetingUrl = optionalUrl(raw.meetingUrl) ?? optionalUrl(event.meetingUrl);
+        // The synced event is the source of truth; what the model passed only
+        // fills fields the event lacks.
+        const meetingUrl = optionalUrl(event.meetingUrl) ?? optionalUrl(raw.meetingUrl);
         const user: RequestUser = {
           id: userContext.userId,
           organizationId: userContext.organizationId,
@@ -172,12 +184,12 @@ export async function executeAddMeetingNote(
         // externalId = the calendar event id); create() is idempotent on it.
         const meeting = await svc.meetingsService.create(user, {
           title:
-            optionalText(raw.title, 200) ?? optionalText(event.title, 200) ?? 'Untitled Meeting',
+            optionalText(event.title, 200) ?? optionalText(raw.title, 200) ?? 'Untitled Meeting',
           source: inferMeetingSource(meetingUrl),
           externalId: event.id,
           meetingUrl,
-          scheduledStart: optionalDate(raw.startTime) ?? event.startTime,
-          scheduledEnd: optionalDate(raw.endTime) ?? event.endTime,
+          scheduledStart: validDate(event.startTime) ?? optionalDate(raw.startTime),
+          scheduledEnd: validDate(event.endTime) ?? optionalDate(raw.endTime),
         });
         target = { id: meeting.id, title: meeting.title ?? null };
       }
@@ -189,6 +201,12 @@ export async function executeAddMeetingNote(
       target.id,
       text,
     );
+    if (!note) {
+      return {
+        ok: false,
+        error: `The notes for this meeting are full (at most ${MEETING_USER_NOTE_MAX_BYTES} bytes), so nothing was added. Tell the user, and suggest they shorten the notes or add something shorter.`,
+      };
+    }
     return { ok: true, meetingId: target.id, title: target.title, noteLength: note.content.length };
   } catch (error) {
     svc.logger.error(

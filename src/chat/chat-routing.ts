@@ -154,7 +154,7 @@ export function getIntentSignals(
     hasMeeting:
       scopedHints.hasMeeting ||
       has(
-        /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b|\bdecid(?:e|ed|ing)\b|\bdecisions?\b|\bagreed\b|\bdiscussed\b|\btalked about\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b|\borganizational memory\b|\b(?:my|our)\s+memory\b/,
+        /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\b(?:add|save|write|jot|put|leave|make)\b[^.?!\n]{0,60}\bnote\b|\brecap\b|\bwhat was discussed\b|\bdecid(?:e|ed|ing)\b|\bdecisions?\b|\bagreed\b|\bdiscussed\b|\btalked about\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b|\borganizational memory\b|\b(?:my|our)\s+memory\b/,
       ),
     hasOrgOverview: has(
       /\bwhat(?:'s|s| is)?\s+going\s+on\b|\bcatch\s+me\s+up\b|\bat\s+my\s+org\b|\bin\s+my\s+org\b|\bat\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bin\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bwork\s+today\b|\bstatus\s+of\s+(?:the\s+)?(?:org|organization|workspace|company)\b|\borg(?:anization)?\s+(?:status|overview|update)\b/,

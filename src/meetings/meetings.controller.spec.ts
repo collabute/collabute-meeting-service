@@ -1,8 +1,14 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PERMISSIONS_KEY, Permission } from '../common/guards/permissions.guard';
 import type { RequestUser } from '../common';
 import type { MeetingsController as MeetingsControllerType } from './meetings.controller';
+import type * as MeetingsTypes from './meetings.types';
 
 jest.mock('@paralleldrive/cuid2', () => ({ createId: () => 'test-cuid' }));
 
@@ -40,8 +46,7 @@ jest.mock('./services/meeting-user-notes.service', () => ({
 // oxlint-disable-next-line typescript/no-require-imports -- load after Jest module mocks
 const { ZodValidationPipe } = require('../common') as typeof import('../common');
 // oxlint-disable-next-line typescript/no-require-imports -- load after Jest module mocks
-const { SaveMeetingUserNoteSchema } =
-  require('./meetings.types') as typeof import('./meetings.types');
+const { SaveMeetingUserNoteSchema } = require('./meetings.types') as typeof MeetingsTypes;
 // oxlint-disable-next-line typescript/no-require-imports -- load after Jest module mocks
 const { MeetingsController } = require('./meetings.controller') as {
   MeetingsController: typeof MeetingsControllerType;
@@ -265,17 +270,43 @@ describe('MeetingsController', () => {
       role: 'member',
     };
 
-    it("returns the caller's note after the meeting access check", async () => {
+    beforeEach(() => {
+      userNotes.saveNote.mockResolvedValue({
+        saved: true,
+        note: { content: 'new', updatedAt: '2026-12-06T00:00:00.000Z' },
+      });
+    });
+
+    it("returns the caller's note after the org and access checks", async () => {
       await expect(controller.getNotes(memberUser, 'meeting-1')).resolves.toEqual({
         content: 'mine',
         updatedAt: '2026-12-01T00:00:00.000Z',
       });
+      expect(accessService.assertMeetingBelongsToViewerOrganization).toHaveBeenCalledWith(
+        'meeting-1',
+        viewer,
+      );
       expect(accessService.assertViewerCanAccessMeeting).toHaveBeenCalledWith('meeting-1', viewer);
       expect(userNotes.getNote).toHaveBeenCalledWith('org-1', 'user-1', 'meeting-1');
     });
 
-    it('404s and reads nothing for a meeting outside the caller org', async () => {
+    it('404s and touches no notes for a meeting the caller cannot access', async () => {
       accessService.assertViewerCanAccessMeeting.mockRejectedValue(
+        new NotFoundException('Meeting not found'),
+      );
+
+      await expect(controller.getNotes(memberUser, 'hidden-meeting')).rejects.toThrow(
+        NotFoundException,
+      );
+      await expect(
+        controller.saveNotes(memberUser, 'hidden-meeting', { content: 'x' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(userNotes.getNote).not.toHaveBeenCalled();
+      expect(userNotes.saveNote).not.toHaveBeenCalled();
+    });
+
+    it('404s for a meeting shared in from another org, even with access', async () => {
+      accessService.assertMeetingBelongsToViewerOrganization.mockRejectedValue(
         new NotFoundException('Meeting not found'),
       );
 
@@ -289,15 +320,48 @@ describe('MeetingsController', () => {
       expect(userNotes.saveNote).not.toHaveBeenCalled();
     });
 
-    it("saves the caller's note content", async () => {
+    it("saves the caller's note content (no base: unconditional, as old desktops send)", async () => {
       await expect(
         controller.saveNotes(memberUser, 'meeting-1', {
           content: 'new',
           updatedAt: '2026-12-05T00:00:00.000Z',
         }),
       ).resolves.toEqual({ content: 'new', updatedAt: '2026-12-06T00:00:00.000Z' });
-      expect(accessService.assertViewerCanAccessMeeting).toHaveBeenCalledWith('meeting-1', viewer);
-      expect(userNotes.saveNote).toHaveBeenCalledWith('org-1', 'user-1', 'meeting-1', 'new');
+      expect(userNotes.saveNote).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'meeting-1',
+        'new',
+        undefined,
+      );
+    });
+
+    it('passes baseUpdatedAt and 409s with the current note when the server note is newer', async () => {
+      userNotes.saveNote.mockResolvedValue({
+        saved: false,
+        current: { content: 'theirs', updatedAt: '2026-12-06T08:00:00.000Z' },
+      });
+
+      const error = await controller
+        .saveNotes(memberUser, 'meeting-1', {
+          content: 'mine',
+          baseUpdatedAt: '2026-12-06T07:00:00.000Z',
+        })
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ConflictException);
+      expect((error as ConflictException).getStatus()).toBe(409);
+      expect((error as ConflictException).getResponse()).toEqual({
+        content: 'theirs',
+        updatedAt: '2026-12-06T08:00:00.000Z',
+      });
+      expect(userNotes.saveNote).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'meeting-1',
+        'mine',
+        new Date('2026-12-06T07:00:00.000Z'),
+      );
     });
 
     it('guards both note routes with meeting:view', () => {
@@ -312,14 +376,42 @@ describe('MeetingsController', () => {
 
     it('validates the PUT body', () => {
       const pipe = new ZodValidationPipe(SaveMeetingUserNoteSchema);
-      expect(pipe.transform({ content: 'ok', updatedAt: '2026-12-05T00:00:00.000Z' })).toEqual({
+      expect(
+        pipe.transform({
+          content: 'ok',
+          updatedAt: '2026-12-05T00:00:00.000Z',
+          baseUpdatedAt: '2026-12-04T00:00:00.000Z',
+        }),
+      ).toEqual({
         content: 'ok',
         updatedAt: '2026-12-05T00:00:00.000Z',
+        baseUpdatedAt: '2026-12-04T00:00:00.000Z',
       });
       expect(pipe.transform({ content: '' })).toEqual({ content: '' });
       expect(() => pipe.transform({})).toThrow(BadRequestException);
       expect(() => pipe.transform({ content: 42 })).toThrow(BadRequestException);
-      expect(() => pipe.transform({ content: 'x'.repeat(200_001) })).toThrow(BadRequestException);
+      expect(() => pipe.transform({ content: 'x', baseUpdatedAt: 'yesterday-ish' })).toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('caps content at 90,000 UTF-8 bytes with a clear message', () => {
+      const pipe = new ZodValidationPipe(SaveMeetingUserNoteSchema);
+      expect(pipe.transform({ content: 'x'.repeat(90_000) })).toEqual({
+        content: 'x'.repeat(90_000),
+      });
+      // 30,001 three-byte characters: few characters, too many bytes.
+      let error: unknown;
+      try {
+        pipe.transform({ content: '€'.repeat(30_001) });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect((error as BadRequestException).getResponse()).toEqual({
+        message: 'Validation failed',
+        errors: { content: ['Notes can be at most 90000 bytes (UTF-8)'] },
+      });
     });
   });
 });

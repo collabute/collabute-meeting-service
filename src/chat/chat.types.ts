@@ -293,6 +293,9 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'getMeetingTranscript',
     'searchMeetings',
     'addMeetingNote',
+    // addMeetingNote on an upcoming event finds it on the calendar first.
+    'getUpcomingCalendarEvents',
+    'getCalendarEventsForDate',
     'searchCompanyBrain',
     'getCompanyBrainSource',
     'listCompanyBrainImports',

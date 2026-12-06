@@ -120,25 +120,58 @@ describe('executeAddMeetingNote', () => {
     );
   });
 
-  it('prefers the title and times the model passed when creating', async () => {
+  it("keeps the synced event's title, times and link over what the model passed", async () => {
     const { svc, meetingsService } = harness();
 
     await executeAddMeetingNote(svc, user, {
       calendarEventId: 'cal_evt_1',
       text: 'x',
-      title: 'Renamed',
+      title: 'Renamed by the model',
       startTime: '2026-12-07T15:30:00.000Z',
-      meetingUrl: 'not a url',
+      endTime: '2026-12-07T17:00:00.000Z',
+      meetingUrl: 'https://zoom.us/j/123',
+    });
+    expect(meetingsService.create).toHaveBeenCalledWith(expect.anything(), {
+      title: 'Design review',
+      source: 'GOOGLE_MEET',
+      externalId: 'cal_evt_1',
+      meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      scheduledStart: event.startTime,
+      scheduledEnd: event.endTime,
+    });
+  });
+
+  it('fills only the fields the event lacks from the model', async () => {
+    const { svc, notes, meetingsService } = harness();
+    notes.findCalendarEventForUser.mockResolvedValue({ ...event, title: '  ', meetingUrl: null });
+
+    await executeAddMeetingNote(svc, user, {
+      calendarEventId: 'cal_evt_1',
+      text: 'x',
+      title: 'Design review (model)',
+      meetingUrl: 'https://zoom.us/j/123',
     });
     expect(meetingsService.create).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        title: 'Renamed',
-        scheduledStart: new Date('2026-12-07T15:30:00.000Z'),
-        scheduledEnd: event.endTime,
-        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+        title: 'Design review (model)',
+        source: 'ZOOM',
+        meetingUrl: 'https://zoom.us/j/123',
+        scheduledStart: event.startTime,
       }),
     );
+  });
+
+  it('tells the model when the notes are full and nothing was added', async () => {
+    const { svc, notes } = harness();
+    notes.appendNote.mockResolvedValue(null);
+
+    await expect(
+      executeAddMeetingNote(svc, user, { meetingId: 'meeting_1', text: 'more' }),
+    ).resolves.toEqual({
+      ok: false,
+      error: expect.stringContaining('notes for this meeting are full'),
+    });
   });
 
   it("won't create a meeting for a user without meeting:create", async () => {

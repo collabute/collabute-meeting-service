@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 import { DrizzleService, calendarEvents, meetingUserNotes, meetings } from '../../database';
+import { MEETING_USER_NOTE_MAX_BYTES } from '../meetings.types';
 import { MeetingAccessService, type MeetingViewerContext } from './meeting-access.service';
 
 export interface MeetingUserNoteResponse {
@@ -16,6 +17,13 @@ export interface MeetingUserNoteResponse {
  * would let the empty server note overwrite the local one.
  */
 export const EMPTY_NOTE_UPDATED_AT = new Date(1).toISOString();
+
+/** updatedAt of a note addMeetingNote creates; see appendNote. */
+export const APPENDED_NOTE_UPDATED_AT = new Date(2).toISOString();
+
+export type SaveMeetingUserNoteResult =
+  | { saved: true; note: MeetingUserNoteResponse }
+  | { saved: false; current: MeetingUserNoteResponse };
 
 export interface MeetingNoteTarget {
   id: string;
@@ -54,46 +62,73 @@ export class MeetingUserNotesService {
     return toResponse(row);
   }
 
-  /** Replaces the note's content. updated_at is the server's clock. */
+  /**
+   * Replaces the note's content; updated_at is the server's clock. With
+   * baseUpdatedAt (the updatedAt the client last read), the write only lands
+   * if the stored note is not newer, else nothing changes and the current note
+   * comes back. Compared at millisecond precision: that is all the API returns,
+   * while Postgres keeps microseconds.
+   */
   async saveNote(
     organizationId: string,
     userId: string,
     meetingId: string,
     content: string,
-  ): Promise<MeetingUserNoteResponse> {
+    baseUpdatedAt?: Date,
+  ): Promise<SaveMeetingUserNoteResult> {
     const [row] = await this.drizzle.db
       .insert(meetingUserNotes)
       .values({ organizationId, meetingId, userId, content })
       .onConflictDoUpdate({
         target: [meetingUserNotes.meetingId, meetingUserNotes.userId],
         set: { content, updatedAt: sql`now()` },
+        ...(baseUpdatedAt
+          ? {
+              setWhere: sql`date_trunc('milliseconds', "meeting_user_notes"."updated_at") <= ${baseUpdatedAt.toISOString()}::timestamptz`,
+            }
+          : {}),
       })
       .returning({ content: meetingUserNotes.content, updatedAt: meetingUserNotes.updatedAt });
-    return toResponse(row);
+    if (row) return { saved: true, note: toResponse(row) };
+    return { saved: false, current: await this.getNote(organizationId, userId, meetingId) };
   }
 
   /**
    * Adds text to the end of the note, after a blank line, in one statement so
-   * concurrent appends and saves never lose each other's text.
+   * concurrent appends and saves never lose each other's text. Returns null,
+   * writing nothing, when the result would pass MEETING_USER_NOTE_MAX_BYTES.
+   *
+   * A note this creates is dated APPENDED_NOTE_UPDATED_AT, not now: the
+   * desktop may hold notes it never uploaded (this API used to 404), and it
+   * keeps whichever side has the later updatedAt. Dated now, the new row
+   * would replace those local notes for good; dated 2 ms after the epoch, any
+   * real local edit wins, while an empty local note (epoch 0) still loses to
+   * it. Appending to an existing row is a real edit and gets now().
    */
   async appendNote(
     organizationId: string,
     userId: string,
     meetingId: string,
     text: string,
-  ): Promise<MeetingUserNoteResponse> {
+  ): Promise<MeetingUserNoteResponse | null> {
+    if (Buffer.byteLength(text, 'utf8') > MEETING_USER_NOTE_MAX_BYTES) return null;
+    const appended = sql`CASE WHEN "meeting_user_notes"."content" = '' THEN excluded."content" ELSE "meeting_user_notes"."content" || E'\\n\\n' || excluded."content" END`;
     const [row] = await this.drizzle.db
       .insert(meetingUserNotes)
-      .values({ organizationId, meetingId, userId, content: text })
+      .values({
+        organizationId,
+        meetingId,
+        userId,
+        content: text,
+        updatedAt: new Date(APPENDED_NOTE_UPDATED_AT),
+      })
       .onConflictDoUpdate({
         target: [meetingUserNotes.meetingId, meetingUserNotes.userId],
-        set: {
-          content: sql`CASE WHEN "meeting_user_notes"."content" = '' THEN excluded."content" ELSE "meeting_user_notes"."content" || E'\\n\\n' || excluded."content" END`,
-          updatedAt: sql`now()`,
-        },
+        set: { content: appended, updatedAt: sql`now()` },
+        setWhere: sql`octet_length(${appended}) <= ${MEETING_USER_NOTE_MAX_BYTES}`,
       })
       .returning({ content: meetingUserNotes.content, updatedAt: meetingUserNotes.updatedAt });
-    return toResponse(row);
+    return row ? toResponse(row) : null;
   }
 
   /** The meeting, if it is in the viewer's organization and they can open it. */

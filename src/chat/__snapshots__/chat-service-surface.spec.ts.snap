@@ -401,7 +401,7 @@ exports[`ChatService model-facing surface buildTools background job 1`] = `
           "type": "string",
         },
         "endTime": {
-          "description": "The event's ISO end time. Only used when the event has no meeting page yet.",
+          "description": "The event's ISO end time. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "meetingId": {
@@ -409,11 +409,11 @@ exports[`ChatService model-facing surface buildTools background job 1`] = `
           "type": "string",
         },
         "meetingUrl": {
-          "description": "The event's video call link. Only used when the event has no meeting page yet.",
+          "description": "The event's video call link. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "startTime": {
-          "description": "The event's ISO start time. Only used when the event has no meeting page yet.",
+          "description": "The event's ISO start time. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "text": {
@@ -421,7 +421,7 @@ exports[`ChatService model-facing surface buildTools background job 1`] = `
           "type": "string",
         },
         "title": {
-          "description": "The event's title. Only used when the event has no meeting page yet.",
+          "description": "The event's title. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
       },
@@ -2369,7 +2369,7 @@ exports[`ChatService model-facing surface buildTools desktop app browser, long r
           "type": "string",
         },
         "endTime": {
-          "description": "The event's ISO end time. Only used when the event has no meeting page yet.",
+          "description": "The event's ISO end time. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "meetingId": {
@@ -2377,11 +2377,11 @@ exports[`ChatService model-facing surface buildTools desktop app browser, long r
           "type": "string",
         },
         "meetingUrl": {
-          "description": "The event's video call link. Only used when the event has no meeting page yet.",
+          "description": "The event's video call link. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "startTime": {
-          "description": "The event's ISO start time. Only used when the event has no meeting page yet.",
+          "description": "The event's ISO start time. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "text": {
@@ -2389,7 +2389,7 @@ exports[`ChatService model-facing surface buildTools desktop app browser, long r
           "type": "string",
         },
         "title": {
-          "description": "The event's title. Only used when the event has no meeting page yet.",
+          "description": "The event's title. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
       },
@@ -4084,7 +4084,7 @@ exports[`ChatService model-facing surface buildTools live chat in Chrome with ma
           "type": "string",
         },
         "endTime": {
-          "description": "The event's ISO end time. Only used when the event has no meeting page yet.",
+          "description": "The event's ISO end time. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "meetingId": {
@@ -4092,11 +4092,11 @@ exports[`ChatService model-facing surface buildTools live chat in Chrome with ma
           "type": "string",
         },
         "meetingUrl": {
-          "description": "The event's video call link. Only used when the event has no meeting page yet.",
+          "description": "The event's video call link. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "startTime": {
-          "description": "The event's ISO start time. Only used when the event has no meeting page yet.",
+          "description": "The event's ISO start time. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "text": {
@@ -4104,7 +4104,7 @@ exports[`ChatService model-facing surface buildTools live chat in Chrome with ma
           "type": "string",
         },
         "title": {
-          "description": "The event's title. Only used when the event has no meeting page yet.",
+          "description": "The event's title. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
       },
@@ -6543,7 +6543,7 @@ exports[`ChatService model-facing surface buildTools no session, no settings 1`]
           "type": "string",
         },
         "endTime": {
-          "description": "The event's ISO end time. Only used when the event has no meeting page yet.",
+          "description": "The event's ISO end time. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "meetingId": {
@@ -6551,11 +6551,11 @@ exports[`ChatService model-facing surface buildTools no session, no settings 1`]
           "type": "string",
         },
         "meetingUrl": {
-          "description": "The event's video call link. Only used when the event has no meeting page yet.",
+          "description": "The event's video call link. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "startTime": {
-          "description": "The event's ISO start time. Only used when the event has no meeting page yet.",
+          "description": "The event's ISO start time. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
         "text": {
@@ -6563,7 +6563,7 @@ exports[`ChatService model-facing surface buildTools no session, no settings 1`]
           "type": "string",
         },
         "title": {
-          "description": "The event's title. Only used when the event has no meeting page yet.",
+          "description": "The event's title. Only a fallback for when the synced calendar event lacks it.",
           "type": "string",
         },
       },
@@ -11175,6 +11175,8 @@ exports[`ChatService model-facing surface system prompts intent: Catch me up on 
     "getMeetingTranscript",
     "searchMeetings",
     "addMeetingNote",
+    "getUpcomingCalendarEvents",
+    "getCalendarEventsForDate",
     "searchCompanyBrain",
     "getCompanyBrainSource",
     "listCompanyBrainImports",
@@ -11183,8 +11185,6 @@ exports[`ChatService model-facing surface system prompts intent: Catch me up on 
     "prepareCompanyBrainCorrection",
     "prepareCompanyBrainRemoval",
     "confirmAction",
-    "getUpcomingCalendarEvents",
-    "getCalendarEventsForDate",
     "prepareCreateCalendarEvent",
     "prepareUpdateCalendarEvent",
     "prepareDeleteCalendarEvent",
@@ -11271,13 +11271,15 @@ To use a capability that is not already in your active tools, first call \`searc
       "calendar",
       "task",
     ],
-    "detail": "intent=general, primaryIntent=general, routeReason=rule:org_overview, candidates=meeting|calendar|task, maxSteps=4, eligibleToolCount=28, eligibleTools=getRecentMeetings|getMeetingSummary|getMeetingTranscript|searchMeetings|addMeetingNote|searchCompanyBrain|getCompanyBrainSource|listCompanyBrainImports|getCompanyBrainIngestionStatus|prepareCompanyBrainIngestion|prepareCompanyBrainCorrection|prepareCompanyBrainRemoval|confirmAction|getUpcomingCalendarEvents|getCalendarEventsForDate|prepareCreateCalendarEvent|prepareUpdateCalendarEvent|prepareDeleteCalendarEvent|listBookingEventTypes|getBookingAvailableTimes|prepareCreateSchedulingLink|prepareBookMeeting|prepareCancelBooking|prepareRescheduleBooking|prepareCreateSchedule|prepareImplementTask|linear_list_issues|prepare_linear_create_issue, toolCount=28, selectedTools=getRecentMeetings|getMeetingSummary|getMeetingTranscript|searchMeetings|addMeetingNote|searchCompanyBrain|getCompanyBrainSource|listCompanyBrainImports|getCompanyBrainIngestionStatus|prepareCompanyBrainIngestion|prepareCompanyBrainCorrection|prepareCompanyBrainRemoval|confirmAction|getUpcomingCalendarEvents|getCalendarEventsForDate|prepareCreateCalendarEvent|prepareUpdateCalendarEvent|prepareDeleteCalendarEvent|listBookingEventTypes|getBookingAvailableTimes|prepareCreateSchedulingLink|prepareBookMeeting|prepareCancelBooking|prepareRescheduleBooking|prepareCreateSchedule|prepareImplementTask|linear_list_issues|prepare_linear_create_issue",
+    "detail": "intent=general, primaryIntent=general, routeReason=rule:org_overview, candidates=meeting|calendar|task, maxSteps=4, eligibleToolCount=28, eligibleTools=getRecentMeetings|getMeetingSummary|getMeetingTranscript|searchMeetings|addMeetingNote|getUpcomingCalendarEvents|getCalendarEventsForDate|searchCompanyBrain|getCompanyBrainSource|listCompanyBrainImports|getCompanyBrainIngestionStatus|prepareCompanyBrainIngestion|prepareCompanyBrainCorrection|prepareCompanyBrainRemoval|confirmAction|prepareCreateCalendarEvent|prepareUpdateCalendarEvent|prepareDeleteCalendarEvent|listBookingEventTypes|getBookingAvailableTimes|prepareCreateSchedulingLink|prepareBookMeeting|prepareCancelBooking|prepareRescheduleBooking|prepareCreateSchedule|prepareImplementTask|linear_list_issues|prepare_linear_create_issue, toolCount=28, selectedTools=getRecentMeetings|getMeetingSummary|getMeetingTranscript|searchMeetings|addMeetingNote|getUpcomingCalendarEvents|getCalendarEventsForDate|searchCompanyBrain|getCompanyBrainSource|listCompanyBrainImports|getCompanyBrainIngestionStatus|prepareCompanyBrainIngestion|prepareCompanyBrainCorrection|prepareCompanyBrainRemoval|confirmAction|prepareCreateCalendarEvent|prepareUpdateCalendarEvent|prepareDeleteCalendarEvent|listBookingEventTypes|getBookingAvailableTimes|prepareCreateSchedulingLink|prepareBookMeeting|prepareCancelBooking|prepareRescheduleBooking|prepareCreateSchedule|prepareImplementTask|linear_list_issues|prepare_linear_create_issue",
     "eligibleToolNames": [
       "getRecentMeetings",
       "getMeetingSummary",
       "getMeetingTranscript",
       "searchMeetings",
       "addMeetingNote",
+      "getUpcomingCalendarEvents",
+      "getCalendarEventsForDate",
       "searchCompanyBrain",
       "getCompanyBrainSource",
       "listCompanyBrainImports",
@@ -11286,8 +11288,6 @@ To use a capability that is not already in your active tools, first call \`searc
       "prepareCompanyBrainCorrection",
       "prepareCompanyBrainRemoval",
       "confirmAction",
-      "getUpcomingCalendarEvents",
-      "getCalendarEventsForDate",
       "prepareCreateCalendarEvent",
       "prepareUpdateCalendarEvent",
       "prepareDeleteCalendarEvent",
@@ -11313,6 +11313,8 @@ To use a capability that is not already in your active tools, first call \`searc
       "getMeetingTranscript",
       "searchMeetings",
       "addMeetingNote",
+      "getUpcomingCalendarEvents",
+      "getCalendarEventsForDate",
       "searchCompanyBrain",
       "getCompanyBrainSource",
       "listCompanyBrainImports",
@@ -11321,8 +11323,6 @@ To use a capability that is not already in your active tools, first call \`searc
       "prepareCompanyBrainCorrection",
       "prepareCompanyBrainRemoval",
       "confirmAction",
-      "getUpcomingCalendarEvents",
-      "getCalendarEventsForDate",
       "prepareCreateCalendarEvent",
       "prepareUpdateCalendarEvent",
       "prepareDeleteCalendarEvent",
@@ -11578,6 +11578,8 @@ Never expose internal IDs or technical jargon.
     "getMeetingTranscript",
     "searchMeetings",
     "addMeetingNote",
+    "getUpcomingCalendarEvents",
+    "getCalendarEventsForDate",
     "searchCompanyBrain",
     "getCompanyBrainSource",
     "listCompanyBrainImports",
@@ -11586,8 +11588,6 @@ Never expose internal IDs or technical jargon.
     "prepareCompanyBrainCorrection",
     "prepareCompanyBrainRemoval",
     "confirmAction",
-    "getUpcomingCalendarEvents",
-    "getCalendarEventsForDate",
     "prepareCreateCalendarEvent",
     "prepareUpdateCalendarEvent",
     "prepareDeleteCalendarEvent",
