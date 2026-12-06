@@ -48,6 +48,11 @@ import {
 } from './chat-read-tools';
 import { extractNamedEventSubject, omitUnrelatedMeetingBrief } from './named-subject';
 import {
+  ADD_MEETING_NOTE_DESCRIPTION,
+  addMeetingNoteInputSchema,
+  executeAddMeetingNote,
+} from './chat-meeting-notes';
+import {
   executePrepareCreateSchedule,
   executePrepareUpdateCalendarEvent,
   executePrepareDeleteCalendarEvent,
@@ -638,6 +643,15 @@ export function buildTools(
         const { query, limit } = args as { query: string; limit: number };
         return executeSearchMeetingsTool(svc, userContext, query, limit);
       }),
+    },
+
+    // Appends to the user's own private meeting notes: no prepare + confirm.
+    addMeetingNote: {
+      description: ADD_MEETING_NOTE_DESCRIPTION,
+      inputSchema: addMeetingNoteInputSchema,
+      execute: wrapWithSpan('addMeetingNote', (args: unknown) =>
+        executeAddMeetingNote(svc, userContext, args),
+      ),
     },
 
     // ========================================================================

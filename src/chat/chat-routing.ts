@@ -52,6 +52,7 @@ export const EVENT_PREP_WARM_START_TOOLS = [
   'getMeetingTranscript',
   'getUpcomingCalendarEvents',
   'getCalendarEventsForDate',
+  'addMeetingNote',
 ] as const;
 
 export const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
@@ -153,7 +154,7 @@ export function getIntentSignals(
     hasMeeting:
       scopedHints.hasMeeting ||
       has(
-        /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\brecap\b|\bwhat was discussed\b|\bdecid(?:e|ed|ing)\b|\bdecisions?\b|\bagreed\b|\bdiscussed\b|\btalked about\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b|\borganizational memory\b|\b(?:my|our)\s+memory\b/,
+        /\bmeeting\b|\bmeetings\b|\btranscript\b|\bsummary\b|\baction items?\b|\bnotes\b|\b(?:add|save|write|jot|put|leave|make)\b[^.?!\n]{0,60}\bnote\b|\brecap\b|\bwhat was discussed\b|\bdecid(?:e|ed|ing)\b|\bdecisions?\b|\bagreed\b|\bdiscussed\b|\btalked about\b|\bcompany brain\b|\bcompany memory\b|\bworkspace brain\b|\borganizational memory\b|\b(?:my|our)\s+memory\b/,
       ),
     hasOrgOverview: has(
       /\bwhat(?:'s|s| is)?\s+going\s+on\b|\bcatch\s+me\s+up\b|\bat\s+my\s+org\b|\bin\s+my\s+org\b|\bat\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bin\s+(?:the|our)\s+(?:org|organization|workspace|company)\b|\bwork\s+today\b|\bstatus\s+of\s+(?:the\s+)?(?:org|organization|workspace|company)\b|\borg(?:anization)?\s+(?:status|overview|update)\b/,
@@ -293,7 +294,12 @@ export async function inferIntentFromMessage(
     ? 3
     : intent === 'task'
       ? 5
-      : intent === 'slack' ||
+      : // Meeting and calendar turns often take two tool rounds plus the reply:
+        // addMeetingNote on an upcoming event looks the event up on the calendar
+        // first, then writes the note.
+        intent === 'meeting' ||
+          intent === 'calendar' ||
+          intent === 'slack' ||
           intent === 'general' ||
           intent === 'vercel' ||
           intent === 'github' ||
@@ -398,7 +404,11 @@ Respond with ONLY valid JSON:`;
     const maxSteps =
       intent === 'task'
         ? 5
-        : intent === 'general' ||
+        : // Same budget as inferIntentFromMessage: a calendar lookup, then
+          // addMeetingNote, then the reply.
+          intent === 'meeting' ||
+            intent === 'calendar' ||
+            intent === 'general' ||
             intent === 'artifact' ||
             intent === 'vercel' ||
             intent === 'github' ||
