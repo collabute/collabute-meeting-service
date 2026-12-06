@@ -29,6 +29,8 @@ export const TOOL_RATE_LIMITS: Record<string, ToolRateLimitConfig> = {
   // Unconfirmed writes to what Flow remembers about the user.
   memory_write: { windowMs: 60_000, maxCalls: 5 },
   memory_delete: { windowMs: 60_000, maxCalls: 3 },
+  // Unconfirmed appends to the user's own meeting notes.
+  addMeetingNote: { windowMs: 60_000, maxCalls: 20 },
   // Unconfirmed messages to the user's inbox: a looping run can't flood it.
   notifyUser: { windowMs: 3_600_000, maxCalls: 10 },
 };

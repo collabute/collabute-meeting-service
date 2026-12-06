@@ -38,6 +38,7 @@ export const CORE_WARM_START_TOOLS = [
   'getRecentMeetings',
   'getMeetingSummary',
   'getMeetingTranscript',
+  'addMeetingNote',
   // Calendar
   'getUpcomingCalendarEvents',
   'getCalendarEventsForDate',

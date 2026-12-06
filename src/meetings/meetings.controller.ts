@@ -3,12 +3,14 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
   Query,
   NotFoundException,
   ForbiddenException,
+  ConflictException,
   Inject,
   Headers,
   forwardRef,
@@ -25,6 +27,7 @@ import {
   MeetingQuerySchema,
   MeetingSearchQuerySchema,
   RevokeMeetingInternalShareSchema,
+  SaveMeetingUserNoteSchema,
   type CreateMeetingInput,
   type QuickStartMeetingInput,
   type UpdateMeetingInput,
@@ -33,6 +36,7 @@ import {
   type MeetingQueryInput,
   type MeetingSearchQueryInput,
   type RevokeMeetingInternalShareInput,
+  type SaveMeetingUserNoteInput,
 } from './meetings.types';
 import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
 import { MeetingPrepReportService } from '../briefing';
@@ -41,6 +45,7 @@ import { MeetingInternalSharesService } from './services/meeting-internal-shares
 import { MeetingAccessService } from './services/meeting-access.service';
 import { MeetingSearchService } from './services/meeting-search.service';
 import { MeetingActionsService } from './services/meeting-actions.service';
+import { MeetingUserNotesService } from './services/meeting-user-notes.service';
 import { ActionDispatcherService } from './services/action-dispatcher.service';
 import { ActionDetectorService } from '../action-detection/action-detector.service';
 import {
@@ -64,6 +69,7 @@ export class MeetingsController {
     @Inject(forwardRef(() => WebSocketService))
     private readonly websocket: WebSocketService,
     private readonly prepReports: MeetingPrepReportService,
+    private readonly userNotes: MeetingUserNotesService,
   ) {}
 
   @Post()
@@ -243,6 +249,34 @@ export class MeetingsController {
     return { report };
   }
 
+  // The caller's own private notes on a meeting they can open.
+  @Get(':id/notes')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async getNotes(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    await this.assertCanKeepNotes(user, meetingId);
+    return this.userNotes.getNote(user.organizationId, user.id, meetingId);
+  }
+
+  @Put(':id/notes')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async saveNotes(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+    @Body(new ZodValidationPipe(SaveMeetingUserNoteSchema)) input: SaveMeetingUserNoteInput,
+  ) {
+    await this.assertCanKeepNotes(user, meetingId);
+    const result = await this.userNotes.saveNote(
+      user.organizationId,
+      user.id,
+      meetingId,
+      input.content,
+      input.baseUpdatedAt ? new Date(input.baseUpdatedAt) : undefined,
+    );
+    // The stored note changed since the client read it: send it back to merge.
+    if (!result.saved) throw new ConflictException(result.current);
+    return result.note;
+  }
+
   @Get(':id')
   @RequirePermissions(Permission.MEETING_VIEW)
   async findById(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
@@ -337,6 +371,21 @@ export class MeetingsController {
   async regenerateSummary(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
     await this.assertMeetingWriteAccess(user, meetingId, 'regenerate summary');
     return this.meetingsService.regenerateSummary(meetingId, user.organizationId);
+  }
+
+  /**
+   * Notes rows reference the meeting within the caller's organization, so a
+   * meeting shared in from another organization 404s like any it can't open.
+   */
+  private async assertCanKeepNotes(user: RequestUser, meetingId: string): Promise<void> {
+    const viewer = {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    };
+    await this.accessService.assertMeetingBelongsToViewerOrganization(meetingId, viewer);
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, viewer);
   }
 
   private async assertMeetingWriteAccess(

@@ -51,6 +51,33 @@ export const AddParticipantSchema = z.object({
   email: z.string().email().optional(),
 });
 
+/**
+ * Largest personal meeting note, in UTF-8 bytes. The gateway caps JSON bodies
+ * on /api/meetings/* at 100 kB, so a bigger note could never be saved back.
+ */
+export const MEETING_USER_NOTE_MAX_BYTES = 90_000;
+
+const isIsoTimestamp = (value: string) => !Number.isNaN(Date.parse(value));
+
+// A user's private meeting notes. Kept verbatim (no sanitizing): only the
+// author reads them, and the desktop compares content to its local copy.
+export const SaveMeetingUserNoteSchema = z.object({
+  content: z
+    .string()
+    .refine((value) => Buffer.byteLength(value, 'utf8') <= MEETING_USER_NOTE_MAX_BYTES, {
+      message: `Notes can be at most ${MEETING_USER_NOTE_MAX_BYTES} bytes (UTF-8)`,
+    }),
+  // Sent by the desktop for its own merge; the server stores its own clock.
+  updatedAt: z.string().max(64).optional(),
+  // The updatedAt the client last read. When the stored note is newer, the
+  // save is refused with 409 and the current note.
+  baseUpdatedAt: z
+    .string()
+    .max(64)
+    .refine(isIsoTimestamp, { message: 'baseUpdatedAt must be an ISO timestamp' })
+    .optional(),
+});
+
 export const MeetingQuerySchema = z.object({
   page: z.coerce.number().min(1).default(1),
   limit: z.coerce.number().min(1).max(100).default(20),
@@ -124,6 +151,7 @@ export type QuickStartMeetingInput = z.infer<typeof QuickStartMeetingSchema>;
 export type UpdateMeetingInput = z.infer<typeof UpdateMeetingSchema>;
 export type AddParticipantInput = z.infer<typeof AddParticipantSchema>;
 export type MeetingQueryInput = z.infer<typeof MeetingQuerySchema>;
+export type SaveMeetingUserNoteInput = z.infer<typeof SaveMeetingUserNoteSchema>;
 export type MeetingSearchQueryInput = z.infer<typeof MeetingSearchQuerySchema>;
 export type CreateMeetingInternalSharesInput = z.infer<typeof CreateMeetingInternalSharesSchema>;
 export type RevokeMeetingInternalShareInput = z.infer<typeof RevokeMeetingInternalShareSchema>;

@@ -72,6 +72,7 @@ export function getToolProgressLabel(
     getMeetingSummary: 'Loading meeting summary',
     getMeetingTranscript: 'Reading the transcript',
     searchMeetings: 'Searching meetings',
+    addMeetingNote: 'Adding to your meeting notes',
     posthogListProjects: 'Loading PostHog projects',
     posthogProjectStatus: 'Checking PostHog project',
     posthogListDashboards: 'Loading PostHog dashboards',
