@@ -294,7 +294,12 @@ export async function inferIntentFromMessage(
     ? 3
     : intent === 'task'
       ? 5
-      : intent === 'slack' ||
+      : // Meeting and calendar turns often take two tool rounds plus the reply:
+        // addMeetingNote on an upcoming event looks the event up on the calendar
+        // first, then writes the note.
+        intent === 'meeting' ||
+          intent === 'calendar' ||
+          intent === 'slack' ||
           intent === 'general' ||
           intent === 'vercel' ||
           intent === 'github' ||
@@ -399,7 +404,11 @@ Respond with ONLY valid JSON:`;
     const maxSteps =
       intent === 'task'
         ? 5
-        : intent === 'general' ||
+        : // Same budget as inferIntentFromMessage: a calendar lookup, then
+          // addMeetingNote, then the reply.
+          intent === 'meeting' ||
+            intent === 'calendar' ||
+            intent === 'general' ||
             intent === 'artifact' ||
             intent === 'vercel' ||
             intent === 'github' ||

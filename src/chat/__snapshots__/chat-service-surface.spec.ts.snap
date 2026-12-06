@@ -13249,7 +13249,7 @@ To use a capability that is not already in your active tools, first call \`searc
     "candidateIntents": [
       "calendar",
     ],
-    "detail": "intent=calendar, primaryIntent=calendar, routeReason=rule:single_candidate:calendar, candidates=calendar, maxSteps=2, eligibleToolCount=14, eligibleTools=getUpcomingCalendarEvents|getCalendarEventsForDate|prepareCreateCalendarEvent|prepareUpdateCalendarEvent|prepareDeleteCalendarEvent|addMeetingNote|listBookingEventTypes|getBookingAvailableTimes|prepareCreateSchedulingLink|prepareBookMeeting|prepareCancelBooking|prepareRescheduleBooking|prepareCreateSchedule|confirmAction, toolCount=14, selectedTools=getUpcomingCalendarEvents|getCalendarEventsForDate|prepareCreateCalendarEvent|prepareUpdateCalendarEvent|prepareDeleteCalendarEvent|addMeetingNote|listBookingEventTypes|getBookingAvailableTimes|prepareCreateSchedulingLink|prepareBookMeeting|prepareCancelBooking|prepareRescheduleBooking|prepareCreateSchedule|confirmAction",
+    "detail": "intent=calendar, primaryIntent=calendar, routeReason=rule:single_candidate:calendar, candidates=calendar, maxSteps=4, eligibleToolCount=14, eligibleTools=getUpcomingCalendarEvents|getCalendarEventsForDate|prepareCreateCalendarEvent|prepareUpdateCalendarEvent|prepareDeleteCalendarEvent|addMeetingNote|listBookingEventTypes|getBookingAvailableTimes|prepareCreateSchedulingLink|prepareBookMeeting|prepareCancelBooking|prepareRescheduleBooking|prepareCreateSchedule|confirmAction, toolCount=14, selectedTools=getUpcomingCalendarEvents|getCalendarEventsForDate|prepareCreateCalendarEvent|prepareUpdateCalendarEvent|prepareDeleteCalendarEvent|addMeetingNote|listBookingEventTypes|getBookingAvailableTimes|prepareCreateSchedulingLink|prepareBookMeeting|prepareCancelBooking|prepareRescheduleBooking|prepareCreateSchedule|confirmAction",
     "eligibleToolNames": [
       "getUpcomingCalendarEvents",
       "getCalendarEventsForDate",
@@ -13267,7 +13267,7 @@ To use a capability that is not already in your active tools, first call \`searc
       "confirmAction",
     ],
     "intent": "calendar",
-    "maxSteps": 2,
+    "maxSteps": 4,
     "primaryIntent": "calendar",
     "retryMode": "none",
     "routeReason": "rule:single_candidate:calendar",
@@ -13349,7 +13349,7 @@ To use a capability that is not already in your active tools, first call \`searc
     "search_tools",
     "load_tools",
   ],
-  "resolvedMaxSteps": 2,
+  "resolvedMaxSteps": 4,
   "restrictToWarmStart": false,
   "systemPrompt": "You are Ada Admin's AI product management assistant inside Collabute. You help them understand their product context, prioritize work, and make data-driven decisions.
 

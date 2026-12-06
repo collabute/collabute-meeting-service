@@ -42,6 +42,10 @@ jest.mock('@paralleldrive/cuid2', () => ({
 const { ChatService } = require('./chat.service') as {
   ChatService: typeof import('./chat.service').ChatService;
 };
+// oxlint-disable-next-line typescript/no-require-imports -- load after Jest module mocks
+const { classifyMessage } = require('./chat-routing') as {
+  classifyMessage: typeof import('./chat-routing').classifyMessage;
+};
 
 const makeTool = (): ToolDefinition => ({
   description: 'test tool',
@@ -532,11 +536,13 @@ describe('ChatService smart routing', () => {
           message: string,
           scope: Record<string, unknown>,
           tools: Record<string, ToolDefinition>,
-        ): Promise<{ candidateIntents: string[]; selectedTools: string[] }>;
+        ): Promise<{ candidateIntents: string[]; selectedTools: string[]; maxSteps: number }>;
       }
     ).planToolsForMessage(message, {}, { ...allTools, addMeetingNote: makeTool() });
 
     expect(plan.candidateIntents).toContain('meeting');
+    // Calendar lookup, addMeetingNote, then the reply.
+    expect(plan.maxSteps).toBeGreaterThanOrEqual(4);
     expect(plan.selectedTools).toEqual(
       expect.arrayContaining([
         'addMeetingNote',
@@ -545,6 +551,39 @@ describe('ChatService smart routing', () => {
       ]),
     );
   });
+
+  it.each([
+    ['meeting', 'add bring the pricing deck to my notes for the Acme call'],
+    ['calendar', "what's on my calendar tomorrow?"],
+  ])('gives a single %s intent 4 steps', async (intent, message) => {
+    const plan = await (
+      service as {
+        planToolsForMessage(
+          message: string,
+          scope: Record<string, unknown>,
+          tools: Record<string, ToolDefinition>,
+        ): Promise<{ intent: string; candidateIntents: string[]; maxSteps: number }>;
+      }
+    ).planToolsForMessage(message, {}, allTools);
+
+    expect(plan.intent).toBe(intent);
+    expect(plan.candidateIntents).toEqual([intent]);
+    expect(plan.maxSteps).toBe(4);
+  });
+
+  it.each(['meeting', 'calendar'])(
+    'the classifier gives a %s intent 4 steps too',
+    async (intent) => {
+      service.aiService.generateChatText.mockResolvedValue(
+        JSON.stringify({ isCasual: false, intent }),
+      );
+      await expect(classifyMessage(service, 'something unrouted')).resolves.toEqual({
+        isCasual: false,
+        intent,
+        maxSteps: 4,
+      });
+    },
+  );
 
   describe('meeting-scoped chat context', () => {
     const liveMeeting = {
