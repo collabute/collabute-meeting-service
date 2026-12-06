@@ -13,7 +13,6 @@ import {
   type PendingIngestCompanyBrain,
   type PendingCorrectCompanyBrain,
   type PendingConnectorToolCall,
-  type PendingSendSlackMessage,
   type PendingCreateNotionPage,
   type PendingUpdateNotionPage,
   type PendingBookingAction,
@@ -31,11 +30,7 @@ import { type ToolAuthorizationResult, authorizeToolAccess } from './tool-author
 import { checkToolRateLimit } from './tool-ratelimit';
 import { chromeClickSendLeftToUser, executeChromeClick } from './chat-browser-clicks';
 import type { UpdateCalendarEventPayload } from '../calendar/calendar.types';
-import {
-  markMeetingActionFiled,
-  executeSlackSendMessageTool,
-  executeNotionWrite,
-} from './chat-prepare-actions';
+import { markMeetingActionFiled, executeNotionWrite } from './chat-prepare-actions';
 import { CaldavWriteService } from '../calendar/providers/caldav/caldav-write.service';
 import type { ChatService } from './chat.service';
 
@@ -62,8 +57,6 @@ export interface RetainedConfirmationOutcome {
 
 export function getPendingActionAuthorizationToolName(action: PendingAction['action']): string {
   switch (action) {
-    case 'send_slack_message':
-      return 'prepareSendSlackMessage';
     case 'create_calendar_event':
       return 'prepareCreateCalendarEvent';
     case 'create_schedule':
@@ -99,8 +92,6 @@ export function getPendingActionAuthorizationToolName(action: PendingAction['act
 
 export function getPendingActionRateLimitToolName(action: PendingAction['action']): string {
   switch (action) {
-    case 'send_slack_message':
-      return 'sendSlackMessage';
     case 'connector_tool_call':
       return 'connectorToolCall';
     case 'create_calendar_event':
@@ -543,7 +534,6 @@ export function getConfirmationContinuationMessage(
     calendar_executed: 'Calendar action completed.',
     booking_executed: 'Booking action completed.',
     task_executed: 'Task action completed.',
-    slack_message_sent: 'Slack message sent.',
     notion_page_written: 'Notion action completed.',
     implementation_preview: 'Implementation started.',
   };
@@ -1002,31 +992,6 @@ export async function executePendingActionOnce(
   }
 
   try {
-    // --- Slack message send ---
-    if (pending.action === 'send_slack_message') {
-      const p = (pending as PendingSendSlackMessage).payload;
-      await onBeforeMutation?.();
-      const result = await executeSlackSendMessageTool(
-        svc,
-        userContext,
-        p.channelId,
-        p.text,
-        p.threadTs,
-      );
-      return svc.finalizeConfirmedPendingAction(
-        userContext,
-        pending,
-        modifications,
-        autoExecuted,
-        autonomyDecision,
-        {
-          ...result,
-          type: 'slack_message_sent',
-          action: 'send',
-        },
-      );
-    }
-
     // --- Notion page create ---
     if (pending.action === 'create_notion_page') {
       const p = (pending as PendingCreateNotionPage).payload;

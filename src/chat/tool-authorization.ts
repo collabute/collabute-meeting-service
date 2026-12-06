@@ -10,7 +10,6 @@ export interface ToolAuthorizationUserContext {
 }
 
 export interface OrganizationToolSettings {
-  hasSlackConnected: boolean;
   hasVercelConnected: boolean;
   hasPosthogConnected: boolean;
   posthogOrganizationId?: string | null;
@@ -43,8 +42,6 @@ const ROLE_ORDER = ['member', 'admin', 'owner'] as const;
 
 /** Hands work to a coding agent; gated like the task writes it used to start from. */
 const IMPLEMENT_TOOLS = new Set(['prepareImplementTask']);
-
-const SLACK_WRITE_TOOLS = new Set(['prepareSendSlackMessage']);
 
 const VERCEL_READ_TOOLS = new Set([
   'listVercelTeams',
@@ -175,9 +172,6 @@ export function getToolIntegrationMeta(toolName: string): {
   requiredIntegration?: 'slack' | 'vercel' | 'github' | 'linear' | 'posthog' | 'notion' | 'gmail';
   requiredFeature?: 'insights' | 'vercelBilling';
 } {
-  if (SLACK_WRITE_TOOLS.has(toolName)) {
-    return { requiredIntegration: 'slack' };
-  }
   if (connectorProviderForToolName(toolName)?.id === 'linear') {
     return { requiredIntegration: 'linear' };
   }
@@ -336,13 +330,6 @@ export function authorizeToolAccess(
     return { allowed: true };
   }
 
-  if (SLACK_WRITE_TOOLS.has(toolName)) {
-    if (!canWriteIntegrations(userContext)) {
-      return { allowed: false, reason: 'You do not have permission to send Slack messages.' };
-    }
-    return { allowed: true };
-  }
-
   const connector = connectorProviderForToolName(toolName);
   if (connector) {
     // No canRead/WriteIntegrations role check here: those gate org-level
@@ -433,11 +420,10 @@ export function authorizeToolAccess(
 
   if (toolName === 'confirmAction') {
     // Mirrors the per-provider gates above: any connected integration whose
-    // write tools (Slack/Notion) this user could authorize, a write tool on
+    // write tools (Notion) this user could authorize, a write tool on
     // one of the user's own connectors, or coding-agent work they can start.
     const hasIntegrationWriteAccess =
-      (orgSettings.hasSlackConnected || orgSettings.hasNotionConnected) &&
-      canWriteIntegrations(userContext);
+      orgSettings.hasNotionConnected && canWriteIntegrations(userContext);
     const hasConnectorWriteTool =
       orgSettings.connectorTools?.some((tool) => !tool.readOnly) ?? false;
     const allowed =

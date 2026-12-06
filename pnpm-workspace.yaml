@@ -8,6 +8,11 @@ overrides:
   body-parser: 2.4.0
   '@grpc/grpc-js': 1.14.5
   brace-expansion: 5.0.12
+  # CVE-2026-144291 (GHSA-c6wh-w8c3-cv3g): glob <= 14.0.5 drops absolute ignore rules when the root
+  # path has braces. Jest 29 still pulls glob 7.2.3; 14.0.6 keeps the sync API it uses.
+  'glob@<14.0.6': 14.0.6
+  # test-exclude 6 (Jest coverage) calls glob's callback API, which glob 9+ removed; 7.x uses the current API.
+  'test-exclude@<7.0.0': 7.0.1
   # CVE-2026-93687: npm has no release after 3.0.3. This build adds the depth guard.
   braces: "file:vendor/braces-3.0.4.tgz"
   # CVE-2026-97058: npm has no release after 1.1.3. This build clamps number precision.

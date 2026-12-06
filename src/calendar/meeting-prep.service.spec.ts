@@ -5,7 +5,6 @@ jest.mock('../briefing', () => ({
 }));
 
 jest.mock('../common', () => ({
-  CommunicationServiceClient: class CommunicationServiceClient {},
   ParticipantContextClient: class ParticipantContextClient {},
 }));
 
@@ -70,70 +69,35 @@ function buildService(event: CalendarEvent | null = buildEvent()) {
     upsertParticipants: jest.fn(),
     getRelationshipContext: jest.fn().mockResolvedValue(null),
   };
-  const commsClient = {
-    pickDeliveryPlatform: jest.fn().mockResolvedValue('imessage'),
-    sendDirectMessageToUser: jest.fn().mockResolvedValue({ delivered: true }),
-  };
   const briefingService = { generate: jest.fn() };
   const prepFacts = { build: jest.fn().mockResolvedValue({}) };
   const prepReports = {
     findByCalendarEvent: jest.fn().mockResolvedValue(null),
     save: jest.fn(),
-    markDelivered: jest.fn(),
     saveAnswer: jest.fn(),
-    claimAnswer: jest.fn(),
   };
 
   const service = new MeetingPrepService(
     drizzle as never,
     wsService as never,
     participantContext as never,
-    commsClient as never,
     briefingService as never,
     prepFacts as never,
     prepReports as never,
   );
 
-  return { service, wsService, commsClient, briefingService, prepFacts, prepReports, drizzle: drizzleChain };
+  return { service, wsService, briefingService, prepFacts, prepReports, drizzle: drizzleChain };
 }
 
 describe('MeetingPrepService.deliverBriefing', () => {
-  it('sends the stored report instead of regenerating it', async () => {
-    const { service, briefingService, commsClient, prepReports } = buildService();
+  it('reuses the stored report instead of regenerating it', async () => {
+    const { service, briefingService, prepReports, drizzle } = buildService();
     prepReports.findByCalendarEvent.mockResolvedValue(buildReport());
 
     await service.deliverBriefing(buildEvent());
 
     expect(briefingService.generate).not.toHaveBeenCalled();
-    expect(commsClient.sendDirectMessageToUser).toHaveBeenCalledWith(
-      { organizationId: 'org-1', userId: 'user-1' },
-      { userId: 'user-1', text: 'What do you want from this call?', reason: 'meeting_prep' },
-      'imessage',
-    );
-    expect(prepReports.markDelivered).toHaveBeenCalledWith('report-1', 'imessage');
-  });
-
-  it('does not DM a question the user already answered on desktop', async () => {
-    const { service, commsClient, prepReports, drizzle } = buildService();
-    prepReports.findByCalendarEvent.mockResolvedValue(
-      buildReport({ answer: 'Agree on pricing', answerSource: 'desktop' }),
-    );
-
-    await service.deliverBriefing(buildEvent());
-
-    expect(commsClient.sendDirectMessageToUser).not.toHaveBeenCalled();
-    expect(prepReports.markDelivered).not.toHaveBeenCalled();
     expect(drizzle.set).toHaveBeenCalledWith({ briefingSentAt: expect.any(Date) });
-  });
-
-  it('does not record delivery when the DM was not delivered', async () => {
-    const { service, commsClient, prepReports } = buildService();
-    prepReports.findByCalendarEvent.mockResolvedValue(buildReport());
-    commsClient.sendDirectMessageToUser.mockResolvedValue({ delivered: false, reason: 'quiet_hours' });
-
-    await service.deliverBriefing(buildEvent());
-
-    expect(prepReports.markDelivered).not.toHaveBeenCalled();
   });
 
   it('skips delivery when pre-meeting prep is turned off', async () => {
@@ -145,13 +109,14 @@ describe('MeetingPrepService.deliverBriefing', () => {
     expect(prepReports.findByCalendarEvent).not.toHaveBeenCalled();
   });
 
-  it('sends nothing when generation fails', async () => {
-    const { service, briefingService, commsClient } = buildService();
+  it('leaves the event eligible when generation fails', async () => {
+    const { service, briefingService, prepReports, drizzle } = buildService();
     briefingService.generate.mockResolvedValue(null);
 
     await service.deliverBriefing(buildEvent());
 
-    expect(commsClient.sendDirectMessageToUser).not.toHaveBeenCalled();
+    expect(prepReports.save).not.toHaveBeenCalled();
+    expect(drizzle.set).not.toHaveBeenCalled();
   });
 });
 
@@ -239,9 +204,8 @@ describe('MeetingPrepService.prepareNow', () => {
     expect(prepReports.save).not.toHaveBeenCalled();
   });
 
-  it('generates, stores and announces a new report without sending a DM', async () => {
-    const { service, briefingService, commsClient, prepFacts, prepReports, wsService } =
-      buildService();
+  it('generates, stores and announces a new report', async () => {
+    const { service, briefingService, prepFacts, prepReports, wsService } = buildService();
     const saved = buildReport({ mode: 'report', note: 'Ask about renewal terms.' });
     prepFacts.build.mockResolvedValue({
       you: { recentMeetings: [{ meetingId: 'meet-1', title: 'Kickoff' }] },
@@ -267,7 +231,6 @@ describe('MeetingPrepService.prepareNow', () => {
         ],
       }),
     );
-    expect(commsClient.sendDirectMessageToUser).not.toHaveBeenCalled();
     expect(wsService.emitMeetingPrepReady).toHaveBeenCalledWith('user-1', {
       calendarEventId: 'event-1',
       meetingId: null,
@@ -281,62 +244,5 @@ describe('MeetingPrepService.hasStoredReport', () => {
     prepReports.findByCalendarEvent.mockRejectedValue(new Error('connection reset'));
 
     await expect(service.hasStoredReport(buildEvent())).resolves.toBe(false);
-  });
-});
-
-describe('MeetingPrepService.claimChatAnswer', () => {
-  it('announces a claimed answer to the report owner', async () => {
-    const { service, prepReports, wsService } = buildService();
-    prepReports.claimAnswer.mockResolvedValue({
-      report: buildReport({ answer: 'Agree on pricing' }),
-      userId: 'user-1',
-      meetingTitle: 'Acme renewal',
-    });
-
-    await expect(
-      service.claimChatAnswer({
-        organizationId: 'org-1',
-        userId: 'user-1',
-        text: 'Agree on pricing',
-        receivedAt: new Date(),
-        channel: 'imessage',
-      }),
-    ).resolves.toEqual({ claimed: true, meetingTitle: 'Acme renewal' });
-    expect(wsService.emitMeetingPrepReady).toHaveBeenCalledTimes(1);
-  });
-
-  it('passes the previous inbound time so only the first reply can claim', async () => {
-    const { service, prepReports } = buildService();
-    prepReports.claimAnswer.mockResolvedValue(null);
-    const previousInboundAt = new Date(Date.now() - 60_000);
-
-    await service.claimChatAnswer({
-      organizationId: 'org-1',
-      userId: 'user-1',
-      text: 'remind me to email Sam',
-      receivedAt: new Date(),
-      previousInboundAt,
-      channel: 'imessage',
-    });
-
-    expect(prepReports.claimAnswer).toHaveBeenCalledWith(
-      expect.objectContaining({ previousInboundAt }),
-    );
-  });
-
-  it('reports no claim when there is no open question', async () => {
-    const { service, prepReports, wsService } = buildService();
-    prepReports.claimAnswer.mockResolvedValue(null);
-
-    await expect(
-      service.claimChatAnswer({
-        organizationId: 'org-1',
-        userId: 'user-1',
-        text: 'what is on my calendar?',
-        receivedAt: new Date(),
-        channel: 'imessage',
-      }),
-    ).resolves.toEqual({ claimed: false });
-    expect(wsService.emitMeetingPrepReady).not.toHaveBeenCalled();
   });
 });

@@ -45,7 +45,6 @@ describe('Linear connector write: no write before confirm', () => {
   };
 
   const settings = {
-    hasSlackConnected: false,
     hasVercelConnected: false,
     hasPosthogConnected: false,
     hasNotionConnected: false,

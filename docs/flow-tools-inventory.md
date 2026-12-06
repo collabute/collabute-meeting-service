@@ -25,8 +25,7 @@ own Linear connector on the gateway.
 | `prepareCreateSchedulingLink`, `prepareBookMeeting`, `prepareRescheduleBooking`, `prepareCancelBooking` | Calendly / Cal.com | Write | |
 | `prepareCreateSchedule` | Gateway schedules (`GatewayScheduleClient`) | Write (internal) | |
 | `getRecentMeetings`, `getMeetingSummary`, `getMeetingTranscript`, `searchMeetings` | Meeting-service DB | Read | Action items stay on the meeting as suggestions. |
-| `prepareImplementTask` | Coding agents (gateway `/api/implementations`, from the desktop strip) | Write (external) | Carries a title and prompt; no task lookup or task creation. |
-| `prepareSendSlackMessage` | Communication service (Slack) | Write | Kept until Slack's MCP connector. Needs a channel ID. |
+| `prepareImplementTask` | Coding agents (gateway `/api/implementations`, from the desktop strip) | Write (external) | Looks up a named task, or creates one from the title, through the gateway's `/internal/external-tasks`. |
 | `listVercelTeams`, `listVercelProjects`, `getVercelProject`, `listVercelDeployments`, `getVercelDeployment`, `getVercelDeploymentBuildLogs`, `getVercelRuntimeLogs`, `getVercelAccessLink`, `fetchVercelUrl` | Gateway (`VercelMcpClient`) | Read | |
 | `getVercelBillingCharges`, `summarizeVercelBilling`, `findVercelBillingOptimizationGaps` | Gateway (`VercelMcpClient`) | Read | Behind the Vercel billing flag. |
 | `posthogListProjects` … `posthogSearchDocs` (14 tools) | Gateway MCP `posthog.*` | Read | |
@@ -82,26 +81,35 @@ own Linear connector on the gateway.
   `suggestion:ready`) and the meeting processor's `slack/proactive.trigger`
   events.
 
+## Removed with the communication service
+
+- Slack sends: `prepareSendSlackMessage`, its `send_slack_message` pending
+  action, the Slack connection check, and Slack in the routing classifier and
+  the setup section. Flow says plainly that it can't read or message Slack.
+- Detected-action SEND_MESSAGE: no longer detected (a follow-up goes to Flow as
+  ASK_AI); an older one fails with a clear message instead of sending.
+- iMessage and Slack DMs: meeting prep is stored and shown in the app only,
+  schedule runs deliver to the inbox and email only, and the comms-only
+  `POST /internal/prep-reports/claim-answer` endpoint is gone.
+- `CommunicationServiceClient`, `COMMUNICATION_SERVICE_URL` and
+  `TASK_SERVICE_URL`.
+
 ## Left for the next phase
 
 - **Memory.** `src/chat/agent-memory*.ts`, `src/chat/scope-memory.ts`,
   `src/common/clients/gateway-memory.client.ts` (`fetchWorkspaceContext`,
   memory injection on every turn), `src/common/clients/participant-context.client.ts`
   (meeting prep facts, calendar).
-- **Slack sends via comms.** `prepareSendSlackMessage`, Slack in
-  detected-action SEND_MESSAGE dispatch (with the channel and people lists that
-  address it), and Slack as a DM delivery platform (`CommunicationServiceClient`).
-  They move to Slack's MCP connector: add `slack` to `MCP_CONNECTOR_PROVIDERS`
-  in `src/common/clients/mcp-connector-tools.ts`.
-- **iMessage via comms.** iMessage DM delivery (`sendDirectMessageToUser`,
-  `pickDeliveryPlatform`, meeting prep, schedule runs) and the inbound iMessage
-  agent channel (`POST /chat/agent-stream` with `source: 'imessage'`).
-- **Inbound from the task service.** `POST /internal/emit-inbox-notification`
-  (`src/internal/internal.controller.ts`) still relays inbox notifications to
-  the WebSocket; it goes when nothing calls it.
-- **Implementations.** The desktop strip still expects a `taskId`, and the
-  gateway's `/api/implementations` still creates a task through the task service
-  when none is given. Both need to start from the title and prompt.
+- **Slack.** Returns as Slack's MCP connector: add `slack` to
+  `MCP_CONNECTOR_PROVIDERS` in `src/common/clients/mcp-connector-tools.ts`.
+- **Agent channels.** `POST /chat/agent-stream` and its `slack`/`imessage`
+  sources (channel style, prep answers) were only called by comms.
+- **Inbound inbox relay.** `POST /internal/emit-inbox-notification`
+  (`src/internal/internal.controller.ts`) relays inbox notifications to the
+  WebSocket; the gateway still calls it.
+- **Implementations.** The desktop strip still expects a `taskId`, so
+  `prepareImplementTask` looks up or creates one on the gateway. Both need to
+  start from the title and prompt.
 - **Evals.** `src/chat/evals/` cases and the offline planner in `run-evals.ts`
   still name the removed task and Slack read tools; retarget them to the Linear
   connector tools.

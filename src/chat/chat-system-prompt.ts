@@ -113,16 +113,6 @@ export function buildSystemPromptSections(tools: Record<string, ToolDefinition>)
 - When the request names a meeting action item id, pass it as meetingActionId to that create tool, so the meeting marks the item as filed.
 - When a Linear tool returns a connect prompt, tell the user to connect (or reconnect) Linear in ${CONNECTORS_SETTINGS_LOCATION}.`);
   }
-  if (toolNames.includes('prepareSendSlackMessage')) {
-    capabilities.push('- Sending Slack messages');
-    toolGuidance.push(
-      '- For Slack: prepareSendSlackMessage sends a message once the user confirms',
-    );
-    conditionalSections.push(`## Slack Rules
-- You can send a Slack message, but you cannot read Slack. Never claim to have read, searched, or summarized Slack.
-- prepareSendSlackMessage needs a Slack channel ID (e.g. C01234567). If the user did not give one, ask for it.
-- If the Slack tool fails, say the send failed and whether Slack returned a connect prompt or an access/error message.`);
-  }
   if (hasAnyTool(toolNames, INSIGHTS_TOOL_NAMES)) {
     capabilities.push('- User feedback and product insights');
     toolGuidance.push('- For product questions: Use feedback/product insights tools');
@@ -256,11 +246,6 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     if (toolNames.includes('prepareImplementTask')) {
       mutationGuidelines.push(
         `- Implementations: if the user wants code changed or a PR (fix, add, implement, refactor, typecheck, ship), call prepareImplementTask. Do not write a setup-blocked card. Do not ask them to create a ticket. Pass taskIdentifier only when they named a key. Do NOT call confirmAction — the user Approves on the strip. Never guess a repository.`,
-      );
-    }
-    if (toolNames.includes('prepareSendSlackMessage')) {
-      mutationGuidelines.push(
-        `- Slack messages: use prepareSendSlackMessage first. Do NOT send messages directly.`,
       );
     }
     if (

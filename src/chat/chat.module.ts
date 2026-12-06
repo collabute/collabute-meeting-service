@@ -21,7 +21,6 @@ import { RedisModule } from '../redis';
 import { TranscriptStoreModule } from '../transcript-store';
 import { FileProcessingModule } from '../file-processing/file-processing.module';
 import {
-  CommunicationServiceClient,
   GatewayMemoryClient,
   GatewayScheduleClient,
   McpToolBridgeClient,
@@ -61,7 +60,6 @@ import { WebSocketModule } from '../websocket/websocket.module';
     ArtifactStorageService,
     ArtifactGenerationService,
     ChatArtifactsService,
-    CommunicationServiceClient,
     GatewayMemoryClient,
     GatewayScheduleClient,
     McpToolBridgeClient,

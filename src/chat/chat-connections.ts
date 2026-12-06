@@ -132,55 +132,6 @@ export async function checkCalendarProviderConnection(
 }
 
 /**
- * Check if Slack is connected for an organization
- */
-export async function checkSlackConnection(
-  svc: ChatService,
-  organizationId: string,
-): Promise<{ isConnected: boolean; error?: string }> {
-  try {
-    // Use the communication service to check Slack connection
-    const result = await svc.communicationService.getConnectionStatus({
-      organizationId,
-    });
-
-    return { isConnected: result.isConnected, error: result.error };
-  } catch (error) {
-    svc.logger.error(`Failed to check Slack connection: ${error}`);
-    return { isConnected: false, error: 'Failed to check Slack status' };
-  }
-}
-
-export function createSlackUnavailableResponse<
-  T extends { type: string } & Record<string, unknown>,
->(
-  svc: ChatService,
-  emptyResult: T,
-  connectionStatus: { isConnected: boolean; error?: string },
-): T | ReturnType<typeof createNotConnectedResponse> | null {
-  if (connectionStatus.isConnected) {
-    return null;
-  }
-
-  if (!connectionStatus.error) {
-    return createNotConnectedResponse(emptyResult.type, 'SLACK');
-  }
-
-  return {
-    ...emptyResult,
-    error: svc.formatSlackConnectionError(connectionStatus.error),
-  };
-}
-
-export function formatSlackConnectionError(error: string): string {
-  if (error.includes('401')) {
-    return 'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
-  }
-
-  return 'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.';
-}
-
-/**
  * Check if Vercel is connected for an organization
  */
 export async function checkVercelConnection(
@@ -206,7 +157,7 @@ export async function checkVercelConnection(
  */
 export function createNotConnectedResponse(
   toolName: string,
-  integrationType: 'GOOGLE' | 'OUTLOOK' | 'CALENDAR' | 'SLACK' | 'GMAIL' | 'VERCEL' | 'NOTION',
+  integrationType: 'GOOGLE' | 'OUTLOOK' | 'CALENDAR' | 'GMAIL' | 'VERCEL' | 'NOTION',
 ) {
   const integrationMetadata: Record<
     typeof integrationType,
@@ -254,13 +205,6 @@ export function createNotConnectedResponse(
         { provider: 'google_calendar', name: 'Google Calendar' },
         { provider: 'outlook_calendar', name: 'Outlook Calendar' },
       ],
-    },
-    SLACK: {
-      provider: 'slack',
-      name: 'Slack',
-      reason: 'not_connected',
-      requiredAction: 'connect',
-      scope: 'slack',
     },
     GMAIL: {
       provider: 'gmail',

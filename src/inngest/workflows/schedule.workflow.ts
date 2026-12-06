@@ -2,7 +2,6 @@ import { inngest } from '../inngest.client';
 import { scheduleTrigger } from '../inngest.events';
 import type { GatewayScheduleClient } from '../../common/clients/gateway-schedule.client';
 import type { InboxClient } from '../../common/clients/inbox.client';
-import type { CommunicationServiceClient } from '../../common/clients/communication-service.client';
 import type { ScheduleAgentRunner } from '../../chat/schedule-agent-runner.service';
 import type { WebSocketService } from '../../websocket/websocket.service';
 import type { UserContext } from '../../chat/chat.types';
@@ -12,19 +11,25 @@ export interface ScheduleWorkflowDeps {
   agentRunner: ScheduleAgentRunner;
   inboxClient?: InboxClient;
   websocket?: WebSocketService;
-  commsClient?: CommunicationServiceClient;
 }
 
 type ScheduleDeliveryFlags = {
   inbox?: boolean;
   email?: boolean;
-  slack?: boolean;
-  imessage?: boolean;
 };
 
-export function formatScheduleRunImessage(name: string, report: string): string {
-  const truncated = report.trim().slice(0, 1500);
-  return `📋 ${name}\n\n${truncated}`;
+/**
+ * The channels a run delivers to. Inbox is on unless turned off. When no
+ * channel is left on (a schedule saved as { inbox: false, imessage: true }
+ * before iMessage was removed), the run falls back to the inbox instead of
+ * delivering nothing.
+ */
+export function resolveScheduleDelivery(raw: unknown): { inbox: boolean; email: boolean } {
+  const flags =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as ScheduleDeliveryFlags) : {};
+  const inbox = flags.inbox !== false;
+  const email = flags.email === true;
+  return { inbox: inbox || !email, email };
 }
 
 /** Gateway rejects longer email descriptions; the full report stays in the app. */
@@ -99,34 +104,6 @@ export function splitScheduleReport(
   };
 }
 
-async function deliverImessage(input: {
-  commsClient: CommunicationServiceClient;
-  organizationId: string;
-  userId: string;
-  name: string;
-  text: string;
-  reason: 'schedule_run' | 'schedule_run_failed';
-}): Promise<void> {
-  const status = await input.commsClient.getImessageConnectionStatus({
-    organizationId: input.organizationId,
-    userId: input.userId,
-  });
-
-  if (!status.isConnected || !status.isEnabled) {
-    return;
-  }
-
-  await input.commsClient.sendDirectMessageToUser(
-    { organizationId: input.organizationId, userId: input.userId },
-    {
-      userId: input.userId,
-      text: input.text,
-      reason: input.reason,
-    },
-    'imessage',
-  );
-}
-
 export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
   return inngest.createFunction(
     {
@@ -159,8 +136,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
 
       const { schedule, run, user } = loaded;
       const trustMode = schedule.trustMode || data.trustMode || 'auto_execute';
-      const delivery =
-        (schedule.delivery as ScheduleDeliveryFlags | null) ?? { inbox: true };
+      const delivery = resolveScheduleDelivery(schedule.delivery);
 
       let agentResult: {
         message: string;
@@ -192,7 +168,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             userContext,
             message: prompt,
             conversationId: `schedule_run_${run.id}`,
-            inboxDelivery: delivery.inbox !== false,
+            inboxDelivery: delivery.inbox,
             meetingId:
               typeof schedule.context === 'object' &&
               schedule.context &&
@@ -234,21 +210,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             });
           }
 
-          if (delivery.imessage === true && deps.commsClient) {
-            await deliverImessage({
-              commsClient: deps.commsClient,
-              organizationId: schedule.organizationId,
-              userId: schedule.userId,
-              name: schedule.name,
-              text: formatScheduleRunImessage(
-                `Schedule failed: ${schedule.name}`,
-                message,
-              ),
-              reason: 'schedule_run_failed',
-            });
-          }
-
-          if (delivery.email === true) {
+          if (delivery.email) {
             await deps.scheduleClient.deliverRunEmail({
               userId: schedule.userId,
               organizationId: schedule.organizationId,
@@ -279,7 +241,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
           steps: agentResult.toolLog,
         });
 
-        if (delivery.inbox !== false && deps.inboxClient?.isAvailable()) {
+        if (delivery.inbox && deps.inboxClient?.isAvailable()) {
           const notification = await deps.inboxClient.createNotification({
             userId: schedule.userId,
             organizationId: schedule.organizationId,
@@ -314,18 +276,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
           }
         }
 
-        if (delivery.imessage === true && deps.commsClient) {
-          await deliverImessage({
-            commsClient: deps.commsClient,
-            organizationId: schedule.organizationId,
-            userId: schedule.userId,
-            name: schedule.name,
-            text: formatScheduleRunImessage(title, body),
-            reason: 'schedule_run',
-          });
-        }
-
-        if (delivery.email === true) {
+        if (delivery.email) {
           await deps.scheduleClient.deliverRunEmail({
             userId: schedule.userId,
             organizationId: schedule.organizationId,
