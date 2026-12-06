@@ -27,7 +27,6 @@ import { ShareGeneratorService } from './meetings/services/share-generator.servi
 import { MeetingSearchService } from './meetings/services/meeting-search.service';
 import { InboxClient } from './common/clients/inbox.client';
 import { GatewayScheduleClient } from './common/clients/gateway-schedule.client';
-import { CommunicationServiceClient } from './common/clients/communication-service.client';
 import { ScheduleAgentRunner } from './chat/schedule-agent-runner.service';
 import { ChatService } from './chat/chat.service';
 import { VoiceTurnService } from './chat/voice-turn.service';
@@ -119,7 +118,6 @@ async function bootstrap() {
     actionDetector: app.get(ActionDetectorService),
     scheduleClient: app.get(GatewayScheduleClient),
     scheduleAgentRunner: app.get(ScheduleAgentRunner),
-    commsClient: app.get(CommunicationServiceClient),
     agentJobs: {
       store: app.get(AgentJobsStore),
       runner: app.get(AgentJobRunner),

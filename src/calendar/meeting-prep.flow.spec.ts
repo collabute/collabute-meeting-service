@@ -1,7 +1,7 @@
 /**
  * Pre-meeting prep flow against a real Postgres. Runs only when
  * PREP_FLOW_DATABASE_URL is set (and DATABASE_URL points at the same scratch DB).
- * AI generation, DM transport and WebSocket fan-out are the only fakes.
+ * AI generation and WebSocket fan-out are the only fakes.
  */
 jest.mock('nanoid', () => ({ nanoid: () => `n${Math.random().toString(36).slice(2)}` }));
 jest.mock('./calendar-sync.service', () => ({
@@ -25,7 +25,7 @@ import {
   organizations,
   users,
 } from '../database';
-import { CommunicationServiceClient, ParticipantContextClient } from '../common';
+import { ParticipantContextClient } from '../common';
 import {
   MeetingBriefingService,
   MeetingPrepFactsService,
@@ -37,7 +37,6 @@ import { CalendarController } from './calendar.controller';
 import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
 import { MeetingPrepService } from './meeting-prep.service';
-import { MeetingPrepInternalController } from './meeting-prep.internal.controller';
 
 const runFlow = process.env.PREP_FLOW_DATABASE_URL ? describe : describe.skip;
 const INTERNAL_KEY = 'flow-internal-key';
@@ -54,10 +53,6 @@ runFlow('pre-meeting prep flow (real database)', () => {
   };
 
   const ws = { emitMeetingPrepReady: jest.fn() };
-  const comms = {
-    pickDeliveryPlatform: jest.fn().mockResolvedValue('imessage'),
-    sendDirectMessageToUser: jest.fn().mockResolvedValue({ delivered: true }),
-  };
   const briefing = {
     generate: jest.fn().mockResolvedValue({
       mode: 'question',
@@ -79,13 +74,12 @@ runFlow('pre-meeting prep flow (real database)', () => {
     process.env.INTERNAL_SERVICE_KEY = INTERNAL_KEY;
 
     const moduleRef = await Test.createTestingModule({
-      controllers: [CalendarController, MeetingPrepInternalController],
+      controllers: [CalendarController],
       providers: [
         DrizzleService,
         MeetingPrepReportService,
         MeetingPrepService,
         { provide: WebSocketService, useValue: ws },
-        { provide: CommunicationServiceClient, useValue: comms },
         { provide: MeetingBriefingService, useValue: briefing },
         { provide: MeetingPrepFactsService, useValue: { build: jest.fn().mockResolvedValue({}) } },
         {
@@ -177,7 +171,7 @@ runFlow('pre-meeting prep flow (real database)', () => {
     expect(notOwner.status).toBe(404);
   });
 
-  it('prepares now: stores the report, links the meeting, announces it, sends no DM', async () => {
+  it('prepares now: stores the report, links the meeting, announces it', async () => {
     const res = await asOwner(
       request(app.getHttpServer()).post(`/calendar/events/${ids.event}/prep-report`).send({}),
     );
@@ -190,7 +184,6 @@ runFlow('pre-meeting prep flow (real database)', () => {
       answer: null,
       answerSource: null,
     });
-    expect(comms.sendDirectMessageToUser).not.toHaveBeenCalled();
     expect(ws.emitMeetingPrepReady).toHaveBeenLastCalledWith(ids.owner, {
       calendarEventId: ids.event,
       meetingId: ids.meeting,
@@ -213,7 +206,7 @@ runFlow('pre-meeting prep flow (real database)', () => {
     expect(regenerate.body.message).toBe('Prep was just updated. Try again in a minute.');
   });
 
-  it('cron delivery reuses the stored report and records the channel', async () => {
+  it('cron delivery reuses the stored report and sends no DM', async () => {
     const [event] = await drizzle.db
       .select()
       .from(calendarEvents)
@@ -222,25 +215,9 @@ runFlow('pre-meeting prep flow (real database)', () => {
     await meetingPrep.deliverBriefing(event);
 
     expect(briefing.generate).toHaveBeenCalledTimes(1);
-    expect(comms.sendDirectMessageToUser).toHaveBeenCalledWith(
-      { organizationId: ids.org, userId: ids.owner },
-      {
-        userId: ids.owner,
-        text: 'What do you most want out of the Acme renewal call?',
-        reason: 'meeting_prep',
-      },
-      'imessage',
-    );
     const row = await readRow();
-    expect(row.deliveredVia).toBe('imessage');
-    expect(row.deliveredAt).toBeInstanceOf(Date);
-
-    const view = await asOwner(
-      request(app.getHttpServer()).get(`/calendar/events/${ids.event}/prep-report`),
-    );
-    expect(view.status).toBe(200);
-    expect(view.body.report.deliveredVia).toBe('imessage');
-    expect(view.body.report.deliveredAt).toEqual(row.deliveredAt?.toISOString());
+    expect(row.deliveredVia).toBeNull();
+    expect(row.deliveredAt).toBeNull();
 
     const [after] = await drizzle.db
       .select({ briefingSentAt: calendarEvents.briefingSentAt })
@@ -249,56 +226,7 @@ runFlow('pre-meeting prep flow (real database)', () => {
     expect(after.briefingSentAt).toBeInstanceOf(Date);
   });
 
-  it('internal claim endpoint requires the service key and valid input', async () => {
-    const noKey = await request(app.getHttpServer())
-      .post('/internal/prep-reports/claim-answer')
-      .send({});
-    expect(noKey.status).toBe(401);
-
-    const badBody = await request(app.getHttpServer())
-      .post('/internal/prep-reports/claim-answer')
-      .set('x-internal-service-key', INTERNAL_KEY)
-      .send({ organizationId: ids.org, userId: ids.owner, text: 'x', channel: 'slack' });
-    expect(badBody.status).toBe(400);
-  });
-
-  it('claims only a reply from the owner, after delivery, before the meeting ends', async () => {
-    const claim = (userId: string, receivedAt: Date, previousInboundAt?: Date) =>
-      request(app.getHttpServer())
-        .post('/internal/prep-reports/claim-answer')
-        .set('x-internal-service-key', INTERNAL_KEY)
-        .send({
-          organizationId: ids.org,
-          userId,
-          text: 'Agree on the pricing tier',
-          receivedAt: receivedAt.toISOString(),
-          previousInboundAt: previousInboundAt?.toISOString(),
-          channel: 'imessage',
-        });
-
-    expect((await claim(ids.other, new Date())).body).toEqual({ claimed: false });
-    expect((await claim(ids.owner, new Date(Date.now() - 60 * MINUTE_MS))).body).toEqual({
-      claimed: false,
-    });
-    expect((await claim(ids.owner, new Date(Date.now() + 120 * MINUTE_MS))).body).toEqual({
-      claimed: false,
-    });
-
-    // The user already texted something else after the question went out.
-    expect((await claim(ids.owner, new Date(), new Date())).body).toEqual({ claimed: false });
-
-    const claimed = await claim(ids.owner, new Date(), new Date(Date.now() - 60 * MINUTE_MS));
-    expect(claimed.status).toBe(201);
-    expect(claimed.body).toEqual({ claimed: true, meetingTitle: 'Acme renewal' });
-
-    const row = await readRow();
-    expect(row.answer).toBe('Agree on the pricing tier');
-    expect(row.answerSource).toBe('imessage');
-
-    expect((await claim(ids.owner, new Date())).body).toEqual({ claimed: false });
-  });
-
-  it('desktop answer replaces the claimed one; other users cannot answer or read it', async () => {
+  it('saves the desktop answer; other users cannot answer or read it', async () => {
     const other = await asOther(
       request(app.getHttpServer())
         .put(`/calendar/events/${ids.event}/prep-report/answer`)

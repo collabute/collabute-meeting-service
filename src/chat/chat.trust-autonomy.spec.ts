@@ -8,7 +8,7 @@ jest.mock('nanoid', () => ({ nanoid: () => 'mock-nanoid' }));
 
 import { ChatService } from './chat.service';
 import type { AutonomyDecision } from '../common';
-import type { PendingSendSlackMessage } from './pending-action.types';
+import type { PendingCreateEmail } from './pending-action.types';
 
 const userContext = {
   userId: 'user-1',
@@ -40,14 +40,15 @@ const highTrustDecision: AutonomyDecision = {
   },
 };
 
-const pendingSlack: PendingSendSlackMessage = {
-  action: 'send_slack_message',
+const pendingEmail: PendingCreateEmail = {
+  action: 'create_email',
   userId: userContext.userId,
   organizationId: userContext.organizationId,
   createdAt: '2026-05-16T12:00:00.000Z',
   payload: {
-    channelId: 'C123',
-    text: 'Private Slack message',
+    to: ['someone@example.com'],
+    subject: 'Private subject',
+    body: 'Private email body',
   },
 };
 
@@ -61,14 +62,14 @@ describe('ChatService trust autonomy helpers', () => {
     return harness;
   }
 
-  it('records external Slack outcomes without message content', async () => {
+  it('records external email outcomes without message content', async () => {
     const harness = createHarness(highTrustDecision);
 
     await harness.recordTrustOutcomeForPending(
       userContext,
-      pendingSlack,
+      pendingEmail,
       'dismissed',
-      { text: 'Edited private Slack text' },
+      { body: 'Edited private email body' },
       false,
     );
 
@@ -76,11 +77,11 @@ describe('ChatService trust autonomy helpers', () => {
       userId: 'user-1',
       organizationId: 'org-1',
       outcome: 'dismissed',
-      actionKind: 'slack.send_message',
+      actionKind: 'email.create_draft',
       surface: 'meeting_chat',
       toolRisk: 'mutate_external',
-      provider: 'slack',
-      targetType: 'slack_message',
+      provider: 'gmail',
+      targetType: 'email',
       autoExecuted: false,
       metadata: {
         modificationCount: 1,
@@ -95,11 +96,11 @@ describe('ChatService trust autonomy helpers', () => {
 
     await harness.finalizeConfirmedPendingAction(
       userContext,
-      pendingSlack,
-      { text: undefined },
+      pendingEmail,
+      { body: undefined },
       false,
       undefined,
-      { type: 'slack_message_sent', action: 'send' },
+      { type: 'email_created' },
     );
 
     expect(harness.gatewayMemory.recordTrustOutcome).toHaveBeenCalledWith(
@@ -115,11 +116,11 @@ describe('ChatService trust autonomy helpers', () => {
 
     await harness.finalizeConfirmedPendingAction(
       userContext,
-      pendingSlack,
-      { text: 'Edited private Slack text' },
+      pendingEmail,
+      { body: 'Edited private email body' },
       false,
       undefined,
-      { type: 'slack_message_sent', action: 'send' },
+      { type: 'email_created' },
     );
 
     expect(harness.gatewayMemory.recordTrustOutcome).toHaveBeenCalledWith(

@@ -122,7 +122,6 @@ const member: UserContext = {
 };
 
 const fullSettings = {
-  hasSlackConnected: true,
   hasVercelConnected: true,
   hasPosthogConnected: true,
   posthogProjectId: '42',
@@ -139,7 +138,6 @@ const fullSettings = {
 } as unknown as OrganizationToolSettings;
 
 const bareSettings = {
-  hasSlackConnected: false,
   hasVercelConnected: false,
   hasPosthogConnected: false,
   hasNotionConnected: false,
@@ -383,7 +381,6 @@ describe('ChatService model-facing surface', () => {
             unattended: false,
             browser: null,
             mac: null,
-            slackConnected: true,
             vercelConnected: true,
             posthogConnected: true,
             posthogProjectName: 'Web',
@@ -453,12 +450,15 @@ describe('ChatService model-facing surface', () => {
   });
 
   describe('capability index', () => {
-    const domains = Object.keys(TOOL_GROUPS) as ChatIntent[];
+    // Slack has no tools, so it is never a capability domain.
+    const domains = (Object.keys(TOOL_GROUPS) as ChatIntent[]).filter(
+      (domain) => TOOL_GROUPS[domain].length > 0,
+    );
     it.each([false, true])('coreRoute=%s', (coreRoute) => {
       const service = makeService();
       expect(service.buildCapabilityIndex(domains, coreRoute)).toMatchSnapshot();
       expect(
-        service.buildCapabilityIndex(['slack', 'vercel', 'general'], coreRoute),
+        service.buildCapabilityIndex(['vercel', 'general'], coreRoute),
       ).toMatchSnapshot();
     });
   });

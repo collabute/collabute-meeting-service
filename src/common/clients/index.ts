@@ -1,4 +1,3 @@
-export * from './communication-service.client';
 export * from './gateway-memory.client';
 export * from './gateway-schedule.client';
 export * from './participant-context.client';

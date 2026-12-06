@@ -5,10 +5,6 @@ import {
   meetingDetectedActions,
   type DetectedActionResultJson,
 } from '../../database/schema/meeting-detected-actions';
-import {
-  CommunicationServiceClient,
-  type ServiceCallContext,
-} from '../../common/clients/communication-service.client';
 import { InboxClient } from '../../common/clients/inbox.client';
 import { GatewayScheduleClient } from '../../common/clients/gateway-schedule.client';
 import { CalendarSyncService } from '../../calendar/calendar-sync.service';
@@ -16,11 +12,6 @@ import { RedisService } from '../../redis';
 import { MeetingAccessService, type MeetingViewerContext } from './meeting-access.service';
 import { toWireDetectedAction } from '../lib/detected-action.mapper';
 import { filedIssueFromConnectorResult } from '../lib/filed-issue';
-import {
-  resolveMessageTarget,
-  slackChannelMessageUrl,
-  type MessageDirectory,
-} from '../lib/message-target';
 import type { RequestUser } from '../../common';
 import type { DetectedAction, DetectedActionDispatchResponse } from '../lib/detected-action.types';
 
@@ -30,8 +21,12 @@ import type { DetectedAction, DetectedActionDispatchResponse } from '../lib/dete
  */
 const CLAIM_TTL_MS = 2 * 60 * 1000;
 
-/** Slack lists up to 500 people per call; enough to find a teammate by name. */
-const DIRECTORY_LOOKUP_LIMIT = 500;
+/**
+ * Messages went out through Slack via the retired communication service.
+ * Older SEND_MESSAGE suggestions stay on the meeting but can't be run.
+ */
+const SEND_MESSAGE_UNAVAILABLE =
+  "Sending messages from a meeting isn't available anymore. Ask Flow to draft it instead.";
 
 /** The response for the caller, and what to keep on the row for the meeting trail. */
 interface DispatchOutcome {
@@ -120,7 +115,6 @@ export class ActionDispatcherService {
 
   constructor(
     private readonly drizzle: DrizzleService,
-    private readonly commClient: CommunicationServiceClient,
     private readonly inboxClient: InboxClient,
     private readonly scheduleClient: GatewayScheduleClient,
     private readonly calendarService: CalendarSyncService,
@@ -373,7 +367,7 @@ export class ActionDispatcherService {
       case 'CREATE_TASK':
         return this.handOffTask(action, meetingId, user);
       case 'SEND_MESSAGE':
-        return this.sendMessage(action, user);
+        return pending(SEND_MESSAGE_UNAVAILABLE);
       case 'LOG_DECISION':
       case 'SAVE_NOTE':
         return this.saveNote(action, meetingId, user);
@@ -488,56 +482,6 @@ export class ActionDispatcherService {
         `Could not record the Flow handoff for ${action.id}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-  }
-
-  private async sendMessage(action: DetectedAction, user: RequestUser): Promise<DispatchOutcome> {
-    const ctx: ServiceCallContext = {
-      organizationId: user.organizationId,
-      userId: user.id,
-    };
-    const request = {
-      channel: action.proposal.channel,
-      recipientName: action.proposal.recipientName,
-    };
-    const resolution = resolveMessageTarget(request, await this.loadDirectory(ctx, request));
-    if ('error' in resolution) return pending(resolution.error);
-
-    const { target } = resolution;
-    const text = action.proposal.body?.trim() || action.proposal.title;
-
-    const sent = await this.commClient.sendMessage(ctx, target.id, text);
-    if (!sent.success || !sent.messageTs) {
-      return pending(sent.error ?? 'Slack did not accept the message');
-    }
-    // A message to a person lands in a DM, whose id Slack reports back.
-    const channelId = sent.channelId || target.id;
-    const messageUrl = sent.permalink ?? slackChannelMessageUrl(channelId, sent.messageTs);
-    return executed(
-      { messageUrl: messageUrl ?? undefined, messageTarget: target.label },
-      {
-        channel: 'slack',
-        channelId,
-        messageTs: sent.messageTs,
-        messageUrl,
-        messageTarget: target.label,
-      },
-    );
-  }
-
-  /** Only fetches the lists the request needs. A disconnected platform lists nothing. */
-  private async loadDirectory(
-    ctx: ServiceCallContext,
-    request: { channel?: string | null; recipientName?: string | null },
-  ): Promise<MessageDirectory> {
-    const wantsChannel = Boolean(request.channel?.trim());
-    const [slackChannels, slackUsers] = await Promise.all([
-      wantsChannel ? this.commClient.listChannels(ctx, true) : null,
-      wantsChannel ? null : this.commClient.listUsers(ctx, DIRECTORY_LOOKUP_LIMIT),
-    ]);
-    return {
-      slackChannels: slackChannels?.channels ?? [],
-      slackUsers: slackUsers?.users ?? [],
-    };
   }
 
   private async saveNote(

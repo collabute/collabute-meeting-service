@@ -14,7 +14,6 @@ import { InngestModule } from '../inngest/inngest.module';
 import { TranscriptionModule } from '../transcription/transcription.module';
 import { AiModule } from '../ai';
 import { WebSocketModule } from '../websocket/websocket.module';
-import { CommunicationServiceClient } from '../common/clients/communication-service.client';
 import { InboxClient } from '../common/clients/inbox.client';
 import { GatewayScheduleClient } from '../common/clients/gateway-schedule.client';
 import { AudioModule } from '../audio/audio.module';
@@ -48,7 +47,6 @@ import { ActionDetectionModule } from '../action-detection/action-detection.modu
     QualityAnalyzerService,
     ShareGeneratorService,
     ShareLinkService,
-    CommunicationServiceClient,
     InboxClient,
     GatewayScheduleClient,
   ],

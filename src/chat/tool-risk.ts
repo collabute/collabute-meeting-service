@@ -45,10 +45,6 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   prepareRescheduleBooking: 'mutate_external',
   confirmAction: 'mutate_internal',
 
-  // Slack (mutation — gated by prepare+confirm)
-  prepareSendSlackMessage: 'mutate_external',
-  sendSlackMessage: 'mutate_external', // Legacy direct tool — should NOT appear in tool plans
-
   // Vercel (read-only)
   listVercelTeams: 'read',
   listVercelProjects: 'read',

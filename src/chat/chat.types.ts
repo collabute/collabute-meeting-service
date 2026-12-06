@@ -301,7 +301,8 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'confirmAction',
   ],
   task: ['prepareImplementTask', 'prepareCreateSchedule', 'confirmAction'],
-  slack: ['prepareSendSlackMessage', 'confirmAction'],
+  // Flow has no Slack tools; Slack returns later as an MCP connector.
+  slack: [],
   vercel: [
     'listVercelTeams',
     'listVercelProjects',

@@ -18,7 +18,6 @@ const baseUser = (
 const baseSettings = (
   overrides: Partial<OrganizationToolSettings> = {},
 ): OrganizationToolSettings => ({
-  hasSlackConnected: true,
   hasVercelConnected: true,
   hasPosthogConnected: true,
   hasNotionConnected: true,
@@ -28,37 +27,6 @@ const baseSettings = (
 });
 
 describe('authorizeToolAccess', () => {
-  it('denies Slack mutation when integration write permission is missing', () => {
-    const result = authorizeToolAccess(
-      'prepareSendSlackMessage',
-      baseUser({ permissions: [Permission.INTEGRATION_VIEW] }),
-      baseSettings(),
-    );
-
-    expect(result.allowed).toBe(false);
-    expect(result.reason).toMatch(/send Slack messages/i);
-  });
-
-  it('allows Slack mutation when integration configure permission is present', () => {
-    const result = authorizeToolAccess(
-      'prepareSendSlackMessage',
-      baseUser({ permissions: [Permission.INTEGRATION_CONFIGURE] }),
-      baseSettings(),
-    );
-
-    expect(result.allowed).toBe(true);
-  });
-
-  it('allows Slack mutations when Slack is disconnected so prepare tools can return connect prompts', () => {
-    const result = authorizeToolAccess(
-      'prepareSendSlackMessage',
-      baseUser({ permissions: [Permission.INTEGRATION_CONFIGURE] }),
-      baseSettings({ hasSlackConnected: false }),
-    );
-
-    expect(result.allowed).toBe(true);
-  });
-
   it('gates coding-agent work on task write permission', () => {
     expect(
       authorizeToolAccess(
@@ -134,7 +102,6 @@ describe('authorizeToolAccess', () => {
         toolName,
         baseUser(),
         baseSettings({
-          hasSlackConnected: false,
           hasVercelConnected: false,
           hasPosthogConnected: false,
           hasNotionConnected: false,
@@ -150,7 +117,6 @@ describe('authorizeToolAccess', () => {
       'notifyUser',
       baseUser({ permissions: [Permission.MEETING_VIEW] }),
       baseSettings({
-        hasSlackConnected: false,
         hasVercelConnected: false,
         hasPosthogConnected: false,
         hasNotionConnected: false,
@@ -175,7 +141,7 @@ describe('authorizeToolAccess', () => {
     const result = authorizeToolAccess(
       'confirmAction',
       baseUser({ permissions: [Permission.TASK_CREATE] }),
-      baseSettings({ hasSlackConnected: false }),
+      baseSettings({ hasNotionConnected: false }),
     );
 
     expect(result.allowed).toBe(true);
@@ -227,7 +193,6 @@ describe('authorizeToolAccess', () => {
           'confirmAction',
           member,
           baseSettings({
-            hasSlackConnected: false,
             hasNotionConnected: false,
             connectorTools: linearTools,
           }),
@@ -278,7 +243,7 @@ describe('authorizeToolAccess', () => {
 
   it('filters unauthorized tools out of the exposed tool list', () => {
     const toolNames = filterAuthorizedToolNames(
-      ['prepareImplementTask', 'prepareSendSlackMessage', 'listVercelDeployments'],
+      ['prepareImplementTask', 'listVercelDeployments'],
       baseUser({ permissions: [Permission.TASK_CREATE] }),
       baseSettings({ hasVercelConnected: false }),
     );
@@ -291,7 +256,6 @@ describe('authorizeToolAccess', () => {
       ['listVercelDeployments', 'posthogAskAnalytics'],
       baseUser({ permissions: [Permission.INTEGRATION_VIEW] }),
       baseSettings({
-        hasSlackConnected: false,
         hasVercelConnected: false,
         hasPosthogConnected: false,
       }),

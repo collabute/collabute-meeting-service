@@ -64,7 +64,6 @@ export const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([
   'prepareBookMeeting',
   'prepareCancelBooking',
   'prepareRescheduleBooking',
-  'prepareSendSlackMessage',
   'prepareCreateNotionPage',
   'prepareUpdateNotionPage',
   'prepareCompanyBrainIngestion',
@@ -190,7 +189,6 @@ export async function inferIntentFromMessage(
   if (signals.hasNotion) addCandidate('notion');
   if (signals.hasCalendar) addCandidate('calendar');
   if (signals.hasTask || signals.hasCodeWork) addCandidate('task');
-  if (signals.hasSlack) addCandidate('slack');
   if (signals.hasInsights) addCandidate('insights');
   if (signals.hasMeeting) addCandidate('meeting');
   // Last, so a named domain stays the fallback primary: "PDF of the pricing
@@ -343,7 +341,6 @@ Rules:
   - calendar: Schedule, meetings today, upcoming events, free time, creating/changing calendar events, Calendly/Cal.com scheduling links and bookings
   - meeting: Meeting notes, transcripts, summaries, what was discussed, company-brain imports/search
   - task: Explicit tasks, todos, Linear issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign/implement tasks, fix code, add CI/typecheck, refactor, ship a change, or open a PR. Do NOT use task for broad org/workplace catch-up questions.
-  - slack: Slack messages, channels, conversations
   - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
   - posthog: Product analytics, funnels, dashboards, insights, HogQL, web analytics, error tracking, LLM costs in PostHog
   - notion: Notion pages, docs, wikis, Notion databases; reading, creating, or updating Notion content
@@ -387,7 +384,6 @@ Respond with ONLY valid JSON:`;
       'calendar',
       'meeting',
       'task',
-      'slack',
       'vercel',
       'github',
       'posthog',
@@ -482,7 +478,6 @@ export function getToolsForCandidateIntents(
  * - calendar: 2 tools
  * - meeting: 4 tools
  * - task: task/list/create/update flows
- * - slack: 8 tools
  * - insights: 6 tools
  * - general: all available tools
  */
@@ -889,9 +884,6 @@ export function getMentionedIntents(mentions: IntegrationMentionProvider[]): Cha
         break;
       case 'linear':
         add('task');
-        break;
-      case 'slack':
-        add('slack');
         break;
       case 'vercel':
         add('vercel');

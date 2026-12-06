@@ -176,25 +176,6 @@ export function buildScopePatchFromToolResult(
     return { meeting: extractMeetingScope(result.meeting) };
   }
 
-  if (resultType === 'slack_message_preview') {
-    const message = asRecord(result.message);
-    return {
-      slack: {
-        channelId: safeString(message?.channelId) ?? safeString(result.channelId) ?? undefined,
-        threadTs: safeString(message?.threadTs) ?? undefined,
-      },
-    };
-  }
-
-  if (resultType === 'slack_message_sent' || resultType === 'slack_send_message') {
-    return {
-      slack: {
-        channelId: safeString(result.channelId) ?? undefined,
-        threadTs: safeString(result.messageTs) ?? undefined,
-      },
-    };
-  }
-
   if (resultType === 'vercel_project_selection') {
     const selectionKind = safeString(result.selectionKind);
     const project = asRecord(result.project);

@@ -1,6 +1,5 @@
 import {
   buildScheduledRunPrompt,
-  formatScheduleRunImessage,
   splitScheduleReport,
 } from './schedule.workflow';
 import { checkForInjection } from '../../chat/injection-guard';
@@ -68,16 +67,6 @@ describe('buildScheduledRunPrompt', () => {
 
     expect(prompt).toContain('for the person who set it up');
     expect(prompt).toContain('UTC');
-  });
-});
-
-describe('formatScheduleRunImessage', () => {
-  it('prefixes schedule name and truncates long reports', () => {
-    const report = 'x'.repeat(2000);
-    const text = formatScheduleRunImessage('Weekly digest', report);
-
-    expect(text.startsWith('📋 Weekly digest\n\n')).toBe(true);
-    expect(text.length).toBeLessThanOrEqual('📋 Weekly digest\n\n'.length + 1500);
   });
 });
 

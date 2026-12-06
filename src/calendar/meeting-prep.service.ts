@@ -15,7 +15,7 @@ import {
   users,
   type CalendarEvent,
 } from '../database';
-import { CommunicationServiceClient, ParticipantContextClient } from '../common';
+import { ParticipantContextClient } from '../common';
 import {
   MeetingBriefingService,
   MeetingPrepFactsService,
@@ -36,14 +36,10 @@ interface OwnerScope {
   userId: string;
 }
 
-export type ClaimChatAnswerResult =
-  | { claimed: false }
-  | { claimed: true; meetingTitle: string };
-
 /**
- * Owns the pre-meeting prep lifecycle: generating and storing the report,
- * delivering the short DM once, on-demand "Prepare now", and answers to the
- * prep question from desktop or chat.
+ * Owns the pre-meeting prep lifecycle: generating and storing the report
+ * (shown in the app), on-demand "Prepare now", and answers to the prep
+ * question from desktop.
  */
 @Injectable()
 export class MeetingPrepService {
@@ -54,7 +50,6 @@ export class MeetingPrepService {
     private readonly drizzle: DrizzleService,
     private readonly wsService: WebSocketService,
     private readonly participantContext: ParticipantContextClient,
-    private readonly commsClient: CommunicationServiceClient,
     private readonly briefingService: MeetingBriefingService,
     private readonly prepFacts: MeetingPrepFactsService,
     private readonly prepReports: MeetingPrepReportService,
@@ -62,8 +57,8 @@ export class MeetingPrepService {
 
   /**
    * Cron path. Reuses a report the user already prepared, otherwise generates
-   * one, then DMs the short text. `briefingSentAt` is set only once a report
-   * exists, so a model failure leaves the event eligible for the next run.
+   * one; the app shows it. `briefingSentAt` is set only once a report exists,
+   * so a model failure leaves the event eligible for the next run.
    */
   async deliverBriefing(event: CalendarEvent): Promise<void> {
     if (!event.organizationId || event.briefingSentAt) {
@@ -82,38 +77,10 @@ export class MeetingPrepService {
       return;
     }
 
-    if (report.mode === 'question' && report.answer) {
-      // Answered on desktop after "Prepare now": asking again would be noise,
-      // and a reply could be claimed by another meeting's open question.
-      this.logger.debug(`Prep question for event ${event.id} already answered; skipping DM`);
-      await this.markBriefingSent(event.id);
-      return;
-    }
-
-    const platform = await this.commsClient.pickDeliveryPlatform(scope);
-    if (!platform) {
-      this.logger.debug(
-        `No connected DM platform for org ${event.organizationId}; prep note saved without a DM`,
-      );
-    } else {
-      const delivery = await this.commsClient.sendDirectMessageToUser(
-        scope,
-        { userId: event.userId, text: report.imessage, reason: 'meeting_prep' },
-        platform,
-      );
-      this.logger.debug(
-        `Prep DM for event ${event.id} via ${platform}: delivered=${delivery.delivered}` +
-          (delivery.reason ? ` (${delivery.reason})` : ''),
-      );
-      if (delivery.delivered) {
-        await this.prepReports.markDelivered(report.id, platform);
-      }
-    }
-
     await this.markBriefingSent(event.id);
   }
 
-  /** "Prepare now" from desktop. Never sends a DM; the cron delivers it on time. */
+  /** "Prepare now" from desktop. */
   async prepareNow(
     scope: OwnerScope & { calendarEventId: string; regenerate: boolean },
   ): Promise<MeetingPrepReportView> {
@@ -175,25 +142,6 @@ export class MeetingPrepService {
     }
     this.emitReady(scope.userId, report);
     return report;
-  }
-
-  async claimChatAnswer(
-    scope: OwnerScope & {
-      text: string;
-      receivedAt: Date;
-      previousInboundAt?: Date;
-      channel: 'imessage';
-    },
-  ): Promise<ClaimChatAnswerResult> {
-    const claimed = await this.prepReports.claimAnswer({
-      ...scope,
-      text: scope.text.slice(0, MAX_ANSWER_LENGTH),
-    });
-    if (!claimed) {
-      return { claimed: false };
-    }
-    this.emitReady(claimed.userId, claimed.report);
-    return { claimed: true, meetingTitle: claimed.meetingTitle };
   }
 
   /** Best-effort: a lookup failure must never block the meeting reminder. */

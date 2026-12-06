@@ -396,7 +396,6 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
     'gmailService',
     'meetingsService',
     'transcriptStore',
-    'communicationService',
     'vercelMcp',
     'clientToolBridge',
     'artifactGeneration',
@@ -413,9 +412,6 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
   // Connection checks that would reach other services. They are module
   // functions (chat-connections.ts) that call these clients, so the clients
   // answer: nothing connected.
-  service.communicationService = stub('communicationService', {
-    getConnectionStatus: resolved({ isConnected: false }),
-  });
   service.vercelMcp = stub('vercelMcp', {
     getConnectionStatus: resolved({ isConnected: false }),
   });
