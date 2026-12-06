@@ -32,7 +32,6 @@ import { sanitizeUnknownForPrompt } from './chat-sanitize';
 import {
   executePrepareConnectorToolCall,
   sanitizeConnectorPreviewArgumentsForModel,
-  executePrepareSendSlackMessage,
   executePrepareCreateNotionPage,
   executePrepareUpdateNotionPage,
   connectorPreviewRecord,
@@ -647,7 +646,7 @@ export function buildTools(
 
     prepareCreateSchedule: {
       description:
-        'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. If the user is chatting about an existing routine, pass its scheduleId so the preview edits that routine instead of creating a duplicate. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead. Ask where to deliver results (inbox, email, and/or iMessage). Set delivery.email=true when the user wants email, delivery.imessage=true only when the user wants iMessage and has Sidekick iMessage connected. A custom icon is generated asynchronously after confirm.',
+        'Prepare a one-shot or recurring schedule/automation for confirmation. Use when the user asks to run something later, every Monday, follow up on a cadence, or set a timed reminder/report. If the user is chatting about an existing routine, pass its scheduleId so the preview edits that routine instead of creating a duplicate. For a pure calendar invite ("schedule a call Friday 2pm"), prefer prepareCreateCalendarEvent instead. Ask where to deliver results (inbox and/or email). Set delivery.email=true when the user wants email. A custom icon is generated asynchronously after confirm.',
       inputSchema: z.object({
         kind: z.enum(['ONE_SHOT', 'RECURRING']).describe('ONE_SHOT timed run or RECURRING cadence'),
         name: z.string().min(1).max(200).describe('Short schedule name'),
@@ -694,15 +693,10 @@ export function buildTools(
           .object({
             inbox: z.boolean().optional(),
             email: z.boolean().optional(),
-            slack: z.boolean().optional(),
-            imessage: z
-              .boolean()
-              .optional()
-              .describe('Deliver run results via Sidekick iMessage when the user is connected'),
           })
           .optional()
           .describe(
-            'Delivery channels. Default { inbox: true }. Set email:true and/or imessage:true when the user wants those channels.',
+            'Delivery channels. Default { inbox: true }. Set email:true when the user wants email.',
           ),
       }),
       execute: wrapWithSpan('prepareCreateSchedule', (args: unknown) =>
@@ -891,19 +885,6 @@ export function buildTools(
       ),
     },
 
-    prepareSendSlackMessage: {
-      description:
-        'Prepare a Slack message for sending. Returns a preview for user confirmation. Use when the user explicitly asks to send a message or reply in Slack. Do NOT execute directly.',
-      inputSchema: z.object({
-        channelId: z.string().describe('Slack channel ID to send to'),
-        text: z.string().min(1).max(4000).describe('Message text to send'),
-        threadTs: z.string().optional().describe('Optional: thread timestamp to reply to'),
-      }),
-      execute: wrapWithSpan('prepareSendSlackMessage', (args: unknown) =>
-        executePrepareSendSlackMessage(svc, userContext, args as Record<string, unknown>),
-      ),
-    },
-
     confirmAction: {
       description:
         'Execute a previously prepared action after user confirmation. ONLY call when user explicitly confirms (e.g., "yes", "confirm", "create it", "send it"). Never call without the user saying they want to proceed.',
@@ -921,10 +902,6 @@ export function buildTools(
         svc.executeConfirmAction(userContext, args as Record<string, unknown>),
       ),
     },
-
-    // ========================================================================
-    // Slack Tools
-    // ========================================================================
 
     // ========================================================================
     // Vercel Ops Tools (Read-only in V1)

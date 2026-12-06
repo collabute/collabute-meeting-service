@@ -10,7 +10,6 @@ jest.mock('../gmail', () => ({ GmailService: class {} }));
 jest.mock('../meetings', () => ({ MeetingsService: class {} }));
 jest.mock('../redis', () => ({ RedisService: class {} }));
 jest.mock('../common', () => ({
-  CommunicationServiceClient: class {},
   GatewayMemoryClient: class {},
   McpToolBridgeClient: class {},
   VercelMcpClient: class {},

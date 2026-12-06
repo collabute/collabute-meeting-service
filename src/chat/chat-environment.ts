@@ -26,7 +26,6 @@ export interface ChatEnvironmentFacts {
     agents: ReadonlyArray<{ label: string; signedIn: boolean }>;
     projects: readonly string[];
   } | null;
-  slackConnected: boolean;
   vercelConnected: boolean;
   posthogConnected: boolean;
   posthogProjectName?: string | null;
@@ -105,8 +104,6 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
   if (hasPrefix('linear_') || hasPrefix('prepare_linear_')) {
     connected.push('Linear (issues, projects, comments)');
   } else notConnected.push('Linear');
-  if (facts.slackConnected) connected.push('Slack (send a message only)');
-  else notConnected.push('Slack');
   if (facts.vercelConnected) connected.push('Vercel');
   else notConnected.push('Vercel');
   if (facts.posthogConnected) {
@@ -129,7 +126,7 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
     lines.push('- GitHub: its tools say whether the user has connected it.');
   }
   lines.push(
-    `- Slack can never be read or searched from here, connected or not: only a message can be sent. When asked to check, read or search Slack, say so in one sentence straight away, with no tool call and no search for a Slack tool${
+    `- Slack can never be read, searched or messaged from here. When asked to check, read, search or message Slack, say so in one sentence straight away, with no tool call and no search for a Slack tool${
       facts.unattended ? '.' : ', and offer to work from messages they paste.'
     }`,
     '- Meetings recorded in Collabute, the calendar and the company brain are always reachable through their tools; a tool says so when a calendar or app still needs connecting.',

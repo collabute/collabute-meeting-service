@@ -106,8 +106,6 @@ export function getTrustActionKind(pending: PendingAction): string {
       return `booking.${(pending as PendingBookingAction).payload.kind}`;
     case 'create_email':
       return 'email.create_draft';
-    case 'send_slack_message':
-      return 'slack.send_message';
     case 'connector_tool_call':
       return pending.payload.mcpName;
     case 'create_notion_page':
@@ -151,8 +149,6 @@ export function getTrustProvider(pending: PendingAction): string {
       return pending.payload.provider;
     case 'create_email':
       return 'gmail';
-    case 'send_slack_message':
-      return 'slack';
     case 'connector_tool_call':
       return pending.payload.providerId;
     case 'create_notion_page':
@@ -201,8 +197,6 @@ export function getTrustTargetType(pending: PendingAction): string {
       return pending.payload.kind === 'create_scheduling_link' ? 'scheduling_link' : 'booking';
     case 'create_email':
       return 'email';
-    case 'send_slack_message':
-      return 'slack_message';
     case 'connector_tool_call':
       return 'connector_action';
     case 'create_notion_page':

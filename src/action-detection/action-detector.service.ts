@@ -32,7 +32,6 @@ const KIND = [
   'CREATE_TASK',
   'LOG_DECISION',
   'SAVE_NOTE',
-  'SEND_MESSAGE',
   'ASK_AI',
   'CREATE_CALENDAR_EVENT',
   'CREATE_SCHEDULE',
@@ -142,7 +141,7 @@ const TAXONOMY = `INTENT -> KIND -> ROUTING:
 - COMMITMENT (a promise/action item: "I'll send X by Friday") -> CREATE_TASK -> DIRECT
 - DECISION (a firm call: "we're going with X, that's final") -> LOG_DECISION -> DIRECT
 - OPEN_QUESTION (unresolved/blocker: "we still don't know the budget") -> ASK_AI -> CHAT
-- FOLLOW_UP (loop someone in: "let's tell Priya") -> SEND_MESSAGE -> DIRECT
+- FOLLOW_UP (loop someone in: "let's tell Priya") -> ASK_AI -> CHAT
 - REFERENCE (a fact worth keeping: "the cap is 100 req/s") -> SAVE_NOTE -> DIRECT
 - SCHEDULE (timed calendar or recurring automation: "let's set up a call Friday", "follow up every Monday") -> CREATE_CALENDAR_EVENT or CREATE_SCHEDULE -> DIRECT
 

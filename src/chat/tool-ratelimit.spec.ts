@@ -39,7 +39,7 @@ describe('checkToolRateLimit', () => {
 
   it('blocks configured tools over the limit with retryAfter', async () => {
     const result = await checkToolRateLimit(
-      'sendSlackMessage',
+      'createNotionPage',
       'user_1',
       {
         isAvailable: () => true,

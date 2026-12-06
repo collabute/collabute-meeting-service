@@ -27,7 +27,6 @@ import { RedisService } from '../redis';
 import { TranscriptStoreService } from '../transcript-store';
 import { MeetingPrepReportService } from '../briefing';
 import {
-  CommunicationServiceClient,
   GatewayMemoryClient,
   GatewayScheduleClient,
   McpToolBridgeClient,
@@ -138,10 +137,8 @@ import {
 } from './chat-sanitize';
 import { toValidDate } from './chat-record-utils';
 import {
-  checkSlackConnection,
   checkVercelConnection,
   checkOutlookCalendarConnection,
-  formatSlackConnectionError,
 } from './chat-connections';
 import { isVercelBillingChatEnabled } from './chat-vercel-tools';
 import { isProductInsightsChatEnabled } from './chat-product-insights-tools';
@@ -168,7 +165,6 @@ import {
 } from './chat-calendar-actions';
 import {
   sanitizeConnectorPreviewArgumentsForModel,
-  buildTaskServiceHeaders,
   resolveTaskId,
   executePrepareImplementTask,
 } from './chat-prepare-actions';
@@ -301,7 +297,6 @@ const AUTO_EXPAND_RESULT_TYPES = new Set<string>([
   'booking_action_preview',
   'schedule_preview',
   'email_preview',
-  'slack_message_preview',
   'connector_action_preview',
   'disambiguation_prompt',
   'company_brain_preview',
@@ -318,7 +313,6 @@ const AUTO_EXPAND_TOOL_NAMES = new Set<string>([
   'prepareCancelBooking',
   'prepareRescheduleBooking',
   'prepareCreateEmail',
-  'prepareSendSlackMessage',
   'prepareCompanyBrainIngestion',
   'prepareCompanyBrainCorrection',
   'prepareCompanyBrainRemoval',
@@ -341,7 +335,6 @@ export class ChatService {
     readonly fileProcessing: FileProcessingService,
     readonly redis: RedisService,
     readonly transcriptStore: TranscriptStoreService,
-    readonly communicationService: CommunicationServiceClient,
     readonly gatewayMemory: GatewayMemoryClient,
     readonly scheduleClient: GatewayScheduleClient,
     readonly vercelMcp: VercelMcpClient,
@@ -392,9 +385,8 @@ export class ChatService {
   async resolveOrganizationToolSettings(
     userContext: UserContext,
   ): Promise<OrganizationToolSettings> {
-    const [slack, vercel, posthog, notion, bookingConnections, connectorTools, memoryTools] =
+    const [vercel, posthog, notion, bookingConnections, connectorTools, memoryTools] =
       await Promise.all([
-        checkSlackConnection(this, userContext.organizationId),
         checkVercelConnection(this, userContext.organizationId),
         this.mcpToolBridge.getPosthogStatus(userContext.organizationId),
         // Notion is a per-user connection, not org-wide.
@@ -410,7 +402,6 @@ export class ChatService {
       ]);
 
     return {
-      hasSlackConnected: slack.isConnected,
       hasVercelConnected: vercel.isConnected,
       hasPosthogConnected: posthog.isConnected,
       posthogOrganizationId: posthog.organizationId,
@@ -1125,7 +1116,6 @@ export class ChatService {
             : replayOptions?.backgroundJobId || !this.macAgentJobs
               ? undefined
               : null,
-          slackConnected: authorizationSettings.hasSlackConnected,
           vercelConnected: authorizationSettings.hasVercelConnected,
           posthogConnected: authorizationSettings.hasPosthogConnected,
           posthogProjectName: authorizationSettings.posthogProjectName,
@@ -2704,19 +2694,10 @@ export class ChatService {
     return prepareChromeClick(this, userContext, click, options);
   }
 
-  buildTaskServiceHeaders(context: {
-    organizationId: string;
-    permissions?: string[];
-    role?: string;
-    userId: string;
-  }): Record<string, string> {
-    return buildTaskServiceHeaders(context);
-  }
-
   resolveTaskId(
     userContext: UserContext,
     taskIdentifier: string,
-  ): Promise<{ taskId: string; taskKey?: string } | null> {
+  ): Promise<{ taskId: string; taskKey?: string; title?: string } | null> {
     return resolveTaskId(this, userContext, taskIdentifier);
   }
 
@@ -3007,9 +2988,6 @@ export class ChatService {
     return checkOutlookCalendarConnection(this, userId);
   }
 
-  formatSlackConnectionError(error: string): string {
-    return formatSlackConnectionError(error);
-  }
 
   private buildRetrySystemNote(unavailableToolName: string): string {
     return buildRetrySystemNote(unavailableToolName);

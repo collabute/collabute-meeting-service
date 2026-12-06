@@ -8,12 +8,10 @@ import { CalendarSyncService } from './calendar-sync.service';
 import { CalendarNotificationService } from './calendar-notification.service';
 import { CalendarAvatarService } from './calendar-avatar.service';
 import { MeetingPrepService } from './meeting-prep.service';
-import { MeetingPrepInternalController } from './meeting-prep.internal.controller';
 import {
   GatewayMemoryClient,
   InboxClient,
   ParticipantContextClient,
-  CommunicationServiceClient,
 } from '../common';
 import { BriefingModule } from '../briefing';
 import { CalendarEventTombstoneRepository } from './calendar-event-tombstone.repository';
@@ -37,7 +35,7 @@ import { BookingWebhookController } from './bookings/booking-webhook.controller'
     BriefingModule,
     forwardRef(() => WebSocketModule),
   ],
-  controllers: [CalendarController, MeetingPrepInternalController, BookingWebhookController],
+  controllers: [CalendarController, BookingWebhookController],
   providers: [
     CalendarSyncService,
     CalendarNotificationService,
@@ -55,7 +53,6 @@ import { BookingWebhookController } from './bookings/booking-webhook.controller'
     GatewayMemoryClient,
     InboxClient,
     ParticipantContextClient,
-    CommunicationServiceClient,
   ],
   exports: [
     CalendarSyncService,

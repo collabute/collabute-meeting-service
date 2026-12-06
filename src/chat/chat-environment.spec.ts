@@ -3,7 +3,6 @@ import { buildChatEnvironmentSection, type ChatEnvironmentFacts } from './chat-e
 const facts = (overrides: Partial<ChatEnvironmentFacts> = {}): ChatEnvironmentFacts => ({
   toolNames: [],
   browser: null,
-  slackConnected: false,
   vercelConnected: false,
   posthogConnected: false,
   notionConnected: false,
@@ -16,7 +15,6 @@ describe('buildChatEnvironmentSection', () => {
     const section = buildChatEnvironmentSection(
       facts({
         toolNames: ['linear_list_issues'],
-        slackConnected: true,
         posthogConnected: true,
         posthogProjectName: 'Web',
         bookingProviders: ['calendly'],
@@ -24,7 +22,7 @@ describe('buildChatEnvironmentSection', () => {
     );
 
     expect(section).toContain(
-      '- Connected apps: Linear (issues, projects, comments), Slack (send a message only), PostHog (project "Web"), Calendly.',
+      '- Connected apps: Linear (issues, projects, comments), PostHog (project "Web"), Calendly.',
     );
     expect(section).toContain('- Not connected, as far as Collabute can tell: Vercel, Notion.');
     expect(section).toContain('shows the user a card to connect it');
@@ -35,20 +33,18 @@ describe('buildChatEnvironmentSection', () => {
 
     expect(section).not.toContain('Connected apps');
     expect(section).toContain(
-      '- Not connected, as far as Collabute can tell: Linear, Slack, Vercel, PostHog, Notion.',
+      '- Not connected, as far as Collabute can tell: Linear, Vercel, PostHog, Notion.',
     );
   });
 
-  it('always says Slack cannot be read', () => {
-    for (const slackConnected of [true, false]) {
-      expect(buildChatEnvironmentSection(facts({ slackConnected }))).toContain(
-        'Slack can never be read or searched from here',
-      );
-    }
+  it('always says Slack cannot be read or messaged', () => {
+    expect(buildChatEnvironmentSection(facts())).toContain(
+      'Slack can never be read, searched or messaged from here',
+    );
   });
 
   it('answers a request to read Slack without looking for a tool', () => {
-    expect(buildChatEnvironmentSection(facts({ slackConnected: true }))).toContain(
+    expect(buildChatEnvironmentSection(facts())).toContain(
       'with no tool call and no search for a Slack tool',
     );
   });

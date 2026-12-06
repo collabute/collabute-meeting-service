@@ -29,7 +29,6 @@ jest.mock('../redis', () => ({
 }));
 
 jest.mock('../common', () => ({
-  CommunicationServiceClient: class {},
   GatewayMemoryClient: class {},
   McpToolBridgeClient: class {},
   VercelMcpClient: class {},
@@ -129,8 +128,6 @@ describe('ChatService smart routing', () => {
     posthogWebAnalyticsDigest: makeTool(),
     posthogLlmCostSummary: makeTool(),
     posthogSearchDocs: makeTool(),
-    prepareSendSlackMessage: makeTool(),
-    sendSlackMessage: makeTool(),
     webSearch: makeTool(),
     fetchWebPage: makeTool(),
   };
@@ -196,7 +193,6 @@ describe('ChatService smart routing', () => {
       listMemoryTools: jest.fn().mockResolvedValue([]),
     };
     service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
-      hasSlackConnected: true,
       hasVercelConnected: true,
       hasPosthogConnected: true,
       hasNotionConnected: true,
@@ -232,7 +228,6 @@ describe('ChatService smart routing', () => {
       },
       { lastIntent: 'posthog' },
       {
-        hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: true,
         posthogOrganizationId: 'posthog-org-1',
@@ -278,7 +273,6 @@ describe('ChatService smart routing', () => {
       },
       { lastIntent: 'posthog' },
       {
-        hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
         hasNotionConnected: true,
@@ -311,7 +305,6 @@ describe('ChatService smart routing', () => {
       },
       {},
       {
-        hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
         hasNotionConnected: true,
@@ -339,7 +332,6 @@ describe('ChatService smart routing', () => {
       },
       {},
       {
-        hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
         hasNotionConnected: true,
@@ -368,7 +360,6 @@ describe('ChatService smart routing', () => {
       },
       {},
       {
-        hasSlackConnected: true,
         hasVercelConnected: true,
         hasPosthogConnected: false,
         hasNotionConnected: true,
@@ -400,7 +391,6 @@ describe('ChatService smart routing', () => {
     expect(plan.selectedTools).toEqual(
       expect.arrayContaining(['prepare_linear_create_issue', 'confirmAction']),
     );
-    expect(plan.selectedTools).not.toEqual(expect.arrayContaining(['sendSlackMessage']));
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
@@ -478,7 +468,7 @@ describe('ChatService smart routing', () => {
         }
       ).buildSystemPromptSections(Object.fromEntries(toolNames.map((name) => [name, makeTool()])));
 
-    it('leaves out the coding-agent and Slack sections when only confirmAction is present', () => {
+    it('leaves out the coding-agent section when only confirmAction is present', () => {
       const sections = buildSections(['confirmAction', 'prepareCreateCalendarEvent']);
       const prompt = Object.values(sections).join('\n');
 
@@ -486,16 +476,12 @@ describe('ChatService smart routing', () => {
       expect(prompt).not.toContain('## Slack Rules');
     });
 
-    it('adds them when their tools are present', () => {
-      const sections = buildSections([
-        'confirmAction',
-        'prepareImplementTask',
-        'prepareSendSlackMessage',
-      ]);
+    it('adds it when its tool is present', () => {
+      const sections = buildSections(['confirmAction', 'prepareImplementTask']);
       const prompt = Object.values(sections).join('\n');
 
       expect(prompt).toContain('Handing code changes to a coding agent');
-      expect(prompt).toContain('## Slack Rules');
+      expect(prompt).not.toContain('## Slack Rules');
       expect(prompt).toContain("If search_tools finds none, Linear isn't connected");
     });
   });
@@ -1010,25 +996,6 @@ describe('ChatService smart routing', () => {
     expect(sanitized).toContain('internal Collabute service');
   });
 
-  it('does not expose internal Slack verification failures', () => {
-    const message = (
-      service as unknown as { formatSlackConnectionError: Function }
-    ).formatSlackConnectionError(
-      '401 Unauthorized: INTERNAL_SERVICE_KEY mismatch between meeting-service and communication-service',
-    );
-    const uiResult = service.buildUiToolResult('prepareSendSlackMessage', {
-      type: 'slack_channels',
-      error: message,
-    });
-
-    expect(message).toBe(
-      'Slack is connected, but Collabute could not verify it right now. Please try again shortly or contact support if it continues.',
-    );
-    expect(JSON.stringify(uiResult)).not.toContain('INTERNAL_SERVICE_KEY');
-    expect(JSON.stringify(uiResult)).not.toContain('meeting-service');
-    expect(JSON.stringify(uiResult)).not.toContain('communication-service');
-  });
-
   it('routes mixed task creation requests mentioning Vercel to a mixed eligible tool pool', async () => {
     service.aiService.generateChatText
       .mockResolvedValueOnce(JSON.stringify({ isCasual: false, intent: 'task' }))
@@ -1086,20 +1053,16 @@ describe('ChatService smart routing', () => {
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
   });
 
-  it('routes Slack requests to the Slack send tool without workspace memory', async () => {
+  it('never routes a Slack request to a Slack intent: Flow has no Slack tools', async () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }
     ).planToolsForMessage('what are your observations from my slack channel?', {}, allTools);
 
-    expect(plan.intent).toBe('slack');
-    expect(plan.primaryIntent).toBe('slack');
-    expect(plan.routeReason).toBe('rule:single_candidate:slack');
-    expect(plan.maxSteps).toBe(4);
-    expect(plan.retryMode).toBe('none');
-    expect(plan.candidateIntents).toEqual(['slack']);
-    expect(plan.eligibleToolNames).not.toContain('fetchWorkspaceContext');
-    expect(plan.selectedTools).toEqual(['prepareSendSlackMessage', 'confirmAction']);
-    expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+    expect(plan.intent).not.toBe('slack');
+    expect(plan.candidateIntents).not.toContain('slack');
+    expect(plan.selectedTools).not.toEqual(
+      expect.arrayContaining(['prepareSendSlackMessage']),
+    );
   });
 
   it('keeps a single-intent PostHog analytics query on narrowed PostHog tools', async () => {
@@ -1249,7 +1212,6 @@ describe('ChatService smart routing', () => {
       undefined,
       undefined,
       {
-        hasSlackConnected: false,
         hasVercelConnected: false,
         hasPosthogConnected: false,
         hasNotionConnected: false,
@@ -1386,7 +1348,6 @@ describe('ChatService smart routing', () => {
       ttl: jest.fn().mockResolvedValue(60),
     };
     const settings: OrganizationToolSettings = {
-      hasSlackConnected: false,
       hasVercelConnected: false,
       hasPosthogConnected: false,
       hasNotionConnected: false,
@@ -1463,7 +1424,6 @@ describe('ChatService smart routing', () => {
         undefined,
         session,
         {
-          hasSlackConnected: false,
           hasVercelConnected: false,
           hasPosthogConnected: false,
           hasNotionConnected: false,
@@ -1732,7 +1692,6 @@ describe('ChatService smart routing', () => {
             ),
         );
         service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
-          hasSlackConnected: false,
           hasVercelConnected: false,
           hasPosthogConnected: false,
           hasNotionConnected: false,
@@ -1809,7 +1768,6 @@ describe('ChatService smart routing', () => {
       beforeEach(() => {
         service.buildTools = jest.fn(realBuildTools);
         service.resolveOrganizationToolSettings = jest.fn().mockResolvedValue({
-          hasSlackConnected: false,
           hasVercelConnected: false,
           hasPosthogConnected: false,
           hasNotionConnected: false,
@@ -2187,7 +2145,7 @@ describe('ChatService smart routing', () => {
     );
   });
 
-  it('builds no task-service or Slack-read tools', () => {
+  it('builds no task-service or Slack tools', () => {
     const tools = buildRealTools();
     for (const removed of [
       'getTaskSuggestions',
@@ -2209,10 +2167,11 @@ describe('ChatService smart routing', () => {
       'listSlackUsers',
       'getSlackUserInfo',
       'getSlackThreadReplies',
+      'prepareSendSlackMessage',
+      'sendSlackMessage',
     ]) {
       expect(tools).not.toHaveProperty(removed);
     }
-    expect(tools).toHaveProperty('prepareSendSlackMessage');
     expect(tools).toHaveProperty('prepareImplementTask');
   });
 
@@ -3188,7 +3147,6 @@ describe('ChatService smart routing', () => {
   });
 
   const disconnectedPosthogSettings = {
-    hasSlackConnected: true,
     hasVercelConnected: true,
     hasPosthogConnected: false,
     hasNotionConnected: true,
@@ -3492,185 +3450,3 @@ describe('ChatService code-work routing', () => {
   });
 });
 
-describe('ChatService.executePrepareImplementTask', () => {
-  const userContext: UserContext = {
-    userId: 'user_1',
-    userName: 'User',
-    userEmail: 'user@example.com',
-    organizationId: 'org_1',
-    organizationName: 'Org',
-  };
-
-  const originalFetch = global.fetch;
-  const originalTaskUrl = process.env.TASK_SERVICE_URL;
-
-  let service: {
-    logger: { error: jest.Mock };
-    resolveTaskId: jest.Mock;
-    buildTaskServiceHeaders: jest.Mock;
-    redis: { isAvailable: jest.Mock; setJSON: jest.Mock };
-    executePrepareImplementTask: (
-      context: UserContext,
-      args: Record<string, unknown>,
-      defaultTaskIdentifier?: string,
-    ) => Promise<Record<string, unknown>>;
-  };
-
-  beforeEach(() => {
-    process.env.TASK_SERVICE_URL = 'http://task.test';
-    service = Object.create(ChatService.prototype) as typeof service;
-    service.logger = { error: jest.fn() };
-    service.resolveTaskId = jest.fn();
-    service.buildTaskServiceHeaders = jest.fn().mockReturnValue({ Authorization: 'internal' });
-    service.redis = {
-      isAvailable: jest.fn().mockReturnValue(true),
-      setJSON: jest.fn().mockResolvedValue(undefined),
-    };
-    global.fetch = jest.fn() as typeof fetch;
-  });
-
-  afterEach(() => {
-    global.fetch = originalFetch;
-    process.env.TASK_SERVICE_URL = originalTaskUrl;
-  });
-
-  it('errors when title and prompt are empty', async () => {
-    await expect(service.executePrepareImplementTask(userContext, {})).resolves.toEqual({
-      type: 'implementation_preview',
-      error: 'Describe the work to implement.',
-      requiresConfirmation: true,
-    });
-    expect(global.fetch).not.toHaveBeenCalled();
-    expect(service.redis.setJSON).not.toHaveBeenCalled();
-  });
-
-  it('creates a task when no identifier is given', async () => {
-    (global.fetch as jest.Mock).mockResolvedValue({
-      ok: true,
-      json: async () => ({ task: { id: 'task_new', externalKey: 'COL-12' } }),
-    });
-
-    await expect(
-      service.executePrepareImplementTask(userContext, {
-        title: 'Add typecheck',
-        prompt: 'Add a typecheck command',
-      }),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        type: 'implementation_preview',
-        pendingId: 'mock-id',
-        confirmationState: 'pending',
-        taskId: 'task_new',
-        taskKey: 'COL-12',
-        title: 'Add typecheck',
-        requiresConfirmation: true,
-      }),
-    );
-    expect(global.fetch).toHaveBeenCalledWith(
-      'http://task.test/external-tasks',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({
-          providerType: 'COLLABUTE',
-          title: 'Add typecheck',
-          description: 'Add a typecheck command',
-        }),
-      }),
-    );
-    expect(service.redis.setJSON).toHaveBeenCalledWith(
-      expect.stringContaining('mock-id'),
-      expect.objectContaining({
-        action: 'implement',
-        payload: expect.objectContaining({
-          taskId: 'task_new',
-          taskKey: 'COL-12',
-          title: 'Add typecheck',
-        }),
-      }),
-      expect.any(Number),
-    );
-  });
-
-  it('resolves a named key without creating', async () => {
-    service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
-    (global.fetch as jest.Mock).mockResolvedValue({
-      ok: true,
-      json: async () => ({ task: { title: 'Existing issue' } }),
-    });
-
-    await expect(
-      service.executePrepareImplementTask(userContext, { taskIdentifier: 'ENG-123' }),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        type: 'implementation_preview',
-        pendingId: 'mock-id',
-        confirmationState: 'pending',
-        taskId: 'task_1',
-        taskKey: 'ENG-123',
-        title: 'Existing issue',
-      }),
-    );
-    expect(global.fetch).toHaveBeenCalledWith(
-      'http://task.test/external-tasks/task_1',
-      expect.anything(),
-    );
-  });
-
-  it('allows Collabute tasks', async () => {
-    service.resolveTaskId.mockResolvedValue({ taskId: 'task_col', taskKey: 'COL-9' });
-    (global.fetch as jest.Mock).mockResolvedValue({
-      ok: true,
-      json: async () => ({ task: { title: 'Native work', providerType: 'COLLABUTE' } }),
-    });
-
-    await expect(
-      service.executePrepareImplementTask(userContext, { taskIdentifier: 'COL-9' }),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        type: 'implementation_preview',
-        pendingId: 'mock-id',
-        confirmationState: 'pending',
-        taskId: 'task_col',
-        taskKey: 'COL-9',
-        title: 'Native work',
-      }),
-    );
-  });
-
-  it.each(['cursor', 'tembo', 'devin'] as const)(
-    'keeps the %s provider the user asked for',
-    async (provider) => {
-      service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
-      (global.fetch as jest.Mock).mockResolvedValue({
-        ok: true,
-        json: async () => ({ task: { title: 'Existing issue' } }),
-      });
-
-      await expect(
-        service.executePrepareImplementTask(userContext, { taskIdentifier: 'ENG-123', provider }),
-      ).resolves.toEqual(expect.objectContaining({ suggestedProvider: provider }));
-      expect(service.redis.setJSON).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          payload: expect.objectContaining({ suggestedProvider: provider }),
-        }),
-        expect.any(Number),
-      );
-    },
-  );
-
-  it('drops an unknown provider instead of guessing one', async () => {
-    service.resolveTaskId.mockResolvedValue({ taskId: 'task_1', taskKey: 'ENG-123' });
-    (global.fetch as jest.Mock).mockResolvedValue({
-      ok: true,
-      json: async () => ({ task: { title: 'Existing issue' } }),
-    });
-
-    const result = await service.executePrepareImplementTask(userContext, {
-      taskIdentifier: 'ENG-123',
-      provider: 'copilot',
-    });
-    expect(result).toEqual(expect.objectContaining({ pendingId: 'mock-id' }));
-    expect(result.suggestedProvider).toBeUndefined();
-  });
-});

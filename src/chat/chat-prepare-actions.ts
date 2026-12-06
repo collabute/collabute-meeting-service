@@ -1,17 +1,11 @@
 import type { UserContext } from './chat.types';
-import {
-  checkGmailConnection,
-  createNotConnectedResponse,
-  checkSlackConnection,
-  createSlackUnavailableResponse,
-} from './chat-connections';
+import { checkGmailConnection, createNotConnectedResponse } from './chat-connections';
 import { createId } from '@paralleldrive/cuid2';
 import {
   type PendingCreateEmail,
   PENDING_ACTION_KEY_PREFIX,
   PENDING_ACTION_TTL_SECONDS,
   parseCodingAgentProvider,
-  type PendingSendSlackMessage,
   type PendingCreateNotionPage,
   type PendingUpdateNotionPage,
   type PendingConnectorToolCall,
@@ -28,7 +22,7 @@ import { sanitizeUnknownForPrompt } from './chat-sanitize';
 import type { ChatService } from './chat.service';
 
 /**
- * Prepare steps for email, implementation, Slack, Notion and connector
+ * Prepare steps for email, implementation, Notion and connector
  * (Linear) writes: each stores a pending action and returns the preview the
  * user confirms. Split out of ChatService.
  */
@@ -128,69 +122,76 @@ export async function executePrepareCreateEmail(
 // --- Kept until implement works without a task ---
 // The desktop implementation strip and gateway /api/implementations still
 // need a task id, so prepareImplementTask looks up or creates a Collabute
-// task through the task service, exactly as before.
-export function buildTaskServiceHeaders(context: {
-  organizationId: string;
-  permissions?: string[];
-  role?: string;
-  userId: string;
-}): Record<string, string> {
+// task through the gateway's internal external-tasks endpoints.
+
+const GATEWAY_TASK_TIMEOUT_MS = 10_000;
+
+type GatewayTask = { id: string; externalKey?: string; title?: string; providerType?: string };
+
+/** Signed internal headers for the gateway's /internal/external-tasks calls, or null when unset. */
+export function buildGatewayTaskHeaders(context: UserContext): Record<string, string> | null {
+  const key = process.env.INTERNAL_SERVICE_KEY;
+  if (!key) return null;
   return {
     'Content-Type': 'application/json',
-    ...buildSignedInternalHeaders(context, process.env.INTERNAL_SERVICE_KEY),
+    'x-internal-key': key,
+    ...(context.userEmail ? { 'x-user-email': context.userEmail } : {}),
+    ...buildSignedInternalHeaders(context, key),
+  };
+}
+
+function gatewayTaskBaseUrl(): string | null {
+  const url = process.env.API_GATEWAY_URL?.trim();
+  return url ? url.replace(/\/+$/, '') : null;
+}
+
+function readGatewayTask(data: unknown): GatewayTask | null {
+  const task = (data as { task?: Partial<GatewayTask> } | null)?.task;
+  if (!task || typeof task.id !== 'string' || !task.id) return null;
+  return {
+    id: task.id,
+    externalKey: typeof task.externalKey === 'string' ? task.externalKey : undefined,
+    title: typeof task.title === 'string' ? task.title : undefined,
+    providerType: typeof task.providerType === 'string' ? task.providerType : undefined,
   };
 }
 
 /**
- * Resolve task identifier (ENG-123 or internal id) to internal task id
+ * Resolve a task identifier (ENG-123 or an internal id) through the gateway,
+ * scoped to the caller's organization. Null when it is not found.
  */
 export async function resolveTaskId(
   svc: ChatService,
   userContext: UserContext,
   taskIdentifier: string,
-): Promise<{ taskId: string; taskKey?: string } | null> {
-  const taskServiceUrl = process.env.TASK_SERVICE_URL;
-  if (!taskServiceUrl) return null;
-
+): Promise<{ taskId: string; taskKey?: string; title?: string } | null> {
   const trimmed = taskIdentifier.trim();
   if (!trimmed) return null;
 
-  const isLikelyInternalId = /^[a-z0-9]{20,}$/i.test(trimmed) || /^[0-9a-f-]{36}$/i.test(trimmed);
-  if (isLikelyInternalId) {
-    try {
-      const res = await fetch(`${taskServiceUrl}/external-tasks/${encodeURIComponent(trimmed)}`, {
-        headers: svc.buildTaskServiceHeaders(userContext),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          task?: { id: string; externalKey?: string };
-        };
-        if (data.task) {
-          return { taskId: data.task.id, taskKey: data.task.externalKey };
-        }
-      }
-    } catch {
-      // Ignore lookup failures and fall through to null.
-    }
+  const baseUrl = gatewayTaskBaseUrl();
+  const headers = buildGatewayTaskHeaders(userContext);
+  if (!baseUrl || !headers) {
+    svc.logger.error(
+      'Implement task lookup skipped: API_GATEWAY_URL or INTERNAL_SERVICE_KEY unset',
+    );
     return null;
   }
 
   try {
-    const params = new URLSearchParams({ providerType: 'COLLABUTE', limit: '50' });
-    const res = await fetch(`${taskServiceUrl}/external-tasks?${params}`, {
-      headers: svc.buildTaskServiceHeaders(userContext),
+    const res = await fetch(`${baseUrl}/internal/external-tasks/${encodeURIComponent(trimmed)}`, {
+      headers,
+      signal: AbortSignal.timeout(GATEWAY_TASK_TIMEOUT_MS),
     });
-    if (!res.ok) return null;
-
-    const data = (await res.json()) as {
-      tasks: Array<{ id: string; externalKey?: string }>;
-    };
-    const upper = trimmed.toUpperCase();
-    const task = data.tasks?.find(
-      (t) => t.externalKey?.toUpperCase() === upper || t.id === trimmed,
-    );
-    return task ? { taskId: task.id, taskKey: task.externalKey } : null;
-  } catch {
+    if (!res.ok) {
+      if (res.status !== 404) {
+        svc.logger.error(`Implement task lookup error: ${res.status}`);
+      }
+      return null;
+    }
+    const task = readGatewayTask(await res.json());
+    return task ? { taskId: task.id, taskKey: task.externalKey, title: task.title } : null;
+  } catch (lookupError) {
+    svc.logger.error(`Implement task lookup failed: ${lookupError}`);
     return null;
   }
 }
@@ -209,14 +210,16 @@ export async function executePrepareImplementTask(
   let title: string | undefined;
 
   if (taskIdentifier) {
-    resolved = await svc.resolveTaskId(userContext, taskIdentifier);
-    if (!resolved) {
+    const found = await svc.resolveTaskId(userContext, taskIdentifier);
+    if (!found) {
       return {
         type: 'implementation_preview',
         error: `Task "${taskIdentifier}" not found`,
         requiresConfirmation: true,
       };
     }
+    resolved = { taskId: found.taskId, taskKey: found.taskKey };
+    title = found.title;
   } else {
     const workTitle = implementationWorkTitle(args);
     if (!workTitle) {
@@ -241,24 +244,6 @@ export async function executePrepareImplementTask(
     }
     resolved = created;
     title = workTitle;
-  }
-
-  const taskServiceUrl = process.env.TASK_SERVICE_URL;
-  if (taskServiceUrl && !title) {
-    try {
-      const taskRes = await fetch(
-        `${taskServiceUrl}/external-tasks/${encodeURIComponent(resolved.taskId)}`,
-        { headers: svc.buildTaskServiceHeaders(userContext) },
-      );
-      if (taskRes.ok) {
-        const taskData = (await taskRes.json()) as {
-          task?: { title?: string };
-        };
-        title = taskData.task?.title;
-      }
-    } catch {
-      // Title is optional; the strip still works with taskId/key.
-    }
   }
 
   const rawRepo = typeof args.repo === 'string' ? args.repo.trim() : '';
@@ -309,100 +294,33 @@ export async function createTaskForImplementation(
   title: string,
   description?: string,
 ): Promise<{ taskId: string; taskKey?: string } | { error: string }> {
-  const taskServiceUrl = process.env.TASK_SERVICE_URL;
-  if (!taskServiceUrl) {
-    return { error: 'Task service not available' };
+  const baseUrl = gatewayTaskBaseUrl();
+  const headers = buildGatewayTaskHeaders(userContext);
+  if (!baseUrl || !headers) {
+    return { error: 'Task creation is not available' };
   }
 
   try {
-    const res = await fetch(`${taskServiceUrl}/external-tasks`, {
+    const res = await fetch(`${baseUrl}/internal/external-tasks`, {
       method: 'POST',
-      headers: svc.buildTaskServiceHeaders(userContext),
-      body: JSON.stringify({
-        providerType: 'COLLABUTE',
-        title,
-        description: description || undefined,
-      }),
+      headers,
+      body: JSON.stringify({ title, description: description || undefined }),
+      signal: AbortSignal.timeout(GATEWAY_TASK_TIMEOUT_MS),
     });
     if (!res.ok) {
       const errText = await res.text();
       svc.logger.error(`Implement task create error: ${res.status} ${errText}`);
       return { error: 'Failed to create a task for this implementation' };
     }
-    const data = (await res.json()) as {
-      task?: { id?: string; externalKey?: string };
-    };
-    const taskId = data.task?.id;
-    if (!taskId) {
+    const task = readGatewayTask(await res.json());
+    if (!task) {
       return { error: 'Failed to create a task for this implementation' };
     }
-    return { taskId, taskKey: data.task?.externalKey };
+    return { taskId: task.id, taskKey: task.externalKey };
   } catch (createError) {
     svc.logger.error(`Implement task create failed: ${createError}`);
     return { error: 'Failed to create a task for this implementation' };
   }
-}
-
-export async function executePrepareSendSlackMessage(
-  svc: ChatService,
-  userContext: UserContext,
-  args: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  const channelId = String(args.channelId ?? '').trim();
-  const text = String(args.text ?? '').trim();
-  const threadTs = String(args.threadTs ?? '').trim() || undefined;
-
-  if (!channelId || !text) {
-    return {
-      type: 'slack_message_preview',
-      error: 'Channel ID and message text are required',
-    };
-  }
-
-  const connectionStatus = await checkSlackConnection(svc, userContext.organizationId);
-  const unavailable = createSlackUnavailableResponse(
-    svc,
-    {
-      type: 'slack_message_preview',
-      channelId,
-      message: null,
-    },
-    connectionStatus,
-  );
-  if (unavailable) {
-    return unavailable;
-  }
-
-  const pendingId = createId();
-  const payload: PendingSendSlackMessage['payload'] = {
-    channelId,
-    text,
-    threadTs,
-  };
-
-  const pending: PendingSendSlackMessage = {
-    action: 'send_slack_message',
-    userId: userContext.userId,
-    organizationId: userContext.organizationId,
-    createdAt: new Date().toISOString(),
-    payload,
-  };
-
-  if (svc.redis.isAvailable()) {
-    await svc.redis.setJSON(
-      `${PENDING_ACTION_KEY_PREFIX}${pendingId}`,
-      pending,
-      PENDING_ACTION_TTL_SECONDS,
-    );
-  }
-
-  return {
-    type: 'slack_message_preview',
-    action: 'send',
-    pendingId,
-    message: payload,
-    requiresConfirmation: true,
-  };
 }
 
 export async function executePrepareCreateNotionPage(
@@ -736,65 +654,4 @@ export function sanitizeConnectorPreviewArgumentsForModel(
   const record = connectorPreviewRecord(output);
   if (!record) return output ?? null;
   return { ...record, arguments: sanitizeUnknownForPrompt(svc, record.arguments) };
-}
-
-// ============================================================================
-// Slack Tool Execution Methods
-// ============================================================================
-
-/**
- * Execute Slack send message tool
- */
-export async function executeSlackSendMessageTool(
-  svc: ChatService,
-  userContext: UserContext,
-  channelId: string,
-  text: string,
-  threadTs?: string,
-) {
-  const connectionStatus = await checkSlackConnection(svc, userContext.organizationId);
-  const unavailable = createSlackUnavailableResponse(
-    svc,
-    {
-      type: 'slack_send_message',
-      success: false,
-      channelId,
-    },
-    connectionStatus,
-  );
-  if (unavailable) {
-    return unavailable;
-  }
-
-  try {
-    const result = await svc.communicationService.sendMessage(
-      { organizationId: userContext.organizationId },
-      channelId,
-      text,
-      threadTs,
-    );
-
-    if (result.error || !result.success) {
-      return {
-        type: 'slack_send_message',
-        success: false,
-        error: result.error ?? 'Failed to send message',
-      };
-    }
-
-    return {
-      type: 'slack_send_message',
-      success: true,
-      channelId,
-      messageTs: result.messageTs,
-      message: 'Message sent successfully',
-    };
-  } catch (error) {
-    svc.logger.error(`Slack send message tool error: ${error}`);
-    return {
-      type: 'slack_send_message',
-      success: false,
-      error: 'Failed to send Slack message. Slack may not be connected.',
-    };
-  }
 }

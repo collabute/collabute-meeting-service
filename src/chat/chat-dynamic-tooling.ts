@@ -225,7 +225,6 @@ export function buildCapabilityIndex(domains: ChatIntent[], coreRoute = false): 
     calendar: 'calendar/schedule',
     meeting: 'meetings & transcripts',
     task: 'tasks and Linear issues',
-    slack: 'Slack',
     vercel: 'Vercel deployments & billing',
     github: 'GitHub repos, issues, PRs, and Actions',
     posthog: 'PostHog product analytics',
@@ -236,12 +235,7 @@ export function buildCapabilityIndex(domains: ChatIntent[], coreRoute = false): 
     general: 'workspace context',
   };
   if (coreRoute) {
-    // Slack has no reader: naming it plainly keeps the model from searching for one.
-    const coreLabels: Record<string, string> = {
-      ...labels,
-      slack: 'sending a Slack message (Slack cannot be read or searched)',
-    };
-    return buildCoreCapabilityIndex([...new Set(domains.map((d) => coreLabels[d] ?? d))]);
+    return buildCoreCapabilityIndex([...new Set(domains.map((d) => labels[d] ?? d))]);
   }
   const list = [...new Set(domains.map((d) => labels[d] ?? d))].join(', ');
   return [

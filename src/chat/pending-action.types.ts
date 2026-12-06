@@ -40,7 +40,7 @@ export interface PendingCreateSchedule {
       | { type: 'rrule'; rrule: string };
     deadlineSpec?: { type: 'absolute' | 'offset_hours'; value: string | number } | null;
     trustMode: 'ask_first' | 'confirm_preview' | 'auto_execute';
-    delivery?: { inbox?: boolean; email?: boolean; slack?: boolean; imessage?: boolean };
+    delivery?: { inbox?: boolean; email?: boolean };
     context?: Record<string, unknown> | null;
     source?: 'chat' | 'meeting' | 'manual';
     sourceMeetingId?: string | null;
@@ -161,7 +161,6 @@ export type PendingAction =
   | PendingDeleteCalendarEvent
   | PendingBookingAction
   | PendingCreateEmail
-  | PendingSendSlackMessage
   | PendingConnectorToolCall
   | PendingCreateNotionPage
   | PendingUpdateNotionPage
@@ -297,20 +296,6 @@ export interface PendingRemoveCompanyBrain {
     title: string;
     characterCount: number;
     chunkCount: number;
-  };
-}
-
-// --- Slack message pending action ---
-
-export interface PendingSendSlackMessage {
-  action: 'send_slack_message';
-  userId: string;
-  organizationId: string;
-  createdAt: string;
-  payload: {
-    channelId: string;
-    text: string;
-    threadTs?: string;
   };
 }
 
