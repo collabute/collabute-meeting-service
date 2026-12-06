@@ -18,6 +18,20 @@ type ScheduleDeliveryFlags = {
   email?: boolean;
 };
 
+/**
+ * The channels a run delivers to. Inbox is on unless turned off. When no
+ * channel is left on (a schedule saved as { inbox: false, imessage: true }
+ * before iMessage was removed), the run falls back to the inbox instead of
+ * delivering nothing.
+ */
+export function resolveScheduleDelivery(raw: unknown): { inbox: boolean; email: boolean } {
+  const flags =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as ScheduleDeliveryFlags) : {};
+  const inbox = flags.inbox !== false;
+  const email = flags.email === true;
+  return { inbox: inbox || !email, email };
+}
+
 /** Gateway rejects longer email descriptions; the full report stays in the app. */
 const EMAIL_DESCRIPTION_LIMIT = 4000;
 
@@ -122,8 +136,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
 
       const { schedule, run, user } = loaded;
       const trustMode = schedule.trustMode || data.trustMode || 'auto_execute';
-      const delivery =
-        (schedule.delivery as ScheduleDeliveryFlags | null) ?? { inbox: true };
+      const delivery = resolveScheduleDelivery(schedule.delivery);
 
       let agentResult: {
         message: string;
@@ -155,7 +168,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             userContext,
             message: prompt,
             conversationId: `schedule_run_${run.id}`,
-            inboxDelivery: delivery.inbox !== false,
+            inboxDelivery: delivery.inbox,
             meetingId:
               typeof schedule.context === 'object' &&
               schedule.context &&
@@ -197,7 +210,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
             });
           }
 
-          if (delivery.email === true) {
+          if (delivery.email) {
             await deps.scheduleClient.deliverRunEmail({
               userId: schedule.userId,
               organizationId: schedule.organizationId,
@@ -228,7 +241,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
           steps: agentResult.toolLog,
         });
 
-        if (delivery.inbox !== false && deps.inboxClient?.isAvailable()) {
+        if (delivery.inbox && deps.inboxClient?.isAvailable()) {
           const notification = await deps.inboxClient.createNotification({
             userId: schedule.userId,
             organizationId: schedule.organizationId,
@@ -263,7 +276,7 @@ export function createScheduleRunWorkflow(deps: ScheduleWorkflowDeps) {
           }
         }
 
-        if (delivery.email === true) {
+        if (delivery.email) {
           await deps.scheduleClient.deliverRunEmail({
             userId: schedule.userId,
             organizationId: schedule.organizationId,

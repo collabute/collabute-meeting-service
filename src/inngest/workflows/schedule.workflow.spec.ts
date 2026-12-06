@@ -1,5 +1,6 @@
 import {
   buildScheduledRunPrompt,
+  resolveScheduleDelivery,
   splitScheduleReport,
 } from './schedule.workflow';
 import { checkForInjection } from '../../chat/injection-guard';
@@ -67,6 +68,36 @@ describe('buildScheduledRunPrompt', () => {
 
     expect(prompt).toContain('for the person who set it up');
     expect(prompt).toContain('UTC');
+  });
+});
+
+describe('resolveScheduleDelivery', () => {
+  it('falls back to the inbox when no remaining channel is on', () => {
+    expect(resolveScheduleDelivery({ inbox: false, imessage: true })).toEqual({
+      inbox: true,
+      email: false,
+    });
+    expect(resolveScheduleDelivery({ inbox: false, slack: true, email: false })).toEqual({
+      inbox: true,
+      email: false,
+    });
+  });
+
+  it('keeps the inbox off when email is on', () => {
+    expect(resolveScheduleDelivery({ inbox: false, email: true, imessage: true })).toEqual({
+      inbox: false,
+      email: true,
+    });
+  });
+
+  it('defaults to the inbox when delivery is missing or malformed', () => {
+    expect(resolveScheduleDelivery(null)).toEqual({ inbox: true, email: false });
+    expect(resolveScheduleDelivery(undefined)).toEqual({ inbox: true, email: false });
+    expect(resolveScheduleDelivery('inbox')).toEqual({ inbox: true, email: false });
+    expect(resolveScheduleDelivery({ inbox: true, email: true })).toEqual({
+      inbox: true,
+      email: true,
+    });
   });
 });
 
