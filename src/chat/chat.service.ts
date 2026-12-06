@@ -22,6 +22,7 @@ import { CaldavWriteService } from '../calendar/providers/caldav/caldav-write.se
 import { BookingActionsService } from '../calendar/bookings/booking-actions.service';
 import { GmailService } from '../gmail';
 import { MeetingsService } from '../meetings';
+import { MeetingUserNotesService } from '../meetings/services/meeting-user-notes.service';
 import { ActionDispatcherService } from '../meetings/services/action-dispatcher.service';
 import { RedisService } from '../redis';
 import { TranscriptStoreService } from '../transcript-store';
@@ -357,6 +358,7 @@ export class ChatService {
     @Optional() readonly macAgentJobs?: MacAgentJobsService,
     @Optional() readonly inboxClient?: InboxClient,
     @Optional() readonly websocket?: WebSocketService,
+    @Optional() readonly meetingUserNotes?: MeetingUserNotesService,
   ) {}
 
   buildHomepageAnalyticsContext(

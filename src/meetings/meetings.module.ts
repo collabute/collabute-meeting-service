@@ -6,6 +6,7 @@ import { QualityAnalyzerService } from './services/quality-analyzer.service';
 import { MeetingInternalSharesService } from './services/meeting-internal-shares.service';
 import { MeetingSearchService } from './services/meeting-search.service';
 import { MeetingActionsService } from './services/meeting-actions.service';
+import { MeetingUserNotesService } from './services/meeting-user-notes.service';
 import { ActionDispatcherService } from './services/action-dispatcher.service';
 import { ParticipantPreviewService } from './services/participant-preview.service';
 import { ShareGeneratorService } from './services/share-generator.service';
@@ -42,6 +43,7 @@ import { ActionDetectionModule } from '../action-detection/action-detection.modu
     MeetingInternalSharesService,
     MeetingSearchService,
     MeetingActionsService,
+    MeetingUserNotesService,
     ActionDispatcherService,
     ParticipantPreviewService,
     QualityAnalyzerService,
@@ -52,6 +54,7 @@ import { ActionDetectionModule } from '../action-detection/action-detection.modu
   ],
   exports: [
     MeetingsService,
+    MeetingUserNotesService,
     ActionDispatcherService,
     MeetingAccessModule,
     MeetingInternalSharesService,

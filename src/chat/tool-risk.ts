@@ -109,6 +109,10 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   memory_write: 'mutate_internal',
   memory_delete: 'mutate_internal',
 
+  // The user's own private meeting notes. Appends without prepare + confirm,
+  // behind a per-user rate limit in tool-ratelimit.ts.
+  addMeetingNote: 'mutate_internal',
+
   // A message in the user's own inbox. Runs without prepare + confirm, behind
   // a per-user rate limit in tool-ratelimit.ts.
   notifyUser: 'mutate_internal',

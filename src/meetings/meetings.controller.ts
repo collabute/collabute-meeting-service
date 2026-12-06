@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
@@ -25,6 +26,7 @@ import {
   MeetingQuerySchema,
   MeetingSearchQuerySchema,
   RevokeMeetingInternalShareSchema,
+  SaveMeetingUserNoteSchema,
   type CreateMeetingInput,
   type QuickStartMeetingInput,
   type UpdateMeetingInput,
@@ -33,6 +35,7 @@ import {
   type MeetingQueryInput,
   type MeetingSearchQueryInput,
   type RevokeMeetingInternalShareInput,
+  type SaveMeetingUserNoteInput,
 } from './meetings.types';
 import { CurrentUser, type RequestUser, ZodValidationPipe } from '../common';
 import { MeetingPrepReportService } from '../briefing';
@@ -41,6 +44,7 @@ import { MeetingInternalSharesService } from './services/meeting-internal-shares
 import { MeetingAccessService } from './services/meeting-access.service';
 import { MeetingSearchService } from './services/meeting-search.service';
 import { MeetingActionsService } from './services/meeting-actions.service';
+import { MeetingUserNotesService } from './services/meeting-user-notes.service';
 import { ActionDispatcherService } from './services/action-dispatcher.service';
 import { ActionDetectorService } from '../action-detection/action-detector.service';
 import {
@@ -64,6 +68,7 @@ export class MeetingsController {
     @Inject(forwardRef(() => WebSocketService))
     private readonly websocket: WebSocketService,
     private readonly prepReports: MeetingPrepReportService,
+    private readonly userNotes: MeetingUserNotesService,
   ) {}
 
   @Post()
@@ -241,6 +246,35 @@ export class MeetingsController {
       meetingId,
     });
     return { report };
+  }
+
+  // The caller's own private notes on a meeting they can open.
+  @Get(':id/notes')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async getNotes(@CurrentUser() user: RequestUser, @Param('id') meetingId: string) {
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+    return this.userNotes.getNote(user.organizationId, user.id, meetingId);
+  }
+
+  @Put(':id/notes')
+  @RequirePermissions(Permission.MEETING_VIEW)
+  async saveNotes(
+    @CurrentUser() user: RequestUser,
+    @Param('id') meetingId: string,
+    @Body(new ZodValidationPipe(SaveMeetingUserNoteSchema)) input: SaveMeetingUserNoteInput,
+  ) {
+    await this.accessService.assertViewerCanAccessMeeting(meetingId, {
+      userId: user.id,
+      organizationId: user.organizationId,
+      email: user.email,
+      role: user.role,
+    });
+    return this.userNotes.saveNote(user.organizationId, user.id, meetingId, input.content);
   }
 
   @Get(':id')

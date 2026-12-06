@@ -147,6 +147,8 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
   'getRecentMeetings',
   'getMeetingSummary',
   'searchMeetings',
+  // Appends to the user's own notes on a meeting they can open (checked when it runs).
+  'addMeetingNote',
   // Web lookups are read-only and need no integration connection; the tools only
   // exist when CONTEXT_DEV_API_KEY or TAVILY_API_KEY is configured (WebSearchClient
   // gates availability; the people lookups need Context.dev).

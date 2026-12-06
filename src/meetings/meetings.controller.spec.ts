@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PERMISSIONS_KEY, Permission } from '../common/guards/permissions.guard';
 import type { RequestUser } from '../common';
@@ -33,6 +33,15 @@ jest.mock('./services/meeting-search.service', () => ({
   MeetingSearchService: class {},
 }));
 
+jest.mock('./services/meeting-user-notes.service', () => ({
+  MeetingUserNotesService: class {},
+}));
+
+// oxlint-disable-next-line typescript/no-require-imports -- load after Jest module mocks
+const { ZodValidationPipe } = require('../common') as typeof import('../common');
+// oxlint-disable-next-line typescript/no-require-imports -- load after Jest module mocks
+const { SaveMeetingUserNoteSchema } =
+  require('./meetings.types') as typeof import('./meetings.types');
 // oxlint-disable-next-line typescript/no-require-imports -- load after Jest module mocks
 const { MeetingsController } = require('./meetings.controller') as {
   MeetingsController: typeof MeetingsControllerType;
@@ -62,6 +71,7 @@ describe('MeetingsController', () => {
   };
   let controller: MeetingsControllerType;
   let liveSessions: { closeLiveSessionsEverywhere: jest.Mock };
+  let userNotes: { getNote: jest.Mock; saveNote: jest.Mock };
 
   beforeEach(() => {
     meetingsService = {
@@ -88,6 +98,14 @@ describe('MeetingsController', () => {
       }),
     };
     liveSessions = { closeLiveSessionsEverywhere: jest.fn().mockResolvedValue(undefined) };
+    userNotes = {
+      getNote: jest
+        .fn()
+        .mockResolvedValue({ content: 'mine', updatedAt: '2026-12-01T00:00:00.000Z' }),
+      saveNote: jest
+        .fn()
+        .mockResolvedValue({ content: 'new', updatedAt: '2026-12-06T00:00:00.000Z' }),
+    };
 
     controller = new MeetingsController(
       meetingsService as never,
@@ -100,6 +118,7 @@ describe('MeetingsController', () => {
       {} as never,
       liveSessions as never,
       { findByMeeting: jest.fn() } as never,
+      userNotes as never,
     );
   });
 
@@ -236,5 +255,71 @@ describe('MeetingsController', () => {
     );
     expect(liveSessions.closeLiveSessionsEverywhere).not.toHaveBeenCalled();
     expect(meetingsService.endMeeting).not.toHaveBeenCalled();
+  });
+
+  describe('personal meeting notes', () => {
+    const viewer = {
+      userId: 'user-1',
+      organizationId: 'org-1',
+      email: 'member@example.com',
+      role: 'member',
+    };
+
+    it("returns the caller's note after the meeting access check", async () => {
+      await expect(controller.getNotes(memberUser, 'meeting-1')).resolves.toEqual({
+        content: 'mine',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      });
+      expect(accessService.assertViewerCanAccessMeeting).toHaveBeenCalledWith('meeting-1', viewer);
+      expect(userNotes.getNote).toHaveBeenCalledWith('org-1', 'user-1', 'meeting-1');
+    });
+
+    it('404s and reads nothing for a meeting outside the caller org', async () => {
+      accessService.assertViewerCanAccessMeeting.mockRejectedValue(
+        new NotFoundException('Meeting not found'),
+      );
+
+      await expect(controller.getNotes(memberUser, 'foreign-meeting')).rejects.toThrow(
+        NotFoundException,
+      );
+      await expect(
+        controller.saveNotes(memberUser, 'foreign-meeting', { content: 'x' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(userNotes.getNote).not.toHaveBeenCalled();
+      expect(userNotes.saveNote).not.toHaveBeenCalled();
+    });
+
+    it("saves the caller's note content", async () => {
+      await expect(
+        controller.saveNotes(memberUser, 'meeting-1', {
+          content: 'new',
+          updatedAt: '2026-12-05T00:00:00.000Z',
+        }),
+      ).resolves.toEqual({ content: 'new', updatedAt: '2026-12-06T00:00:00.000Z' });
+      expect(accessService.assertViewerCanAccessMeeting).toHaveBeenCalledWith('meeting-1', viewer);
+      expect(userNotes.saveNote).toHaveBeenCalledWith('org-1', 'user-1', 'meeting-1', 'new');
+    });
+
+    it('guards both note routes with meeting:view', () => {
+      const reflector = new Reflector();
+      expect(reflector.get<string[]>(PERMISSIONS_KEY, controller.getNotes)).toEqual([
+        Permission.MEETING_VIEW,
+      ]);
+      expect(reflector.get<string[]>(PERMISSIONS_KEY, controller.saveNotes)).toEqual([
+        Permission.MEETING_VIEW,
+      ]);
+    });
+
+    it('validates the PUT body', () => {
+      const pipe = new ZodValidationPipe(SaveMeetingUserNoteSchema);
+      expect(pipe.transform({ content: 'ok', updatedAt: '2026-12-05T00:00:00.000Z' })).toEqual({
+        content: 'ok',
+        updatedAt: '2026-12-05T00:00:00.000Z',
+      });
+      expect(pipe.transform({ content: '' })).toEqual({ content: '' });
+      expect(() => pipe.transform({})).toThrow(BadRequestException);
+      expect(() => pipe.transform({ content: 42 })).toThrow(BadRequestException);
+      expect(() => pipe.transform({ content: 'x'.repeat(200_001) })).toThrow(BadRequestException);
+    });
   });
 });

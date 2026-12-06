@@ -52,6 +52,7 @@ export const EVENT_PREP_WARM_START_TOOLS = [
   'getMeetingTranscript',
   'getUpcomingCalendarEvents',
   'getCalendarEventsForDate',
+  'addMeetingNote',
 ] as const;
 
 export const CONFIRMATION_REQUIRED_TOOLS = new Set<string>([

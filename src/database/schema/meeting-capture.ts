@@ -1183,6 +1183,38 @@ export const meetingNotes = pgTable(
   }),
 );
 
+export const meetingUserNotes = pgTable(
+  'meeting_user_notes',
+  {
+    id: text('id').primaryKey().$defaultFn(createId),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    meetingId: text('meeting_id').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    content: text('content').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    meetingUserUidx: uniqueIndex('meeting_user_notes_meeting_user_uidx').on(
+      table.meetingId,
+      table.userId,
+    ),
+    organizationUserIdx: index('meeting_user_notes_org_user_idx').on(
+      table.organizationId,
+      table.userId,
+    ),
+    meetingTenantFk: foreignKey({
+      columns: [table.meetingId, table.organizationId],
+      foreignColumns: [meetings.id, meetings.organizationId],
+      name: 'meeting_user_notes_meeting_tenant_fk',
+    }).onDelete('cascade'),
+  }),
+);
+
 export const meetingCapturePoliciesRelations = relations(
   meetingCapturePolicies,
   ({ one, many }) => ({
@@ -1332,6 +1364,15 @@ export const meetingNotesRelations = relations(meetingNotes, ({ one }) => ({
   creator: one(users, { fields: [meetingNotes.createdBy], references: [users.id] }),
 }));
 
+export const meetingUserNotesRelations = relations(meetingUserNotes, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [meetingUserNotes.organizationId],
+    references: [organizations.id],
+  }),
+  meeting: one(meetings, { fields: [meetingUserNotes.meetingId], references: [meetings.id] }),
+  user: one(users, { fields: [meetingUserNotes.userId], references: [users.id] }),
+}));
+
 export type MeetingCapturePolicy = typeof meetingCapturePolicies.$inferSelect;
 export type MeetingCaptureConsentReceipt = typeof meetingCaptureConsentReceipts.$inferSelect;
 export type MeetingCaptureSession = typeof meetingCaptureSessions.$inferSelect;
@@ -1344,3 +1385,5 @@ export type MeetingCaptureWebhookEvent = typeof meetingCaptureWebhookEvents.$inf
 export type MeetingCaptureArtifact = typeof meetingCaptureArtifacts.$inferSelect;
 export type MeetingCaptureUsageEvent = typeof meetingCaptureUsageEvents.$inferSelect;
 export type MeetingNote = typeof meetingNotes.$inferSelect;
+export type MeetingUserNote = typeof meetingUserNotes.$inferSelect;
+export type NewMeetingUserNote = typeof meetingUserNotes.$inferInsert;

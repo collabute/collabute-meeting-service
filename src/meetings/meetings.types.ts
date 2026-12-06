@@ -51,6 +51,14 @@ export const AddParticipantSchema = z.object({
   email: z.string().email().optional(),
 });
 
+// A user's private meeting notes. Kept verbatim (no sanitizing): only the
+// author reads them, and the desktop compares content to its local copy.
+export const SaveMeetingUserNoteSchema = z.object({
+  content: z.string().max(200_000),
+  // Sent by the desktop for its own merge; the server stores its own clock.
+  updatedAt: z.string().max(64).optional(),
+});
+
 export const MeetingQuerySchema = z.object({
   page: z.coerce.number().min(1).default(1),
   limit: z.coerce.number().min(1).max(100).default(20),
@@ -124,6 +132,7 @@ export type QuickStartMeetingInput = z.infer<typeof QuickStartMeetingSchema>;
 export type UpdateMeetingInput = z.infer<typeof UpdateMeetingSchema>;
 export type AddParticipantInput = z.infer<typeof AddParticipantSchema>;
 export type MeetingQueryInput = z.infer<typeof MeetingQuerySchema>;
+export type SaveMeetingUserNoteInput = z.infer<typeof SaveMeetingUserNoteSchema>;
 export type MeetingSearchQueryInput = z.infer<typeof MeetingSearchQuerySchema>;
 export type CreateMeetingInternalSharesInput = z.infer<typeof CreateMeetingInternalSharesSchema>;
 export type RevokeMeetingInternalShareInput = z.infer<typeof RevokeMeetingInternalShareSchema>;
