@@ -75,10 +75,7 @@ export interface DetectActionsInput {
   segments: ActionSegment[];
   summary?: string;
   userId?: string;
-  fromLivePass?: boolean;
   processingFence?: MeetingProcessingGenerationFence;
-  /** Quotes already detected for this meeting — model will not re-emit them. */
-  excludeQuotes?: string[];
 }
 
 /**
@@ -255,7 +252,7 @@ export class ActionDetectorService {
         scheduleKind: item.scheduleKind ?? null,
         attendees: item.attendees ?? null,
       },
-      fromLivePass: input.fromLivePass ?? false,
+      fromLivePass: false,
       aiModel: this.model,
     };
   }
@@ -277,36 +274,33 @@ export class ActionDetectorService {
 
   /**
    * Writes a pass's items. Items that duplicate each other or a row the pass
-   * keeps are dropped. The live pass keeps every existing row. The final pass
-   * replaces the transcript-pass rows nobody touched: it deletes them and
-   * writes its own set, and keeps anything acted on, handed to Flow, or made
-   * from a selection.
+   * keeps are dropped. The pass replaces the transcript-pass rows nobody
+   * touched: it deletes them and writes its own set, and keeps anything acted
+   * on, handed to Flow, or made from a selection.
    */
   private async writeRows(db: Tx, items: DetectedItem[], input: DetectActionsInput) {
     const existing = await this.loadExisting(db, input);
     let kept = existing;
-    if (!input.fromLivePass) {
-      const staleIds = existing.filter(isReplaceableAction).map((row) => row.id);
-      if (staleIds.length > 0) {
-        // The same checks in SQL, so a row touched since it was read (a
-        // dismiss, a Flow handoff) stays.
-        const deleted = await db
-          .delete(meetingDetectedActions)
-          .where(
-            and(
-              inArray(meetingDetectedActions.id, staleIds),
-              eq(meetingDetectedActions.meetingId, input.meetingId),
-              isNotNull(meetingDetectedActions.overviewRef),
-              eq(meetingDetectedActions.status, 'PENDING'),
-              isNull(meetingDetectedActions.result),
-              isNull(meetingDetectedActions.executedAt),
-              eq(meetingDetectedActions.updatedAt, meetingDetectedActions.createdAt),
-            ),
-          )
-          .returning({ id: meetingDetectedActions.id });
-        const deletedIds = new Set(deleted.map((row) => row.id));
-        kept = existing.filter((row) => !deletedIds.has(row.id));
-      }
+    const staleIds = existing.filter(isReplaceableAction).map((row) => row.id);
+    if (staleIds.length > 0) {
+      // The same checks in SQL, so a row touched since it was read (a
+      // dismiss, a Flow handoff) stays.
+      const deleted = await db
+        .delete(meetingDetectedActions)
+        .where(
+          and(
+            inArray(meetingDetectedActions.id, staleIds),
+            eq(meetingDetectedActions.meetingId, input.meetingId),
+            isNotNull(meetingDetectedActions.overviewRef),
+            eq(meetingDetectedActions.status, 'PENDING'),
+            isNull(meetingDetectedActions.result),
+            isNull(meetingDetectedActions.executedAt),
+            eq(meetingDetectedActions.updatedAt, meetingDetectedActions.createdAt),
+          ),
+        )
+        .returning({ id: meetingDetectedActions.id });
+      const deletedIds = new Set(deleted.map((row) => row.id));
+      kept = existing.filter((row) => !deletedIds.has(row.id));
     }
     const rows = dedupeActions<ReturnType<ActionDetectorService['toRow']>>(
       items.map((item) => this.toRow(item, input)),
@@ -318,22 +312,9 @@ export class ActionDetectorService {
   }
 
   private async persist(items: DetectedItem[], input: DetectActionsInput): Promise<DetectedAction[]> {
-    // The live pass only adds; with nothing to add there is nothing to do.
-    // The final pass still runs, to clear the rows it replaces.
-    if (items.length === 0 && input.fromLivePass) return [];
+    // Runs even with no items, to clear the rows the pass replaces.
     if (!input.processingFence) {
-      const inserted = await this.drizzle.db.transaction(async (tx) => {
-        // A live tick can outlast the recording. Once the meeting has left
-        // IN_PROGRESS the final pass owns its actions, so a late tick writes
-        // nothing.
-        if (input.fromLivePass && !(await this.lockRecordingMeeting(tx, input))) {
-          this.logger.log(
-            `Live action detection: meeting ${input.meetingId} is no longer recording; dropping late results`,
-          );
-          return [];
-        }
-        return this.writeRows(tx, items, input);
-      });
+      const inserted = await this.drizzle.db.transaction((tx) => this.writeRows(tx, items, input));
       return inserted.map(toWireDetectedAction);
     }
     const fence = input.processingFence;
@@ -363,19 +344,6 @@ export class ActionDetectorService {
     return inserted.map(toWireDetectedAction);
   }
 
-  /** Locks the meeting row; true when it is still recording. */
-  private async lockRecordingMeeting(tx: Tx, input: DetectActionsInput): Promise<boolean> {
-    const [meeting] = await tx
-      .select({ status: meetings.status })
-      .from(meetings)
-      .where(
-        and(eq(meetings.id, input.meetingId), eq(meetings.organizationId, input.organizationId)),
-      )
-      .limit(1)
-      .for('update');
-    return meeting?.status === 'IN_PROGRESS';
-  }
-
   async detectActions(input: DetectActionsInput): Promise<DetectedAction[]> {
     if (!this.aiService.isAvailable()) {
       this.logger.warn('OpenRouter unavailable; skipping action detection');
@@ -391,18 +359,12 @@ export class ActionDetectorService {
       return [];
     }
 
-    // The final pass redetects every row nobody touched, so only the rows it
-    // keeps are off limits to the model. The live pass keeps everything.
+    // The pass redetects every row nobody touched, so only the rows it keeps
+    // are off limits to the model.
     const existing = await this.loadExisting(this.drizzle.db, input);
-    const keptRows = input.fromLivePass
-      ? existing
-      : existing.filter((row) => !isReplaceableAction(row));
+    const keptRows = existing.filter((row) => !isReplaceableAction(row));
     const excludeQuotes = [
-      ...new Set(
-        [...(input.excludeQuotes ?? []), ...keptRows.map((row) => row.spanQuote)].filter(
-          (quote) => quote.trim() !== '',
-        ),
-      ),
+      ...new Set(keptRows.map((row) => row.spanQuote).filter((quote) => quote.trim() !== '')),
     ];
     const doNotRepeatBlock =
       excludeQuotes.length > 0

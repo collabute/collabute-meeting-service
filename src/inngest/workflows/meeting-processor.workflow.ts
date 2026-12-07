@@ -782,7 +782,6 @@ export function createMeetingProcessorWorkflow(deps: InngestDependencies) {
               segments,
               summary: briefResult?.summary,
               userId: currentMeeting?.createdBy || undefined,
-              fromLivePass: false,
               processingFence,
             });
 
