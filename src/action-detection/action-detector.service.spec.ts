@@ -129,13 +129,13 @@ function modelReturning(actions: unknown[], onGenerate?: () => void) {
 
 /**
  * An in-memory stand-in for the meeting's detected-action rows: answers the
- * existing-rows read (a snapshot), the meeting lock, the final pass's delete
+ * existing-rows read (a snapshot), the meeting lock, the pass's delete
  * and the insert. The delete applies its WHERE to the rows as they are at
  * delete time: the ids it names, still replaceable.
  */
 function fakeDb(
   existing: ExistingRow[],
-  options: { meetingStatus?: string; beforeDelete?: () => void } = {},
+  options: { beforeDelete?: () => void } = {},
 ) {
   const dialect = new PgDialect();
   const inserted: Array<Record<string, unknown>> = [];
@@ -143,7 +143,7 @@ function fakeDb(
   const deleteSql: string[] = [];
   const lock = jest
     .fn()
-    .mockResolvedValue([{ id: 'meeting_1', status: options.meetingStatus ?? 'IN_PROGRESS' }]);
+    .mockResolvedValue([{ id: 'meeting_1', status: 'TRANSCRIPT_READY' }]);
   const select = jest.fn(() => ({
     from: jest.fn((table: unknown) => ({
       where: jest.fn(() =>
@@ -501,14 +501,14 @@ describe('ActionDetectorService', () => {
       // The one new item.
       detectedItem({
         intent: 'FOLLOW_UP',
-        kind: 'SEND_MESSAGE',
+        kind: 'ASK_AI',
         quote: 'I will tell Priya about the new pricing tiers',
         title: 'Tell Priya about pricing tiers',
       }),
       // Same follow-up anchored on the same segment, reworded a little.
       detectedItem({
         intent: 'FOLLOW_UP',
-        kind: 'SEND_MESSAGE',
+        kind: 'ASK_AI',
         quote: 'tell Priya about the new pricing tiers before Friday',
         title: 'Tell Priya about the pricing tiers',
       }),
@@ -522,11 +522,13 @@ describe('ActionDetectorService', () => {
       }),
     ]);
     const db = fakeDb([
+      // Handed to Flow during the meeting, so the pass keeps it.
       existingRow({
-        id: 'live_1',
+        id: 'handed_off',
         title: 'Send transcript and regional model details',
         spanQuote: 'I will send the transcript and the regional model details after this call.',
         spanSegmentId: 'segment_1',
+        updatedAt: TOUCHED_AT,
       }),
     ]);
     const service = new ActionDetectorService(aiService, db.drizzle);
@@ -537,7 +539,6 @@ describe('ActionDetectorService', () => {
       organizationId: 'organization_1',
       fullText: 'unused',
       segments: LONG_SEGMENTS,
-      fromLivePass: true,
     });
 
     expect(db.inserted.map((row) => (row.proposal as { title: string }).title)).toEqual([
@@ -556,10 +557,10 @@ describe('ActionDetectorService', () => {
         quote: 'I will send the transcript and the regional model details',
         title: 'Send transcript and regional model details',
       }),
-      // Redetected from the stale live row, which is deleted first.
+      // Redetected from the stale row, which is deleted first.
       detectedItem({
         intent: 'FOLLOW_UP',
-        kind: 'SEND_MESSAGE',
+        kind: 'ASK_AI',
         quote: 'I will tell Priya about the new pricing tiers',
         title: 'Tell Priya about pricing tiers',
       }),
@@ -574,7 +575,7 @@ describe('ActionDetectorService', () => {
       existingRow({
         id: 'stale_1',
         intent: 'FOLLOW_UP',
-        kind: 'SEND_MESSAGE',
+        kind: 'ASK_AI',
         title: 'Tell Priya about pricing tiers',
         spanQuote: 'I will tell Priya about the new pricing tiers before Friday.',
         spanSegmentId: 'segment_2',
@@ -625,7 +626,6 @@ describe('ActionDetectorService', () => {
       organizationId: 'organization_1',
       fullText: 'unused',
       segments: LONG_SEGMENTS,
-      fromLivePass: false,
       processingFence: {
         meetingId: 'meeting_1',
         organizationId: 'organization_1',
@@ -677,7 +677,6 @@ describe('ActionDetectorService', () => {
       organizationId: 'organization_1',
       fullText: 'unused',
       segments: LONG_SEGMENTS,
-      fromLivePass: false,
     });
 
     expect(db.deletedIds).toEqual([]);
@@ -708,33 +707,11 @@ describe('ActionDetectorService', () => {
       organizationId: 'organization_1',
       fullText: 'unused',
       segments: LONG_SEGMENTS,
-      fromLivePass: false,
     });
 
     expect(db.deletedIds).toEqual([]);
     // The surviving row still counts, so its redetected copy is dropped.
     expect(db.inserted).toEqual([]);
-  });
-
-  it('live pass writes nothing once the meeting stopped recording', async () => {
-    const { aiService } = modelReturning([
-      detectedItem({ quote: 'I will tell Priya about the new pricing tiers', title: 'Tell Priya' }),
-    ]);
-    const db = fakeDb([], { meetingStatus: 'TRANSCRIPT_READY' });
-    const service = new ActionDetectorService(aiService, db.drizzle);
-
-    const actions = await service.detectActions({
-      meetingId: 'meeting_1',
-      transcriptionId: 'transcription_1',
-      organizationId: 'organization_1',
-      fullText: 'unused',
-      segments: LONG_SEGMENTS,
-      fromLivePass: true,
-    });
-
-    expect(db.lock).toHaveBeenCalledWith('update');
-    expect(actions).toEqual([]);
-    expect(db.insert).not.toHaveBeenCalled();
   });
 
   it('does not anchor an unmatched quote to a short or empty segment', async () => {
@@ -754,7 +731,6 @@ describe('ActionDetectorService', () => {
         { id: 'short', text: 'a sentence', speakerLabel: null, startTime: 1, endTime: 2 },
         ...LONG_SEGMENTS,
       ],
-      fromLivePass: true,
     });
 
     expect(db.inserted).toHaveLength(1);
