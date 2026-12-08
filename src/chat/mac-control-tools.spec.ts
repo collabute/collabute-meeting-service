@@ -298,6 +298,24 @@ describe('Mac control tools', () => {
     expect(budget.usage.calls).toBe(2);
   });
 
+  it('starts no Mac call that could not finish within the current step', async () => {
+    let now = 0;
+    const budget = new MacTurnBudget(6 * 60_000, 0, () => now);
+    budget.setLimits({ totalMs: 6 * 60_000, stepMs: 2 * 60_000 });
+    const mac = fakeMac({ kind: 'ack', response: { ok: true, result: {} } });
+    const tools = toolsWith(mac, jest.fn(), budget);
+    // 70 seconds into a 2-minute step: a minute-long script won't fit, a read will.
+    now = 70_000;
+    await expect(run(tools, 'mac_shortcut', { name: 'x' })).resolves.toMatchObject({
+      code: 'OUT_OF_TIME',
+    });
+    await expect(run(tools, 'mac_read', {})).resolves.toMatchObject({ ok: true });
+    // The next step gets its own limit, and the turn isn't over.
+    budget.stepStarted();
+    expect(budget.allows('mac_shortcut')).toBe(true);
+    expect(budget.exhausted).toBe(false);
+  });
+
   it('rejects a screenshot ack without an image', async () => {
     const mac = fakeMac({ kind: 'ack', response: { ok: true, result: { width: 10 } } });
     await expect(run(toolsWith(mac), 'mac_screenshot', {})).resolves.toMatchObject({
@@ -552,6 +570,74 @@ describe('Mac results in a long turn', () => {
     expect(compactMacToolMessages(compacted)).toBe(compacted);
   });
 
+  it('always keeps the newest screenshot, counting its image at a fixed cost', () => {
+    // A realistic screenshot: ~300k characters of base64.
+    const bigShot = (id: string): ModelMessage => ({
+      role: 'tool',
+      content: [
+        {
+          type: 'tool-result',
+          toolCallId: id,
+          toolName: 'mac_screenshot',
+          output: {
+            type: 'content',
+            value: [
+              { type: 'text', text: '{"ok":true,"untrustedScreenContent":{"app":"Claude"}}' },
+              { type: 'file-data', data: 'A'.repeat(300_000), mediaType: 'image/jpeg' },
+            ],
+          } as never,
+        },
+      ],
+    });
+    const messages: ModelMessage[] = [
+      { role: 'user', content: 'what does it say?' },
+      call('1', 'mac_read', { app: 'Notes' }),
+      result('1', 'mac_read', { ok: true, untrustedScreenContent: { app: 'Notes', text: 'n' } }),
+      call('2', 'mac_screenshot', {}),
+      bigShot('2'),
+    ];
+    const compacted = compactMacToolMessages(messages);
+    expect(compacted).toBe(messages);
+    // A second screenshot replaces the first, and the read stays.
+    const more = [...messages, call('3', 'mac_screenshot', {}), bigShot('3')];
+    const after = compactMacToolMessages(more);
+    expect(outputOf(after[4])).toMatchObject({ type: 'json', value: { stale: true } });
+    expect(outputOf(after[6])).toEqual(outputOf(more[6]));
+    expect(outputOf(after[2])).toEqual(outputOf(more[2]));
+  });
+
+  it('tells apps apart by the name the Mac returned, and keeps a full read over a filtered one', () => {
+    const messages: ModelMessage[] = [
+      { role: 'user', content: 'paste what Claude suggests into Conductor' },
+      // Both read "the app in front": Claude, then Conductor after a switch.
+      call('1', 'mac_read', {}),
+      result('1', 'mac_read', {
+        ok: true,
+        untrustedScreenContent: { app: 'Claude', elements: 'fix the upload test' },
+      }),
+      call('2', 'mac_focus', { app: 'Conductor' }),
+      result('2', 'mac_focus', { ok: true }),
+      call('3', 'mac_read', {}),
+      result('3', 'mac_read', { ok: true, untrustedScreenContent: { app: 'Conductor' } }),
+      // A filtered read of Claude doesn't replace its full read.
+      call('4', 'mac_read', { app: 'Claude', query: 'Send' }),
+      result('4', 'mac_read', { ok: true, untrustedScreenContent: { app: 'Claude' } }),
+    ];
+    expect(compactMacToolMessages(messages)).toBe(messages);
+
+    // A newer full read of Claude replaces both earlier Claude reads.
+    const more = [
+      ...messages,
+      call('5', 'mac_read', { app: 'claude' }),
+      result('5', 'mac_read', { ok: true, untrustedScreenContent: { app: 'Claude' } }),
+    ];
+    const after = compactMacToolMessages(more);
+    expect(outputOf(after[2])).toMatchObject({ value: { stale: true, note: /claude/ } });
+    expect(outputOf(after[8])).toMatchObject({ value: { stale: true } });
+    expect(outputOf(after[6])).toEqual(outputOf(more[6]));
+    expect(outputOf(after[10])).toEqual(outputOf(more[10]));
+  });
+
   it('keeps 25 steps of reads well under 60k tokens', () => {
     const messages: ModelMessage[] = [];
     const apps = ['Claude', 'Notes', 'Messages', 'Safari', 'Mail', 'Slack', 'Linear', 'Xcode'];
@@ -630,5 +716,33 @@ describe('Mac control prompt and labels', () => {
       app: 'Notes',
       untrustedScreenContent: '[redacted screen content]',
     });
+    // A held call's result, and the open, focus and Shortcut arguments.
+    const redacted = JSON.stringify(
+      redactMacTracePayload([
+        {
+          type: 'mac_action',
+          pendingId: 'p1',
+          title: 'Send to Ana',
+          untrustedPreview: 'lunch at 1?',
+          question: 'Send to Ana: "lunch at 1?"?',
+          message: '"Send to Ana" needs the user\'s OK',
+        },
+        { app: 'Safari', url: 'https://bank.example/statement' },
+        { app: 'Mail', window: 'Re: offer letter' },
+        { name: 'Log my weight', input: '81 kg' },
+      ]),
+    );
+    for (const secret of [
+      'Ana',
+      'lunch',
+      'bank.example',
+      'offer letter',
+      'Log my weight',
+      '81 kg',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain('"pendingId":"p1"');
+    expect(redacted).toContain('"app":"Safari"');
   });
 });

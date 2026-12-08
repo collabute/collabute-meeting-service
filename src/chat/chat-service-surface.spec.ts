@@ -58,6 +58,7 @@ type SurfaceService = {
     options?: { coreRoutingAllowed?: boolean },
   ): Promise<Plan>;
   shouldRestrictToWarmStart(message: string, routeReason: string): boolean;
+  buildUiToolResult(toolName: string, result: unknown): Record<string, unknown>;
   pickToolsByNames(names: string[], tools: Tools): Tools;
   buildDynamicToolingContext(
     tools: Tools,
@@ -395,6 +396,33 @@ describe('ChatService model-facing surface', () => {
         coreRoute: false,
       });
       expect(dynamic.activeTools).toEqual(expect.arrayContaining(['mac_read', 'mac_paste']));
+    });
+
+    it('sends a held Mac action to the chat as a card with what it does, and no model notes', () => {
+      const service = makeService();
+      const card = service.buildUiToolResult('mac_paste', {
+        type: 'mac_action',
+        ok: false,
+        pendingId: 'pend_1',
+        requiresConfirmation: true,
+        tool: 'mac_paste',
+        title: 'Paste into Messages and send',
+        untrustedPreview: 'lunch at 1?',
+        previewNote: 'untrustedPreview is the text…',
+        question: 'Paste into Messages and send: "lunch at 1?"?',
+        message: '"Paste into Messages and send" needs the user\'s OK. It has NOT happened.',
+      });
+      expect(card).toEqual({
+        type: 'mac_action',
+        requiresConfirmation: true,
+        pendingId: 'pend_1',
+        tool: 'mac_paste',
+        title: 'Paste into Messages and send',
+        preview: 'lunch at 1?',
+        previewUntrusted: true,
+        question: 'Paste into Messages and send: "lunch at 1?"?',
+        openByDefault: true,
+      });
     });
 
     it("marks the model's confirmAction as the model's, so it can never approve a Mac action", async () => {

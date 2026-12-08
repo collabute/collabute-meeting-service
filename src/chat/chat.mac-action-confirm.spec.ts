@@ -120,6 +120,9 @@ describe('Mac actions held for the user', () => {
     expect(pendingConfirmationFrom({ name: 'mac_paste', result })).toEqual({
       pendingId: result.pendingId,
       kind: 'mac_action',
+      title: 'Send to Ana',
+      preview: 'lunch at 1?',
+      previewUntrusted: true,
     });
     expect(ctx.values.get(`${PENDING_ACTION_KEY_PREFIX}${String(result.pendingId)}`)).toMatchObject(
       {
@@ -228,6 +231,24 @@ describe('Mac actions held for the user', () => {
     });
     expect(String(result.error)).toMatch(text);
     expect(result).not.toHaveProperty('outcomeUncertain');
+  });
+
+  it('never lets the model turn it down either', async () => {
+    const ctx = setup();
+    const held = await holdOne(ctx);
+    const refused = await ctx.service.executeConfirmAction(userContext, {
+      pendingId: String(held.pendingId),
+      confirmed: false,
+      source: 'model',
+    });
+    expect(refused).toMatchObject({ success: false, notConfirmed: true });
+    expect(String(refused.error)).toMatch(/Only the user can turn this down/);
+    // Still waiting for the user, whose no is final.
+    expect(ctx.values.has(`${PENDING_ACTION_KEY_PREFIX}${String(held.pendingId)}`)).toBe(true);
+    await expect(
+      ctx.service.confirmAction(userContext, String(held.pendingId), false),
+    ).resolves.toMatchObject({ type: 'task_cancelled' });
+    expect(ctx.macAgents.emitWithAck).toHaveBeenCalledTimes(1);
   });
 
   it('never lets the model approve it, in this turn or a later one', async () => {

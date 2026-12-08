@@ -983,6 +983,8 @@ describe('ChatService smart routing', () => {
       return service.aiService.streamChatWithTools.mock.calls.at(-1)[0] as {
         tools: Record<string, ToolDefinition>;
         messages: Array<{ role: string; content: unknown }>;
+        timeout?: { totalMs: number; chunkMs: number };
+        idleTimeout?: { idleMs: number; exemptTools: string[] };
       };
     };
 
@@ -993,6 +995,12 @@ describe('ChatService smart routing', () => {
       });
       expect(fromDesktop.tools).toHaveProperty('mac_read');
       expect(String(fromDesktop.messages[0].content)).toContain("## The user's Mac");
+      // Room for a minute-long script, but a stalled model still ends after 45s of silence.
+      expect(fromDesktop.timeout?.chunkMs).toBe(6 * 60_000);
+      expect(fromDesktop.idleTimeout).toMatchObject({
+        idleMs: 45_000,
+        exemptTools: expect.arrayContaining(['mac_applescript', 'mac_shortcut']),
+      });
 
       service.macAgents.macControl.mockClear();
       // Web and mobile chats send no Mac capability; an unknown version is no better.
@@ -1003,6 +1011,8 @@ describe('ChatService smart routing', () => {
       ]) {
         const request = await runTurn(input);
         expect(request.tools).not.toHaveProperty('mac_read');
+        expect(request.timeout).toBeUndefined();
+        expect(request.idleTimeout).toBeUndefined();
         expect(String(request.messages[0].content)).not.toContain("## The user's Mac");
       }
       expect(service.macAgents.macControl).not.toHaveBeenCalled();

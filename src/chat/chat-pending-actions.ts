@@ -606,6 +606,19 @@ export async function executePendingActionOnce(
   // fresh prepare_* call and a new preview.
   const modifications = pending.action === 'connector_tool_call' ? {} : requestedModifications;
 
+  // Only the user answers a Mac action, yes or no: the model (and anything
+  // on screen steering it) can neither approve nor dismiss one, in any turn.
+  if (pending.action === 'mac_action' && args.source === 'model') {
+    return {
+      type: 'mac_action_executed',
+      success: false,
+      notConfirmed: true,
+      error: confirmed
+        ? 'Only the user can approve this, with the button on the card in chat, in the notch or by voice. Ask them the yes/no question and stop; nothing was done.'
+        : 'Only the user can turn this down. It stays waiting for their answer; nothing was done.',
+    };
+  }
+
   if (!confirmed) {
     await recordTrustOutcomeForPendingBestEffort(
       svc,
@@ -662,17 +675,6 @@ export async function executePendingActionOnce(
     return withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
   }
   if (pending.action === 'mac_action') {
-    // Only the user's own answer approves a Mac action: the model (and
-    // anything on screen steering it) never can, in any turn.
-    if (args.source === 'model') {
-      return {
-        type: 'mac_action_executed',
-        success: false,
-        notConfirmed: true,
-        error:
-          'Only the user can approve this, by voice, in the notch or in chat. Ask them the yes/no question and stop; nothing was done.',
-      };
-    }
     // Checked before the attempt is recorded: the held call lives on the
     // socket that held it, and is never sent to another Mac.
     const live = await svc.macAgents

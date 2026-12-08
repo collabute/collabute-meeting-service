@@ -390,38 +390,59 @@ const DESCRIPTIONS: Record<MacToolName, string> = {
 
 /** Time kept back for the model to write its answer after the last Mac call. */
 export const MAC_WRAP_UP_MS = 30_000;
+/** Time kept back in a step after a Mac call, for the step to end before its limit. */
+export const MAC_STEP_MARGIN_MS = 5_000;
 
 /**
  * The turn's clock for Mac calls. A call starts only if it can finish (its
- * own timeout) and still leave the model time to answer before the turn's
- * stream timeout; the time Mac calls take is tallied for the logs.
+ * own timeout) inside both the turn's stream timeout, leaving the model time
+ * to answer, and the current step's limit; the time Mac calls take is
+ * tallied for the logs. Steps are marked by withMacControlSteps.
  */
 export class MacTurnBudget {
   private macMs = 0;
   private calls = 0;
+  private stepMs = Number.POSITIVE_INFINITY;
+  private stepStartedAt: number;
 
   constructor(
-    private limitMs: number,
+    private totalMs: number,
     private readonly startedAt: number = Date.now(),
     private readonly now: () => number = Date.now,
-  ) {}
+  ) {
+    this.stepStartedAt = startedAt;
+  }
 
-  /** The route's stream timeout, once the turn knows which one it runs under. */
-  setLimitMs(limitMs: number): void {
-    this.limitMs = limitMs;
+  /** The route's stream timeouts, once the turn knows which ones it runs under. */
+  setLimits(limits: { totalMs: number; stepMs: number }): void {
+    this.totalMs = limits.totalMs;
+    this.stepMs = limits.stepMs;
+  }
+
+  /** A model step (round) has begun; its own limit counts from here. */
+  stepStarted(): void {
+    this.stepStartedAt = this.now();
   }
 
   remainingMs(): number {
-    return this.startedAt + this.limitMs - this.now();
+    return this.startedAt + this.totalMs - this.now();
+  }
+
+  stepRemainingMs(): number {
+    return this.stepStartedAt + this.stepMs - this.now();
   }
 
   allows(tool: MacToolName): boolean {
-    return this.remainingMs() >= macToolTimeoutMs(tool) + MAC_WRAP_UP_MS;
+    const callMs = macToolTimeoutMs(tool);
+    return (
+      this.remainingMs() >= callMs + MAC_WRAP_UP_MS &&
+      this.stepRemainingMs() >= callMs + MAC_STEP_MARGIN_MS
+    );
   }
 
-  /** Not even a quick read fits any more. */
+  /** Not even a quick read fits in what is left of the turn (a new step gets its own limit). */
   get exhausted(): boolean {
-    return !this.allows('mac_read');
+    return this.remainingMs() < macToolTimeoutMs('mac_read') + MAC_WRAP_UP_MS;
   }
 
   record(ms: number): void {
@@ -453,7 +474,7 @@ export function buildMacControlTools(deps: MacControlToolDeps): Record<string, T
     if (deps.budget && !deps.budget.allows(tool)) {
       return errorResult(tool, {
         code: 'OUT_OF_TIME',
-        message: 'Not run: this turn is nearly out of time.',
+        message: 'Not run: there is not enough time left in this turn for it to finish.',
       });
     }
     const startedAt = Date.now();
@@ -530,6 +551,11 @@ export function buildMacControlTools(deps: MacControlToolDeps): Record<string, T
  * first, beyond the ones a newer read replaced: ~30k tokens.
  */
 export const MAC_CONTEXT_MAX_CHARS = 120_000;
+/**
+ * What a screenshot image costs the model, in characters (~1.5k tokens at
+ * 4 a token), whatever its base64 length.
+ */
+export const MAC_IMAGE_COST_CHARS = 6_000;
 
 const MAC_OUT_OF_TIME_NOTE =
   'This turn is nearly out of time, so the Mac tools are off now. Tell the user, briefly, what you did so far and what is left; never say something was done unless its result said ok: true.';
@@ -539,18 +565,61 @@ interface ResultRef {
   message: number;
   part: number;
   toolName: string;
-  key: string;
+  /** The app as the desktop named it in the result, else as asked, lower-cased. */
+  app: string;
+  /** A read filtered by `query` (only some elements): it never replaces a full read. */
+  query: string;
   size: number;
 }
 
-function appKeyOf(input: unknown): string {
-  const app =
-    input && typeof input === 'object' ? (input as Record<string, unknown>).app : undefined;
-  return typeof app === 'string' && app.trim() ? app.trim().toLowerCase() : '(front)';
+const FRONT_APP = '(front)';
+
+function lowerTrim(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().toLowerCase() : '';
 }
 
-function staleStub(toolName: string, key: string): ToolOutput {
-  const what = key === '(front)' ? 'the app in front' : key;
+/** The app a read or screenshot shows: the desktop's answer first, then the call's argument. */
+function appOf(output: ToolOutput, input: unknown): string {
+  let fromResult = '';
+  if (output.type === 'json' && output.value && typeof output.value === 'object') {
+    const content = (output.value as Record<string, unknown>).untrustedScreenContent;
+    if (content && typeof content === 'object') {
+      fromResult = lowerTrim((content as Record<string, unknown>).app);
+    }
+  } else if (output.type === 'content' && Array.isArray(output.value)) {
+    for (const part of output.value as Array<Record<string, unknown>>) {
+      if (part.type !== 'text' || typeof part.text !== 'string') continue;
+      try {
+        const parsed = JSON.parse(part.text) as {
+          untrustedScreenContent?: { app?: unknown };
+        };
+        fromResult = lowerTrim(parsed.untrustedScreenContent?.app);
+      } catch {
+        // Not the result's JSON.
+      }
+      if (fromResult) break;
+    }
+  }
+  const asked =
+    input && typeof input === 'object' ? lowerTrim((input as Record<string, unknown>).app) : '';
+  return fromResult || asked || FRONT_APP;
+}
+
+/** What a result costs the model: its text, and a fixed cost for each image. */
+function costOf(output: ToolOutput): number {
+  if (output.type !== 'content' || !Array.isArray(output.value)) {
+    return JSON.stringify(output).length;
+  }
+  let size = 0;
+  for (const part of output.value as Array<Record<string, unknown>>) {
+    if (part.type === 'text' && typeof part.text === 'string') size += part.text.length;
+    else size += MAC_IMAGE_COST_CHARS;
+  }
+  return size;
+}
+
+function staleStub(toolName: string, app: string): ToolOutput {
+  const what = app === FRONT_APP ? 'the app in front' : app;
   return {
     type: 'json',
     value: {
@@ -575,11 +644,13 @@ function isFullResult(output: ToolOutput | undefined): boolean {
 }
 
 /**
- * Keeps a long Mac turn's context small: an earlier mac_read of an app is
- * replaced by a stub once a newer read of the same app exists, only the
- * latest screenshot keeps its image, and past MAC_CONTEXT_MAX_CHARS the
- * oldest remaining reads are stubbed too. Returns the same array when
- * nothing changes; never mutates it.
+ * Keeps a long Mac turn's context small. Going from the newest result back:
+ * the newest screenshot always keeps its image (counted at a fixed cost) and
+ * older ones become stubs; an older full read of an app becomes a stub once
+ * a newer full read of the same app (as the desktop named it) exists, and an
+ * older filtered read once a newer full read or the same filter exists; past
+ * MAC_CONTEXT_MAX_CHARS the oldest remaining reads become stubs too. Returns
+ * the same array when nothing changes; never mutates it.
  */
 export function compactMacToolMessages(messages: ModelMessage[]): ModelMessage[] {
   const inputs = new Map<string, unknown>();
@@ -594,13 +665,18 @@ export function compactMacToolMessages(messages: ModelMessage[]): ModelMessage[]
         (part.toolName === 'mac_read' || part.toolName === 'mac_screenshot') &&
         isFullResult(part.output as ToolOutput)
       ) {
-        const key = appKeyOf(inputs.get(part.toolCallId));
+        const output = part.output as ToolOutput;
+        const input = inputs.get(part.toolCallId);
         refs.push({
           message: m,
           part: p,
           toolName: part.toolName,
-          key: part.toolName === 'mac_screenshot' ? 'screenshot' : `read:${key}`,
-          size: JSON.stringify(part.output).length,
+          app: appOf(output, input),
+          query:
+            part.toolName === 'mac_read' && input && typeof input === 'object'
+              ? lowerTrim((input as Record<string, unknown>).query)
+              : '',
+          size: costOf(output),
         });
       }
     });
@@ -608,14 +684,28 @@ export function compactMacToolMessages(messages: ModelMessage[]): ModelMessage[]
   if (refs.length === 0) return messages;
 
   const stale = new Set<ResultRef>();
-  const seen = new Set<string>();
+  const fullReadApps = new Set<string>();
+  const filteredReads = new Set<string>();
+  let newestScreenshotSeen = false;
   let kept = 0;
   for (const ref of [...refs].reverse()) {
-    if (seen.has(ref.key) || kept + ref.size > MAC_CONTEXT_MAX_CHARS) {
+    if (ref.toolName === 'mac_screenshot') {
+      // The newest screenshot is what the model is looking at: always kept.
+      if (newestScreenshotSeen) stale.add(ref);
+      else kept += ref.size;
+      newestScreenshotSeen = true;
+      continue;
+    }
+    const filterKey = `${ref.app}\u0000${ref.query}`;
+    const replaced = ref.query
+      ? fullReadApps.has(ref.app) || filteredReads.has(filterKey)
+      : fullReadApps.has(ref.app);
+    if (ref.query) filteredReads.add(filterKey);
+    else fullReadApps.add(ref.app);
+    if (replaced || kept + ref.size > MAC_CONTEXT_MAX_CHARS) {
       stale.add(ref);
       continue;
     }
-    seen.add(ref.key);
     kept += ref.size;
   }
   if (stale.size === 0) return messages;
@@ -627,10 +717,9 @@ export function compactMacToolMessages(messages: ModelMessage[]): ModelMessage[]
     const content = [...message.content];
     const part = content[ref.part];
     if (part.type !== 'tool-result') continue;
-    const inputKey = appKeyOf(inputs.get(part.toolCallId));
     content[ref.part] = {
       ...part,
-      output: staleStub(ref.toolName, inputKey) as typeof part.output,
+      output: staleStub(ref.toolName, ref.app) as typeof part.output,
     };
     out[ref.message] = { ...message, content } as ModelMessage;
   }
@@ -676,6 +765,7 @@ export function withMacControlSteps(
   options: { budget: MacTurnBudget | null; toolNames: readonly string[] },
 ): AiPrepareStepFunction {
   return async (stepOptions) => {
+    options.budget?.stepStarted();
     const step = (await inner(stepOptions)) ?? {};
     if (stepOptions.stepNumber === 0) return step;
     let messages = compactMacToolMessages(
@@ -692,6 +782,29 @@ export function withMacControlSteps(
   };
 }
 
+/**
+ * String fields of Mac tool arguments and results that can hold what the
+ * user typed, pasted, scripted or opened, or what a held action would send:
+ * text, values, scripts, Shortcut names and input, URLs, window titles, and
+ * a held call's title, preview, question and message.
+ */
+const MAC_TRACE_REDACTED_KEYS: ReadonlySet<string> = new Set([
+  'text',
+  'value',
+  'script',
+  'input',
+  'image',
+  'name',
+  'url',
+  'window',
+  'windowTitle',
+  'title',
+  'untrustedPreview',
+  'preview',
+  'question',
+  'message',
+]);
+
 /** Redacts what was typed, pasted or scripted, and what the screen showed, from traces. */
 export function redactMacTracePayload(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => redactMacTracePayload(item));
@@ -700,10 +813,7 @@ export function redactMacTracePayload(value: unknown): unknown {
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
     if (key === 'untrustedScreenContent') {
       redacted[key] = '[redacted screen content]';
-    } else if (
-      typeof item === 'string' &&
-      ['text', 'value', 'script', 'input', 'image'].includes(key)
-    ) {
+    } else if (typeof item === 'string' && MAC_TRACE_REDACTED_KEYS.has(key)) {
       redacted[key] = `[redacted ${item.length} characters]`;
     } else {
       redacted[key] = redactMacTracePayload(item);

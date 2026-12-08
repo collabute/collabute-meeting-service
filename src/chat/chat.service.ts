@@ -55,6 +55,7 @@ import {
   withMacControlSteps,
 } from './mac-control-tools';
 import { MAC_TOOL_NAME_SET } from './client-tools/mac-control';
+import { macActionCard } from './chat-mac-actions';
 import { BACKGROUND_JOB_PROMPT } from '../agent-jobs/agent-jobs.types';
 import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import { FileProcessingService } from '../file-processing/file-processing.service';
@@ -438,6 +439,9 @@ export class ChatService {
     }
 
     const record = sanitizePublicUnknown(this, result) as Record<string, unknown>;
+    // A Mac action held for the user: the card with its approve and decline buttons.
+    const macCard = macActionCard(record);
+    if (macCard) return { ...macCard, openByDefault: true };
     const resultType = typeof record.type === 'string' ? record.type : 'unknown';
     return {
       ...record,
@@ -1243,13 +1247,13 @@ export class ChatService {
             `using ${Object.keys(attemptTools).length} tools (filtered from ${Object.keys(allTools).length}), maxSteps=${effectiveMaxSteps}, retryCount=${currentRetryCount}`,
         );
 
-        // The Mac calls' clock runs to this route's stream timeout.
-        macBudget?.setLimitMs(
+        // The Mac calls' clock runs to this route's stream timeouts.
+        macBudget?.setLimits(
           browserIntentRun
-            ? CLIENT_TOOL_STREAM_TIMEOUT.totalMs
+            ? CLIENT_TOOL_STREAM_TIMEOUT
             : isCoreRoute(plan.routeReason) || artifactRun
-              ? ARTIFACT_STREAM_TIMEOUT.totalMs
-              : MAC_CONTROL_STREAM_TIMEOUT.totalMs,
+              ? ARTIFACT_STREAM_TIMEOUT
+              : MAC_CONTROL_STREAM_TIMEOUT,
         );
 
         return this.aiService.streamChatWithTools({
@@ -1330,8 +1334,12 @@ export class ChatService {
               ? { timeout: ARTIFACT_STREAM_TIMEOUT }
               : {
                   // The SDK's chunk timer keeps running while a tool runs,
-                  // and a Mac script or Shortcut may take a minute.
-                  ...(macControl ? { timeout: MAC_CONTROL_STREAM_TIMEOUT } : {}),
+                  // and a Mac script or Shortcut may take a minute. The idle
+                  // watchdog still ends a stalled model after 45 seconds, as
+                  // before, unless one of those is running.
+                  ...(macControl
+                    ? { timeout: MAC_CONTROL_STREAM_TIMEOUT, idleTimeout: CORE_IDLE_TIMEOUT }
+                    : {}),
                   // Chat turns answer without extended thinking: on DEV a
                   // three-round turn spent ~9.5 of 13.3 s thinking at "high".
                   providerOptions: {

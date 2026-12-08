@@ -225,6 +225,7 @@ export class VoiceTurnService {
           confirmation !== null,
           replySurface,
           input.language,
+          confirmation,
         );
     mark('reply');
     this.logTimeline(timeline, startedAt);
@@ -392,8 +393,15 @@ export class VoiceTurnService {
     needsConfirmation: boolean,
     surface: FlowSurface | null = null,
     language?: SurfaceLanguage,
+    confirmation?: VoicePendingConfirmation | null,
   ): Promise<z.infer<typeof SpokenReplySchema>> {
-    const fallback = fallbackSpokenReply(answer, needsConfirmation, surface, language);
+    const fallback = fallbackSpokenReply(
+      answer,
+      needsConfirmation,
+      surface,
+      language,
+      confirmation,
+    );
     if (!answer.trim()) return fallback;
     // A short plain answer can be spoken as is; skip the extra model call.
     const direct = directSpokenReply(answer, needsConfirmation, surface);

@@ -23,6 +23,45 @@ describe('VoiceTurnSchema surfaces flag', () => {
   });
 });
 
+describe('Mac actions waiting for a spoken yes', () => {
+  const card = {
+    type: 'mac_action',
+    requiresConfirmation: true,
+    pendingId: 'p1',
+    title: 'Paste into Messages and send',
+    preview: 'run the tests and fix whatever fails, then open a PR against develop please',
+    previewUntrusted: true,
+  };
+
+  it('tells the notch what will happen, with the preview marked untrusted', () => {
+    expect(pendingConfirmationFrom({ name: 'mac_paste', result: card })).toEqual({
+      pendingId: 'p1',
+      kind: 'mac_action',
+      title: 'Paste into Messages and send',
+      preview: card.preview,
+      previewUntrusted: true,
+    });
+    // Other pending actions are unchanged.
+    expect(
+      pendingConfirmationFrom({
+        name: 'prepareCreateTask',
+        result: { type: 'task_preview', requiresConfirmation: true, pendingId: 'p2', title: 'x' },
+      }),
+    ).toEqual({ pendingId: 'p2', kind: 'task_preview' });
+  });
+
+  it('asks what will happen when the spoken summary fails', () => {
+    const confirmation = pendingConfirmationFrom({ name: 'mac_paste', result: card });
+    expect(fallbackSpokenReply('It needs your OK.', true, null, 'en', confirmation)).toEqual({
+      spoken:
+        'Paste into Messages and send: "run the tests and fix whatever fails, then open a PR against…"?',
+      title: 'Needs your OK',
+      detail: '',
+    });
+    expect(fallbackSpokenReply('Shall I create it?', true).spoken).toMatch(/Should I go ahead\?$/);
+  });
+});
+
 describe('VoiceTurnSchema client capabilities', () => {
   it('keeps only a Mac capability and drops anything malformed', () => {
     expect(
