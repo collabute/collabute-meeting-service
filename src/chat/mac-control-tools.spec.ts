@@ -438,14 +438,14 @@ describe('parseMacAck', () => {
       approvalTitle: 'Delete 3 files',
     });
     expect(parseMacAck('nope')).toMatchObject({ ok: false, code: 'FAILED' });
-    const long = 'a'.repeat(5_000);
+    const long = 'a'.repeat(7_000);
     expect(
       parseMacAck({
         ok: false,
         error: { code: 'NEEDS_APPROVAL', message: 'Runs a script' },
         approval: { title: 'Run an AppleScript', preview: long },
       }),
-    ).toMatchObject({ approvalPreview: 'a'.repeat(4_200) });
+    ).toMatchObject({ approvalPreview: 'a'.repeat(6_000) });
   });
 });
 
