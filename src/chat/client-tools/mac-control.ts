@@ -68,10 +68,10 @@ export type MacErrorCode = (typeof MAC_ERROR_CODES)[number] | 'OFFLINE' | 'ABORT
 /** How much of a held call's preview (the text or script) is kept. */
 /**
  * Longest approval preview kept. The desktop sends the whole script or
- * Shortcut input (up to 4000 characters) so the user approves what they can
+ * Shortcut input (up to 4000 characters, up to 6000 once control characters are shown as escapes) so the user approves what they can
  * read in full; paste and type previews carry a "(+N more characters)" note.
  */
-export const MAC_APPROVAL_PREVIEW_MAX_CHARS = 4_200;
+export const MAC_APPROVAL_PREVIEW_MAX_CHARS = 6_000;
 
 export interface MacControlCallPayload {
   callId: string;
