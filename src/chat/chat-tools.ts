@@ -197,8 +197,6 @@ export function buildTools(
           ? redactMacTracePayload(payload)
           : redactMeetingTranscriptTracePayload(toolName, payload);
   const unattended = Boolean(sessionContext?.backgroundJobId || sessionContext?.unattended);
-  // Mac actions the desktop held for the user's OK during this turn.
-  const macHeldThisTurn = new Set<string>();
   // This turn's memory writes: refused once outside content reached the model.
   const memoryGuard = new MemoryWriteGuard({
     taintedBy: sessionContext?.untrustedInput ?? null,
@@ -921,19 +919,13 @@ export function buildTools(
       }),
       execute: wrapWithSpan('confirmAction', async (args: unknown) => {
         const input = args as Record<string, unknown>;
-        // A Mac action held this turn waits for the user's own answer: a yes
-        // can't come from the turn that was just told to ask for it (or from
-        // something on screen telling the model to approve it).
-        if (input.confirmed === true && macHeldThisTurn.has(String(input.pendingId ?? ''))) {
-          return {
-            type: 'mac_action_executed',
-            success: false,
-            notConfirmed: true,
-            error:
-              "The user hasn't answered yet. Ask them the yes/no question and stop; their yes confirms it.",
-          };
-        }
-        return svc.executeConfirmAction(userContext, input);
+        // Marked as the model's: a Mac action held for the user is approved
+        // only by the user's own answer, never through this tool.
+        return svc.executeConfirmAction(userContext, {
+          ...input,
+          pendingId: String(input.pendingId ?? '').trim(),
+          source: 'model',
+        });
       }),
     },
 
@@ -1521,11 +1513,8 @@ export function buildTools(
       userContext,
       macAgents: svc.macAgents,
       target: macControl,
-      holdForApproval: async (held) => {
-        const result = await prepareMacAction(svc, userContext, held);
-        if (typeof result.pendingId === 'string') macHeldThisTurn.add(result.pendingId);
-        return result;
-      },
+      budget: sessionContext?.macBudget ?? null,
+      holdForApproval: (held) => prepareMacAction(svc, userContext, held),
     });
     for (const [toolName, tool] of Object.entries(macControlTools)) {
       tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };

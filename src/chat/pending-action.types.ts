@@ -171,8 +171,10 @@ export type PendingAction =
 
 /**
  * A Mac action the desktop held for the user's OK (sending to people,
- * paying, deleting). On yes the same call goes to the desktop again with
- * `approved: true`; on no nothing is sent.
+ * paying, deleting). On yes the same call (callId, tool, args) goes again
+ * with `approved: true` to the socket that held it, and to no other; on no
+ * nothing is sent. Only the user's own answer (POST /chat/confirm-action)
+ * approves it, never the model.
  */
 export interface PendingMacAction {
   action: 'mac_action';
@@ -182,10 +184,14 @@ export interface PendingMacAction {
   payload: {
     /** The held call's id, re-sent so the desktop can match it. */
     callId: string;
+    /** The desktop socket that holds the call. */
+    socketId: string;
     tool: MacToolName;
     args: Record<string, unknown>;
     /** What it will do, as the desktop put it ("Send the message to Ana"). */
     title: string;
+    /** The text to be pasted or typed, or the script (≤300 chars); untrusted. */
+    preview?: string;
   };
 }
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { activeTabPromptTitle, activeTabPromptUrl } from './client-tools/browser-tools';
+import { MacClientCapabilitySchema } from './client-tools/client-tool.types';
 import { letterTitle } from './surfaces/surface-from-tool-result';
 import type { FlowSurface } from './surfaces/surface.schema';
 import { SURFACE_SPOKEN, surfaceLanguage, type SurfaceLanguage } from './surfaces/surface-language';
@@ -33,6 +34,12 @@ export const VoiceTurnSchema = z.object({
    * or nothing, is English; an unknown value never fails the request.
    */
   language: z.unknown().optional().transform(surfaceLanguage),
+  /**
+   * The desktop app on a Mac sends `{ mac: { version: 1 } }`: only then may
+   * the turn use the mac_* tools. Mobile never sends it; anything malformed
+   * is dropped. Other capabilities (the browser) aren't taken from voice.
+   */
+  clientCapabilities: z.object({ mac: MacClientCapabilitySchema }).optional().catch(undefined),
 });
 
 /** A parsed voice turn; `language` may be left out when built directly (English). */

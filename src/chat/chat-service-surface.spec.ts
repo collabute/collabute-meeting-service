@@ -397,43 +397,17 @@ describe('ChatService model-facing surface', () => {
       expect(dynamic.activeTools).toEqual(expect.arrayContaining(['mac_read', 'mac_paste']));
     });
 
-    it('will not let the model confirm a Mac action held in the same turn', async () => {
+    it("marks the model's confirmAction as the model's, so it can never approve a Mac action", async () => {
       const service = makeService();
-      const values = new Map<string, unknown>();
-      Object.assign(service, {
-        redis: {
-          isAvailable: jest.fn().mockReturnValue(true),
-          getJSON: jest.fn(async (key: string) => values.get(key) ?? null),
-          setJSON: jest.fn(async (key: string, value: unknown) => {
-            values.set(key, value);
-          }),
-          incr: jest.fn().mockResolvedValue(1),
-          expire: jest.fn().mockResolvedValue(undefined),
-          ttl: jest.fn().mockResolvedValue(60),
-        },
-        macAgents: {
-          macControl: jest.fn().mockResolvedValue(macControl),
-          emitWithAck: jest.fn().mockResolvedValue({
-            kind: 'ack',
-            response: {
-              ok: false,
-              error: { code: 'NEEDS_APPROVAL', message: 'Sends a message' },
-              approval: { title: 'Send it to Ana' },
-            },
-          }),
-        },
-        executeConfirmAction: jest.fn(),
-      });
+      const executeConfirmAction = jest.fn().mockResolvedValue({ success: false });
+      Object.assign(service, { executeConfirmAction });
+      // A later turn: nothing about this turn's tool calls is needed to refuse.
       const tools = service.buildTools(admin, undefined, { macControl }, fullSettings);
-      const held = (await tools.mac_key.execute({ keys: 'return' })) as Record<string, unknown>;
-      expect(held).toMatchObject({ requiresConfirmation: true, pendingId: expect.any(String) });
-
-      const refused = await tools.confirmAction.execute({
-        pendingId: held.pendingId,
-        confirmed: true,
-      });
-      expect(refused).toMatchObject({ success: false, notConfirmed: true });
-      expect(service.executeConfirmAction).not.toHaveBeenCalled();
+      await tools.confirmAction.execute({ pendingId: '  pend_1 ', confirmed: true });
+      expect(executeConfirmAction).toHaveBeenCalledWith(
+        admin,
+        expect.objectContaining({ pendingId: 'pend_1', confirmed: true, source: 'model' }),
+      );
     });
   });
 

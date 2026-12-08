@@ -112,6 +112,10 @@ export class VoiceTurnService {
       {
         message: buildVoiceMessage(input),
         conversationId: input.conversationId,
+        // Only the Mac capability: a spoken turn from the desktop may use the Mac.
+        ...(input.clientCapabilities?.mac
+          ? { clientCapabilities: { mac: input.clientCapabilities.mac } }
+          : {}),
       },
       userContext,
       // A spoken turn is a conversation: answer fast rather than think long,

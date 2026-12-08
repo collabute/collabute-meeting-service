@@ -539,6 +539,8 @@ export async function runReplayCase(replayCase: ReplayCase): Promise<ReplayOutco
   const input: ChatMessageInput = {
     message: messageFor(replayCase),
     history: replayCase.history,
+    // Mac control is offered only to requests from the desktop app.
+    ...(environment.macControl ? { clientCapabilities: { mac: { version: 1 } } } : {}),
   } as ChatMessageInput;
 
   const outcome: ReplayOutcome = {

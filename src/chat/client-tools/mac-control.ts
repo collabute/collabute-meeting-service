@@ -54,10 +54,19 @@ export const MAC_ERROR_CODES = [
   'INVALID_ARGS',
   'TIMEOUT',
   'FAILED',
+  // Answers to an approved re-send: nothing was done either way.
+  'TARGET_CHANGED',
+  'NOT_HELD',
 ] as const;
 
-/** Errors the desktop reports, plus OFFLINE when no desktop took the call. */
-export type MacErrorCode = (typeof MAC_ERROR_CODES)[number] | 'OFFLINE';
+/**
+ * Errors the desktop reports, plus OFFLINE when no desktop took the call and
+ * ABORTED when the turn stopped waiting for it.
+ */
+export type MacErrorCode = (typeof MAC_ERROR_CODES)[number] | 'OFFLINE' | 'ABORTED';
+
+/** How much of a held call's preview (the text or script) is kept. */
+export const MAC_APPROVAL_PREVIEW_MAX_CHARS = 300;
 
 export interface MacControlCallPayload {
   callId: string;
@@ -70,7 +79,14 @@ export interface MacControlCallPayload {
 export type MacCallOutcome =
   | { ok: true; result: Record<string, unknown> }
   | { ok: false; code: MacErrorCode; message: string }
-  | { ok: false; code: 'NEEDS_APPROVAL'; message: string; approvalTitle: string };
+  | {
+      ok: false;
+      code: 'NEEDS_APPROVAL';
+      message: string;
+      approvalTitle: string;
+      /** The text to be pasted or typed, or the script; untrusted. */
+      approvalPreview?: string;
+    };
 
 const AckErrorSchema = z.object({
   code: z.string().max(40),
@@ -82,7 +98,13 @@ const AckSchema = z.union([
   z.object({
     ok: z.literal(false),
     error: AckErrorSchema,
-    approval: z.object({ title: z.string().max(300) }).optional(),
+    approval: z
+      .object({
+        title: z.string().max(300),
+        // Cut rather than refused: the desktop caps it, but a long one must not lose the hold.
+        preview: z.string().optional().catch(undefined),
+      })
+      .optional(),
   }),
 ]);
 
@@ -97,12 +119,14 @@ export function parseMacAck(raw: unknown): MacCallOutcome {
   const ack = parsed.data;
   if (ack.ok) return { ok: true, result: ack.result };
   if (ack.error.code === 'NEEDS_APPROVAL') {
+    const preview = ack.approval?.preview?.trim().slice(0, MAC_APPROVAL_PREVIEW_MAX_CHARS);
     return {
       ok: false,
       code: 'NEEDS_APPROVAL',
       message: ack.error.message || 'This needs the user’s OK.',
       approvalTitle:
         (ack.approval?.title ?? ack.error.message ?? '').trim() || 'Do this on the Mac',
+      ...(preview ? { approvalPreview: preview } : {}),
     };
   }
   const code = KNOWN_CODES.has(ack.error.code) ? (ack.error.code as MacErrorCode) : 'FAILED';
@@ -118,7 +142,17 @@ export interface MacCallInput {
   approved?: boolean;
   /** The socket from the turn; looked up again when missing. */
   target?: MacControlTarget | null;
+  /**
+   * An approved re-send goes to the socket that held the call and nowhere
+   * else: if it's gone, nothing is sent.
+   */
+  socketId?: string;
+  /** Stops waiting when the turn is stopped; the call may still finish on the Mac. */
+  abortSignal?: AbortSignal;
 }
+
+/** The outcome of one call, with the call and the socket it went to. */
+export type MacCallResult = MacCallOutcome & { callId: string; socketId?: string };
 
 /**
  * Sends one Mac tool call to the user's live desktop and waits for its ack.
@@ -128,10 +162,20 @@ export interface MacCallInput {
 export async function callMacTool(
   macAgents: Pick<MacAgentsService, 'macControl' | 'emitWithAck'>,
   input: MacCallInput,
-): Promise<MacCallOutcome & { callId: string }> {
+): Promise<MacCallResult> {
   const callId = input.callId ?? createId();
-  const target = input.target ?? (await macAgents.macControl(input.userId).catch(() => null));
-  if (!target) {
+  if (input.abortSignal?.aborted) {
+    return {
+      callId,
+      ok: false,
+      code: 'ABORTED',
+      message: 'The turn was stopped; nothing was sent to the Mac.',
+    };
+  }
+  const socketId =
+    input.socketId ??
+    (input.target ?? (await macAgents.macControl(input.userId).catch(() => null)))?.socketId;
+  if (!socketId) {
     return {
       callId,
       ok: false,
@@ -147,26 +191,38 @@ export async function callMacTool(
     ...(input.approved ? { approved: true } : {}),
   };
   const sent = await macAgents.emitWithAck(
-    target.socketId,
+    socketId,
     MAC_CONTROL_CALL_EVENT,
     payload,
     timeoutMs,
+    input.abortSignal,
   );
   if (sent.kind === 'offline') {
     return {
       callId,
+      socketId,
       ok: false,
       code: 'OFFLINE',
       message: "The Collabute app on the user's Mac isn't connected right now.",
     };
   }
+  if (sent.kind === 'aborted') {
+    return {
+      callId,
+      socketId,
+      ok: false,
+      code: 'ABORTED',
+      message: `The turn was stopped while the Mac was running ${input.tool}. It may or may not have happened.`,
+    };
+  }
   if (sent.kind === 'timeout') {
     return {
       callId,
+      socketId,
       ok: false,
       code: 'TIMEOUT',
       message: `The Mac did not finish ${input.tool} within ${Math.round(timeoutMs / 1000)}s. It may or may not have happened; check before trying again.`,
     };
   }
-  return { callId, ...parseMacAck(sent.response) };
+  return { callId, socketId, ...parseMacAck(sent.response) };
 }

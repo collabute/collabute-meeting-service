@@ -23,6 +23,28 @@ describe('VoiceTurnSchema surfaces flag', () => {
   });
 });
 
+describe('VoiceTurnSchema client capabilities', () => {
+  it('keeps only a Mac capability and drops anything malformed', () => {
+    expect(
+      VoiceTurnSchema.parse({ transcript: 'hi', clientCapabilities: { mac: { version: 1 } } })
+        .clientCapabilities,
+    ).toEqual({ mac: { version: 1 } });
+    const withBrowser = VoiceTurnSchema.parse({
+      transcript: 'hi',
+      clientCapabilities: { browser: { version: 1, paneOpen: true }, mac: { version: 1 } },
+    });
+    expect(withBrowser.clientCapabilities).toEqual({ mac: { version: 1 } });
+    expect(
+      VoiceTurnSchema.parse({ transcript: 'hi', clientCapabilities: { mac: 'yes' } })
+        .clientCapabilities,
+    ).toEqual({});
+    expect(
+      VoiceTurnSchema.parse({ transcript: 'hi', clientCapabilities: 'desktop' }).clientCapabilities,
+    ).toBeUndefined();
+    expect(VoiceTurnSchema.parse({ transcript: 'hi' }).clientCapabilities).toBeUndefined();
+  });
+});
+
 describe('VoiceTurnSchema language', () => {
   it('takes en, fa or ar, and reads anything else or nothing as English', () => {
     for (const language of ['en', 'fa', 'ar'] as const) {

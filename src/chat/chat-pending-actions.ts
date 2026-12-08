@@ -662,14 +662,29 @@ export async function executePendingActionOnce(
     return withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
   }
   if (pending.action === 'mac_action') {
-    // Checked before the attempt is recorded: with no desktop to send it to
-    // nothing can happen, and the user can say yes again once it's back.
-    if (!(await svc.macAgents?.macControl(userContext.userId).catch(() => null))) {
+    // Only the user's own answer approves a Mac action: the model (and
+    // anything on screen steering it) never can, in any turn.
+    if (args.source === 'model') {
+      return {
+        type: 'mac_action_executed',
+        success: false,
+        notConfirmed: true,
+        error:
+          'Only the user can approve this, by voice, in the notch or in chat. Ask them the yes/no question and stop; nothing was done.',
+      };
+    }
+    // Checked before the attempt is recorded: the held call lives on the
+    // socket that held it, and is never sent to another Mac.
+    const live = await svc.macAgents
+      ?.macControlSocketLive(userContext.userId, pending.payload.socketId)
+      .catch(() => false);
+    if (!live) {
       return withOptionalAutonomyMetadata(
         {
           type: 'mac_action_executed',
           success: false,
-          error: "The Collabute app on your Mac isn't connected, so nothing was done.",
+          notDone: true,
+          error: 'Your Mac disconnected, so nothing was done. Ask again once it’s back.',
         },
         autonomyDecision,
         false,

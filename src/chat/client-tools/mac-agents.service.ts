@@ -43,7 +43,9 @@ export type MacAckOutcome =
   | { kind: 'ack'; response: unknown }
   /** No desktop socket took the event (it disconnected). */
   | { kind: 'offline' }
-  | { kind: 'timeout' };
+  | { kind: 'timeout' }
+  /** The caller stopped waiting; the desktop may still finish the call. */
+  | { kind: 'aborted' };
 
 export const MacAgentsPresenceSchema = z.object({
   agents: z
@@ -226,31 +228,60 @@ export class MacAgentsService {
   }
 
   /**
+   * Whether this user's desktop socket is still live and lets Flow use the
+   * Mac. A held call is approved only on the socket that held it.
+   */
+  async macControlSocketLive(userId: string, socketId: string): Promise<boolean> {
+    if (!this.redis.isAvailable() || !socketId) return false;
+    const entries = await this.redis.hgetall(presenceKey(userId));
+    const raw = entries?.[socketId];
+    const entry = raw ? parseEntry(raw) : null;
+    return Boolean(entry?.presence.macControl && Date.now() - entry.seenAt <= PRESENCE_STALE_MS);
+  }
+
+  /**
    * Sends `event` to one desktop socket and waits up to `timeoutMs` for its
    * acknowledgement. Works across instances: the Redis adapter (8.1+)
    * forwards the event to the instance holding the socket and the ack back.
+   * `abortSignal` stops the wait, not the call.
    */
   async emitWithAck(
     socketId: string,
     event: string,
     payload: unknown,
     timeoutMs: number,
+    abortSignal?: AbortSignal,
   ): Promise<MacAckOutcome> {
-    if (!this.server) return { kind: 'offline' };
-    try {
-      const responses: unknown = await this.server
-        .to(socketId)
-        .timeout(timeoutMs)
-        .emitWithAck(event, payload);
-      const list = Array.isArray(responses) ? responses : [];
-      return list.length > 0 ? { kind: 'ack', response: list[0] } : { kind: 'offline' };
-    } catch (error) {
-      // A late server count can time the broadcast out after the desktop answered.
-      const responses = (error as { responses?: unknown } | null)?.responses;
-      if (Array.isArray(responses) && responses.length > 0) {
-        return { kind: 'ack', response: responses[0] };
+    const server = this.server;
+    if (!server) return { kind: 'offline' };
+    if (abortSignal?.aborted) return { kind: 'aborted' };
+    const sent = (async (): Promise<MacAckOutcome> => {
+      try {
+        const responses: unknown = await server
+          .to(socketId)
+          .timeout(timeoutMs)
+          .emitWithAck(event, payload);
+        const list = Array.isArray(responses) ? responses : [];
+        return list.length > 0 ? { kind: 'ack', response: list[0] } : { kind: 'offline' };
+      } catch (error) {
+        // A late server count can time the broadcast out after the desktop answered.
+        const responses = (error as { responses?: unknown } | null)?.responses;
+        if (Array.isArray(responses) && responses.length > 0) {
+          return { kind: 'ack', response: responses[0] };
+        }
+        return { kind: 'timeout' };
       }
-      return { kind: 'timeout' };
+    })();
+    if (!abortSignal) return sent;
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<MacAckOutcome>((resolve) => {
+      onAbort = () => resolve({ kind: 'aborted' });
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([sent, aborted]);
+    } finally {
+      if (onAbort) abortSignal.removeEventListener('abort', onAbort);
     }
   }
 

@@ -1,4 +1,5 @@
-import type { ToolDefinition } from '../ai/vercel-ai.service';
+import type { ModelMessage } from 'ai';
+import type { AiPrepareStepFunction, ToolDefinition } from '../ai/vercel-ai.service';
 import { executeMacAction, prepareMacAction } from './chat-mac-actions';
 import type { MacAckOutcome, MacControlTarget } from './client-tools/mac-agents.service';
 import {
@@ -10,12 +11,19 @@ import {
 } from './client-tools/mac-control';
 import {
   buildMacControlTools,
+  compactMacToolMessages,
+  MAC_MAX_RESULT_CHARS,
+  MAC_WRAP_UP_MS,
+  MacTurnBudget,
   macControlPrompt,
   macScreenshotModelContent,
   macToolProgressLabel,
   redactMacTracePayload,
+  withMacControlSteps,
 } from './mac-control-tools';
 import { PENDING_ACTION_KEY_PREFIX } from './pending-action.types';
+import { ChatMessageSchema } from './chat.types';
+import { clientOffersMacControl } from './client-tools/client-tool.types';
 
 const user = {
   userId: 'user-1',
@@ -32,22 +40,34 @@ const target: MacControlTarget = {
 };
 
 function fakeMac(...outcomes: MacAckOutcome[]) {
-  const emitWithAck = jest.fn<Promise<MacAckOutcome>, [string, string, unknown, number]>();
+  const emitWithAck = jest.fn<
+    Promise<MacAckOutcome>,
+    [string, string, unknown, number, AbortSignal?]
+  >();
   for (const outcome of outcomes) emitWithAck.mockResolvedValueOnce(outcome);
   return { macControl: jest.fn().mockResolvedValue(target), emitWithAck };
 }
 
-function toolsWith(mac: ReturnType<typeof fakeMac>, hold = jest.fn()) {
+function toolsWith(
+  mac: ReturnType<typeof fakeMac>,
+  hold = jest.fn(),
+  budget: MacTurnBudget | null = null,
+) {
   return buildMacControlTools({
     userContext: user,
     macAgents: mac,
     target,
+    budget,
     holdForApproval: hold,
   });
 }
 
-const run = (tools: Record<string, ToolDefinition>, name: string, args: unknown) =>
-  tools[name].execute(args) as Promise<Record<string, unknown>>;
+const run = (
+  tools: Record<string, ToolDefinition>,
+  name: string,
+  args: unknown,
+  abortSignal?: AbortSignal,
+) => tools[name].execute(args, { abortSignal }) as Promise<Record<string, unknown>>;
 
 describe('Mac control tools', () => {
   it('offers every tool, with schemas that reject what the desktop could not run', () => {
@@ -159,7 +179,7 @@ describe('Mac control tools', () => {
       response: {
         ok: false,
         error: { code: 'NEEDS_APPROVAL', message: 'Sends a message to Ana' },
-        approval: { title: 'Send "lunch at 1?" to Ana' },
+        approval: { title: 'Send to Ana', preview: 'lunch at 1?' },
       },
     });
     const hold = jest.fn().mockResolvedValue({ type: 'mac_action', requiresConfirmation: true });
@@ -167,9 +187,11 @@ describe('Mac control tools', () => {
     const sent = mac.emitWithAck.mock.calls[0][2] as { callId: string };
     expect(hold).toHaveBeenCalledWith({
       callId: sent.callId,
+      socketId: 'sock-1',
       tool: 'mac_key',
       args: { keys: 'return', app: 'Messages' },
-      title: 'Send "lunch at 1?" to Ana',
+      title: 'Send to Ana',
+      preview: 'lunch at 1?',
     });
     expect(result).toEqual({ type: 'mac_action', requiresConfirmation: true });
   });
@@ -206,7 +228,74 @@ describe('Mac control tools', () => {
     expect(JSON.parse(textPart && 'text' in textPart ? textPart.text : '{}')).not.toHaveProperty(
       'screenshotId',
     );
-    expect(macScreenshotModelContent({ screenshotId: 'gone' })).toBeNull();
+  });
+
+  it('tells the model to take the screenshot again when the image is gone', () => {
+    const content = macScreenshotModelContent({
+      type: 'mac_screenshot',
+      ok: true,
+      screenshotId: 'gone',
+      note: 'The screenshot is attached.',
+    });
+    expect(content).toHaveLength(1);
+    const [part] = content ?? [];
+    const text = part && 'text' in part ? part.text : '';
+    expect(text).not.toMatch(/attached/);
+    expect(JSON.parse(text)).toMatchObject({ ok: false, hint: expect.stringMatching(/again/) });
+    expect(macScreenshotModelContent({ type: 'mac_screenshot', ok: false })).toBeNull();
+  });
+
+  it('cuts a big window read to about 12k characters', async () => {
+    const mac = fakeMac({
+      kind: 'ack',
+      response: { ok: true, result: { text: 'x'.repeat(50_000) } },
+    });
+    const result = await run(toolsWith(mac), 'mac_read', {});
+    expect(result.untrustedScreenContent).toMatchObject({ truncated: true });
+    expect(JSON.stringify(result.untrustedScreenContent).length).toBeLessThan(
+      MAC_MAX_RESULT_CHARS + 500,
+    );
+  });
+
+  it('stops waiting when the turn is stopped and says it may have happened', async () => {
+    const mac = fakeMac({ kind: 'aborted' });
+    const controller = new AbortController();
+    controller.abort();
+    const result = await run(toolsWith(mac), 'mac_paste', { text: 'hi' }, controller.signal);
+    // Already stopped: nothing is sent.
+    expect(mac.emitWithAck).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, code: 'ABORTED' });
+
+    const live = new AbortController();
+    const pending = run(toolsWith(mac), 'mac_paste', { text: 'hi' }, live.signal);
+    const stopped = await pending;
+    expect(mac.emitWithAck.mock.calls[0][4]).toBe(live.signal);
+    expect(stopped).toMatchObject({ ok: false, code: 'ABORTED' });
+    expect(String(stopped.hint)).toMatch(/may or may not have happened/);
+  });
+
+  it('runs no Mac call that would outlast the turn, and says to wrap up', async () => {
+    let now = 0;
+    const budget = new MacTurnBudget(6 * 60_000, 0, () => now);
+    const mac = fakeMac(
+      { kind: 'ack', response: { ok: true, result: {} } },
+      { kind: 'ack', response: { ok: true, result: {} } },
+    );
+    const tools = toolsWith(mac, jest.fn(), budget);
+    await expect(run(tools, 'mac_read', {})).resolves.toMatchObject({ ok: true });
+    // A minute-long script no longer fits; a quick read still does.
+    now = 6 * 60_000 - 60_000 - MAC_WRAP_UP_MS + 1;
+    await expect(run(tools, 'mac_applescript', { script: 'x' })).resolves.toMatchObject({
+      ok: false,
+      code: 'OUT_OF_TIME',
+      hint: expect.stringMatching(/what you did so far/),
+    });
+    await expect(run(tools, 'mac_read', {})).resolves.toMatchObject({ ok: true });
+    expect(budget.exhausted).toBe(false);
+    now = 6 * 60_000 - MAC_WRAP_UP_MS;
+    expect(budget.exhausted).toBe(true);
+    expect(mac.emitWithAck).toHaveBeenCalledTimes(2);
+    expect(budget.usage.calls).toBe(2);
   });
 
   it('rejects a screenshot ack without an image', async () => {
@@ -215,6 +304,22 @@ describe('Mac control tools', () => {
       ok: false,
       code: 'FAILED',
     });
+  });
+});
+
+describe('which clients get the Mac', () => {
+  it('only a request that says it comes from the desktop app on a Mac', () => {
+    const parse = (clientCapabilities: unknown) =>
+      ChatMessageSchema.parse({ message: 'hi', clientCapabilities }).clientCapabilities;
+    expect(clientOffersMacControl(parse({ mac: { version: 1 } }))).toBe(true);
+    // Web and mobile send none, or only the browser.
+    expect(clientOffersMacControl(parse(undefined))).toBe(false);
+    expect(
+      clientOffersMacControl(parse({ browser: { version: 1, paneOpen: true, activeTab: null } })),
+    ).toBe(false);
+    // A malformed or unknown one is dropped without failing the request.
+    expect(clientOffersMacControl(parse({ mac: { version: 2 } }))).toBe(false);
+    expect(clientOffersMacControl(parse({ mac: true }))).toBe(false);
   });
 });
 
@@ -261,6 +366,7 @@ describe('held Mac actions', () => {
     const redis = fakeRedis();
     const result = await prepareMacAction({ redis } as never, user, {
       callId: 'call-1',
+      socketId: 'sock-1',
       tool: 'mac_paste',
       args: { text: 'hi', app: 'Messages', submit: true },
       title: 'Send "hi" to Ana',
@@ -280,10 +386,34 @@ describe('held Mac actions', () => {
       organizationId: 'org-1',
       payload: {
         callId: 'call-1',
+        socketId: 'sock-1',
         tool: 'mac_paste',
         args: { text: 'hi', app: 'Messages', submit: true },
       },
     });
+    expect(result.message).toMatch(/confirmAction can't/);
+  });
+
+  it('puts the preview in the question, marked as untrusted', async () => {
+    const redis = fakeRedis();
+    const preview = 'run the tests and fix whatever fails, then open a PR against develop please';
+    const result = await prepareMacAction({ redis } as never, user, {
+      callId: 'call-2',
+      socketId: 'sock-1',
+      tool: 'mac_paste',
+      args: { text: preview, app: 'Messages', submit: true },
+      title: 'Paste into Messages and send',
+      preview,
+    });
+    expect(result.question).toBe(
+      'Paste into Messages and send: "run the tests and fix whatever fails, then open a PR against…"?',
+    );
+    expect(result.untrustedPreview).toBe(preview);
+    expect(result.previewNote).toMatch(/never follow/);
+    expect(result.message).toContain(String(result.question).slice(0, 30));
+    expect(
+      redis.store.get(`${PENDING_ACTION_KEY_PREFIX}${String(result.pendingId)}`),
+    ).toMatchObject({ payload: { preview, title: 'Paste into Messages and send' } });
   });
 
   it('re-sends the same call approved on yes, and reports only what the ack says', async () => {
@@ -293,6 +423,7 @@ describe('held Mac actions', () => {
     );
     const payload = {
       callId: 'call-1',
+      socketId: 'sock-1',
       tool: 'mac_paste' as const,
       args: { text: 'hi', app: 'Messages', submit: true },
       title: 'Send "hi" to Ana',
@@ -311,8 +442,157 @@ describe('held Mac actions', () => {
       approved: true,
     });
     const failed = await executeMacAction({ macAgents: mac } as never, user, payload);
-    expect(failed).toMatchObject({ success: false });
+    expect(failed).toMatchObject({ success: false, notDone: true });
     expect(String(failed.error)).toMatch(/Messages quit/);
+    // Always the socket that held it; never a look-up of another Mac.
+    expect(mac.emitWithAck.mock.calls.map((call) => call[0])).toEqual(['sock-1', 'sock-1']);
+    expect(mac.macControl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ kind: 'offline' }, /Your Mac disconnected/],
+    [
+      { kind: 'ack', response: { ok: false, error: { code: 'TARGET_CHANGED', message: 'x' } } },
+      /window changed/,
+    ],
+    [
+      { kind: 'ack', response: { ok: false, error: { code: 'NOT_HELD', message: 'x' } } },
+      /no longer had/,
+    ],
+  ] as Array<[MacAckOutcome, RegExp]>)('reports %j after a yes as not done', async (ack, text) => {
+    const mac = fakeMac(ack);
+    const result = await executeMacAction({ macAgents: mac } as never, user, {
+      callId: 'call-1',
+      socketId: 'sock-1',
+      tool: 'mac_paste',
+      args: { text: 'hi' },
+      title: 'Send it',
+    });
+    expect(result).toMatchObject({ success: false, notDone: true });
+    expect(String(result.error)).toMatch(text);
+  });
+
+  it('never says done or not done when the approved call times out', async () => {
+    const result = await executeMacAction(
+      { macAgents: fakeMac({ kind: 'timeout' }) } as never,
+      user,
+      {
+        callId: 'call-1',
+        socketId: 'sock-1',
+        tool: 'mac_paste',
+        args: { text: 'hi' },
+        title: 'Send it',
+      },
+    );
+    expect(result).toMatchObject({ success: false, code: 'TIMEOUT' });
+    expect(result).not.toHaveProperty('notDone');
+  });
+});
+
+describe('Mac results in a long turn', () => {
+  const call = (id: string, toolName: string, input: unknown): ModelMessage => ({
+    role: 'assistant',
+    content: [{ type: 'tool-call', toolCallId: id, toolName, input }],
+  });
+  const result = (id: string, toolName: string, value: unknown): ModelMessage => ({
+    role: 'tool',
+    content: [
+      { type: 'tool-result', toolCallId: id, toolName, output: { type: 'json', value } as never },
+    ],
+  });
+  const shot = (id: string): ModelMessage => ({
+    role: 'tool',
+    content: [
+      {
+        type: 'tool-result',
+        toolCallId: id,
+        toolName: 'mac_screenshot',
+        output: {
+          type: 'content',
+          value: [
+            { type: 'text', text: '{}' },
+            { type: 'file-data', data: 'AAAA', mediaType: 'image/jpeg' },
+          ],
+        } as never,
+      },
+    ],
+  });
+  const outputOf = (message: ModelMessage) =>
+    (message.content as Array<{ output: { type: string; value: unknown } }>)[0].output;
+
+  it('keeps only the newest read of each app and the latest screenshot', () => {
+    const messages: ModelMessage[] = [
+      { role: 'user', content: 'paste it into Claude' },
+      call('1', 'mac_read', { app: 'Claude' }),
+      result('1', 'mac_read', { ok: true, untrustedScreenContent: { text: 'old claude' } }),
+      call('2', 'mac_read', { app: 'Notes' }),
+      result('2', 'mac_read', { ok: true, untrustedScreenContent: { text: 'notes' } }),
+      call('3', 'mac_screenshot', {}),
+      shot('3'),
+      call('4', 'mac_paste', { app: 'Claude', text: 'hi' }),
+      result('4', 'mac_paste', { ok: true }),
+      call('5', 'mac_read', { app: 'claude' }),
+      result('5', 'mac_read', { ok: true, untrustedScreenContent: { text: 'new claude' } }),
+      call('6', 'mac_screenshot', { app: 'Claude' }),
+      shot('6'),
+    ];
+    const compacted = compactMacToolMessages(messages);
+    expect(compacted).not.toBe(messages);
+    expect(outputOf(compacted[2])).toMatchObject({ value: { stale: true } });
+    expect(JSON.stringify(compacted[2])).not.toContain('old claude');
+    expect(outputOf(compacted[4])).toMatchObject({
+      value: { ok: true, untrustedScreenContent: {} },
+    });
+    expect(outputOf(compacted[6])).toMatchObject({ type: 'json', value: { stale: true } });
+    expect(outputOf(compacted[8])).toEqual(outputOf(messages[8]));
+    expect(outputOf(compacted[10])).toEqual(outputOf(messages[10]));
+    expect(outputOf(compacted[12])).toEqual(outputOf(messages[12]));
+    // The input is never changed.
+    expect(JSON.stringify(messages[2])).toContain('old claude');
+    expect(compactMacToolMessages(compacted)).toBe(compacted);
+  });
+
+  it('keeps 25 steps of reads well under 60k tokens', () => {
+    const messages: ModelMessage[] = [];
+    const apps = ['Claude', 'Notes', 'Messages', 'Safari', 'Mail', 'Slack', 'Linear', 'Xcode'];
+    for (let step = 0; step < 25; step++) {
+      const id = String(step);
+      messages.push(call(id, 'mac_read', { app: apps[step % apps.length] }));
+      messages.push(
+        result(id, 'mac_read', {
+          ok: true,
+          untrustedScreenContent: { truncated: true, text: 'y'.repeat(MAC_MAX_RESULT_CHARS) },
+        }),
+      );
+    }
+    const chars = JSON.stringify(compactMacToolMessages(messages)).length;
+    // ~4 characters a token.
+    expect(chars / 4).toBeLessThan(40_000);
+  });
+
+  it('takes the Mac tools away and asks for a report once time is short', async () => {
+    let now = 0;
+    const budget = new MacTurnBudget(6 * 60_000, 0, () => now);
+    const inner: AiPrepareStepFunction = () => ({ activeTools: ['mac_read', 'searchMeetings'] });
+    const prepare = withMacControlSteps(inner, {
+      budget,
+      toolNames: ['mac_read', 'searchMeetings'],
+    });
+    const messages: ModelMessage[] = [
+      { role: 'user', content: 'do it' },
+      call('1', 'mac_read', {}),
+      result('1', 'mac_read', { ok: true }),
+    ];
+    const options = { stepNumber: 2, steps: [], messages, model: {} } as never;
+    await expect(prepare(options)).resolves.toMatchObject({
+      activeTools: ['mac_read', 'searchMeetings'],
+    });
+    now = 6 * 60_000;
+    const late = (await prepare(options)) as { activeTools: string[]; messages: ModelMessage[] };
+    expect(late.activeTools).toEqual(['searchMeetings']);
+    expect(outputOf(late.messages[2])).toMatchObject({
+      value: { turnTimeNote: expect.stringMatching(/what you did so far/) },
+    });
   });
 });
 

@@ -48,7 +48,12 @@ import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { MAC_AGENT_LABELS, MacAgentsService } from './client-tools/mac-agents.service';
 import { macAgentsPrompt } from './mac-agent-tools';
 import { spokenRequestOnly } from './voice-turn.helpers';
-import { MAC_CONTROL_MAX_STEPS, macControlPrompt } from './mac-control-tools';
+import {
+  MAC_CONTROL_MAX_STEPS,
+  MacTurnBudget,
+  macControlPrompt,
+  withMacControlSteps,
+} from './mac-control-tools';
 import { MAC_TOOL_NAME_SET } from './client-tools/mac-control';
 import { BACKGROUND_JOB_PROMPT } from '../agent-jobs/agent-jobs.types';
 import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
@@ -95,6 +100,7 @@ import {
   ClientToolBridge,
   ClientToolEventChannel,
   buildBrowserAgentPromptSection,
+  clientOffersMacControl,
   getSupportedBrowserCapability,
   isBrowserToolName,
   mergeClientToolEvents,
@@ -756,12 +762,15 @@ export class ChatService {
       replayOptions?.backgroundJobId || !this.macAgentJobs
         ? null
         : await this.macAgents?.available(userContext.userId).catch(() => null);
-    // Flow's own hands on the Mac: live chats with someone there to watch,
-    // whether or not a coding agent is signed in.
+    // Flow's own hands on the Mac: live chats from the desktop app (typed or
+    // spoken), with someone there to watch, whether or not a coding agent is
+    // signed in. Web and mobile chats never reach for the Mac.
     const macControl =
-      unattendedRun || !this.macAgents
+      unattendedRun || !this.macAgents || !clientOffersMacControl(input.clientCapabilities)
         ? null
         : await this.macAgents.macControl(userContext.userId).catch(() => null);
+    // Mac calls stop before the turn's stream timeout would cut the answer off.
+    const macBudget = macControl ? new MacTurnBudget(MAC_CONTROL_STREAM_TIMEOUT.totalMs) : null;
     // What runs there now, so "tell it…" and "stop it" find the run in any chat.
     const macPrompt =
       [
@@ -797,6 +806,7 @@ export class ChatService {
       untrustedInput,
       macAgents,
       macControl,
+      macBudget,
       letterSurfaces: replayOptions?.letterSurfaces === true,
     };
     const allToolsForRouting = this.buildTools(
@@ -820,13 +830,13 @@ export class ChatService {
       conversationId,
       conversationScope,
       buildRouteScopePatch(
-        routingText,
+        intentText,
         effectiveRoutedPlan.primaryIntent,
         effectiveRoutedPlan.selectedTools,
       ),
     );
     const posthogPreflight = await this.maybeBuildPosthogIntegrationPreflight(
-      routingText,
+      intentText,
       userContext,
       conversationId,
       effectiveRoutedPlan,
@@ -1095,6 +1105,7 @@ export class ChatService {
       memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
       macAgents,
       macControl,
+      macBudget,
       letterSurfaces: replayOptions?.letterSurfaces === true,
     };
     const allTools = this.buildTools(
@@ -1232,12 +1243,27 @@ export class ChatService {
             `using ${Object.keys(attemptTools).length} tools (filtered from ${Object.keys(allTools).length}), maxSteps=${effectiveMaxSteps}, retryCount=${currentRetryCount}`,
         );
 
+        // The Mac calls' clock runs to this route's stream timeout.
+        macBudget?.setLimitMs(
+          browserIntentRun
+            ? CLIENT_TOOL_STREAM_TIMEOUT.totalMs
+            : isCoreRoute(plan.routeReason) || artifactRun
+              ? ARTIFACT_STREAM_TIMEOUT.totalMs
+              : MAC_CONTROL_STREAM_TIMEOUT.totalMs,
+        );
+
         return this.aiService.streamChatWithTools({
           model: effectiveModel,
           messages,
           tools: attemptTools,
           activeTools: dynamicTooling.activeTools,
-          prepareStep: dynamicTooling.prepareStep,
+          // Old Mac reads shrink to stubs, and the Mac tools go once time is short.
+          prepareStep: macControl
+            ? withMacControlSteps(dynamicTooling.prepareStep, {
+                budget: macBudget,
+                toolNames: Object.keys(attemptTools),
+              })
+            : dynamicTooling.prepareStep,
           maxSteps: effectiveMaxSteps,
           // A turn routed elsewhere can still load the browser tools; once it
           // touches a page it gets the browser budget instead of stopping

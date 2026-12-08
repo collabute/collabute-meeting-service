@@ -11,7 +11,8 @@ import { pendingConfirmationFrom } from './voice-turn.helpers';
 
 /**
  * A Mac action the desktop held (NEEDS_APPROVAL) becomes a pending action,
- * voice asks for a yes, and confirm sends the same call again approved. Only
+ * voice asks for a yes, and confirm sends the same call again approved, to
+ * the socket that held it. Only the user's own answer approves it, and only
  * the desktop's ok counts as done.
  */
 
@@ -35,11 +36,12 @@ const HELD: MacAckOutcome = {
   response: {
     ok: false,
     error: { code: 'NEEDS_APPROVAL', message: 'Sends a message to Ana' },
-    approval: { title: 'Send "lunch at 1?" to Ana' },
+    approval: { title: 'Send to Ana', preview: 'lunch at 1?' },
   },
 };
 
-type Service = Pick<ChatService, 'confirmAction'> & Record<string, unknown>;
+type Service = Pick<ChatService, 'confirmAction' | 'executeConfirmAction'> &
+  Record<string, unknown>;
 
 function setup() {
   const values = new Map<string, unknown>();
@@ -68,7 +70,8 @@ function setup() {
   };
   const macAgents = {
     macControl: jest.fn().mockResolvedValue(target),
-    emitWithAck: jest.fn<Promise<MacAckOutcome>, [string, string, unknown, number]>(),
+    macControlSocketLive: jest.fn().mockResolvedValue(true),
+    emitWithAck: jest.fn<Promise<MacAckOutcome>, [string, string, unknown, number, AbortSignal?]>(),
   };
   const service = Object.create(ChatService.prototype) as Service;
   Object.assign(service, {
@@ -111,14 +114,18 @@ describe('Mac actions held for the user', () => {
       type: 'mac_action',
       ok: false,
       requiresConfirmation: true,
-      title: 'Send "lunch at 1?" to Ana',
+      title: 'Send to Ana',
+      question: 'Send to Ana: "lunch at 1?"?',
     });
     expect(pendingConfirmationFrom({ name: 'mac_paste', result })).toEqual({
       pendingId: result.pendingId,
       kind: 'mac_action',
     });
     expect(ctx.values.get(`${PENDING_ACTION_KEY_PREFIX}${String(result.pendingId)}`)).toMatchObject(
-      { action: 'mac_action', payload: { tool: 'mac_paste' } },
+      {
+        action: 'mac_action',
+        payload: { tool: 'mac_paste', socketId: 'sock-1', preview: 'lunch at 1?' },
+      },
     );
   });
 
@@ -146,7 +153,7 @@ describe('Mac actions held for the user', () => {
     expect(confirmed).toMatchObject({
       type: 'mac_action_executed',
       success: true,
-      message: 'Done: Send "lunch at 1?" to Ana.',
+      message: 'Done: Send to Ana.',
       continuation: { state: 'succeeded' },
     });
   });
@@ -187,21 +194,60 @@ describe('Mac actions held for the user', () => {
     expect(result).not.toMatchObject({ success: true });
   });
 
-  it('keeps the action when the Mac is offline at the yes, so a later yes still works', async () => {
+  it('refuses when the Mac that held it disconnected, and never sends to another Mac', async () => {
     const ctx = setup();
     const held = await holdOne(ctx);
-    ctx.macAgents.macControl.mockResolvedValueOnce(null);
-    const offline = await ctx.service.confirmAction(userContext, String(held.pendingId), true);
-    expect(offline).toMatchObject({ success: false, continuation: { state: 'failed' } });
+    ctx.macAgents.macControlSocketLive.mockResolvedValue(false);
+    // Another desktop of the user's is online; it must not get the call.
+    ctx.macAgents.macControl.mockResolvedValue({ ...target, socketId: 'sock-2' });
+    const result = await ctx.service.confirmAction(userContext, String(held.pendingId), true);
+    expect(ctx.macAgents.macControlSocketLive).toHaveBeenCalledWith('user_1', 'sock-1');
+    expect(result).toMatchObject({
+      success: false,
+      continuation: { state: 'failed', retryable: false },
+    });
+    expect(String(result.error)).toMatch(/Your Mac disconnected, so nothing was done/);
     expect(ctx.macAgents.emitWithAck).toHaveBeenCalledTimes(1);
-    expect(ctx.values.has(`${PENDING_ACTION_KEY_PREFIX}${String(held.pendingId)}`)).toBe(true);
+  });
 
+  it.each([
+    ['TARGET_CHANGED', /window changed/],
+    ['NOT_HELD', /no longer had/],
+  ])('reports %s after the yes as not done', async (code, text) => {
+    const ctx = setup();
+    const held = await holdOne(ctx);
+    ctx.macAgents.emitWithAck.mockResolvedValueOnce({
+      kind: 'ack',
+      response: { ok: false, error: { code, message: 'x' } },
+    });
+    const result = await ctx.service.confirmAction(userContext, String(held.pendingId), true);
+    expect(result).toMatchObject({
+      success: false,
+      notDone: true,
+      continuation: { state: 'failed', retryable: false },
+    });
+    expect(String(result.error)).toMatch(text);
+    expect(result).not.toHaveProperty('outcomeUncertain');
+  });
+
+  it('never lets the model approve it, in this turn or a later one', async () => {
+    const ctx = setup();
+    const held = await holdOne(ctx);
+    const pendingId = ` ${String(held.pendingId)}\n`;
+    const refused = await ctx.service.executeConfirmAction(userContext, {
+      pendingId,
+      confirmed: true,
+      source: 'model',
+    });
+    expect(refused).toMatchObject({ success: false, notConfirmed: true });
+    expect(ctx.macAgents.emitWithAck).toHaveBeenCalledTimes(1);
+    // Still there for the user's own yes.
     ctx.macAgents.emitWithAck.mockResolvedValueOnce({
       kind: 'ack',
       response: { ok: true, result: {} },
     });
-    await expect(
-      ctx.service.confirmAction(userContext, String(held.pendingId), true),
-    ).resolves.toMatchObject({ success: true });
+    await expect(ctx.service.confirmAction(userContext, pendingId, true)).resolves.toMatchObject({
+      success: true,
+    });
   });
 });
