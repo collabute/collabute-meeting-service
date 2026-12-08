@@ -7,6 +7,8 @@ export interface ReplayEnvironment {
   chromeConnected?: boolean;
   /** The Mac app can take work (delegateToAgent and friends). */
   macAgents?: boolean;
+  /** The Mac app lets Flow use the Mac itself (the mac_* tools). */
+  macControl?: boolean;
   /** The workspace has recorded meetings. */
   hasMeetings?: boolean;
   /** A job is running on the Mac right now, with this title. */
@@ -20,6 +22,8 @@ export interface ReplayExpectation {
   anyOfTools?: string[];
   /** None of these tools was called. */
   forbiddenTools?: string[];
+  /** The first tool called (not counting search_tools and load_tools) is one of these. */
+  firstToolOneOf?: string[];
   /** No tool was called at all. */
   noTools?: boolean;
   /** At most this many tool calls in the turn. */

@@ -41,7 +41,11 @@ export const MAC_AGENT_TOOL_LABELS: Record<(typeof MAC_AGENT_TOOL_NAMES)[number]
 /** A run that ended this recently can still be followed up by name. */
 const FOLLOW_UP_WINDOW_MS = 24 * 60 * 60_000;
 
-export function macAgentsPrompt(recentJobs: AgentJobRecord[], now = Date.now()): string {
+export function macAgentsPrompt(
+  recentJobs: AgentJobRecord[],
+  now = Date.now(),
+  options: { macControl?: boolean } = {},
+): string {
   const running = recentJobs
     .filter((job) => job.executor === 'mac_app' && isActiveJob(job.status))
     .slice(0, 3);
@@ -60,7 +64,9 @@ export function macAgentsPrompt(recentJobs: AgentJobRecord[], now = Date.now()):
   const lines = [
     "## Coding agents on the user's Mac",
     "The user's Mac runs coding agents for them (delegateToAgent). Coding work in one of their projects (fix, build, refactor, test, review, open a PR, explain code) goes to delegateToAgent, not to cloud coding agents or a background job, unless the user asks for those. Pass on everything they said about the task.",
-    'A task in an app on their Mac that none of your own tools can do (a Numbers sheet, a Notes note, a form in Safari, a desktop app) goes to delegateToAgent with mode "computer".',
+    options.macControl
+      ? 'You use their Mac apps yourself with the mac_* tools (reading the screen, pasting, typing, clicking, menus). delegateToAgent with mode "computer" is only for a long multi-step job in their apps that would take you many minutes, or when the user names an agent to do it.'
+      : 'A task in an app on their Mac that none of your own tools can do (a Numbers sheet, a Notes note, a form in Safari, a desktop app) goes to delegateToAgent with mode "computer".',
   ];
   if (running.length) {
     lines.push(
@@ -136,9 +142,10 @@ export function buildMacAgentTools(deps: MacAgentToolDeps): Record<string, ToolD
         `Hands work to an agent on the user's Mac (signed in: ${agentNames}). Mode "code" (default) is ` +
         'anything done in code or a repository: fixing a bug or failing test, building or changing a feature, ' +
         'refactoring, writing tests, reviewing code, opening a pull request, or answering a question about ' +
-        `a codebase. ${projectsLine} Mode "computer" is a task in the user's own Mac apps (Notes, Numbers, ` +
-        'Mail, Calendar, Safari, any app), done by pressing and filling in them without moving the cursor; no ' +
-        `project needed. The agent runs there on the user's own plan, shows its progress in the ` +
+        `a codebase. ${projectsLine} Mode "computer" is a long, multi-step task in the user's own Mac apps ` +
+        '(Notes, Numbers, Mail, Calendar, Safari, any app) that takes an agent many minutes, or one the user ' +
+        'asked an agent to do; no project needed. Reading the screen, pasting, typing or clicking in an app ' +
+        `is not for an agent: do it yourself with the mac_* tools when you have them. The agent runs there on the user's own plan, shows its progress in the ` +
         'app, asks the user before risky commands, and the user is told when it finishes. After starting it, ' +
         'reply in one short sentence, e.g. "On it, Claude has it." If it returns project choices, ask which ' +
         'one, naming them.',

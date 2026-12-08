@@ -24,6 +24,29 @@ export const MAC_AGENT_LABELS: Record<MacAgentId, string> = {
   grok: 'Grok',
 };
 
+export const MacControlCapabilitySchema = z.object({
+  version: z.number().int().min(1).max(1_000),
+  accessibility: z.boolean(),
+  screenRecording: z.boolean(),
+});
+
+export type MacControlCapability = z.infer<typeof MacControlCapabilitySchema>;
+
+/** The desktop socket that takes `mac-control:call`, and what it can do. */
+export interface MacControlTarget {
+  socketId: string;
+  capability: MacControlCapability;
+}
+
+/** What came back for an emit that waits for the desktop's acknowledgement. */
+export type MacAckOutcome =
+  | { kind: 'ack'; response: unknown }
+  /** No desktop socket took the event (it disconnected). */
+  | { kind: 'offline' }
+  | { kind: 'timeout' }
+  /** The caller stopped waiting; the desktop may still finish the call. */
+  | { kind: 'aborted' };
+
 export const MacAgentsPresenceSchema = z.object({
   agents: z
     .array(
@@ -47,6 +70,13 @@ export const MacAgentsPresenceSchema = z.object({
   preferred: z.enum(MAC_AGENT_IDS).nullable().optional(),
   /** Jobs this Mac is running right now; any other active Mac job has lost its run. */
   activeJobs: z.array(z.string().max(64)).max(20).optional(),
+  /**
+   * Flow can use this Mac itself (mac_* tools over `mac-control:call`). The
+   * permissions say what works: Accessibility for reading and acting in apps,
+   * Screen Recording for screenshots. A malformed value is dropped rather
+   * than failing the whole report, so the coding agents still show.
+   */
+  macControl: MacControlCapabilitySchema.optional().catch(undefined),
 });
 
 export type MacAgentsPresence = z.infer<typeof MacAgentsPresenceSchema>;
@@ -176,6 +206,83 @@ export class MacAgentsService {
     const current = await this.current(userId).catch(() => null);
     if (!current?.presence.agents.some((agent) => agent.signedIn)) return null;
     return current.presence;
+  }
+
+  /**
+   * The newest live desktop that lets Flow use the Mac itself, or null.
+   * Independent of the coding agents: a Mac with none signed in can still
+   * be read and driven.
+   */
+  async macControl(userId: string): Promise<MacControlTarget | null> {
+    if (!this.redis.isAvailable()) return null;
+    const entries = await this.redis.hgetall(presenceKey(userId));
+    const now = Date.now();
+    let best: (PresenceEntry & { socketId: string }) | null = null;
+    for (const [socketId, raw] of Object.entries(entries ?? {})) {
+      const entry = parseEntry(raw);
+      if (!entry?.presence.macControl || now - entry.seenAt > PRESENCE_STALE_MS) continue;
+      if (!best || entry.connectedAt > best.connectedAt) best = { ...entry, socketId };
+    }
+    const capability = best?.presence.macControl;
+    return best && capability ? { socketId: best.socketId, capability } : null;
+  }
+
+  /**
+   * Whether this user's desktop socket is still live and lets Flow use the
+   * Mac. A held call is approved only on the socket that held it.
+   */
+  async macControlSocketLive(userId: string, socketId: string): Promise<boolean> {
+    if (!this.redis.isAvailable() || !socketId) return false;
+    const entries = await this.redis.hgetall(presenceKey(userId));
+    const raw = entries?.[socketId];
+    const entry = raw ? parseEntry(raw) : null;
+    return Boolean(entry?.presence.macControl && Date.now() - entry.seenAt <= PRESENCE_STALE_MS);
+  }
+
+  /**
+   * Sends `event` to one desktop socket and waits up to `timeoutMs` for its
+   * acknowledgement. Works across instances: the Redis adapter (8.1+)
+   * forwards the event to the instance holding the socket and the ack back.
+   * `abortSignal` stops the wait, not the call.
+   */
+  async emitWithAck(
+    socketId: string,
+    event: string,
+    payload: unknown,
+    timeoutMs: number,
+    abortSignal?: AbortSignal,
+  ): Promise<MacAckOutcome> {
+    const server = this.server;
+    if (!server) return { kind: 'offline' };
+    if (abortSignal?.aborted) return { kind: 'aborted' };
+    const sent = (async (): Promise<MacAckOutcome> => {
+      try {
+        const responses: unknown = await server
+          .to(socketId)
+          .timeout(timeoutMs)
+          .emitWithAck(event, payload);
+        const list = Array.isArray(responses) ? responses : [];
+        return list.length > 0 ? { kind: 'ack', response: list[0] } : { kind: 'offline' };
+      } catch (error) {
+        // A late server count can time the broadcast out after the desktop answered.
+        const responses = (error as { responses?: unknown } | null)?.responses;
+        if (Array.isArray(responses) && responses.length > 0) {
+          return { kind: 'ack', response: responses[0] };
+        }
+        return { kind: 'timeout' };
+      }
+    })();
+    if (!abortSignal) return sent;
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<MacAckOutcome>((resolve) => {
+      onAbort = () => resolve({ kind: 'aborted' });
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([sent, aborted]);
+    } finally {
+      if (onAbort) abortSignal.removeEventListener('abort', onAbort);
+    }
   }
 
   /** Sends a run command to the user's Mac. False when no Mac is online. */

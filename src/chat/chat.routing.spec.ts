@@ -6,11 +6,23 @@ import { authorizeToolAccess, type OrganizationToolSettings } from './tool-autho
 import type { MemoryInjectionResponse } from '../common/clients/gateway-memory.client';
 import { resetNotifyUserRepeatsForTest } from './notify-user-tool';
 import { CHROME_BROWSER_CAPABILITY } from './client-tools/client-tool.types';
+import { buildVoiceMessage } from './voice-turn.helpers';
 
-jest.mock('../ai', () => ({
-  VercelAiService: class {},
-  PosthogAnalyticsService: class {},
-}));
+jest.mock('../ai', () => {
+  const timeout = (minutes: number) => ({
+    totalMs: minutes * 60_000,
+    stepMs: minutes * 60_000,
+    chunkMs: minutes * 60_000,
+  });
+  return {
+    VercelAiService: class {},
+    PosthogAnalyticsService: class {},
+    // Mac-control turns size their clock from these.
+    ARTIFACT_STREAM_TIMEOUT: timeout(8),
+    CLIENT_TOOL_STREAM_TIMEOUT: timeout(14.5),
+    MAC_CONTROL_STREAM_TIMEOUT: timeout(6),
+  };
+});
 
 jest.mock('../calendar', () => ({
   CalendarSyncService: class {},
@@ -942,6 +954,84 @@ describe('ChatService smart routing', () => {
       expect(system).toContain('## Messaging the user');
       expect(system).toContain(expected);
       expect(system).toContain('prepareCreateSchedule');
+    });
+  });
+
+  describe('Mac control', () => {
+    const macTarget = {
+      socketId: 'sock-1',
+      capability: { version: 1, accessibility: true, screenRecording: true },
+    };
+
+    beforeEach(() => {
+      service.macAgents = { macControl: jest.fn().mockResolvedValue(macTarget) };
+      service.buildTools = jest.fn(
+        (_user: UserContext, _trace: unknown, session: { macControl?: unknown }) => ({
+          ...allTools,
+          ...(session?.macControl ? { mac_read: makeTool() } : {}),
+        }),
+      );
+    });
+
+    const runTurn = async (input: Record<string, unknown>, replayOptions?: unknown) => {
+      service.aiService.streamChatWithTools.mockReturnValueOnce(
+        makeAsyncGenerator([{ type: 'chunk', content: 'Done.' }, { type: 'done' }]),
+      );
+      for await (const _event of service.streamChat(input, userContext, replayOptions)) {
+        // Drain the stream.
+      }
+      return service.aiService.streamChatWithTools.mock.calls.at(-1)[0] as {
+        tools: Record<string, ToolDefinition>;
+        messages: Array<{ role: string; content: unknown }>;
+        timeout?: { totalMs: number; chunkMs: number };
+        idleTimeout?: { idleMs: number; exemptTools: string[] };
+      };
+    };
+
+    it('offers the Mac only to requests from the desktop app', async () => {
+      const fromDesktop = await runTurn({
+        message: 'what is on my screen?',
+        clientCapabilities: { mac: { version: 1 } },
+      });
+      expect(fromDesktop.tools).toHaveProperty('mac_read');
+      expect(String(fromDesktop.messages[0].content)).toContain("## The user's Mac");
+      // Room for a minute-long script, but a stalled model still ends after 45s of silence.
+      expect(fromDesktop.timeout?.chunkMs).toBe(6 * 60_000);
+      expect(fromDesktop.idleTimeout).toMatchObject({
+        idleMs: 45_000,
+        exemptTools: expect.arrayContaining(['mac_applescript', 'mac_shortcut']),
+      });
+
+      service.macAgents.macControl.mockClear();
+      // Web and mobile chats send no Mac capability; an unknown version is no better.
+      for (const input of [
+        { message: 'what is on my screen?' },
+        { message: 'what is on my screen?', clientCapabilities: { mac: { version: 99 } } },
+        { message: 'what is on my screen?', clientCapabilities: { mac: 'yes' } },
+      ]) {
+        const request = await runTurn(input);
+        expect(request.tools).not.toHaveProperty('mac_read');
+        expect(request.timeout).toBeUndefined();
+        expect(request.idleTimeout).toBeUndefined();
+        expect(String(request.messages[0].content)).not.toContain("## The user's Mac");
+      }
+      expect(service.macAgents.macControl).not.toHaveBeenCalled();
+    });
+
+    it('routes a spoken turn on what was said, not on the screen note', async () => {
+      service.mergeAndSaveConversationScope = jest.fn().mockResolvedValue({});
+      service.maybeBuildPosthogIntegrationPreflight = jest.fn().mockResolvedValue(null);
+      const message = buildVoiceMessage({
+        transcript: 'what does Claude say?',
+        context: { appName: 'Claude', windowTitle: 'PostHog insights for users' },
+      } as Parameters<typeof buildVoiceMessage>[0]);
+      await runTurn({ message, clientCapabilities: { mac: { version: 1 } } }, { spoken: true });
+
+      const [preflightText] = service.maybeBuildPosthogIntegrationPreflight.mock.calls[0];
+      expect(preflightText).toBe('what does Claude say?');
+      for (const call of service.mergeAndSaveConversationScope.mock.calls) {
+        expect(JSON.stringify(call[2] ?? {})).not.toMatch(/PostHog insights/);
+      }
     });
   });
 

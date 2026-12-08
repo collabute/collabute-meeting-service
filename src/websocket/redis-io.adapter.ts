@@ -7,6 +7,19 @@ import type { Server, ServerOptions } from 'socket.io';
 
 export const WS_ADAPTER_KEY = 'collabute:meeting-service:ws';
 export const WS_ADAPTER_REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * Largest message a client may send (socket.io's default is 1 MB). A Mac
+ * screenshot comes back in one `mac-control:call` ack as base64.
+ */
+export const WS_MAX_HTTP_BUFFER_SIZE = 8 * 1024 * 1024;
+
+/** The server options with room for a screenshot ack; a larger configured limit is kept. */
+export function withWsBufferSize(options?: ServerOptions): Partial<ServerOptions> {
+  return {
+    ...options,
+    maxHttpBufferSize: Math.max(options?.maxHttpBufferSize ?? 0, WS_MAX_HTTP_BUFFER_SIZE),
+  };
+}
 
 export class RedisIoAdapter extends IoAdapter {
   private readonly logger = new Logger(RedisIoAdapter.name);
@@ -31,7 +44,7 @@ export class RedisIoAdapter extends IoAdapter {
   }
 
   createIOServer(port: number, options?: ServerOptions): Server {
-    const server = super.createIOServer(port, options) as Server;
+    const server = super.createIOServer(port, withWsBufferSize(options)) as Server;
     server.adapter(this.adapterConstructor);
     return server;
   }

@@ -76,5 +76,7 @@ export const CORE_IDLE_TIMEOUT: StreamIdleTimeout = {
   // Waiting for a round to begin, the provider gets as long as it had before:
   // the SDK's own chunk timer only starts at a round's first chunk.
   firstEventMs: 120_000,
-  exemptTools: ['createArtifact'],
+  // AppleScript and Shortcuts on the user's Mac can take up to a minute;
+  // the Mac call's own timeout bounds them.
+  exemptTools: ['createArtifact', 'mac_applescript', 'mac_shortcut'],
 };

@@ -1,7 +1,8 @@
 import type { ChatIntent } from './chat.types';
 import type { ToolDefinition } from '../ai';
 import type { MemoryIndexNames } from './memory-write-guard';
-import type { MacAgentsPresence } from './client-tools/mac-agents.service';
+import type { MacAgentsPresence, MacControlTarget } from './client-tools/mac-agents.service';
+import type { MacTurnBudget } from './mac-control-tools';
 import type { ArtifactStreamEvent } from './artifacts/artifact.types';
 import type { BrowserCapability, ClientToolCallStreamEvent } from './client-tools';
 
@@ -28,6 +29,13 @@ export interface ChatToolSessionContext {
   memoryIndexNames?: MemoryIndexNames | null;
   /** The user's Mac, when it's online with a signed-in coding agent (Codex, Claude, Grok). */
   macAgents?: MacAgentsPresence | null;
+  /**
+   * The user's desktop lets Flow use the Mac itself (mac_* tools). Set only
+   * in live chats; independent of the coding agents.
+   */
+  macControl?: MacControlTarget | null;
+  /** The turn's time left for Mac calls, so they stop before the stream times out. */
+  macBudget?: MacTurnBudget | null;
   /** Set only for runs whose stream timeouts leave room for a 3-minute generation. */
   artifacts?: ChatArtifactToolContext;
   /** See ReplayChatOptions.letterSurfaces. */

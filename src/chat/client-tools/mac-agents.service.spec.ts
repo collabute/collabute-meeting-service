@@ -1,5 +1,6 @@
 import {
   MAC_AGENT_START_EVENT,
+  MacAgentsPresenceSchema,
   MacAgentsService,
   pickMacAgent,
   pickMacProject,
@@ -86,6 +87,115 @@ describe('MacAgentsService', () => {
     );
     expect(to).toHaveBeenCalledWith('sock');
     expect(emit).toHaveBeenCalledWith(MAC_AGENT_START_EVENT, { jobId: 'j1' });
+  });
+});
+
+describe('Mac control presence', () => {
+  const control = { version: 1, accessibility: true, screenRecording: false };
+
+  it('accepts the macControl field and keeps the rest when it is malformed', () => {
+    expect(
+      MacAgentsPresenceSchema.parse({ ...presence(), macControl: control }).macControl,
+    ).toEqual(control);
+    const bad = MacAgentsPresenceSchema.safeParse({
+      ...presence(),
+      macControl: { version: 'one', accessibility: 'yes' },
+    });
+    expect(bad.success).toBe(true);
+    expect(bad.success && bad.data.macControl).toBeUndefined();
+    expect(bad.success && bad.data.agents).toHaveLength(3);
+    // Older desktops send none.
+    expect(MacAgentsPresenceSchema.parse(presence()).macControl).toBeUndefined();
+  });
+
+  it('finds the newest desktop with Mac control, even with no agent signed in', async () => {
+    const service = new MacAgentsService(fakeRedis() as never);
+    const now = Date.now();
+    const noAgents = presence({ agents: [{ id: 'codex', signedIn: false }] });
+    await service.report('user-1', 'old', { ...noAgents, macControl: control }, now - 5_000);
+    await service.report('user-1', 'newest-no-control', presence(), now);
+
+    await expect(service.available('user-1')).resolves.not.toBeNull();
+    await expect(service.macControl('user-1')).resolves.toEqual({
+      socketId: 'old',
+      capability: control,
+    });
+
+    await service.report('user-2', 'sock', noAgents, now);
+    await expect(service.macControl('user-2')).resolves.toBeNull();
+    await service.report('user-3', 'sock', { ...noAgents, macControl: control }, now);
+    await expect(service.available('user-3')).resolves.toBeNull();
+    await expect(service.macControl('user-3')).resolves.toMatchObject({ socketId: 'sock' });
+  });
+
+  it('waits for the desktop ack on its socket, with the timeout', async () => {
+    const service = new MacAgentsService(fakeRedis() as never);
+    const emitWithAck = jest.fn().mockResolvedValue([{ ok: true, result: { apps: [] } }]);
+    const timeout = jest.fn(() => ({ emitWithAck }));
+    const to = jest.fn(() => ({ timeout }));
+    service.attach({ to } as never);
+
+    await expect(
+      service.emitWithAck('sock', 'mac-control:call', { callId: 'c1' }, 25_000),
+    ).resolves.toEqual({ kind: 'ack', response: { ok: true, result: { apps: [] } } });
+    expect(to).toHaveBeenCalledWith('sock');
+    expect(timeout).toHaveBeenCalledWith(25_000);
+    expect(emitWithAck).toHaveBeenCalledWith('mac-control:call', { callId: 'c1' });
+
+    // The socket is gone: no client answered.
+    emitWithAck.mockResolvedValueOnce([]);
+    await expect(service.emitWithAck('sock', 'e', {}, 1_000)).resolves.toEqual({ kind: 'offline' });
+
+    emitWithAck.mockRejectedValueOnce(
+      Object.assign(new Error('operation has timed out'), { responses: [] }),
+    );
+    await expect(service.emitWithAck('sock', 'e', {}, 1_000)).resolves.toEqual({ kind: 'timeout' });
+
+    // The desktop answered but a server count came late.
+    emitWithAck.mockRejectedValueOnce(
+      Object.assign(new Error('operation has timed out'), {
+        responses: [{ ok: true, result: {} }],
+      }),
+    );
+    await expect(service.emitWithAck('sock', 'e', {}, 1_000)).resolves.toEqual({
+      kind: 'ack',
+      response: { ok: true, result: {} },
+    });
+  });
+
+  it('is offline before the gateway is attached', async () => {
+    const service = new MacAgentsService(fakeRedis() as never);
+    await expect(service.emitWithAck('sock', 'e', {}, 1_000)).resolves.toEqual({ kind: 'offline' });
+  });
+
+  it('stops waiting when the turn is stopped, and sends nothing once it is', async () => {
+    const service = new MacAgentsService(fakeRedis() as never);
+    const emitWithAck = jest.fn(() => new Promise<unknown>(() => undefined));
+    service.attach({ to: () => ({ timeout: () => ({ emitWithAck }) }) } as never);
+
+    const controller = new AbortController();
+    const waiting = service.emitWithAck('sock', 'e', {}, 25_000, controller.signal);
+    controller.abort();
+    await expect(waiting).resolves.toEqual({ kind: 'aborted' });
+    expect(emitWithAck).toHaveBeenCalledTimes(1);
+
+    await expect(service.emitWithAck('sock', 'e', {}, 25_000, controller.signal)).resolves.toEqual({
+      kind: 'aborted',
+    });
+    expect(emitWithAck).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells whether the socket that held a call is still live with Mac control', async () => {
+    const service = new MacAgentsService(fakeRedis() as never);
+    const now = Date.now();
+    await service.report('user-1', 'held', { ...presence(), macControl: control }, now);
+    await service.report('user-1', 'plain', presence(), now);
+    await expect(service.macControlSocketLive('user-1', 'held')).resolves.toBe(true);
+    await expect(service.macControlSocketLive('user-1', 'plain')).resolves.toBe(false);
+    await expect(service.macControlSocketLive('user-1', 'gone')).resolves.toBe(false);
+    await expect(service.macControlSocketLive('user-2', 'held')).resolves.toBe(false);
+    await service.markOffline('user-1', 'held');
+    await expect(service.macControlSocketLive('user-1', 'held')).resolves.toBe(false);
   });
 });
 

@@ -11,6 +11,7 @@ import {
   surfaceSpokenReply,
   voiceUntrustedInput,
   VoiceTurnSchema,
+  spokenRequestOnly,
 } from './voice-turn.helpers';
 import { surfaceFromToolResult } from './surfaces/surface-from-tool-result';
 
@@ -19,6 +20,67 @@ describe('VoiceTurnSchema surfaces flag', () => {
     expect(VoiceTurnSchema.parse({ transcript: 'hi' })).not.toHaveProperty('surfaces');
     expect(VoiceTurnSchema.parse({ transcript: 'hi', surfaces: true }).surfaces).toBe(true);
     expect(VoiceTurnSchema.safeParse({ transcript: 'hi', surfaces: 'yes' }).success).toBe(false);
+  });
+});
+
+describe('Mac actions waiting for a spoken yes', () => {
+  const card = {
+    type: 'mac_action',
+    requiresConfirmation: true,
+    pendingId: 'p1',
+    title: 'Paste into Messages and send',
+    preview: 'run the tests and fix whatever fails, then open a PR against develop please',
+    previewUntrusted: true,
+  };
+
+  it('tells the notch what will happen, with the preview marked untrusted', () => {
+    expect(pendingConfirmationFrom({ name: 'mac_paste', result: card })).toEqual({
+      pendingId: 'p1',
+      kind: 'mac_action',
+      title: 'Paste into Messages and send',
+      preview: card.preview,
+      previewUntrusted: true,
+    });
+    // Other pending actions are unchanged.
+    expect(
+      pendingConfirmationFrom({
+        name: 'prepareCreateTask',
+        result: { type: 'task_preview', requiresConfirmation: true, pendingId: 'p2', title: 'x' },
+      }),
+    ).toEqual({ pendingId: 'p2', kind: 'task_preview' });
+  });
+
+  it('asks what will happen when the spoken summary fails', () => {
+    const confirmation = pendingConfirmationFrom({ name: 'mac_paste', result: card });
+    expect(fallbackSpokenReply('It needs your OK.', true, null, 'en', confirmation)).toEqual({
+      spoken:
+        'Paste into Messages and send: "run the tests and fix whatever fails, then open a PR against…"?',
+      title: 'Needs your OK',
+      detail: '',
+    });
+    expect(fallbackSpokenReply('Shall I create it?', true).spoken).toMatch(/Should I go ahead\?$/);
+  });
+});
+
+describe('VoiceTurnSchema client capabilities', () => {
+  it('keeps only a Mac capability and drops anything malformed', () => {
+    expect(
+      VoiceTurnSchema.parse({ transcript: 'hi', clientCapabilities: { mac: { version: 1 } } })
+        .clientCapabilities,
+    ).toEqual({ mac: { version: 1 } });
+    const withBrowser = VoiceTurnSchema.parse({
+      transcript: 'hi',
+      clientCapabilities: { browser: { version: 1, paneOpen: true }, mac: { version: 1 } },
+    });
+    expect(withBrowser.clientCapabilities).toEqual({ mac: { version: 1 } });
+    expect(
+      VoiceTurnSchema.parse({ transcript: 'hi', clientCapabilities: { mac: 'yes' } })
+        .clientCapabilities,
+    ).toEqual({});
+    expect(
+      VoiceTurnSchema.parse({ transcript: 'hi', clientCapabilities: 'desktop' }).clientCapabilities,
+    ).toBeUndefined();
+    expect(VoiceTurnSchema.parse({ transcript: 'hi' }).clientCapabilities).toBeUndefined();
   });
 });
 
@@ -405,5 +467,17 @@ describe('voice turn helpers', () => {
         'I drafted it. Should I go ahead?',
       );
     });
+  });
+});
+
+describe('spokenRequestOnly', () => {
+  it('keeps what was said and drops the screen note, whose wording matched routing keywords', () => {
+    const message = buildVoiceMessage({
+      transcript: 'What is Claude suggesting for the fixes?',
+      context: { appName: 'Claude', windowTitle: 'Fix upload test' },
+    });
+    expect(message).toMatch(/user’s screen/);
+    expect(spokenRequestOnly(message)).toBe('What is Claude suggesting for the fixes?');
+    expect(spokenRequestOnly('typed message')).toBe('typed message');
   });
 });

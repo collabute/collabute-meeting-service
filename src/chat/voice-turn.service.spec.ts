@@ -57,6 +57,16 @@ describe('VoiceTurnService', () => {
     const [, , older] = await runTurn({ transcript: 'email Ali' });
     expect(older).toMatchObject({ letterSurfaces: false });
   });
+
+  it('passes on only the Mac capability, so only the desktop app gets Mac tools', async () => {
+    const [fromMac] = await runTurn({
+      transcript: 'what does Claude say?',
+      clientCapabilities: { mac: { version: 1 } },
+    });
+    expect(fromMac).toMatchObject({ clientCapabilities: { mac: { version: 1 } } });
+    const [fromPhone] = await runTurn({ transcript: 'what does Claude say?' });
+    expect(fromPhone).not.toHaveProperty('clientCapabilities');
+  });
 });
 
 describe('VoiceTurnService surfaces', () => {
