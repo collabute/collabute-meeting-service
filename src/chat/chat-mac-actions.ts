@@ -1,7 +1,11 @@
 import { createId } from '@paralleldrive/cuid2';
 import type { UserContext } from './chat.types';
 import type { ChatService } from './chat.service';
-import { callMacTool, type MacToolName } from './client-tools/mac-control';
+import {
+  MAC_APPROVAL_PREVIEW_MAX_CHARS,
+  callMacTool,
+  type MacToolName,
+} from './client-tools/mac-control';
 import { PENDING_ACTION_KEY_PREFIX, type PendingMacAction } from './pending-action.types';
 
 /**
@@ -81,7 +85,7 @@ export async function prepareMacAction(
       error: `"${title}" needs the user's OK, and approvals are unavailable right now. Nothing was done; tell the user.`,
     };
   }
-  const preview = held.preview ? held.preview.slice(0, 300) : undefined;
+  const preview = held.preview ? held.preview.slice(0, MAC_APPROVAL_PREVIEW_MAX_CHARS) : undefined;
   const pendingId = createId();
   const pending: PendingMacAction = {
     action: 'mac_action',
