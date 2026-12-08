@@ -90,7 +90,9 @@ export function buildDurableUserContent(
   fullText: string,
   pastedTexts: Array<{ label: string; text: string }>,
 ): string {
-  if (pastedTexts.length === 0) return fullText;
+  if (pastedTexts.length === 0) {
+    return stripAssistantHintBlocks(fullText) || fullText;
+  }
   const instruction =
     svc.extractNonPastedTextFromInput(input).trim() ||
     'Use the attached pasted text as my request and context.';

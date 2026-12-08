@@ -67,7 +67,7 @@ export function getPendingActionAuthorizationToolName(action: PendingAction['act
     case 'delete_calendar_event':
       return 'prepareDeleteCalendarEvent';
     case 'booking_action':
-      return 'prepareBookingAction';
+      return 'prepareBookMeeting';
     case 'create_email':
       return 'prepareCreateEmail';
     case 'create_notion_page':

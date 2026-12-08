@@ -80,7 +80,7 @@ export function buildDynamicToolingContext(
   const searchTool: ToolDefinition = {
     description:
       'Discover tools available for this request that are not already active. Call this ' +
-      'whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, ' +
+      'whenever the user needs a capability your active tools do not cover (Linear, ' +
       'Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, ' +
       "company brain, product insights, public web search, websites in the user's Chrome). Returns " +
       'matching tool names with one-line descriptions and their domain. Matching tools are ' +
@@ -88,7 +88,7 @@ export function buildDynamicToolingContext(
       'need extra names. Only tools connected and permitted for this workspace appear.' +
       (options.coreRoute
         ? ' Do not call this to double-check something "Your setup" says cannot be done ' +
-          '(reading or searching Slack): answer that it is not possible.'
+          '(reading, searching, or messaging Slack): answer that it is not possible.'
         : ''),
     inputSchema: z.object({
       query: z
@@ -101,8 +101,9 @@ export function buildDynamicToolingContext(
         .string()
         .optional()
         .describe(
-          `Optional domain filter: ${Object.keys(TOOL_GROUPS)
-            .filter((d) => d !== 'general')
+          // Domains with no tools (Slack) would only return nothing.
+          `Optional domain filter: ${(Object.keys(TOOL_GROUPS) as ChatIntent[])
+            .filter((d) => d !== 'general' && TOOL_GROUPS[d].length > 0)
             .join(', ')}`,
         ),
     }),

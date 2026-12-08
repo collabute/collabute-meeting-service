@@ -362,7 +362,7 @@ exports[`ChatService model-facing surface buildTools background job 1`] = `
     "name": "getMeetingTranscript",
   },
   {
-    "description": "Search recorded meetings by keyword. Use when the user references a topic/name and needs the matching meeting.",
+    "description": "Search recorded meetings semantically and by keyword across titles, summaries, transcripts, decisions, and action items. Returns matching meetings with relevant snippets and speakers. Use whenever the user references a topic, person, project, or decision from past meetings.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -374,7 +374,7 @@ exports[`ChatService model-facing surface buildTools background job 1`] = `
           "type": "number",
         },
         "query": {
-          "description": "Keyword to search in meeting titles",
+          "description": "Topic, keyword, person, or question to search across meeting titles, summaries, and transcripts",
           "minLength": 1,
           "type": "string",
         },
@@ -2330,7 +2330,7 @@ exports[`ChatService model-facing surface buildTools desktop app browser, long r
     "name": "getMeetingTranscript",
   },
   {
-    "description": "Search recorded meetings by keyword. Use when the user references a topic/name and needs the matching meeting.",
+    "description": "Search recorded meetings semantically and by keyword across titles, summaries, transcripts, decisions, and action items. Returns matching meetings with relevant snippets and speakers. Use whenever the user references a topic, person, project, or decision from past meetings.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -2342,7 +2342,7 @@ exports[`ChatService model-facing surface buildTools desktop app browser, long r
           "type": "number",
         },
         "query": {
-          "description": "Keyword to search in meeting titles",
+          "description": "Topic, keyword, person, or question to search across meeting titles, summaries, and transcripts",
           "minLength": 1,
           "type": "string",
         },
@@ -4045,7 +4045,7 @@ exports[`ChatService model-facing surface buildTools live chat in Chrome with ma
     "name": "getMeetingTranscript",
   },
   {
-    "description": "Search recorded meetings by keyword. Use when the user references a topic/name and needs the matching meeting.",
+    "description": "Search recorded meetings semantically and by keyword across titles, summaries, transcripts, decisions, and action items. Returns matching meetings with relevant snippets and speakers. Use whenever the user references a topic, person, project, or decision from past meetings.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -4057,7 +4057,7 @@ exports[`ChatService model-facing surface buildTools live chat in Chrome with ma
           "type": "number",
         },
         "query": {
-          "description": "Keyword to search in meeting titles",
+          "description": "Topic, keyword, person, or question to search across meeting titles, summaries, and transcripts",
           "minLength": 1,
           "type": "string",
         },
@@ -6369,7 +6369,7 @@ exports[`ChatService model-facing surface buildTools live chat with Mac control 
     "name": "getMeetingTranscript",
   },
   {
-    "description": "Search recorded meetings by keyword. Use when the user references a topic/name and needs the matching meeting.",
+    "description": "Search recorded meetings semantically and by keyword across titles, summaries, transcripts, decisions, and action items. Returns matching meetings with relevant snippets and speakers. Use whenever the user references a topic, person, project, or decision from past meetings.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -6381,7 +6381,7 @@ exports[`ChatService model-facing surface buildTools live chat with Mac control 
           "type": "number",
         },
         "query": {
-          "description": "Keyword to search in meeting titles",
+          "description": "Topic, keyword, person, or question to search across meeting titles, summaries, and transcripts",
           "minLength": 1,
           "type": "string",
         },
@@ -8346,7 +8346,7 @@ exports[`ChatService model-facing surface buildTools no session, no settings 1`]
     "name": "getMeetingTranscript",
   },
   {
-    "description": "Search recorded meetings by keyword. Use when the user references a topic/name and needs the matching meeting.",
+    "description": "Search recorded meetings semantically and by keyword across titles, summaries, transcripts, decisions, and action items. Returns matching meetings with relevant snippets and speakers. Use whenever the user references a topic, person, project, or decision from past meetings.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -8358,7 +8358,7 @@ exports[`ChatService model-facing surface buildTools no session, no settings 1`]
           "type": "number",
         },
         "query": {
-          "description": "Keyword to search in meeting titles",
+          "description": "Topic, keyword, person, or question to search across meeting titles, summaries, and transcripts",
           "minLength": 1,
           "type": "string",
         },
@@ -9933,8 +9933,8 @@ Rules:
 - Max 48 characters each
 - No blanks, placeholders, or questions that need typing
 - Continue this conversation; do not restate the last answer
-- Only things Collabute can do: meetings, calendar, Linear, Notion, GitHub, Vercel, PostHog, the company brain, the web, documents, and sending a Slack message
-- Never suggest reading, searching, checking or summarizing Slack; Collabute can't read Slack",
+- Only things Collabute can do: meetings, calendar, bookings, Gmail, Linear, Notion, GitHub, Vercel, PostHog, the company brain, the web, documents, creating files (PDF, Word, HTML, images), and scheduling routines
+- Never suggest reading, searching, checking, or messaging Slack; Collabute does not connect to Slack",
       "role": "user",
     },
   ],
@@ -9986,8 +9986,8 @@ Rules:
 - Max 48 characters each
 - No blanks, placeholders, or questions that need typing
 - Continue this conversation; do not restate the last answer
-- Only things Collabute can do: meetings, calendar, Linear, Notion, GitHub, Vercel, PostHog, the company's saved knowledge, the web, documents, and sending a Slack message
-- Never suggest reading, searching, checking or summarizing Slack; Collabute can't read Slack
+- Only things Collabute can do: meetings, calendar, bookings, Gmail, Linear, Notion, GitHub, Vercel, PostHog, the company's saved knowledge, the web, documents, creating files (PDF, Word, HTML, images), and scheduling routines
+- Never suggest reading, searching, checking, or messaging Slack; Collabute does not connect to Slack
 - Word them the way a person talks to an assistant. Never name the app's parts ("company brain", "workspace", "context")",
       "role": "user",
     },
@@ -10218,14 +10218,14 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
 - For meeting context: Use meeting tools
 - For approved imported transcripts, notes, and documents: use company-brain tools.
 - Collabute keeps no task list of its own. For tasks and issues, use the user's Linear connector tools (linear_* to read, prepare_linear_* to change). If search_tools finds none, Linear isn't connected: tell the user to connect Linear in Settings › Connectors. Jira and Microsoft Teams are not supported.
-- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, Slack delivery, etc.) are connected and scoped.
+- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, etc.) are connected and scoped.
 - For GitHub evidence: use list/search tools first, then fetch a specific issue, PR, file, or workflow run.
 - For Notion docs or databases: use searchNotion to locate content, then getNotionPage for the full body.
 
@@ -10393,12 +10393,12 @@ To use one of those, call \`search_tools\` with a few words (and a domain if you
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading or searching Slack): answer that it is not possible.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading, searching, or messaging Slack): answer that it is not possible.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -10717,12 +10717,12 @@ To use one of those, call \`search_tools\` with a few words (and a domain if you
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading or searching Slack): answer that it is not possible.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading, searching, or messaging Slack): answer that it is not possible.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -11041,12 +11041,12 @@ To use one of those, call \`search_tools\` with a few words (and a domain if you
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading or searching Slack): answer that it is not possible.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading, searching, or messaging Slack): answer that it is not possible.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -11365,12 +11365,12 @@ To use one of those, call \`search_tools\` with a few words (and a domain if you
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading or searching Slack): answer that it is not possible.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading, searching, or messaging Slack): answer that it is not possible.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -11689,12 +11689,12 @@ To use one of those, call \`search_tools\` with a few words (and a domain if you
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading or searching Slack): answer that it is not possible.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading, searching, or messaging Slack): answer that it is not possible.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -12013,12 +12013,12 @@ To use one of those, call \`search_tools\` with a few words (and a domain if you
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading or searching Slack): answer that it is not possible.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading, searching, or messaging Slack): answer that it is not possible.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -12337,12 +12337,12 @@ To use one of those, call \`search_tools\` with a few words (and a domain if you
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading or searching Slack): answer that it is not possible.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear. Do not call this to double-check something "Your setup" says cannot be done (reading, searching, or messaging Slack): answer that it is not possible.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -12741,12 +12741,12 @@ To use a capability that is not already in your active tools, first call \`searc
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -12916,7 +12916,7 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
@@ -13054,12 +13054,12 @@ To use a capability that is not already in your active tools, first call \`searc
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -13274,14 +13274,14 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
 - For meeting context: Use meeting tools
 - For approved imported transcripts, notes, and documents: use company-brain tools.
 - Collabute keeps no task list of its own. For tasks and issues, use the user's Linear connector tools (linear_* to read, prepare_linear_* to change). If search_tools finds none, Linear isn't connected: tell the user to connect Linear in Settings › Connectors. Jira and Microsoft Teams are not supported.
-- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, Slack delivery, etc.) are connected and scoped.
+- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, etc.) are connected and scoped.
 - For GitHub evidence: use list/search tools first, then fetch a specific issue, PR, file, or workflow run.
 - For Notion docs or databases: use searchNotion to locate content, then getNotionPage for the full body.
 
@@ -13472,12 +13472,12 @@ To use a capability that is not already in your active tools, first call \`searc
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -13643,13 +13643,13 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
 - For meeting context: Use meeting tools
 - Collabute keeps no task list of its own. For tasks and issues, use the user's Linear connector tools (linear_* to read, prepare_linear_* to change). If search_tools finds none, Linear isn't connected: tell the user to connect Linear in Settings › Connectors. Jira and Microsoft Teams are not supported.
-- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, Slack delivery, etc.) are connected and scoped.
+- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, etc.) are connected and scoped.
 - For GitHub evidence: use list/search tools first, then fetch a specific issue, PR, file, or workflow run.
 - For Notion docs or databases: use searchNotion to locate content, then getNotionPage for the full body.
 
@@ -13809,12 +13809,12 @@ To use a capability that is not already in your active tools, first call \`searc
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -13988,7 +13988,7 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
@@ -14116,12 +14116,12 @@ To use a capability that is not already in your active tools, first call \`searc
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -14285,7 +14285,7 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
@@ -14406,12 +14406,12 @@ To use a capability that is not already in your active tools, first call \`searc
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -14585,7 +14585,7 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
@@ -14719,12 +14719,12 @@ To use a capability that is not already in your active tools, first call \`searc
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -14898,7 +14898,7 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
@@ -15034,12 +15034,12 @@ To use a capability that is not already in your active tools, first call \`searc
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -15220,12 +15220,12 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
 - For meeting context: Use meeting tools
-- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, Slack delivery, etc.) are connected and scoped.
+- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, etc.) are connected and scoped.
 - For Notion docs or databases: use searchNotion to locate content, then getNotionPage for the full body.
 
 ## Calendar & Booking Rules
@@ -15376,12 +15376,12 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.
 - For meeting context: Use meeting tools
-- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, Slack delivery, etc.) are connected and scoped.
+- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, etc.) are connected and scoped.
 - For Notion docs or databases: use searchNotion to locate content, then getNotionPage for the full body.
 
 ## Calendar & Booking Rules
@@ -15509,12 +15509,12 @@ To use a capability that is not already in your active tools, first call \`searc
   "classifierCalls": [],
   "metaTools": [
     {
-      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
+      "description": "Discover tools available for this request that are not already active. Call this whenever the user needs a capability your active tools do not cover (Linear, Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, company brain, product insights, public web search, websites in the user's Chrome). Returns matching tool names with one-line descriptions and their domain. Matching tools are activated automatically — call them on your next step. load_tools is optional if you need extra names. Only tools connected and permitted for this workspace appear.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "domain": {
-            "description": "Optional domain filter: calendar, meeting, task, slack, vercel, github, posthog, notion, web, browser, artifact, insights",
+            "description": "Optional domain filter: calendar, meeting, task, vercel, github, posthog, notion, web, browser, artifact, insights",
             "type": "string",
           },
           "query": {
@@ -15684,7 +15684,7 @@ You have access to plenty of tools to help with the user's request. Use them str
 - When you already have the answer, start with the answer or recommendation.
 - Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.
 - For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.
-- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.
+- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.
 - After tool results arrive, write the requested deliverable. Meetings lists, calendar lists, and connect cards are supporting UI — never the answer.
 - If an integration is missing, still answer from every tool that did return data. Mention the gap in one sentence; the connect card is already shown. Do not stop the turn.
 - Do not restart from scratch or narrate what you just did after tools return.

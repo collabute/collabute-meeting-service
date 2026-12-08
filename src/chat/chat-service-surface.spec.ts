@@ -76,12 +76,18 @@ type SurfaceService = {
     defaultMaxSteps: number,
     tools: Tools,
   ): number;
-  buildSystemPrompt(userContext: UserContext, tools: Tools, evidence?: string | null): string;
+  buildSystemPrompt(
+    userContext: UserContext,
+    tools: Tools,
+    evidence?: string | null,
+    options?: { spoken?: boolean },
+  ): string;
   buildCoreSystemPrompt(
     userContext: UserContext,
     tools: Tools,
     environmentSection: string,
     evidence?: string | null,
+    options?: { spoken?: boolean },
   ): string;
   buildCapabilityIndex(domains: ChatIntent[], coreRoute?: boolean): string;
   appendConversationSummaryToSystemPrompt(base: string, summary: unknown): string;
@@ -367,6 +373,17 @@ describe('ChatService model-facing surface', () => {
     });
   });
 
+  it('offers website work to background jobs only when the cloud browser is set up', () => {
+    const service = makeService();
+    const withBrowser = service.buildTools(admin, undefined, undefined, fullSettings);
+    expect(withBrowser.startBackgroundJob.description).toContain('jobs get a cloud browser');
+
+    (service.cloudBrowser as { isAvailable: jest.Mock }).isAvailable.mockReturnValue(false);
+    const without = service.buildTools(admin, undefined, undefined, fullSettings);
+    expect(without.startBackgroundJob.description).not.toMatch(/cloud browser|website/);
+    expect(without.startBackgroundJob.description).toContain('when it\'s done". The job runs');
+  });
+
   describe('Mac control', () => {
     const macToolNames = (tools: Tools) =>
       Object.keys(tools).filter((name) => name.startsWith('mac_'));
@@ -476,9 +493,17 @@ describe('ChatService model-facing surface', () => {
           })
         : null;
       const evidence = '## Evidence\n- fixture evidence line';
+      // Same call as streamChat on a written (not spoken) turn.
+      const promptOptions = { spoken: false };
       const systemPrompt = environmentSection
-        ? service.buildCoreSystemPrompt(admin, dynamic.warmStartTools, environmentSection, evidence)
-        : service.buildSystemPrompt(admin, dynamic.warmStartTools, evidence);
+        ? service.buildCoreSystemPrompt(
+            admin,
+            dynamic.warmStartTools,
+            environmentSection,
+            evidence,
+            promptOptions,
+          )
+        : service.buildSystemPrompt(admin, dynamic.warmStartTools, evidence, promptOptions);
       const classifierCalls = (service.aiService as { generateChatText: jest.Mock })
         .generateChatText.mock.calls;
       return {

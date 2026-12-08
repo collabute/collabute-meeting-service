@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MessagePartSchema, type ChatStreamEvent } from '../chat/chat.types';
+import { MessagePartSchema, ProviderContextSchema, type ChatStreamEvent } from '../chat/chat.types';
 
 // Request validation schema
 export const AskQuestionSchema = z
@@ -11,6 +11,10 @@ export const AskQuestionSchema = z
       .optional(),
     context: z.string().max(5000).optional(), // Additional context like meeting brief
     parts: z.array(MessagePartSchema).optional(),
+    // @-mentioned integrations and the picked PostHog project, as in Home chat.
+    // There is deliberately no clientCapabilities: this prompt holds outside
+    // participants' transcript, so it must never get Mac or browser tools.
+    providerContext: ProviderContextSchema,
     selection: z
       .object({
         pendingId: z.string().min(1),
@@ -117,7 +121,7 @@ ACCURACY:
 - Distinguish between decisions (agreed upon) and suggestions (proposed but not confirmed)
 - If unsure, say "Based on the transcript, it seems..." rather than stating as fact
 - Never invent or fill in gaps
-- Slack is send-only: never offer, suggest or imply reading or checking Slack
+- Slack is not supported: never offer, suggest, or imply reading or messaging Slack
 - Use memory evidence first when available.
 - Do not make claims without evidence.
 - Keep evidence handling internal; summarize what the transcript supports in natural language.

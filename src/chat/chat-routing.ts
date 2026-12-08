@@ -890,6 +890,9 @@ export function getMentionedIntents(mentions: IntegrationMentionProvider[]): Cha
     switch (mention) {
       case 'google_calendar':
       case 'outlook_calendar':
+      case 'caldav_calendar':
+      case 'calendly':
+      case 'calcom':
         add('calendar');
         break;
       case 'linear':
