@@ -93,7 +93,6 @@ type SurfaceService = {
   appendConversationSummaryToSystemPrompt(base: string, summary: unknown): string;
   appendScopeContextToSystemPrompt(base: string, scope: Record<string, unknown>): string;
   appendOpenScheduleToSystemPrompt(base: string, scheduleId?: string): string;
-  buildAgentChannelPromptAddendum(source: string, channelContext?: unknown): string;
   buildRetrySystemNote(toolName: string): string;
   getToolProgressLabel(toolName: string, args?: Record<string, unknown>): string;
   tryGenerateFollowUpSuggestions(
@@ -599,12 +598,6 @@ describe('ChatService model-facing surface', () => {
         emptyScope: service.appendScopeContextToSystemPrompt('BASE', {}),
         openSchedule: service.appendOpenScheduleToSystemPrompt('BASE', ' sched_1 '),
         noSchedule: service.appendOpenScheduleToSystemPrompt('BASE', '  '),
-        imessage: service.buildAgentChannelPromptAddendum('imessage', {
-          tone: 'concise',
-          prepAnswer: { meetingTitle: 'Board "prep"' },
-        }),
-        imessageDefault: service.buildAgentChannelPromptAddendum('imessage'),
-        slack: service.buildAgentChannelPromptAddendum('slack'),
         retry: service.buildRetrySystemNote('listVercelProjects'),
       }).toMatchSnapshot();
     });

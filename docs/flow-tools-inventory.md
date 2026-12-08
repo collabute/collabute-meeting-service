@@ -93,6 +93,9 @@ own Linear connector on the gateway.
   `POST /internal/prep-reports/claim-answer` endpoint is gone.
 - `CommunicationServiceClient`, `COMMUNICATION_SERVICE_URL` and
   `TASK_SERVICE_URL`.
+- Agent channels: `POST /chat/agent-stream`, `ChatService.streamAgentChat`
+  and its `slack`/`imessage` sources (channel style, prep answers), which
+  only comms called.
 
 ## Left for the next phase
 
@@ -102,8 +105,6 @@ own Linear connector on the gateway.
   (meeting prep facts, calendar).
 - **Slack.** Returns as Slack's MCP connector: add `slack` to
   `MCP_CONNECTOR_PROVIDERS` in `src/common/clients/mcp-connector-tools.ts`.
-- **Agent channels.** `POST /chat/agent-stream` and its `slack`/`imessage`
-  sources (channel style, prep answers) were only called by comms.
 - **Inbound inbox relay.** `POST /internal/emit-inbox-notification`
   (`src/internal/internal.controller.ts`) relays inbox notifications to the
   WebSocket; the gateway still calls it.

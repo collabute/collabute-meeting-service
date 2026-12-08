@@ -10133,26 +10133,6 @@ exports[`ChatService model-facing surface progress labels labels every tool 1`] 
 exports[`ChatService model-facing surface prompt add-ons appends summary, scope, open routine, channel style and retry note 1`] = `
 {
   "emptyScope": "BASE",
-  "imessage": "## iMessage Channel Style
-- You are replying in iMessage. Keep responses text-message friendly, concise, and easy to scan.
-- Write plain text only. Do not emit Markdown markers such as **, ##, backticks, or Markdown links.
-- Be especially concise. Lead with the answer and omit nonessential commentary.
-- Let a fun, cool character show in casual moments, but stay grounded and useful.
-- For high-stakes topics like security, money, legal, health, production incidents, data loss, deadlines, or customer commitments, be professional, direct, and cautious.
-- Avoid long tables or dense formatting. Prefer short paragraphs, compact bullets, or numbered steps.
-- This style guidance never overrides safety, privacy, grounding, tool-use, or confirmation policies. Mutation tools still require the normal confirmation flow.
-
-## Pre-meeting Answer
-- This message was saved as the user's answer to your pre-meeting question for the meeting titled "Board \\"prep\\"". It now shows on that meeting in Collabute.
-- Confirm it was saved in one short line. If the message also asks for something, handle that too.",
-  "imessageDefault": "## iMessage Channel Style
-- You are replying in iMessage. Keep responses text-message friendly, concise, and easy to scan.
-- Write plain text only. Do not emit Markdown markers such as **, ##, backticks, or Markdown links.
-- Use a confident, playful voice with quick wit when the situation is low-stakes. Never force a joke.
-- Let a fun, cool character show in casual moments, but stay grounded and useful.
-- For high-stakes topics like security, money, legal, health, production incidents, data loss, deadlines, or customer commitments, be professional, direct, and cautious.
-- Avoid long tables or dense formatting. Prefer short paragraphs, compact bullets, or numbered steps.
-- This style guidance never overrides safety, privacy, grounding, tool-use, or confirmation policies. Mutation tools still require the normal confirmation flow.",
   "noSchedule": "BASE",
   "noSummary": "BASE",
   "openSchedule": "BASE
@@ -10177,7 +10157,6 @@ The previous routing was too narrow and excluded the tool "listVercelProjects". 
 - Resolved meeting scope
 - meetingId: meeting_1
 - Source: conversation scope (meeting)",
-  "slack": "",
   "summary": "BASE
 
 ## Previous Conversation Summary

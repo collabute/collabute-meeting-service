@@ -21,9 +21,9 @@ import {
  *   content, so once the turn has read one (memory_read) or listed them
  *   (memory_list), deletes ask the user first, and memory_write only updates
  *   the one memory the turn read, by its name ("read X, then update X").
- * - Where every follow-up carries the same outside content (a Slack or Teams
- *   thread's history), confirming there can't work: the user is pointed at
- *   the Collabute app or a new direct message to Flow instead.
+ * - Where every follow-up carries the same outside content (a meeting chat's
+ *   transcript), confirming there can't work: the user is pointed elsewhere
+ *   (the Home chat) instead.
  * - Unattended runs (background jobs, scheduled routines) never change memories.
  */
 
@@ -59,7 +59,7 @@ export interface MemoryWriteGuardOptions {
   taintedBy?: string | null;
   /**
    * Every later message in this conversation will carry `taintedBy` too (a
-   * Slack or Teams thread's history), so the user can't confirm here.
+   * meeting chat's transcript), so the user can't confirm here.
    */
   taintPersists?: boolean;
   /**
