@@ -126,6 +126,8 @@ export function getTrustActionKind(pending: PendingAction): string {
       return 'cloud_browser.click';
     case 'chrome_click':
       return 'chrome.click';
+    case 'mac_action':
+      return `mac.${pending.payload.tool}`;
   }
 }
 
@@ -162,6 +164,8 @@ export function getTrustProvider(pending: PendingAction): string {
       return 'cloud_browser';
     case 'chrome_click':
       return 'chrome';
+    case 'mac_action':
+      return 'mac';
   }
 }
 
@@ -209,6 +213,8 @@ export function getTrustTargetType(pending: PendingAction): string {
     case 'cloud_browser_click':
     case 'chrome_click':
       return 'web_page';
+    case 'mac_action':
+      return 'mac_app';
   }
 }
 

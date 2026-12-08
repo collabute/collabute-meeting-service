@@ -213,6 +213,7 @@ function makeService(): SurfaceService {
     artifactGeneration: { createArtifact: jest.fn() },
     clientToolBridge: {},
     websocket: {},
+    macAgents: { macControl: jest.fn().mockResolvedValue(null), emitWithAck: jest.fn() },
   });
   return service;
 }
@@ -224,6 +225,11 @@ const macAgents = {
   ],
   projects: [{ name: 'desktop', repo: 'collabute/desktop' }],
   preferred: 'claude',
+};
+
+const macControl = {
+  socketId: 'sock_1',
+  capability: { version: 1, accessibility: true, screenRecording: false },
 };
 
 const sessionFixtures: Array<{
@@ -282,7 +288,15 @@ const sessionFixtures: Array<{
       unattended: true,
       notifyUser: true,
       macAgents,
+      macControl,
     },
+  },
+  {
+    name: 'live chat with Mac control and no coding agent',
+    user: member,
+    settings: bareSettings,
+    billing: false,
+    session: { conversationId: 'conv_4', macControl },
   },
 ];
 
@@ -349,6 +363,77 @@ describe('ChatService model-facing surface', () => {
       const service = makeService();
       const tools = service.buildTools(user, undefined, session, settings);
       expect(describeTools(tools)).toMatchSnapshot();
+    });
+  });
+
+  describe('Mac control', () => {
+    const macToolNames = (tools: Tools) =>
+      Object.keys(tools).filter((name) => name.startsWith('mac_'));
+
+    it('offers the mac_* tools only when the desktop reports Mac control, in live chats', () => {
+      const service = makeService();
+      expect(
+        macToolNames(service.buildTools(admin, undefined, { macAgents }, fullSettings)),
+      ).toEqual([]);
+      expect(
+        macToolNames(service.buildTools(admin, undefined, { macControl }, fullSettings)),
+      ).toHaveLength(16);
+      expect(
+        macToolNames(
+          service.buildTools(
+            admin,
+            undefined,
+            { macControl, backgroundJobId: 'job_1' },
+            fullSettings,
+          ),
+        ),
+      ).toEqual([]);
+      // Warm-started on every route, so "what's on my screen" needs no tool search.
+      const tools = service.buildTools(admin, undefined, { macControl }, fullSettings);
+      const dynamic = service.buildDynamicToolingContext(tools, ['searchMeetings'], {
+        restrictToWarmStart: false,
+        coreRoute: false,
+      });
+      expect(dynamic.activeTools).toEqual(expect.arrayContaining(['mac_read', 'mac_paste']));
+    });
+
+    it('will not let the model confirm a Mac action held in the same turn', async () => {
+      const service = makeService();
+      const values = new Map<string, unknown>();
+      Object.assign(service, {
+        redis: {
+          isAvailable: jest.fn().mockReturnValue(true),
+          getJSON: jest.fn(async (key: string) => values.get(key) ?? null),
+          setJSON: jest.fn(async (key: string, value: unknown) => {
+            values.set(key, value);
+          }),
+          incr: jest.fn().mockResolvedValue(1),
+          expire: jest.fn().mockResolvedValue(undefined),
+          ttl: jest.fn().mockResolvedValue(60),
+        },
+        macAgents: {
+          macControl: jest.fn().mockResolvedValue(macControl),
+          emitWithAck: jest.fn().mockResolvedValue({
+            kind: 'ack',
+            response: {
+              ok: false,
+              error: { code: 'NEEDS_APPROVAL', message: 'Sends a message' },
+              approval: { title: 'Send it to Ana' },
+            },
+          }),
+        },
+        executeConfirmAction: jest.fn(),
+      });
+      const tools = service.buildTools(admin, undefined, { macControl }, fullSettings);
+      const held = (await tools.mac_key.execute({ keys: 'return' })) as Record<string, unknown>;
+      expect(held).toMatchObject({ requiresConfirmation: true, pendingId: expect.any(String) });
+
+      const refused = await tools.confirmAction.execute({
+        pendingId: held.pendingId,
+        confirmed: true,
+      });
+      expect(refused).toMatchObject({ success: false, notConfirmed: true });
+      expect(service.executeConfirmAction).not.toHaveBeenCalled();
     });
   });
 
@@ -518,6 +603,8 @@ describe('ChatService model-facing surface', () => {
         }),
         searchWeb: service.getToolProgressLabel('searchWeb', { query: 'nest js' }),
         delegateToAgent: service.getToolProgressLabel('delegateToAgent', { agent: 'claude' }),
+        mac_paste: service.getToolProgressLabel('mac_paste', { app: 'Conductor' }),
+        mac_read: service.getToolProgressLabel('mac_read', { app: 'Claude' }),
         getCalendarEventsForDate: service.getToolProgressLabel('getCalendarEventsForDate', {
           date: 'tomorrow',
         }),

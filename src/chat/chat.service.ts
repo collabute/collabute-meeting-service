@@ -16,6 +16,7 @@ import {
   ARTIFACT_STREAM_TIMEOUT,
   BACKGROUND_JOB_STREAM_TIMEOUT,
   CLIENT_TOOL_STREAM_TIMEOUT,
+  MAC_CONTROL_STREAM_TIMEOUT,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
 import { CaldavWriteService } from '../calendar/providers/caldav/caldav-write.service';
@@ -46,6 +47,9 @@ import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { MAC_AGENT_LABELS, MacAgentsService } from './client-tools/mac-agents.service';
 import { macAgentsPrompt } from './mac-agent-tools';
+import { spokenRequestOnly } from './voice-turn.helpers';
+import { MAC_CONTROL_MAX_STEPS, macControlPrompt } from './mac-control-tools';
+import { MAC_TOOL_NAME_SET } from './client-tools/mac-control';
 import { BACKGROUND_JOB_PROMPT } from '../agent-jobs/agent-jobs.types';
 import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import { FileProcessingService } from '../file-processing/file-processing.service';
@@ -354,7 +358,7 @@ export class ChatService {
     readonly actionDispatcher: ActionDispatcherService,
     readonly cloudBrowser?: AgentSandboxService,
     @Optional() readonly browserExtension?: BrowserExtensionService,
-    @Optional() private readonly macAgents?: MacAgentsService,
+    @Optional() readonly macAgents?: MacAgentsService,
     @Optional() readonly macAgentJobs?: MacAgentJobsService,
     @Optional() readonly inboxClient?: InboxClient,
     @Optional() readonly websocket?: WebSocketService,
@@ -658,6 +662,8 @@ export class ChatService {
       );
     textContent = cleanMessage(textContent, 'user_message');
     routingText = cleanMessage(routingText, 'user_instruction');
+    // Keyword routing reads only what was said, not the screen note.
+    const intentText = spokenRequestOnly(routingText);
     durableUserContent = cleanMessage(durableUserContent, 'user_message_summary');
 
     if (!textContent) {
@@ -750,10 +756,31 @@ export class ChatService {
       replayOptions?.backgroundJobId || !this.macAgentJobs
         ? null
         : await this.macAgents?.available(userContext.userId).catch(() => null);
+    // Flow's own hands on the Mac: live chats with someone there to watch,
+    // whether or not a coding agent is signed in.
+    const macControl =
+      unattendedRun || !this.macAgents
+        ? null
+        : await this.macAgents.macControl(userContext.userId).catch(() => null);
     // What runs there now, so "tell it…" and "stop it" find the run in any chat.
-    const macPrompt = macAgents
-      ? macAgentsPrompt(await this.agentJobs.listForUser(userContext.userId, 10).catch(() => []))
-      : null;
+    const macPrompt =
+      [
+        macControl
+          ? macControlPrompt(macControl.capability, {
+              spoken: replayOptions?.spoken === true,
+              codingAgents: Boolean(macAgents),
+            })
+          : null,
+        macAgents
+          ? macAgentsPrompt(
+              await this.agentJobs.listForUser(userContext.userId, 10).catch(() => []),
+              Date.now(),
+              { macControl: Boolean(macControl) },
+            )
+          : null,
+      ]
+        .filter(Boolean)
+        .join('\n\n') || null;
     const toolSessionContext: ChatToolSessionContext = {
       ...buildChatToolSessionContext(
         input,
@@ -769,6 +796,7 @@ export class ChatService {
       unattended: unattendedRun,
       untrustedInput,
       macAgents,
+      macControl,
       letterSurfaces: replayOptions?.letterSurfaces === true,
     };
     const allToolsForRouting = this.buildTools(
@@ -778,7 +806,7 @@ export class ChatService {
       authorizationSettings,
     );
     const routedPlan = await this.planToolsForMessage(
-      routingText,
+      intentText,
       conversationScope,
       allToolsForRouting,
       mentionedIntegrations,
@@ -1066,6 +1094,7 @@ export class ChatService {
         : {}),
       memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
       macAgents,
+      macControl,
       letterSurfaces: replayOptions?.letterSurfaces === true,
     };
     const allTools = this.buildTools(
@@ -1118,6 +1147,7 @@ export class ChatService {
             : replayOptions?.backgroundJobId || !this.macAgentJobs
               ? undefined
               : null,
+          macControl: Boolean(macControl),
           vercelConnected: authorizationSettings.hasVercelConnected,
           posthogConnected: authorizationSettings.hasPosthogConnected,
           posthogProjectName: authorizationSettings.posthogProjectName,
@@ -1142,7 +1172,7 @@ export class ChatService {
         // registered set is reachable via the capability index + search/load tools.
         const routedMaxSteps =
           this.resolveMaxStepsForMessage(
-            routingText,
+            intentText,
             plan.intent,
             plan.maxSteps,
             dynamicTooling.warmStartTools,
@@ -1212,16 +1242,24 @@ export class ChatService {
           // A turn routed elsewhere can still load the browser tools; once it
           // touches a page it gets the browser budget instead of stopping
           // mid-task after a snapshot and a click.
-          ...(browserCapability
+          // The same for the user's Mac: read, act, read again to check.
+          ...(browserCapability || macControl
             ? {
                 extendSteps: {
-                  maxSteps: Math.max(effectiveMaxSteps, BROWSER_INTENT_MAX_STEPS),
-                  toolNames: BROWSER_TOOL_NAME_SET,
+                  maxSteps: Math.max(
+                    effectiveMaxSteps,
+                    browserCapability ? BROWSER_INTENT_MAX_STEPS : 0,
+                    macControl ? MAC_CONTROL_MAX_STEPS : 0,
+                  ),
+                  toolNames: new Set([
+                    ...(browserCapability ? BROWSER_TOOL_NAME_SET : []),
+                    ...(macControl ? MAC_TOOL_NAME_SET : []),
+                  ]),
                 },
               }
             : {}),
           toolChoice: this.shouldRequireToolCallForPlan(
-            routingText,
+            intentText,
             plan,
             dynamicTooling.warmStartTools,
           )
@@ -1265,6 +1303,9 @@ export class ChatService {
               : artifactRun
               ? { timeout: ARTIFACT_STREAM_TIMEOUT }
               : {
+                  // The SDK's chunk timer keeps running while a tool runs,
+                  // and a Mac script or Shortcut may take a minute.
+                  ...(macControl ? { timeout: MAC_CONTROL_STREAM_TIMEOUT } : {}),
                   // Chat turns answer without extended thinking: on DEV a
                   // three-round turn spent ~9.5 of 13.3 s thinking at "high".
                   providerOptions: {

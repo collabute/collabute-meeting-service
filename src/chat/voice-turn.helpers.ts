@@ -131,6 +131,18 @@ export function buildVoiceMessage(input: VoiceTurnInput): string {
 }
 
 /**
+ * The words the user said, without the screen note buildVoiceMessage adds.
+ * Keyword routing reads this: the note's own wording ("the user’s screen")
+ * matched the insights keywords, so every spoken turn with a note was routed
+ * to product insights.
+ */
+export function spokenRequestOnly(text: string): string {
+  const noteAt = text.indexOf(SPOKEN_SCREEN_NOTE_HEADER);
+  if (noteAt === -1) return text;
+  return text.slice(0, noteAt).trim() || text;
+}
+
+/**
  * What buildVoiceMessage folds in from the screen besides the user's words,
  * or null when nothing: selected text is page content, so the turn can't
  * change what Flow remembers without asking. The window title and URL are

@@ -2,6 +2,7 @@
  * Pending action types for human-in-the-loop tool confirmation.
  * Actions are stored in Redis with 5-min TTL and executed only after user confirms.
  */
+import type { MacToolName } from './client-tools/mac-control';
 
 export interface PendingCreateCalendarEvent {
   action: 'create_calendar_event';
@@ -165,7 +166,28 @@ export type PendingAction =
   | PendingCreateNotionPage
   | PendingUpdateNotionPage
   | PendingCloudBrowserClick
-  | PendingChromeClick;
+  | PendingChromeClick
+  | PendingMacAction;
+
+/**
+ * A Mac action the desktop held for the user's OK (sending to people,
+ * paying, deleting). On yes the same call goes to the desktop again with
+ * `approved: true`; on no nothing is sent.
+ */
+export interface PendingMacAction {
+  action: 'mac_action';
+  userId: string;
+  organizationId: string;
+  createdAt: string;
+  payload: {
+    /** The held call's id, re-sent so the desktop can match it. */
+    callId: string;
+    tool: MacToolName;
+    args: Record<string, unknown>;
+    /** What it will do, as the desktop put it ("Send the message to Ana"). */
+    title: string;
+  };
+}
 
 /**
  * The message a Send click in the user's Chrome would send, as the extension

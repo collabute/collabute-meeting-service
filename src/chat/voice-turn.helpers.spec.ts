@@ -11,6 +11,7 @@ import {
   surfaceSpokenReply,
   voiceUntrustedInput,
   VoiceTurnSchema,
+  spokenRequestOnly,
 } from './voice-turn.helpers';
 import { surfaceFromToolResult } from './surfaces/surface-from-tool-result';
 
@@ -405,5 +406,17 @@ describe('voice turn helpers', () => {
         'I drafted it. Should I go ahead?',
       );
     });
+  });
+});
+
+describe('spokenRequestOnly', () => {
+  it('keeps what was said and drops the screen note, whose wording matched routing keywords', () => {
+    const message = buildVoiceMessage({
+      transcript: 'What is Claude suggesting for the fixes?',
+      context: { appName: 'Claude', windowTitle: 'Fix upload test' },
+    });
+    expect(message).toMatch(/user’s screen/);
+    expect(spokenRequestOnly(message)).toBe('What is Claude suggesting for the fixes?');
+    expect(spokenRequestOnly('typed message')).toBe('typed message');
   });
 });

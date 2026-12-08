@@ -29,6 +29,7 @@ import {
 import { type ToolAuthorizationResult, authorizeToolAccess } from './tool-authorization';
 import { checkToolRateLimit } from './tool-ratelimit';
 import { chromeClickSendLeftToUser, executeChromeClick } from './chat-browser-clicks';
+import { executeMacAction } from './chat-mac-actions';
 import type { UpdateCalendarEventPayload } from '../calendar/calendar.types';
 import { markMeetingActionFiled, executeNotionWrite } from './chat-prepare-actions';
 import { CaldavWriteService } from '../calendar/providers/caldav/caldav-write.service';
@@ -85,6 +86,8 @@ export function getPendingActionAuthorizationToolName(action: PendingAction['act
       return 'cloudBrowserClick';
     case 'chrome_click':
       return 'browserClick';
+    case 'mac_action':
+      return 'macAction';
     default:
       return 'confirmAction';
   }
@@ -122,6 +125,8 @@ export function getPendingActionRateLimitToolName(action: PendingAction['action'
       return 'cloudBrowserClick';
     case 'chrome_click':
       return 'browserClick';
+    case 'mac_action':
+      return 'macAction';
     default:
       return 'confirmAction';
   }
@@ -447,6 +452,8 @@ export function classifyConfirmationOutcome(
     result.disabled === true ||
     // A Send left to the user: nothing was pressed, and asking again won't press it.
     result.sendLeftToUser === true ||
+    // The Mac said it didn't do it (or never got it): known, not a maybe.
+    (result.type === 'mac_action_executed' && result.notDone === true) ||
     (result.type === 'company_brain_executed' &&
       result.action === 'remove' &&
       result.status !== 'removed')
@@ -652,6 +659,24 @@ export async function executePendingActionOnce(
     if (leftToUser) return withOptionalAutonomyMetadata(leftToUser, autonomyDecision, false);
     await onBeforeMutation?.();
     const result = await executeChromeClick(svc, userContext, pending.payload, letterShown);
+    return withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
+  }
+  if (pending.action === 'mac_action') {
+    // Checked before the attempt is recorded: with no desktop to send it to
+    // nothing can happen, and the user can say yes again once it's back.
+    if (!(await svc.macAgents?.macControl(userContext.userId).catch(() => null))) {
+      return withOptionalAutonomyMetadata(
+        {
+          type: 'mac_action_executed',
+          success: false,
+          error: "The Collabute app on your Mac isn't connected, so nothing was done.",
+        },
+        autonomyDecision,
+        false,
+      );
+    }
+    await onBeforeMutation?.();
+    const result = await executeMacAction(svc, userContext, pending.payload);
     return withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
   }
   if (pending.action === 'cloud_browser_click') {

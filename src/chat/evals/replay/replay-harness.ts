@@ -149,6 +149,7 @@ const DEFAULT_ENVIRONMENT: Required<ReplayEnvironment> = {
   calendarConnected: true,
   chromeConnected: false,
   macAgents: false,
+  macControl: false,
   hasMeetings: true,
   runningMacJob: null,
 };
@@ -375,18 +376,31 @@ function createService(environment: Required<ReplayEnvironment>): ChatService {
     isOnline: resolved(environment.chromeConnected),
     emitter: () => () => undefined,
   });
-  service.macAgents = environment.macAgents
-    ? stub('macAgents', {
-        available: resolved({
-          agents: [
-            { id: 'claude', version: '2.0.0', signedIn: true },
-            { id: 'codex', version: '0.50.0', signedIn: true },
-          ],
-          projects: [{ name: 'northwind-web', repo: 'northwind/web' }],
-          computerUse: true,
-        }),
-      })
-    : undefined;
+  service.macAgents =
+    environment.macAgents || environment.macControl
+      ? stub('macAgents', {
+          available: resolved(
+            environment.macAgents
+              ? {
+                  agents: [
+                    { id: 'claude', version: '2.0.0', signedIn: true },
+                    { id: 'codex', version: '0.50.0', signedIn: true },
+                  ],
+                  projects: [{ name: 'northwind-web', repo: 'northwind/web' }],
+                  computerUse: true,
+                }
+              : null,
+          ),
+          macControl: resolved(
+            environment.macControl
+              ? {
+                  socketId: 'socket_replay',
+                  capability: { version: 1, accessibility: true, screenRecording: true },
+                }
+              : null,
+          ),
+        })
+      : undefined;
   service.macAgentJobs = environment.macAgents ? stub('macAgentJobs', {}) : undefined;
 
   // Injected in production, and some tools are only offered when they are.

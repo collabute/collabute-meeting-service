@@ -8,6 +8,7 @@ import {
 import { z } from 'zod';
 import { TOOL_GROUPS, type ChatIntent } from './chat.types';
 import { MAC_AGENT_TOOL_NAMES } from './mac-agent-tools';
+import { MAC_CONTROL_TOOL_NAMES } from './mac-control-tools';
 import { CLOUD_BROWSER_TOOL_NAMES } from '../agent-sandbox/cloud-browser.tools';
 import { FLOW_MEMORY_TOOL_NAMES } from '../common/clients/mcp-memory-tools';
 import { buildCoreCapabilityIndex } from './core-system-prompt';
@@ -175,6 +176,10 @@ export function buildDynamicToolingContext(
   }
   // And coding work to the agents on the user's Mac, when it's online.
   for (const name of MAC_AGENT_TOOL_NAMES) {
+    if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
+  }
+  // Flow's own Mac tools: "what's on my screen" must not need a tool search.
+  for (const name of MAC_CONTROL_TOOL_NAMES) {
     if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
   }
   // Jobs that work on websites get the cloud browser from the first step.

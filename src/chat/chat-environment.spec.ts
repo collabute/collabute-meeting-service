@@ -137,6 +137,25 @@ describe('buildChatEnvironmentSection', () => {
     expect(buildChatEnvironmentSection(facts())).not.toContain('Mac:');
   });
 
+  it('says Flow uses the Mac itself when it can, with or without a coding agent', () => {
+    const withAgent = buildChatEnvironmentSection(
+      facts({
+        mac: { agents: [{ label: 'Claude', signedIn: true }], projects: [] },
+        macControl: true,
+      }),
+    );
+    expect(withAgent).toContain('You can see and use it yourself with the mac_* tools');
+    expect(withAgent).toContain('long multi-step jobs in apps, go to delegateToAgent');
+    expect(withAgent).not.toContain(
+      'Work in an app on the Mac, or in code, goes to delegateToAgent',
+    );
+
+    // No agent signed in: Flow still has the Mac, and never says it can't act on it.
+    const noAgent = buildChatEnvironmentSection(facts({ mac: null, macControl: true }));
+    expect(noAgent).toContain('- Mac: online. You can see and use it yourself');
+    expect(noAgent).not.toContain("you can't act on their Mac");
+  });
+
   it('lists at most twelve projects', () => {
     const projects = Array.from({ length: 20 }, (_, index) => `project-${index + 1}`);
     const section = buildChatEnvironmentSection(facts({ mac: { agents: [], projects } }));
