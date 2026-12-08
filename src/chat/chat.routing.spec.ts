@@ -555,7 +555,7 @@ describe('ChatService smart routing', () => {
   it.each([
     ['meeting', 'add bring the pricing deck to my notes for the Acme call'],
     ['calendar', "what's on my calendar tomorrow?"],
-  ])('gives a single %s intent 4 steps', async (intent, message) => {
+  ])('gives a single %s intent 6 steps', async (intent, message) => {
     const plan = await (
       service as {
         planToolsForMessage(
@@ -568,11 +568,11 @@ describe('ChatService smart routing', () => {
 
     expect(plan.intent).toBe(intent);
     expect(plan.candidateIntents).toEqual([intent]);
-    expect(plan.maxSteps).toBe(4);
+    expect(plan.maxSteps).toBe(6);
   });
 
   it.each(['meeting', 'calendar'])(
-    'the classifier gives a %s intent 4 steps too',
+    'the classifier gives a %s intent 6 steps too',
     async (intent) => {
       service.aiService.generateChatText.mockResolvedValue(
         JSON.stringify({ isCasual: false, intent }),
@@ -580,7 +580,7 @@ describe('ChatService smart routing', () => {
       await expect(classifyMessage(service, 'something unrouted')).resolves.toEqual({
         isCasual: false,
         intent,
-        maxSteps: 4,
+        maxSteps: 6,
       });
     },
   );
@@ -2505,12 +2505,16 @@ describe('ChatService smart routing', () => {
     expect(service.buildTools).toHaveBeenCalledTimes(1);
     expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
     const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
-      instructions: string;
+      instructions?: string;
+      messages?: Array<{ role: string; content: unknown }>;
       tools: Record<string, ToolDefinition>;
       analytics?: {
         properties?: Record<string, unknown>;
       };
     };
+    const systemPrompt =
+      firstCall.instructions ??
+      (typeof firstCall.messages?.[0]?.content === 'string' ? firstCall.messages[0].content : '');
 
     expect(Object.keys(firstCall.tools)).toEqual(
       expect.arrayContaining([
@@ -2519,11 +2523,11 @@ describe('ChatService smart routing', () => {
         'fetchWebPage',
       ]),
     );
-    expect(firstCall.instructions).toContain('public web search');
-    expect(firstCall.instructions).toContain('iMessage Channel Style');
-    expect(firstCall.instructions).toContain('Write plain text only');
-    expect(firstCall.instructions).toContain('confident, playful voice');
-    expect(firstCall.instructions).toContain('Mutation tools still require the normal confirmation flow');
+    expect(systemPrompt).toContain('public web search');
+    expect(systemPrompt).toContain('iMessage Channel Style');
+    expect(systemPrompt).toContain('Write plain text only');
+    expect(systemPrompt).toContain('confident, playful voice');
+    expect(systemPrompt).toContain('Mutation tools still require the normal confirmation flow');
     expect(firstCall.analytics?.properties).toMatchObject({
       aiSurface: 'homepage-agent-imessage',
       source: 'imessage',
@@ -2556,16 +2560,20 @@ describe('ChatService smart routing', () => {
 
     const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
       activeTools: string[];
-      instructions: string;
+      instructions?: string;
+      messages?: Array<{ role: string; content: unknown }>;
       tools: Record<string, ToolDefinition>;
     };
+    const systemPrompt =
+      firstCall.instructions ??
+      (typeof firstCall.messages?.[0]?.content === 'string' ? firstCall.messages[0].content : '');
 
     expect(firstCall.activeTools).toEqual(expect.arrayContaining(['webSearch', 'fetchWebPage']));
     expect(Object.keys(firstCall.tools)).toEqual(
       expect.arrayContaining(['webSearch', 'fetchWebPage']),
     );
-    expect(firstCall.instructions).toContain('iMessage Channel Style');
-    expect(firstCall.instructions).toContain('use webSearch, then fetchWebPage');
+    expect(systemPrompt).toContain('iMessage Channel Style');
+    expect(systemPrompt).toContain('use webSearch, then fetchWebPage');
   });
 
   it('rejects iMessage agent requests that omit canonical permission claims', async () => {
@@ -2795,9 +2803,13 @@ describe('ChatService smart routing', () => {
       expect((session as { notifyUser?: boolean }).notifyUser).toBeFalsy();
     }
     const request = service.aiService.streamChatWithTools.mock.calls[0][0] as {
-      instructions: string;
+      instructions?: string;
+      messages?: Array<{ role: string; content: unknown }>;
     };
-    expect(request.instructions).not.toContain('## Messaging the user');
+    const systemPrompt =
+      request.instructions ??
+      (typeof request.messages?.[0]?.content === 'string' ? request.messages[0].content : '');
+    expect(systemPrompt).not.toContain('## Messaging the user');
   });
 
   it("merges a voice turn's on-screen context with the turn's documents", async () => {
@@ -3511,6 +3523,100 @@ describe('ChatService code-work routing', () => {
     expect(plan.routeReason).toBe('rule:code_work');
     expect(plan.selectedTools).toEqual(expect.arrayContaining(['prepareImplementTask']));
     expect(service.aiService.generateChatText).not.toHaveBeenCalled();
+  });
+});
+
+describe('Chat prompt sections, Gmail routing, PostHog preflight, and durable content', () => {
+  it('includes connected-domain rules via selectToolsForPromptSections even when not in warmStartTools', async () => {
+    const { selectToolsForPromptSections, buildSystemPromptSections } = await import(
+      './chat-system-prompt'
+    );
+    const warmStartTools: Record<string, ToolDefinition> = {
+      getRecentMeetings: makeTool(),
+      search_tools: makeTool(),
+    };
+    const allTools: Record<string, ToolDefinition> = {
+      ...warmStartTools,
+      gmailSearchMessages: makeTool(),
+      posthogAskAnalytics: makeTool(),
+      memory_read: makeTool(),
+      memory_write: makeTool(),
+      findPeople: makeTool(),
+      lookupPerson: makeTool(),
+    };
+
+    const promptTools = selectToolsForPromptSections(warmStartTools, allTools, {
+      hasGmailConnected: true,
+      hasPosthogConnected: true,
+      hasVercelConnected: false,
+      hasNotionConnected: false,
+      hasInsightsFeature: false,
+      hasVercelBillingAccess: false,
+    });
+    const sections = buildSystemPromptSections(promptTools);
+    const full = Object.values(sections).join('\n');
+
+    expect(full).toContain('## Gmail Interaction Rules');
+    expect(full).toContain('## PostHog Interaction Rules');
+    expect(full).toContain('## Personal Memory Rules');
+    expect(full).toContain('## People & Web Lookup');
+    expect(full).not.toContain('Slack is send-only');
+  });
+
+  it('omits the yes/no question prohibition on spoken turns so voice style does not conflict', async () => {
+    const { buildSystemPromptSections } = await import('./chat-system-prompt');
+    const tools: Record<string, ToolDefinition> = {
+      getRecentMeetings: makeTool(),
+      confirmAction: makeTool(),
+    };
+
+    const written = buildSystemPromptSections(tools, { spoken: false }).conditionalSections;
+    const spoken = buildSystemPromptSections(tools, { spoken: true }).conditionalSections;
+
+    expect(written).toContain('Do not also ask a yes/no question');
+    expect(spoken).not.toContain('Do not also ask a yes/no question');
+  });
+
+  it('routes explicit Gmail queries to gmail and maps booking/caldav mentions to calendar', async () => {
+    const { getIntentSignals, getMentionedIntents } = await import('./chat-routing');
+
+    expect(getIntentSignals('check my emails from Alex', {}).hasGmail).toBe(true);
+    expect(getIntentSignals('search Gmail for invoices', {}).hasGmail).toBe(true);
+    expect(getIntentSignals('create a task to email the vendor about pricing', {}).hasGmail).toBe(
+      false,
+    );
+
+    expect(getMentionedIntents(['caldav_calendar', 'calendly', 'calcom'])).toEqual(['calendar']);
+  });
+
+  it('does not short-circuit multi-domain requests in needsPosthogIntegrationPreflight', async () => {
+    const { needsPosthogIntegrationPreflight } = await import('./chat-disambiguation');
+
+    const multiDomainPlan = {
+      intent: 'meeting',
+      primaryIntent: 'meeting',
+      candidateIntents: ['meeting', 'posthog'],
+      selectedTools: ['getRecentMeetings', 'posthogAskAnalytics'],
+      maxSteps: 6,
+      routeReason: 'multi',
+      detail: 'multi',
+    } as never;
+
+    expect(
+      needsPosthogIntegrationPreflight(
+        "summarize today's meeting and check our conversion rate",
+        multiDomainPlan,
+        ['posthog'],
+      ),
+    ).toBe(false);
+  });
+
+  it('strips [assistant_hint] blocks from durable persisted user content', async () => {
+    const { buildDurableUserContent } = await import('./chat-input-content');
+
+    const text = 'Give me a summary\n\n[assistant_hint]\nUse openmoji icons\n[/assistant_hint]\n';
+    const cleaned = buildDurableUserContent({} as never, { message: text }, text, []);
+    expect(cleaned).toBe('Give me a summary');
   });
 });
 

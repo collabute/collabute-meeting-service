@@ -340,7 +340,7 @@ export class VoiceTurnService {
     }
   }
 
-  /** What Sarah says when a background job ends, from its request and final answer. */
+  /** What Obvee says when a background job ends, from its request and final answer. */
   async jobDoneLine(
     request: string,
     answer: string,

@@ -79,15 +79,16 @@ export function buildDynamicToolingContext(
   const searchTool: ToolDefinition = {
     description:
       'Discover tools available for this request that are not already active. Call this ' +
-      'whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, ' +
-      'Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, ' +
-      "company brain, product insights, public web search, websites in the user's Chrome). Returns " +
+      'whenever the user needs a capability your active tools do not cover (Gmail emails, Linear issues, ' +
+      'GitHub repos/PRs/issues, Vercel deployments/billing, PostHog analytics, Notion pages/databases, ' +
+      'Calendly/Cal.com bookings, scheduled routines, creating files/PDFs/Word docs/images, meetings, calendar, ' +
+      "company brain, product insights, people/web search, websites in the user's Chrome, or Mac agents). Returns " +
       'matching tool names with one-line descriptions and their domain. Matching tools are ' +
       'activated automatically — call them on your next step. load_tools is optional if you ' +
       'need extra names. Only tools connected and permitted for this workspace appear.' +
       (options.coreRoute
         ? ' Do not call this to double-check something "Your setup" says cannot be done ' +
-          '(reading or searching Slack): answer that it is not possible.'
+          '(reading, searching, or messaging Slack): answer that it is not possible.'
         : ''),
     inputSchema: z.object({
       query: z
@@ -222,17 +223,19 @@ export function buildDynamicToolingContext(
 
 export function buildCapabilityIndex(domains: ChatIntent[], coreRoute = false): string {
   const labels: Record<string, string> = {
-    calendar: 'calendar/schedule',
-    meeting: 'meetings & transcripts',
-    task: 'tasks and Linear issues',
-    vercel: 'Vercel deployments & billing',
-    github: 'GitHub repos, issues, PRs, and Actions',
-    posthog: 'PostHog product analytics',
+    calendar: 'calendar, bookings & scheduled routines',
+    meeting: 'meetings, transcripts, notes & company brain',
+    task: 'tasks, Linear issues & coding agents',
+    vercel: 'Vercel deployments, logs & billing',
+    github: 'GitHub repos, issues, PRs, files & Actions',
+    posthog: 'PostHog product analytics, funnels & errors',
     notion: 'Notion pages & databases',
-    web: 'public web search',
+    gmail: 'Gmail search, threads, messages & attachments',
+    web: 'public web search & people lookup',
     browser: "web pages: read and act on sites in the user's own Chrome",
+    artifact: 'creating files (HTML pages, PDFs, Word docs & images)',
     insights: 'product feedback & insights',
-    general: 'workspace context',
+    general: 'personal memory, background jobs & Mac agents',
   };
   if (coreRoute) {
     return buildCoreCapabilityIndex([...new Set(domains.map((d) => labels[d] ?? d))]);

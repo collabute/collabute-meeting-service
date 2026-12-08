@@ -82,7 +82,7 @@ import { EvidenceBuilder } from './evidence-builder';
 import { buildMemoryIndexPromptSection, memoryIndexNames } from './memory-index-prompt';
 import type { EvidenceItem } from './evidence.types';
 import { type ConversationSummary } from './conversation-summary';
-import { type OrganizationToolSettings } from './tool-authorization';
+import { authorizeToolAccess, type OrganizationToolSettings } from './tool-authorization';
 import { BrowserProfileService } from './client-tools/browser-profile.service';
 import {
   BROWSER_TOOL_NAME_SET,
@@ -138,6 +138,7 @@ import {
 } from './chat-sanitize';
 import { toValidDate } from './chat-record-utils';
 import {
+  checkGmailConnection,
   checkVercelConnection,
   checkOutlookCalendarConnection,
 } from './chat-connections';
@@ -209,6 +210,8 @@ import {
   buildPrepGoalPromptSection,
   buildFolderInstructionsPromptSection,
   buildRetrySystemNote,
+  selectToolsForPromptSections,
+  type SystemPromptSectionOptions,
 } from './chat-system-prompt';
 import {
   getConversationHistory,
@@ -387,12 +390,19 @@ export class ChatService {
   async resolveOrganizationToolSettings(
     userContext: UserContext,
   ): Promise<OrganizationToolSettings> {
-    const [vercel, posthog, notion, bookingConnections, connectorTools, memoryTools] =
+    const checkGmail =
+      process.env.API_GATEWAY_URL && process.env.INTERNAL_SERVICE_KEY
+        ? checkGmailConnection(this, userContext.userId)
+            .then((res) => (res.error ? undefined : res.isConnected))
+            .catch(() => undefined)
+        : Promise.resolve(undefined);
+    const [vercel, posthog, notion, gmailConnected, bookingConnections, connectorTools, memoryTools] =
       await Promise.all([
         checkVercelConnection(this, userContext.organizationId),
         this.mcpToolBridge.getPosthogStatus(userContext.organizationId),
         // Notion is a per-user connection, not org-wide.
         this.mcpToolBridge.getNotionStatus(userContext.userId),
+        checkGmail,
         // Calendly / Cal.com are per-user connections.
         this.bookingActions
           ? this.bookingActions.listConnections(userContext.userId).catch(() => [])
@@ -411,6 +421,7 @@ export class ChatService {
       posthogProjectId: posthog.projectId,
       posthogProjectName: posthog.projectName,
       hasNotionConnected: notion.isConnected,
+      hasGmailConnected: gmailConnected,
       hasInsightsFeature: isProductInsightsChatEnabled(),
       hasVercelBillingAccess: isVercelBillingChatEnabled(),
       bookingProviders: bookingConnections.map((connection) => connection.provider),
@@ -1101,6 +1112,11 @@ export class ChatService {
     );
     // Core turns are told what the user has connected, so they don't spend
     // tool calls finding out.
+    const canWriteCompanyBrain = authorizeToolAccess(
+      'prepareCompanyBrainIngestion',
+      userContext,
+      authorizationSettings,
+    ).allowed;
     const environmentSection = coreRoute
       ? buildChatEnvironmentSection({
           toolNames: Object.keys(allTools),
@@ -1122,6 +1138,8 @@ export class ChatService {
           posthogConnected: authorizationSettings.hasPosthogConnected,
           posthogProjectName: authorizationSettings.posthogProjectName,
           notionConnected: authorizationSettings.hasNotionConnected,
+          gmailConnected: authorizationSettings.hasGmailConnected,
+          canWriteCompanyBrain,
           bookingProviders: authorizationSettings.bookingProviders ?? [],
         })
       : null;
@@ -1164,14 +1182,25 @@ export class ChatService {
                 }),
             })}`
           : '';
+        const promptSectionTools = restrictToWarmStart
+          ? dynamicTooling.warmStartTools
+          : selectToolsForPromptSections(
+              dynamicTooling.warmStartTools,
+              registeredTools,
+              authorizationSettings,
+            );
+        const promptOptions: SystemPromptSectionOptions = {
+          spoken: replayOptions?.spoken === true,
+        };
         const systemPromptBody = environmentSection
           ? this.buildCoreSystemPrompt(
               userContext,
-              dynamicTooling.warmStartTools,
+              promptSectionTools,
               environmentSection,
               evidenceSection,
+              promptOptions,
             )
-          : this.buildSystemPrompt(userContext, dynamicTooling.warmStartTools, evidenceSection);
+          : this.buildSystemPrompt(userContext, promptSectionTools, evidenceSection, promptOptions);
         const systemPromptBase = `${systemPromptBody}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
         }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
@@ -1979,7 +2008,7 @@ export class ChatService {
       },
       authorizationSettings,
     );
-    const routedPlan = await this.planToolsForMessage(safeMessage, {}, allTools);
+    const routedPlan = await this.planToolsForMessage(safeMessage, conversationScope, allTools);
     let tools: Record<string, ToolDefinition> = routedPlan.tools;
     // Same rule as streamChat: only runs that warm-start createArtifact get the
     // long stream timeouts, so other runs must not reach it via load_tools.
@@ -1987,9 +2016,9 @@ export class ChatService {
     if (!artifactRun) {
       delete allTools.createArtifact;
     }
-    // Progressive disclosure: the prompt describes the warm-start tools; register
-    // the full authorized set + the search_tools/load_tools meta-tools so the model can
-    // discover and activate anything else on demand.
+    // Progressive disclosure: register the full authorized set + search_tools/load_tools,
+    // and include prompt rules for all warm-start + connected domains so dynamic loads
+    // already have their rules in the cached system prompt.
     const restrictToWarmStart = this.shouldRestrictToWarmStart(
       safeMessage,
       routedPlan.routeReason,
@@ -2011,8 +2040,6 @@ export class ChatService {
         .filter(Boolean)
         .join('\n\n') || null;
 
-    let systemPrompt = this.buildSystemPrompt(userContext, tools, evidenceSection);
-
     const registeredTools = restrictToWarmStart
       ? this.pickToolsByNames(routedPlan.selectedTools, allTools)
       : allTools;
@@ -2022,6 +2049,14 @@ export class ChatService {
       { restrictToWarmStart },
     );
     tools = dynamicTooling.tools;
+    const agentPromptSectionTools = restrictToWarmStart
+      ? dynamicTooling.warmStartTools
+      : selectToolsForPromptSections(
+          dynamicTooling.warmStartTools,
+          registeredTools,
+          authorizationSettings,
+        );
+    let systemPrompt = this.buildSystemPrompt(userContext, agentPromptSectionTools, evidenceSection);
     systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
 
     conversationScope = await this.mergeAndSaveConversationScope(
@@ -2090,13 +2125,21 @@ export class ChatService {
             dynamicTooling.warmStartTools,
           ) + (restrictToWarmStart ? 0 : DYNAMIC_TOOLING_STEP_HEADROOM);
 
+        const finalAgentSystemPrompt =
+          currentRetryCount > 0 && currentUnavailableToolName
+            ? `${currentSystemPrompt}${this.buildRetrySystemNote(currentUnavailableToolName)}`
+            : currentSystemPrompt;
+
         return this.aiService.streamChatWithTools({
           model: DEFAULT_CHAT_MODEL,
-          messages,
-          instructions:
-            currentRetryCount > 0 && currentUnavailableToolName
-              ? `${currentSystemPrompt}${this.buildRetrySystemNote(currentUnavailableToolName)}`
-              : currentSystemPrompt,
+          messages: [
+            {
+              role: 'system' as const,
+              content: finalAgentSystemPrompt,
+              providerOptions: PROMPT_CACHE_BREAKPOINT,
+            },
+            ...messages,
+          ],
           tools: attemptTools,
           activeTools: dynamicTooling.activeTools,
           prepareStep: dynamicTooling.prepareStep,
@@ -2108,7 +2151,17 @@ export class ChatService {
           )
             ? 'required'
             : 'auto',
-          ...(artifactRun ? { timeout: ARTIFACT_STREAM_TIMEOUT } : {}),
+          ...(artifactRun
+            ? { timeout: ARTIFACT_STREAM_TIMEOUT }
+            : {
+                providerOptions: {
+                  openrouter: {
+                    reasoning: {
+                      effort: chatTurnReasoningEffort(),
+                    },
+                  },
+                },
+              }),
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
             surface: this.buildAgentAnalyticsSurface(source),
@@ -2748,12 +2801,15 @@ export class ChatService {
     return recordTrustOutcomeForPending(this, userContext, pending, outcome, modifications, autoExecuted);
   }
 
-  buildSystemPromptSections(tools: Record<string, ToolDefinition>): {
+  buildSystemPromptSections(
+    tools: Record<string, ToolDefinition>,
+    options?: SystemPromptSectionOptions,
+  ): {
     capabilities: string;
     toolGuidance: string;
     conditionalSections: string;
   } {
-    return buildSystemPromptSections(tools);
+    return buildSystemPromptSections(tools, options);
   }
 
   private buildCoreSystemPrompt(
@@ -2761,16 +2817,25 @@ export class ChatService {
     tools: Record<string, ToolDefinition>,
     environmentSection: string,
     evidenceSection?: string | null,
+    options?: SystemPromptSectionOptions,
   ): string {
-    return buildCoreSystemPrompt(this, userContext, tools, environmentSection, evidenceSection);
+    return buildCoreSystemPrompt(
+      this,
+      userContext,
+      tools,
+      environmentSection,
+      evidenceSection,
+      options,
+    );
   }
 
   private buildSystemPrompt(
     userContext: UserContext,
     tools: Record<string, ToolDefinition>,
     evidenceSection?: string | null,
+    options?: SystemPromptSectionOptions,
   ): string {
-    return buildSystemPrompt(this, userContext, tools, evidenceSection);
+    return buildSystemPrompt(this, userContext, tools, evidenceSection, options);
   }
 
   getConversationScopeMemory(

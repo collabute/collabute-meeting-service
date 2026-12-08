@@ -79,7 +79,7 @@ describe('isSubstantiveFollowUpSource', () => {
 });
 
 describe('Slack follow-ups', () => {
-  it('drops chips that would read Slack and keeps chips that send', () => {
+  it('drops all Slack chips because Collabute does not connect to Slack', () => {
     expect(
       normalizeFollowUpSuggestions({
         suggestions: [
@@ -87,8 +87,9 @@ describe('Slack follow-ups', () => {
           'Summarize #launch on Slack',
           'Send the recap to #launch on Slack',
           'What did we decide in standup?',
+          'Draft a Linear issue for the blocker',
         ],
       }),
-    ).toEqual(['Send the recap to #launch on Slack', 'What did we decide in standup?']);
+    ).toEqual(['What did we decide in standup?', 'Draft a Linear issue for the blocker']);
   });
 });

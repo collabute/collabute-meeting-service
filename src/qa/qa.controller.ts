@@ -24,7 +24,10 @@ import {
   type MeetingRetrievalEvidenceResponse,
   type QaResponse,
 } from './qa.types';
+import { getSupportedBrowserCapability } from '../chat/client-tools/client-tool.types';
 import { MeetingAccessService } from '../meetings/services/meeting-access.service';
+
+const QA_SSE_HEARTBEAT_INTERVAL_MS = 15_000;
 
 @Controller('meetings')
 @UseGuards(InternalAuthGuard)
@@ -67,6 +70,15 @@ export class QaController {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
     res.flushHeaders();
+    res.socket?.setNoDelay(true);
+
+    const heartbeat = getSupportedBrowserCapability(validated.clientCapabilities)
+      ? setInterval(() => {
+          if (!res.destroyed && !res.writableEnded) {
+            res.write(': keepalive\n\n');
+          }
+        }, QA_SSE_HEARTBEAT_INTERVAL_MS)
+      : null;
 
     const abortController = new AbortController();
     res.once('close', () => {
@@ -81,9 +93,16 @@ export class QaController {
         user.organizationId,
         user.email,
         abortController.signal,
+        {
+          userName: user.name ?? null,
+          organizationName: user.organizationName ?? null,
+          role: user.role,
+          permissions: user.permissions,
+        },
       );
 
       for await (const event of generator) {
+        if (abortController.signal.aborted || res.destroyed) break;
         const data = JSON.stringify(event);
         res.write(`data: ${data}\n\n`);
 
@@ -102,9 +121,14 @@ export class QaController {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Q&A stream error: ${message}`);
-      res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+      if (!abortController.signal.aborted && !res.destroyed) {
+        res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
+      }
     } finally {
-      res.end();
+      if (heartbeat) clearInterval(heartbeat);
+      if (!res.destroyed && !res.writableEnded) {
+        res.end();
+      }
     }
   }
 

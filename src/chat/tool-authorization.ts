@@ -17,6 +17,7 @@ export interface OrganizationToolSettings {
   posthogProjectId?: string | null;
   posthogProjectName?: string | null;
   hasNotionConnected: boolean;
+  hasGmailConnected?: boolean;
   hasInsightsFeature: boolean;
   hasVercelBillingAccess: boolean;
   /** Booking tools the user has connected (Calendly / Cal.com). */
@@ -146,9 +147,13 @@ const ALWAYS_ALLOWED_TOOLS = new Set([
   'getCalendarEventsForDate',
   'getRecentMeetings',
   'getMeetingSummary',
+  'getMeetingTranscript',
   'searchMeetings',
   // Appends to the user's own notes on a meeting they can open (checked when it runs).
   'addMeetingNote',
+  // Creates downloadable chat files (HTML, PDF, DOCX, image) and background jobs for the user.
+  'createArtifact',
+  'startBackgroundJob',
   // Web lookups are read-only and need no integration connection; the tools only
   // exist when CONTEXT_DEV_API_KEY or TAVILY_API_KEY is configured (WebSearchClient
   // gates availability; the people lookups need Context.dev).
@@ -422,15 +427,20 @@ export function authorizeToolAccess(
 
   if (toolName === 'confirmAction') {
     // Mirrors the per-provider gates above: any connected integration whose
-    // write tools (Notion) this user could authorize, a write tool on
-    // one of the user's own connectors, or coding-agent work they can start.
+    // write tools (Notion, bookings) this user could authorize, a write tool on
+    // one of the user's own connectors, coding-agent work, company brain, or
+    // the user's own calendar / schedule / browser actions.
     const hasIntegrationWriteAccess =
       orgSettings.hasNotionConnected && canWriteIntegrations(userContext);
     const hasConnectorWriteTool =
       orgSettings.connectorTools?.some((tool) => !tool.readOnly) ?? false;
+    const hasBookingWriteTool = (orgSettings.bookingProviders?.length ?? 0) > 0;
+    const hasPersonalWriteAccess = Boolean(userContext.organizationId);
     const allowed =
       hasIntegrationWriteAccess ||
       hasConnectorWriteTool ||
+      hasBookingWriteTool ||
+      hasPersonalWriteAccess ||
       canWriteTasks(userContext) ||
       canWriteCompanyBrain(userContext);
 

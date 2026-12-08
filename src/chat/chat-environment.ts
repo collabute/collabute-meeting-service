@@ -30,6 +30,9 @@ export interface ChatEnvironmentFacts {
   posthogConnected: boolean;
   posthogProjectName?: string | null;
   notionConnected: boolean;
+  gmailConnected?: boolean;
+  calendarProviders?: ReadonlyArray<'google' | 'outlook' | 'caldav'>;
+  canWriteCompanyBrain?: boolean;
   bookingProviders: ReadonlyArray<'calendly' | 'calcom'>;
 }
 
@@ -72,9 +75,19 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
         ? "is handled on the mail site in the user's browser, which connectChrome connects"
         : "is handled on the mail site in a browser, which this run can't reach";
   if (hasPrefix('gmail')) {
-    lines.push(
-      `- Email: if the user has connected Gmail, the gmail tools search and read it (find them with search_tools; they say when it isn't connected). Sending mail, and mail anywhere else, ${mailInBrowser}.`,
-    );
+    if (facts.gmailConnected === true) {
+      lines.push(
+        `- Email: Gmail is connected (read-only: search and read with the gmail tools via search_tools). Sending mail, and mail anywhere else, ${mailInBrowser}.`,
+      );
+    } else if (facts.gmailConnected === false) {
+      lines.push(
+        `- Email: Gmail is not connected yet (calling a gmail tool shows the connect card). Sending mail, and mail anywhere else, ${mailInBrowser}.`,
+      );
+    } else {
+      lines.push(
+        `- Email: if the user has connected Gmail, the gmail tools search and read it (find them with search_tools; they say when it isn't connected). Sending mail, and mail anywhere else, ${mailInBrowser}.`,
+      );
+    }
   } else {
     lines.push(`- Email: there is no mail integration. Mail ${mailInBrowser}.`);
   }
@@ -124,6 +137,25 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
   }
   if (hasPrefix('github')) {
     lines.push('- GitHub: its tools say whether the user has connected it.');
+  }
+  if (facts.calendarProviders) {
+    const calendarLabels = {
+      google: 'Google Calendar (read-only)',
+      outlook: 'Outlook Calendar (read/write)',
+      caldav: 'CalDAV (read/write)',
+    } as const;
+    if (facts.calendarProviders.length > 0) {
+      lines.push(
+        `- Calendars connected: ${facts.calendarProviders.map((p) => calendarLabels[p]).join(', ')}.`,
+      );
+    } else {
+      lines.push('- Calendars: none connected yet (calendar tools show a connect card).');
+    }
+  }
+  if (facts.canWriteCompanyBrain === false) {
+    lines.push(
+      '- Company brain: read/search only for this user (organization admin permission is required to import, edit, or remove sources).',
+    );
   }
   lines.push(
     `- Slack can never be read, searched or messaged from here. When asked to check, read, search or message Slack, say so in one sentence straight away, with no tool call and no search for a Slack tool${

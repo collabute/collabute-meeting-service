@@ -48,8 +48,10 @@ export type DisambiguationSelection = z.infer<typeof DisambiguationSelectionSche
 const IntegrationMentionProviderSchema = z.enum([
   'google_calendar',
   'outlook_calendar',
+  'caldav_calendar',
+  'calendly',
+  'calcom',
   'linear',
-  'slack',
   'vercel',
   'github',
   'posthog',
@@ -263,6 +265,7 @@ export type ChatIntent =
   | 'github' // GitHub repos, issues, PRs, files, and Actions
   | 'posthog' // PostHog analytics, dashboards, errors, and LLM costs
   | 'notion' // Notion pages, databases, and workspace docs
+  | 'gmail' // Gmail inbox search, messages, threads, and attachments
   | 'web' // Public web search and page reading
   | 'browser' // The user's Chrome (Flow in Chrome) or the built-in browser: read and act on pages
   | 'artifact' // Create a file: HTML page, PDF, Word doc, or image
@@ -358,6 +361,14 @@ export const TOOL_GROUPS: Record<ChatIntent, string[]> = {
     'prepareUpdateNotionPage',
     'confirmAction',
   ],
+  gmail: [
+    'gmailGetProfile',
+    'gmailListLabels',
+    'gmailSearchMessages',
+    'gmailGetMessage',
+    'gmailGetThread',
+    'gmailGetAttachment',
+  ],
   web: ['webSearch', 'fetchWebPage', 'findPeople', 'lookupPerson'],
   // Only registered when the desktop sends clientCapabilities.browser. The
   // context tools answer form questions between snapshot and fill.
@@ -451,10 +462,11 @@ You have access to plenty of tools to help with the user's request. Use them str
 {{conditionalSections}}
 
 Think before acting:
-1. What does the user actually need? Understand the intent.
-2. Pick the right tool(s) with precise arguments extracted from their message.
-3. Analyze the results — synthesize insights, don't just relay raw data.
-4. Connect dots: Link feedback → insights → recommendations → tasks.
+1. What does the user actually need? Understand the intent and whether it spans multiple domains.
+2. Pick the right tool(s) with precise arguments extracted from their message, calling independent tools in parallel.
+3. If a capability is not in your active tools, call search_tools immediately to activate it. If a search returns empty, broaden the query or try a companion source (for example, getRecentMeetings or searchCompanyBrain after searchMeetings).
+4. Analyze the results — synthesize insights, don't just relay raw data.
+5. Connect dots: Link feedback → insights → meetings → recommendations → Linear issues, files, or follow-ups.
 
 ## When NOT to Use Tools
 - Casual greetings (hey, hi, what's up) - respond conversationally

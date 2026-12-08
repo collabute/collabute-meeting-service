@@ -38,6 +38,7 @@ const INTENT_KEYWORDS: Record<ChatIntent, RegExp[]> = {
   github: [/\bgithub|gh\b|pull request|repo(?:sitory|sitories)?|workflow run|github actions\b/i],
   posthog: [/\bposthog|analytics|funnel|dashboard|hogql|conversion|error tracking|llm cost\b/i],
   notion: [/\bnotion\b|\bwiki\b/i],
+  gmail: [/\bgmail\b|\bemail(?:s)?\b|\binbox\b|\bmail\b|\bthread\b/i],
   web: [/\bweb search\b|\bsearch the web\b|\bgoogle\b|\bnews\b/i],
   // Forms ask about the user and the company, so keep profile-style facts.
   browser: [

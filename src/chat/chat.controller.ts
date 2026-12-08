@@ -80,6 +80,7 @@ const ChatIntentSchema = z.enum([
   'github',
   'posthog',
   'notion',
+  'gmail',
   'web',
   'browser',
   'artifact',

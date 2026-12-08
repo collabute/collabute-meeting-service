@@ -89,4 +89,78 @@ describe('QaService.streamAnswer', () => {
       expect.objectContaining({ role: 'assistant', content: 'Your PDF is ready.' }),
     ]);
   });
+
+  it('forwards user identity, RBAC permissions, documents, and client capabilities to ChatService', async () => {
+    insertedValues.length = 0;
+    const streamChat = jest.fn(async function* () {
+      yield { type: 'done', content: 'meeting_chat_meeting_1_user_1' } as ChatStreamEvent;
+    });
+    const service = new QaService(
+      {} as never,
+      {} as never,
+      makeDrizzle() as never,
+      {} as never,
+      {} as never,
+      { streamChat } as never,
+    );
+
+    for await (const _event of service.streamAnswer(
+      'meeting_1',
+      'user_1',
+      {
+        question: 'create a Linear task from this meeting',
+        providerContext: {
+          mentionedIntegrations: ['linear'],
+          posthog: { projectId: 'ph_1' },
+        },
+        documents: [
+          {
+            id: 'doc_1',
+            name: 'spec.pdf',
+            label: 'spec.pdf',
+            index: 0,
+            content: 'Spec details',
+            citationUrl: 'https://app.example.com/docs/doc_1',
+            origin: 'attached',
+          },
+        ],
+        clientCapabilities: { browser: { version: 1, paneOpen: true, target: 'chrome' } },
+      },
+      'org_1',
+      'a@b.co',
+      undefined,
+      {
+        userName: 'Alice',
+        organizationName: 'Acme',
+        role: 'ADMIN',
+        permissions: ['task:create', 'org:view'],
+      },
+    )) {
+      // drain
+    }
+
+    expect(streamChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'create a Linear task from this meeting',
+        meetingId: 'meeting_1',
+        providerContext: {
+          mentionedIntegrations: ['linear'],
+          posthog: { projectId: 'ph_1' },
+        },
+        documents: [expect.objectContaining({ id: 'doc_1', name: 'spec.pdf' })],
+        clientCapabilities: { browser: { version: 1, paneOpen: true, target: 'chrome' } },
+      }),
+      expect.objectContaining({
+        userId: 'user_1',
+        userName: 'Alice',
+        userEmail: 'a@b.co',
+        organizationId: 'org_1',
+        organizationName: 'Acme',
+        role: 'ADMIN',
+        permissions: ['task:create', 'org:view'],
+      }),
+      undefined,
+      undefined,
+    );
+  });
 });

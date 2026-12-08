@@ -27,6 +27,7 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   // Meeting (read-only)
   getRecentMeetings: 'read',
   getMeetingSummary: 'read',
+  getMeetingTranscript: 'read',
   searchMeetings: 'read',
 
   // Mutations — already gated by prepare+confirm
@@ -116,6 +117,71 @@ export const TOOL_RISK_REGISTRY: Record<string, ToolRisk> = {
   // A message in the user's own inbox. Runs without prepare + confirm, behind
   // a per-user rate limit in tool-ratelimit.ts.
   notifyUser: 'mutate_internal',
+
+  // GitHub (read-only + coding-agent proposal)
+  githubListRepositories: 'read',
+  githubSearchIssues: 'read',
+  githubGetIssue: 'read',
+  githubSearchPullRequests: 'read',
+  githubGetPullRequest: 'read',
+  githubGetFile: 'read',
+  githubListWorkflowRuns: 'read',
+  githubProposeAction: 'mutate_internal',
+
+  // PostHog (read-only)
+  posthogListProjects: 'read',
+  posthogProjectStatus: 'read',
+  posthogListDashboards: 'read',
+  posthogGetDashboard: 'read',
+  posthogListInsights: 'read',
+  posthogGetInsight: 'read',
+  posthogAskAnalytics: 'read',
+  posthogValidateQuery: 'read',
+  posthogRunQuery: 'read',
+  posthogListErrors: 'read',
+  posthogGetError: 'read',
+  posthogWebAnalyticsDigest: 'read',
+  posthogLlmCostSummary: 'read',
+  posthogSearchDocs: 'read',
+
+  // Gmail (read-only)
+  gmailGetProfile: 'read',
+  gmailListLabels: 'read',
+  gmailSearchMessages: 'read',
+  gmailGetMessage: 'read',
+  gmailGetThread: 'read',
+  gmailGetAttachment: 'read',
+
+  // Chat artifacts & background/Mac agent jobs
+  createArtifact: 'mutate_internal',
+  startBackgroundJob: 'mutate_internal',
+  delegateToAgent: 'mutate_internal',
+  followUpAgentJob: 'mutate_internal',
+  steerAgentJob: 'mutate_internal',
+  answerAgentJob: 'mutate_internal',
+  stopAgentJob: 'mutate_internal',
+  checkAgentJob: 'read',
+
+  // Browser tools (commits guarded in-tool by fill review / confirmation)
+  connectChrome: 'read',
+  browserListTabs: 'read',
+  browserOpen: 'read',
+  browserSnapshot: 'read',
+  browserRead: 'read',
+  browserScroll: 'read',
+  browserWaitFor: 'read',
+  browserWaitForUser: 'read',
+  browserFill: 'mutate_internal',
+  browserClick: 'mutate_internal',
+
+  // Cloud browser tools (background jobs; commits guarded by approval)
+  cloudBrowserOpen: 'read',
+  cloudBrowserRead: 'read',
+  cloudBrowserScroll: 'read',
+  cloudBrowserBack: 'read',
+  cloudBrowserNeedsSignIn: 'read',
+  cloudBrowserClick: 'mutate_internal',
+  cloudBrowserType: 'mutate_internal',
 };
 
 export const REQUIRES_CONFIRMATION: Set<ToolRisk> = new Set([

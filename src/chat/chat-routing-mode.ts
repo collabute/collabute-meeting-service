@@ -60,9 +60,11 @@ export const CORE_WARM_START_TOOLS = [
 
 /**
  * Model rounds for a `core` turn, before the headroom every dynamic-tooling
- * run gets. One number for every turn: the model stops when it has answered.
+ * run gets. Sized for multi-domain workflows (discover tools, fetch across
+ * sources, synthesize or prepare an action/artifact); the model stops as soon
+ * as it has answered.
  */
-export const CORE_MAX_STEPS = 6;
+export const CORE_MAX_STEPS = 12;
 
 /**
  * `core` chat turns can create a file, so they run with the long stream

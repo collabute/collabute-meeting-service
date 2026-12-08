@@ -192,6 +192,7 @@ describe('ChatService CalDAV and booking actions', () => {
   });
 
   it('returns the scheduling link after confirming create_scheduling_link', async () => {
+    service.bookingActions.listConnections.mockResolvedValue([{ provider: 'calendly' }]);
     service.bookingActions.createSchedulingLink.mockResolvedValue({
       ok: true,
       schedulingUrl: 'https://calendly.com/d/abc-123',
@@ -222,6 +223,7 @@ describe('ChatService CalDAV and booking actions', () => {
   });
 
   it('reports the paid-plan fallback without retry when Calendly refuses booking', async () => {
+    service.bookingActions.listConnections.mockResolvedValue([{ provider: 'calendly' }]);
     service.bookingActions.bookMeeting.mockResolvedValue({
       ok: false,
       code: 'plan_required',
@@ -251,6 +253,28 @@ describe('ChatService CalDAV and booking actions', () => {
       error: CALENDLY_PLAN_REQUIRED_MESSAGE,
       continuation: { state: 'failed', retryable: false, message: CALENDLY_PLAN_REQUIRED_MESSAGE },
     });
+  });
+
+  it('rejects booking confirmation when no booking provider is connected', async () => {
+    service.bookingActions.listConnections.mockResolvedValue([]);
+    mockPendingAction('pending-book-disconnected', {
+      ...pendingBase,
+      action: 'booking_action',
+      payload: {
+        provider: 'calendly',
+        kind: 'create_scheduling_link',
+        eventTypeId: 'https://api.calendly.com/event_types/ET1',
+        eventTypeName: '30 Minute Meeting',
+        singleUse: true,
+      },
+    });
+
+    const result = await service.confirmAction(userContext, 'pending-book-disconnected', true);
+
+    expect(result).toMatchObject({
+      error: 'No booking tool (Calendly or Cal.com) is connected.',
+    });
+    expect(service.bookingActions.createSchedulingLink).not.toHaveBeenCalled();
   });
 
   it('shares the Calendly reschedule link without creating a pending action', async () => {

@@ -19,15 +19,13 @@ export function isSubstantiveFollowUpSource(assistantReply: string): boolean {
 }
 
 /**
- * Collabute can send Slack messages but can't read Slack (the Slack read tools
- * were retired with the communication service). A chip like "Check Slack for
- * decisions" would only get "I can't read Slack", so drop any Slack chip that
- * isn't about sending.
+ * Slack is not connected (both reads and sends were removed with the
+ * communication service). Any Slack chip would only produce "I can't check
+ * or message Slack", so drop all Slack suggestions.
  */
 export function isUnsupportedFollowUp(suggestion: string): boolean {
   const text = suggestion.toLowerCase();
-  if (!/\bslack\b/.test(text)) return false;
-  return !/\b(send|post|message|dm|share|notify|tell|ping)\b/.test(text);
+  return /\bslack\b/.test(text);
 }
 
 export function normalizeFollowUpSuggestions(input: unknown): string[] {
@@ -72,10 +70,10 @@ Rules:
 - Max ${FOLLOW_UP_SUGGESTION_MAX_CHARS} characters each
 - No blanks, placeholders, or questions that need typing
 - Continue this conversation; do not restate the last answer
-- Only things Collabute can do: meetings, calendar, Linear, Notion, GitHub, Vercel, PostHog, ${
+- Only things Collabute can do: meetings, calendar, bookings, Gmail, Linear, Notion, GitHub, Vercel, PostHog, ${
     options.plainWords ? "the company's saved knowledge" : 'the company brain'
-  }, the web, documents, and sending a Slack message
-- Never suggest reading, searching, checking or summarizing Slack; Collabute can't read Slack${
+  }, the web, documents, creating files (PDF, Word, HTML, images), and scheduling routines
+- Never suggest reading, searching, checking, or messaging Slack; Collabute does not connect to Slack${
     options.plainWords
       ? `
 - Word them the way a person talks to an assistant. Never name the app's parts ("company brain", "workspace", "context")`

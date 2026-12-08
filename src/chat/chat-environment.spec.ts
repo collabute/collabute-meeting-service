@@ -154,4 +154,30 @@ describe('buildChatEnvironmentSection', () => {
     // How an unattended run behaves is the background-job section's to say.
     expect(unattended).not.toMatch(/nobody is watching|no one to/i);
   });
+
+  it('reports explicit Gmail connection state and Company Brain write restrictions when supplied', () => {
+    const connected = buildChatEnvironmentSection(
+      facts({
+        toolNames: ['gmailSearchMessages'],
+        gmailConnected: true,
+        canWriteCompanyBrain: false,
+      }),
+    );
+    expect(connected).toContain(
+      '- Email: Gmail is connected (read-only: search and read with the gmail tools via search_tools).',
+    );
+    expect(connected).toContain(
+      '- Company brain: read/search only for this user (organization admin permission is required to import, edit, or remove sources).',
+    );
+
+    const disconnected = buildChatEnvironmentSection(
+      facts({
+        toolNames: ['gmailSearchMessages'],
+        gmailConnected: false,
+      }),
+    );
+    expect(disconnected).toContain(
+      '- Email: Gmail is not connected yet (calling a gmail tool shows the connect card).',
+    );
+  });
 });

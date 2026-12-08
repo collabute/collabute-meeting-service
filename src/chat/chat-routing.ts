@@ -78,6 +78,7 @@ export interface IntentSignalSet {
   hasGithub: boolean;
   hasPosthog: boolean;
   hasNotion: boolean;
+  hasGmail: boolean;
   hasCalendar: boolean;
   hasTask: boolean;
   hasTaskMutation: boolean;
@@ -125,6 +126,9 @@ export function getIntentSignals(
       ),
     // Negative lookahead avoids the common English "the notion of ..."
     hasNotion: has(/\bnotion\b(?!\s+(?:of|that)\b)|\bwiki page\b/),
+    hasGmail: has(
+      /\bgmail\b|\binbox\b|\bunread\b|\bemail\s+(?:thread|threads|message|messages|attachment|attachments)\b|\bemails?\s+(?:from|about|to|with|regarding|sent|received)\b|\b(?:in|from|on)\s+(?:his|her|their|my|the|an?|that|this)\s+emails?\b|\b(?:check|search|read|find|show|get|summarize|look\s+(?:up|for)|list|pull|open|latest|recent|new|my)\b[^.?!\n]{0,40}\b(?:emails?|mail|gmail|inbox)\b/,
+    ),
     hasCalendar:
       scopedHints.hasCalendar ||
       has(
@@ -188,6 +192,9 @@ export async function inferIntentFromMessage(
   if (signals.hasGithub) addCandidate('github');
   if (signals.hasPosthog) addCandidate('posthog');
   if (signals.hasNotion) addCandidate('notion');
+  if (signals.hasGmail && (!signals.hasTicketWrite || /\bgmail\b/i.test(message))) {
+    addCandidate('gmail');
+  }
   if (signals.hasCalendar) addCandidate('calendar');
   if (signals.hasTask || signals.hasCodeWork) addCandidate('task');
   if (signals.hasInsights) addCandidate('insights');
@@ -293,10 +300,9 @@ export async function inferIntentFromMessage(
   const maxSteps = routinePreviewIsPrimary
     ? 3
     : intent === 'task'
-      ? 5
-      : // Meeting and calendar turns often take two tool rounds plus the reply:
-        // addMeetingNote on an upcoming event looks the event up on the calendar
-        // first, then writes the note.
+      ? 8
+      : // Multi-tool workflows (lookup, cross-check, prepare/create) need room
+        // beyond a single tool round so the model finishes cleanly.
         intent === 'meeting' ||
           intent === 'calendar' ||
           intent === 'slack' ||
@@ -305,11 +311,12 @@ export async function inferIntentFromMessage(
           intent === 'github' ||
           intent === 'posthog' ||
           intent === 'notion' ||
+          intent === 'gmail' ||
           intent === 'web' ||
           intent === 'artifact' ||
           candidates.length > 1
-        ? 4
-        : 2;
+        ? 6
+        : 4;
   const detail =
     `intent=${intent}, primaryIntent=${primaryIntent}, routeReason=${routeReason}, ` +
     `candidates=${candidates.join('|') || 'none'}, maxSteps=${maxSteps}`;
@@ -338,7 +345,7 @@ export async function classifyMessage(
   const classifyPrompt = `Analyze this user message and respond with JSON:
 {
   "isCasual": true/false,
-  "intent": "calendar" | "meeting" | "task" | "slack" | "vercel" | "posthog" | "notion" | "web" | "artifact" | "insights" | "general"
+  "intent": "calendar" | "meeting" | "task" | "vercel" | "github" | "posthog" | "notion" | "gmail" | "web" | "artifact" | "insights" | "general"
 }
 
 Rules:
@@ -348,9 +355,11 @@ Rules:
   - meeting: Meeting notes, transcripts, summaries, what was discussed, company-brain imports/search
   - task: Explicit tasks, todos, Linear issues, overdue items, priorities, assignees, project task status, or requests to create/update/assign/implement tasks, fix code, add CI/typecheck, refactor, ship a change, or open a PR. Do NOT use task for broad org/workplace catch-up questions.
   - vercel: Deployments, build logs, runtime logs, Vercel projects/teams, billing spend/cost analysis
+  - github: GitHub repositories, issues, pull requests, code files, and GitHub Actions workflow runs
   - posthog: Product analytics, funnels, dashboards, insights, HogQL, web analytics, error tracking, LLM costs in PostHog
   - notion: Notion pages, docs, wikis, Notion databases; reading, creating, or updating Notion content
-  - web: Current events, news, public documentation, prices, or anything on the public internet outside the user's workspace
+  - gmail: Searching or reading emails, Gmail inbox, threads, senders, or email attachments
+  - web: Current events, news, public documentation, prices, people/contact lookup, or anything on the public internet outside the user's workspace
   - artifact: The user wants a file made: a PDF, Word document, HTML page, one-pager, report to download or print, poster, or an image/picture/illustration.
   - insights: Product feedback, user feedback, what to build, recommendations
   - general: Unclear, multiple categories, or broad org/workplace status questions such as "what's going on at my org", "catch me up", or "status of the workspace"
@@ -394,6 +403,7 @@ Respond with ONLY valid JSON:`;
       'github',
       'posthog',
       'notion',
+      'gmail',
       'web',
       'artifact',
       'insights',
@@ -403,10 +413,8 @@ Respond with ONLY valid JSON:`;
     const intent = validIntents.includes(intentStr) ? intentStr : 'general';
     const maxSteps =
       intent === 'task'
-        ? 5
-        : // Same budget as inferIntentFromMessage: a calendar lookup, then
-          // addMeetingNote, then the reply.
-          intent === 'meeting' ||
+        ? 8
+        : intent === 'meeting' ||
             intent === 'calendar' ||
             intent === 'general' ||
             intent === 'artifact' ||
@@ -414,9 +422,10 @@ Respond with ONLY valid JSON:`;
             intent === 'github' ||
             intent === 'posthog' ||
             intent === 'notion' ||
+            intent === 'gmail' ||
             intent === 'web'
-          ? 4
-          : 2;
+          ? 6
+          : 4;
 
     svc.logger.debug(
       `[Chat] Classification: isCasual=${isCasual}, intent=${intent}, maxSteps=${maxSteps}`,
@@ -618,6 +627,7 @@ export function hasExclusiveIntentThatBeatsEventPrep(
     signals.hasGithub ||
     signals.hasPosthog ||
     signals.hasNotion ||
+    signals.hasGmail ||
     signals.hasSlack ||
     signals.hasCodeWork ||
     signals.hasTaskMutation ||
@@ -841,6 +851,7 @@ export function planBrowserRoute(
     signals.hasGithub ||
     signals.hasPosthog ||
     signals.hasNotion ||
+    signals.hasGmail ||
     signals.hasCalendar ||
     signals.hasTask ||
     signals.hasSlack ||
@@ -890,6 +901,9 @@ export function getMentionedIntents(mentions: IntegrationMentionProvider[]): Cha
     switch (mention) {
       case 'google_calendar':
       case 'outlook_calendar':
+      case 'caldav_calendar':
+      case 'calendly':
+      case 'calcom':
         add('calendar');
         break;
       case 'linear':

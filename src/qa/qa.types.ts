@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import { MessagePartSchema, type ChatStreamEvent } from '../chat/chat.types';
+import {
+  CHAT_DOCUMENT_EXCERPTS_MAX_COUNT,
+  CHAT_MESSAGE_MAX_LENGTH,
+  ChatDocumentExcerptSchema,
+  MessagePartSchema,
+  ProviderContextSchema,
+  type ChatStreamEvent,
+} from '../chat/chat.types';
+import { ClientCapabilitiesSchema } from '../chat/client-tools/client-tool.types';
 
 // Request validation schema
 export const AskQuestionSchema = z
@@ -7,10 +15,14 @@ export const AskQuestionSchema = z
     question: z
       .string()
       .min(1, 'Question cannot be empty')
-      .max(1000, 'Question too long (max 1000 characters)')
+      .max(CHAT_MESSAGE_MAX_LENGTH, `Question too long (max ${CHAT_MESSAGE_MAX_LENGTH} characters)`)
       .optional(),
     context: z.string().max(5000).optional(), // Additional context like meeting brief
     parts: z.array(MessagePartSchema).optional(),
+    providerContext: ProviderContextSchema,
+    documents: z.array(ChatDocumentExcerptSchema).max(CHAT_DOCUMENT_EXCERPTS_MAX_COUNT).optional(),
+    clientCapabilities: ClientCapabilitiesSchema,
+    timezone: z.string().max(100).optional(),
     selection: z
       .object({
         pendingId: z.string().min(1),
@@ -21,8 +33,9 @@ export const AskQuestionSchema = z
   .refine(
     (data) =>
       Boolean(data.selection) ||
+      Boolean(data.parts && data.parts.length > 0) ||
       (typeof data.question === 'string' && data.question.trim().length > 0),
-    { message: 'Either question or selection must be provided' },
+    { message: 'Either question, parts, or selection must be provided' },
   );
 
 export type AskQuestionInput = z.infer<typeof AskQuestionSchema>;
@@ -93,9 +106,8 @@ SPEAKER FORMAT:
 - "Speaker 1", "Speaker 2" = other participants
 
 ANSWER GUIDELINES:
-- If you need tools or extra context, start with one short framing sentence about what you're checking.
-- Keep that opening sentence provisional and avoid unverified factual claims in it.
-- After tool results arrive, continue the same answer naturally instead of restarting.
+- If you need tools or extra context, call them immediately without writing a lead-in like "Let me check..." — the UI shows tool progress and any text you write stays in the conversation.
+- After tool results arrive, write the direct answer naturally instead of narrating what you searched.
 - Lead with the direct answer, then supporting context
 - Quote transcript excerpts using ">" when they add clarity
 - If multiple speakers discussed the topic, note who said what
@@ -117,7 +129,7 @@ ACCURACY:
 - Distinguish between decisions (agreed upon) and suggestions (proposed but not confirmed)
 - If unsure, say "Based on the transcript, it seems..." rather than stating as fact
 - Never invent or fill in gaps
-- Slack is send-only: never offer, suggest or imply reading or checking Slack
+- Slack is not supported: never offer, suggest, or imply reading or messaging Slack
 - Use memory evidence first when available.
 - Do not make claims without evidence.
 - Keep evidence handling internal; summarize what the transcript supports in natural language.

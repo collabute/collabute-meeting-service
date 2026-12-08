@@ -74,6 +74,12 @@ export class QaService {
     organizationId?: string,
     userEmail?: string,
     abortSignal?: AbortSignal,
+    userMeta?: {
+      userName?: string | null;
+      organizationName?: string | null;
+      role?: string;
+      permissions?: string[];
+    },
   ): AsyncGenerator<QaStreamEvent> {
     if (!organizationId) {
       yield { type: 'error', error: 'Meeting chat requires organization context.' };
@@ -83,10 +89,12 @@ export class QaService {
     const questionText = input.question?.trim() || '';
     const userContext = {
       userId,
-      userName: null as string | null,
+      userName: userMeta?.userName ?? null,
       userEmail: userEmail ?? '',
       organizationId,
-      organizationName: null as string | null,
+      organizationName: userMeta?.organizationName ?? null,
+      role: userMeta?.role,
+      permissions: userMeta?.permissions,
     };
 
     const history = input.selection ? [] : await this.getConversationHistory(meetingId, userId);
@@ -104,6 +112,9 @@ export class QaService {
         conversationId: meetingChatConversationId(meetingId, userId),
         history,
         selection: input.selection,
+        providerContext: input.providerContext,
+        documents: input.documents,
+        clientCapabilities: input.clientCapabilities,
       },
       userContext,
       undefined,
