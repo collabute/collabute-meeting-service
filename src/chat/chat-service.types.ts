@@ -21,7 +21,7 @@ export interface ChatToolSessionContext {
    * (documents, attached files, pasted text); it taints the turn for memory writes.
    */
   untrustedInput?: string | null;
-  /** Every follow-up carries `untrustedInput` too (a Slack or Teams thread's history). */
+  /** Every follow-up carries `untrustedInput` too (a meeting chat's transcript). */
   untrustedInputPersists?: boolean;
   /** Where to send the user for a memory change this conversation can't confirm. */
   untrustedInputConfirmElsewhere?: string;

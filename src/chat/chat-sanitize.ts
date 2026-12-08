@@ -3,7 +3,7 @@ import {
   checkForInjection,
   shouldBlockInjectionRouting,
 } from './injection-guard';
-import type { UserContext, AgentChannelContext } from './chat.types';
+import type { UserContext } from './chat.types';
 import { redactPii, redactPiiInUnknown } from './pii-redact';
 import type { MemoryInjectionResponse } from '../common';
 import type { AgentMemoryUserContext } from './agent-memory.types';
@@ -144,13 +144,6 @@ export function sanitizeUnknownForPrompt<T>(
     ) as T;
   }
   return value;
-}
-
-export function redactChannelContextForTelemetry(
-  channelContext?: AgentChannelContext,
-): Record<string, unknown> | undefined {
-  if (!channelContext) return undefined;
-  return redactPiiInUnknown(channelContext, { keepEmails: false }) as Record<string, unknown>;
 }
 
 export function sanitizeMemoryInjectionResponse(

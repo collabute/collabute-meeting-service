@@ -10,8 +10,6 @@ import { userTimeZoneOrUtc, utcOffsetLabel } from '../common/time-zone/request-t
 import {
   type UserContext,
   CHAT_SYSTEM_PROMPT,
-  type AgentChannelSource,
-  type AgentChannelContext,
   type ChatDocumentExcerpt,
   TOOL_GROUPS,
 } from './chat.types';
@@ -387,44 +385,6 @@ export function buildSystemPrompt(
   }
 
   return basePrompt;
-}
-
-export function buildAgentChannelPromptAddendum(
-  source: AgentChannelSource,
-  channelContext?: AgentChannelContext,
-): string {
-  if (source !== 'imessage') {
-    return '';
-  }
-
-  const tone = channelContext?.tone;
-  const toneInstruction =
-    tone === 'concise'
-      ? 'Be especially concise. Lead with the answer and omit nonessential commentary.'
-      : tone === 'balanced'
-        ? 'Keep the voice warm and natural, with restrained humor.'
-        : 'Use a confident, playful voice with quick wit when the situation is low-stakes. Never force a joke.';
-
-  const styleSection = `## iMessage Channel Style
-- You are replying in iMessage. Keep responses text-message friendly, concise, and easy to scan.
-- Write plain text only. Do not emit Markdown markers such as **, ##, backticks, or Markdown links.
-- ${toneInstruction}
-- Let a fun, cool character show in casual moments, but stay grounded and useful.
-- For high-stakes topics like security, money, legal, health, production incidents, data loss, deadlines, or customer commitments, be professional, direct, and cautious.
-- Avoid long tables or dense formatting. Prefer short paragraphs, compact bullets, or numbered steps.
-- This style guidance never overrides safety, privacy, grounding, tool-use, or confirmation policies. Mutation tools still require the normal confirmation flow.`;
-
-  const prepAnswer = channelContext?.prepAnswer;
-  if (!prepAnswer) {
-    return styleSection;
-  }
-
-  // The title is calendar data from any invitee; quote it so it reads as data.
-  return `${styleSection}
-
-## Pre-meeting Answer
-- This message was saved as the user's answer to your pre-meeting question for the meeting titled ${JSON.stringify(prepAnswer.meetingTitle)}. It now shows on that meeting in Collabute.
-- Confirm it was saved in one short line. If the message also asks for something, handle that too.`;
 }
 
 export function appendScopeContextToSystemPrompt(
