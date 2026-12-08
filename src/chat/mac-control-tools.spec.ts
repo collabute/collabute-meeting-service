@@ -438,6 +438,14 @@ describe('parseMacAck', () => {
       approvalTitle: 'Delete 3 files',
     });
     expect(parseMacAck('nope')).toMatchObject({ ok: false, code: 'FAILED' });
+    const long = 'a'.repeat(5_000);
+    expect(
+      parseMacAck({
+        ok: false,
+        error: { code: 'NEEDS_APPROVAL', message: 'Runs a script' },
+        approval: { title: 'Run an AppleScript', preview: long },
+      }),
+    ).toMatchObject({ approvalPreview: 'a'.repeat(4_200) });
   });
 });
 
@@ -483,6 +491,30 @@ describe('held Mac actions', () => {
       },
     });
     expect(result.message).toMatch(/confirmAction can't/);
+  });
+
+  it('keeps a long script whole for the approval card, and only the question is short', async () => {
+    const redis = fakeRedis();
+    const script = `-- tidy up\n${'set x to 1\n'.repeat(300)}do shell script "echo done"`;
+    expect(script.length).toBeGreaterThan(3000);
+    const result = await prepareMacAction({ redis } as never, user, {
+      callId: 'call-long',
+      socketId: 'sock-1',
+      tool: 'mac_applescript',
+      args: { script },
+      title: 'Run an AppleScript',
+      preview: script,
+    });
+    // The user must be able to read what runs, including the end of the script.
+    expect(result.untrustedPreview).toBe(script);
+    expect(
+      (
+        redis.store.get(`${PENDING_ACTION_KEY_PREFIX}${String(result.pendingId)}`) as {
+          payload: { preview?: string };
+        }
+      ).payload.preview,
+    ).toBe(script);
+    expect(String(result.question).length).toBeLessThan(200);
   });
 
   it('puts the preview in the question, marked as untrusted', async () => {
