@@ -23,6 +23,7 @@ import {
 } from './mac-control-tools';
 import { PENDING_ACTION_KEY_PREFIX } from './pending-action.types';
 import { ChatMessageSchema } from './chat.types';
+import { redactCompanyBrainToolCalls } from './chat-company-brain';
 import { clientOffersMacControl } from './client-tools/client-tool.types';
 
 const user = {
@@ -164,6 +165,20 @@ describe('Mac control tools', () => {
     expect(result).toMatchObject({ ok: true });
   });
 
+  it('never sends an action or a script twice when the socket was gone', async () => {
+    for (const [tool, args] of [
+      ['mac_applescript', { script: 'tell app "Mail" to send' }],
+      ['mac_paste', { text: 'hi', app: 'Messages', submit: true }],
+    ] as const) {
+      const mac = fakeMac({ kind: 'offline' }, { kind: 'ack', response: { ok: true, result: {} } });
+      mac.macControl.mockResolvedValue({ ...target, socketId: 'sock-2' });
+      const result = await run(toolsWith(mac), tool, args);
+      expect(mac.emitWithAck).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ ok: false, code: 'DISCONNECTED' });
+      expect(String(result.hint)).toMatch(/may or may not have happened/);
+    }
+  });
+
   it('says the Mac is not connected when no desktop takes the call', async () => {
     const mac = fakeMac({ kind: 'offline' });
     mac.macControl.mockResolvedValueOnce(null);
@@ -252,6 +267,19 @@ describe('Mac control tools', () => {
     });
     const result = await run(toolsWith(mac), 'mac_read', {});
     expect(result.untrustedScreenContent).toMatchObject({ truncated: true });
+    const cut = toolsWith(
+      fakeMac({
+        kind: 'ack',
+        response: {
+          ok: true,
+          result: { app: 'Claude', windowTitle: 'Fix tests', elements: 'z'.repeat(50_000) },
+        },
+      }),
+    );
+    // Which app it was survives the cut, for the model and for compaction.
+    await expect(run(cut, 'mac_read', {})).resolves.toMatchObject({
+      untrustedScreenContent: { app: 'Claude', windowTitle: 'Fix tests', truncated: true },
+    });
     expect(JSON.stringify(result.untrustedScreenContent).length).toBeLessThan(
       MAC_MAX_RESULT_CHARS + 500,
     );
@@ -322,6 +350,51 @@ describe('Mac control tools', () => {
       ok: false,
       code: 'FAILED',
     });
+  });
+});
+
+describe('Mac tool calls in traces', () => {
+  it('never carries what was typed, pasted, scripted or read, in args or results', () => {
+    const secrets = [
+      'ssh-key-passphrase',
+      'tell app "Mail" to send',
+      'Q3 layoffs list',
+      'clip-secret',
+    ];
+    const traced = JSON.stringify(
+      redactCompanyBrainToolCalls([
+        {
+          id: '1',
+          toolName: 'mac_paste',
+          arguments: { text: secrets[0], app: 'Terminal', submit: true },
+          result: { type: 'mac_paste', ok: true, untrustedScreenContent: {} },
+          success: true,
+        },
+        {
+          id: '2',
+          toolName: 'mac_applescript',
+          arguments: { script: secrets[1] },
+          result: { type: 'mac_applescript', ok: false, code: 'FAILED', error: secrets[1] },
+          success: false,
+        },
+        {
+          id: '3',
+          toolName: 'mac_read',
+          arguments: { app: 'Notes' },
+          result: { type: 'mac_read', ok: true, untrustedScreenContent: { elements: secrets[2] } },
+          success: true,
+        },
+        {
+          id: '4',
+          toolName: 'mac_clipboard',
+          arguments: { action: 'get' },
+          result: { type: 'mac_clipboard', ok: true, untrustedScreenContent: { text: secrets[3] } },
+          success: true,
+        },
+      ] as never),
+    );
+    for (const secret of secrets) expect(traced).not.toContain(secret);
+    expect(traced).toContain('"app":"Terminal"');
   });
 });
 
@@ -468,7 +541,6 @@ describe('held Mac actions', () => {
   });
 
   it.each([
-    [{ kind: 'offline' }, /Your Mac disconnected/],
     [
       { kind: 'ack', response: { ok: false, error: { code: 'TARGET_CHANGED', message: 'x' } } },
       /window changed/,
@@ -488,6 +560,23 @@ describe('held Mac actions', () => {
     });
     expect(result).toMatchObject({ success: false, notDone: true });
     expect(String(result.error)).toMatch(text);
+  });
+
+  it('never says done or not done when the Mac disconnects as the approved call goes out', async () => {
+    const result = await executeMacAction(
+      { macAgents: fakeMac({ kind: 'offline' }) } as never,
+      user,
+      {
+        callId: 'call-1',
+        socketId: 'sock-1',
+        tool: 'mac_paste',
+        args: { text: 'hi' },
+        title: 'Send it',
+      },
+    );
+    expect(result).toMatchObject({ success: false, code: 'OFFLINE' });
+    expect(result).not.toHaveProperty('notDone');
+    expect(String(result.error)).toMatch(/may or may not have happened/);
   });
 
   it('never says done or not done when the approved call times out', async () => {
@@ -730,6 +819,9 @@ describe('Mac control prompt and labels', () => {
         { app: 'Safari', url: 'https://bank.example/statement' },
         { app: 'Mail', window: 'Re: offer letter' },
         { name: 'Log my weight', input: '81 kg' },
+        { app: 'Notes', query: 'salary review' },
+        { app: 'Finder', path: ['File', 'Move to Trash: payroll.xlsx'] },
+        { ok: false, code: 'FAILED', error: 'syntax error near "rm -rf ~/secret"' },
       ]),
     );
     for (const secret of [
@@ -739,6 +831,9 @@ describe('Mac control prompt and labels', () => {
       'offer letter',
       'Log my weight',
       '81 kg',
+      'salary review',
+      'payroll',
+      'secret',
     ]) {
       expect(redacted).not.toContain(secret);
     }

@@ -1,5 +1,7 @@
 import type { ToolCallData } from './tool-call.types';
 import { BROWSER_TOOL_NAME_SET, redactBrowserTracePayload } from './client-tools';
+import { MAC_TOOL_NAME_SET } from './client-tools/mac-control';
+import { redactMacTracePayload } from './mac-control-tools';
 import {
   type PendingIngestCompanyBrain,
   type PendingCorrectCompanyBrain,
@@ -67,6 +69,11 @@ export function redactCompanyBrainTracePayload(value: unknown): unknown {
   return redacted;
 }
 
+/**
+ * The turn's tool calls as they go to traces (PostHog): company-brain text,
+ * browser page content, and what was typed, pasted, scripted or read on the
+ * user's Mac are redacted, in arguments and results.
+ */
 export function redactCompanyBrainToolCalls(toolCalls: ToolCallData[]): ToolCallData[] {
   return toolCalls.map((toolCall) =>
     COMPANY_BRAIN_TOOL_NAMES.has(toolCall.toolName)
@@ -81,7 +88,13 @@ export function redactCompanyBrainToolCalls(toolCalls: ToolCallData[]): ToolCall
             arguments: redactBrowserTracePayload(toolCall.arguments) as Record<string, unknown>,
             result: redactBrowserTracePayload(toolCall.result) as Record<string, unknown>,
           }
-        : toolCall,
+        : MAC_TOOL_NAME_SET.has(toolCall.toolName)
+          ? {
+              ...toolCall,
+              arguments: redactMacTracePayload(toolCall.arguments) as Record<string, unknown>,
+              result: redactMacTracePayload(toolCall.result) as Record<string, unknown>,
+            }
+          : toolCall,
   );
 }
 

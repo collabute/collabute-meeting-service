@@ -2213,13 +2213,20 @@ export class ChatService {
       );
 
       const finalizeSuccessfulAgentResponse = async (): Promise<void> => {
+        // Traces never carry tool content the user typed, pasted or read.
+        const observableToolCalls = redactCompanyBrainToolCalls(toolCalls);
         generation?.end({
           output: fullResponse,
-          metadata: { toolCalls, retryCount, unavailableToolName },
+          metadata: { toolCalls: observableToolCalls, retryCount, unavailableToolName },
         });
 
         trace?.update({
-          output: { response: fullResponse, toolCalls, retryCount, unavailableToolName },
+          output: {
+            response: fullResponse,
+            toolCalls: observableToolCalls,
+            retryCount,
+            unavailableToolName,
+          },
         });
 
         if (fullResponse) {

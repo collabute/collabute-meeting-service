@@ -168,7 +168,14 @@ export async function executeMacAction(
   }
   switch (outcome.code) {
     case 'OFFLINE':
-      return notDone('Your Mac disconnected, so nothing was done. Ask again once it’s back.');
+      // It went out to the socket that held it, which was gone by then; the
+      // desktop may have taken it just before. Never "done", never "not done".
+      return {
+        type: 'mac_action_executed',
+        success: false,
+        code: outcome.code,
+        error: `Your Mac disconnected while "${payload.title}" was being sent, so it may or may not have happened. Check before asking again.`,
+      };
     case 'TARGET_CHANGED':
       return notDone(
         `The window changed since you were asked, so "${payload.title}" wasn't done. Ask again.`,

@@ -118,6 +118,8 @@ const ERROR_HINTS: Record<string, string> = {
   ABORTED:
     'The turn was stopped while the Mac was working. It may or may not have happened; say so, and never say it was done.',
   TARGET_CHANGED: 'The window changed, so nothing was done. Read it again before trying.',
+  DISCONNECTED:
+    'The Mac disconnected around this call. It may or may not have happened: check with mac_read before doing it again, and never run a script or Shortcut twice.',
   NOT_HELD: 'The Mac no longer had that action waiting, so nothing was done.',
   OUT_OF_TIME:
     'Not run: this turn is nearly out of time. Stop using the Mac now and tell the user, briefly, what you did so far and what is left.',
@@ -129,7 +131,14 @@ const ERROR_HINTS: Record<string, string> = {
 function boundedResult(result: Record<string, unknown>): unknown {
   const json = JSON.stringify(result);
   if (json.length <= MAC_MAX_RESULT_CHARS) return result;
+  // Which app and window it was stays readable, for the model and for compaction.
+  const label = (value: unknown, max: number) =>
+    typeof value === 'string' && value ? value.slice(0, max) : undefined;
+  const app = label(result.app, 120);
+  const windowTitle = label(result.windowTitle, 300);
   return {
+    ...(app ? { app } : {}),
+    ...(windowTitle ? { windowTitle } : {}),
     truncated: true,
     note: 'Cut to fit. For more, read again with a query, or fewer maxElements.',
     text: json.slice(0, MAC_MAX_RESULT_CHARS),
@@ -496,8 +505,17 @@ export function buildMacControlTools(deps: MacControlToolDeps): Record<string, T
       target,
       abortSignal,
     });
+    if (!outcome.ok && outcome.code === 'OFFLINE' && outcome.socketId && !READ_TOOLS.has(tool)) {
+      // It went out and the socket was gone: the desktop may have taken it
+      // just before reconnecting. Never send an action (or a script) twice.
+      return errorResult(tool, {
+        code: 'DISCONNECTED',
+        message: `The Mac disconnected around ${tool}. It may or may not have happened.`,
+      });
+    }
     if (!outcome.ok && outcome.code === 'OFFLINE' && target) {
-      // The desktop may have reconnected on a new socket since the turn began.
+      // Only a read is tried again: the desktop may have reconnected on a
+      // new socket since the turn began, and reading twice changes nothing.
       target = await deps.macAgents.macControl(deps.userContext.userId).catch(() => null);
       if (target) {
         outcome = await callMacTool(deps.macAgents, {
@@ -783,10 +801,11 @@ export function withMacControlSteps(
 }
 
 /**
- * String fields of Mac tool arguments and results that can hold what the
- * user typed, pasted, scripted or opened, or what a held action would send:
- * text, values, scripts, Shortcut names and input, URLs, window titles, and
- * a held call's title, preview, question and message.
+ * Fields of Mac tool arguments and results that can hold what the user
+ * typed, pasted, scripted, searched or opened, or what a held action would
+ * send: text, values, scripts, Shortcut names and input, URLs, window
+ * titles, read queries, menu paths, a held call's title, preview, question
+ * and message, and error text (the desktop's message can echo any of them).
  */
 const MAC_TRACE_REDACTED_KEYS: ReadonlySet<string> = new Set([
   'text',
@@ -803,6 +822,9 @@ const MAC_TRACE_REDACTED_KEYS: ReadonlySet<string> = new Set([
   'preview',
   'question',
   'message',
+  'error',
+  'query',
+  'path',
 ]);
 
 /** Redacts what was typed, pasted or scripted, and what the screen showed, from traces. */
@@ -813,6 +835,8 @@ export function redactMacTracePayload(value: unknown): unknown {
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
     if (key === 'untrustedScreenContent') {
       redacted[key] = '[redacted screen content]';
+    } else if (Array.isArray(item) && MAC_TRACE_REDACTED_KEYS.has(key)) {
+      redacted[key] = `[redacted ${item.length} items]`;
     } else if (typeof item === 'string' && MAC_TRACE_REDACTED_KEYS.has(key)) {
       redacted[key] = `[redacted ${item.length} characters]`;
     } else {
