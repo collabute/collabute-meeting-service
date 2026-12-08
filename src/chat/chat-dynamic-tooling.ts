@@ -8,6 +8,7 @@ import {
 import { z } from 'zod';
 import { TOOL_GROUPS, type ChatIntent } from './chat.types';
 import { MAC_AGENT_TOOL_NAMES } from './mac-agent-tools';
+import { MAC_CONTROL_TOOL_NAMES } from './mac-control-tools';
 import { CLOUD_BROWSER_TOOL_NAMES } from '../agent-sandbox/cloud-browser.tools';
 import { FLOW_MEMORY_TOOL_NAMES } from '../common/clients/mcp-memory-tools';
 import { buildCoreCapabilityIndex } from './core-system-prompt';
@@ -79,7 +80,7 @@ export function buildDynamicToolingContext(
   const searchTool: ToolDefinition = {
     description:
       'Discover tools available for this request that are not already active. Call this ' +
-      'whenever the user needs a capability your active tools do not cover (sending Slack messages, Linear, ' +
+      'whenever the user needs a capability your active tools do not cover (Linear, ' +
       'Vercel, PostHog analytics, Notion pages/databases, tasks, meetings, calendar, ' +
       "company brain, product insights, public web search, websites in the user's Chrome). Returns " +
       'matching tool names with one-line descriptions and their domain. Matching tools are ' +
@@ -87,7 +88,7 @@ export function buildDynamicToolingContext(
       'need extra names. Only tools connected and permitted for this workspace appear.' +
       (options.coreRoute
         ? ' Do not call this to double-check something "Your setup" says cannot be done ' +
-          '(reading or searching Slack): answer that it is not possible.'
+          '(reading, searching, or messaging Slack): answer that it is not possible.'
         : ''),
     inputSchema: z.object({
       query: z
@@ -100,8 +101,9 @@ export function buildDynamicToolingContext(
         .string()
         .optional()
         .describe(
-          `Optional domain filter: ${Object.keys(TOOL_GROUPS)
-            .filter((d) => d !== 'general')
+          // Domains with no tools (Slack) would only return nothing.
+          `Optional domain filter: ${(Object.keys(TOOL_GROUPS) as ChatIntent[])
+            .filter((d) => d !== 'general' && TOOL_GROUPS[d].length > 0)
             .join(', ')}`,
         ),
     }),
@@ -175,6 +177,10 @@ export function buildDynamicToolingContext(
   }
   // And coding work to the agents on the user's Mac, when it's online.
   for (const name of MAC_AGENT_TOOL_NAMES) {
+    if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
+  }
+  // Flow's own Mac tools: "what's on my screen" must not need a tool search.
+  for (const name of MAC_CONTROL_TOOL_NAMES) {
     if (allTools[name] && !warmStart.includes(name)) warmStart.push(name);
   }
   // Jobs that work on websites get the cloud browser from the first step.

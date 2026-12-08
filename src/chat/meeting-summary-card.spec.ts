@@ -80,11 +80,14 @@ describe('follow-up suggestions in plain words', () => {
     expect(plain.split("Never name the app's parts")[0]).not.toMatch(/company brain/i);
   });
 
-  it('is unchanged in keyword routing mode', () => {
+  it('keeps the full capability list without Slack in keyword routing mode', () => {
     const usual = buildFollowUpSuggestionsPrompt('Here is the plan.', 'make a plan');
     expect(usual).not.toContain("Never name the app's parts");
     expect(usual).toContain(
-      '- Only things Collabute can do: meetings, calendar, Linear, Notion, GitHub, Vercel, PostHog, the company brain, the web, documents, and sending a Slack message',
+      '- Only things Collabute can do: meetings, calendar, bookings, Gmail, Linear, Notion, GitHub, Vercel, PostHog, the company brain, the web, documents, creating files (PDF, Word, HTML, images), and scheduling routines',
+    );
+    expect(usual).toContain(
+      '- Never suggest reading, searching, checking, or messaging Slack; Collabute does not connect to Slack',
     );
   });
 });

@@ -29,6 +29,7 @@ import {
 import { type ToolAuthorizationResult, authorizeToolAccess } from './tool-authorization';
 import { checkToolRateLimit } from './tool-ratelimit';
 import { chromeClickSendLeftToUser, executeChromeClick } from './chat-browser-clicks';
+import { executeMacAction } from './chat-mac-actions';
 import type { UpdateCalendarEventPayload } from '../calendar/calendar.types';
 import { markMeetingActionFiled, executeNotionWrite } from './chat-prepare-actions';
 import { CaldavWriteService } from '../calendar/providers/caldav/caldav-write.service';
@@ -66,7 +67,7 @@ export function getPendingActionAuthorizationToolName(action: PendingAction['act
     case 'delete_calendar_event':
       return 'prepareDeleteCalendarEvent';
     case 'booking_action':
-      return 'prepareBookingAction';
+      return 'prepareBookMeeting';
     case 'create_email':
       return 'prepareCreateEmail';
     case 'create_notion_page':
@@ -85,6 +86,8 @@ export function getPendingActionAuthorizationToolName(action: PendingAction['act
       return 'cloudBrowserClick';
     case 'chrome_click':
       return 'browserClick';
+    case 'mac_action':
+      return 'macAction';
     default:
       return 'confirmAction';
   }
@@ -122,6 +125,8 @@ export function getPendingActionRateLimitToolName(action: PendingAction['action'
       return 'cloudBrowserClick';
     case 'chrome_click':
       return 'browserClick';
+    case 'mac_action':
+      return 'macAction';
     default:
       return 'confirmAction';
   }
@@ -447,6 +452,8 @@ export function classifyConfirmationOutcome(
     result.disabled === true ||
     // A Send left to the user: nothing was pressed, and asking again won't press it.
     result.sendLeftToUser === true ||
+    // The Mac said it didn't do it (or never got it): known, not a maybe.
+    (result.type === 'mac_action_executed' && result.notDone === true) ||
     (result.type === 'company_brain_executed' &&
       result.action === 'remove' &&
       result.status !== 'removed')
@@ -599,6 +606,19 @@ export async function executePendingActionOnce(
   // fresh prepare_* call and a new preview.
   const modifications = pending.action === 'connector_tool_call' ? {} : requestedModifications;
 
+  // Only the user answers a Mac action, yes or no: the model (and anything
+  // on screen steering it) can neither approve nor dismiss one, in any turn.
+  if (pending.action === 'mac_action' && args.source === 'model') {
+    return {
+      type: 'mac_action_executed',
+      success: false,
+      notConfirmed: true,
+      error: confirmed
+        ? 'Only the user can approve this, with the button on the card in chat, in the notch or by voice. Ask them the yes/no question and stop; nothing was done.'
+        : 'Only the user can turn this down. It stays waiting for their answer; nothing was done.',
+    };
+  }
+
   if (!confirmed) {
     await recordTrustOutcomeForPendingBestEffort(
       svc,
@@ -652,6 +672,28 @@ export async function executePendingActionOnce(
     if (leftToUser) return withOptionalAutonomyMetadata(leftToUser, autonomyDecision, false);
     await onBeforeMutation?.();
     const result = await executeChromeClick(svc, userContext, pending.payload, letterShown);
+    return withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
+  }
+  if (pending.action === 'mac_action') {
+    // Checked before the attempt is recorded: the held call lives on the
+    // socket that held it, and is never sent to another Mac.
+    const live = await svc.macAgents
+      ?.macControlSocketLive(userContext.userId, pending.payload.socketId)
+      .catch(() => false);
+    if (!live) {
+      return withOptionalAutonomyMetadata(
+        {
+          type: 'mac_action_executed',
+          success: false,
+          notDone: true,
+          error: 'Your Mac disconnected, so nothing was done. Ask again once it’s back.',
+        },
+        autonomyDecision,
+        false,
+      );
+    }
+    await onBeforeMutation?.();
+    const result = await executeMacAction(svc, userContext, pending.payload);
     return withOptionalAutonomyMetadata(result, autonomyDecision, result.success === true);
   }
   if (pending.action === 'cloud_browser_click') {

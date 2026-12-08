@@ -44,9 +44,7 @@ import {
 import type { ReplayRunResult, Run } from './run.types';
 import {
   ChatMessageSchema,
-  AgentStreamRequestSchema,
   type ChatMessageInput,
-  type AgentStreamRequest,
   type MessagePart,
 } from './chat.types';
 import {
@@ -559,105 +557,6 @@ export class ChatController {
     };
 
     return this.chatService.getResponse(input, userContext);
-  }
-
-  /**
-   * Stream chat for agent clients (Slack, iMessage, API)
-   * POST /api/chat/agent-stream
-   *
-   * Differences from /stream:
-   * - Accepts conversation history in request body (client manages history)
-   * - Generates/returns a conversation ID
-   * - Stores conversation in Redis for tracing
-   */
-  @Post('agent-stream')
-  async agentStream(
-    @CurrentUser() user: RequestUser,
-    @Body() input: AgentStreamRequest,
-    @Res() res: Response,
-  ): Promise<void> {
-    if (!user.organizationId) {
-      throw new BadRequestException('User must be part of an organization');
-    }
-
-    const abortController = new AbortController();
-    const abortOnDisconnect = (): void => {
-      if (!res.writableEnded) {
-        abortController.abort();
-      }
-    };
-    res.once('close', abortOnDisconnect);
-    let terminalEventSent = false;
-
-    const validated = AgentStreamRequestSchema.parse(input);
-
-    this.logger.log(
-      `Agent stream request from user ${user.id}, conversationId=${validated.conversationId ?? 'new'}`,
-    );
-
-    // Set SSE headers
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders();
-    // See chat-stream comment: disable Nagle so each token is its own packet.
-    res.socket?.setNoDelay(true);
-
-    try {
-      const userContext = {
-        userId: user.id,
-        userName: user.name ?? null,
-        userEmail: user.email ?? 'unknown@example.com',
-        organizationId: user.organizationId,
-        organizationName: user.organizationName ?? null,
-        role: user.role,
-        permissions: user.permissions,
-      };
-
-      const generator = this.chatService.streamAgentChat(
-        validated.message,
-        validated.history,
-        userContext,
-        validated.conversationId,
-        validated.source,
-        validated.channelContext,
-        abortController.signal,
-      );
-
-      for await (const event of generator) {
-        if (abortController.signal.aborted || res.destroyed) {
-          break;
-        }
-        const data = JSON.stringify(event);
-        res.write(`data: ${data}\n\n`);
-
-        const resWithFlush = res as Response & { flush?: () => void };
-        if (typeof resWithFlush.flush === 'function') {
-          resWithFlush.flush();
-        }
-
-        if (event.type === 'error' || event.type === 'done') {
-          terminalEventSent = true;
-          break;
-        }
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.error(`Agent stream error: ${message}`);
-      if (!abortController.signal.aborted && !terminalEventSent && !res.destroyed) {
-        // Raw error text (provider payloads, stack fragments) must not reach chat.
-        res.write(
-          `data: ${JSON.stringify({ type: 'error', error: toUserFacingStreamError(error) })}\n\n`,
-        );
-        terminalEventSent = true;
-      }
-    } finally {
-      res.off('close', abortOnDisconnect);
-      if (!res.destroyed && !res.writableEnded) {
-        res.end();
-      }
-    }
   }
 
   /**

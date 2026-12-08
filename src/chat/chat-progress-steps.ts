@@ -1,6 +1,7 @@
 import type { StreamStepInfo, ChatStreamEvent } from './chat.types';
 import { CLOUD_BROWSER_TOOL_LABELS } from '../agent-sandbox/cloud-browser.tools';
 import { MAC_AGENT_TOOL_LABELS } from './mac-agent-tools';
+import { macToolProgressLabel } from './mac-control-tools';
 import type { ChatService } from './chat.service';
 
 /** The progress steps a chat stream shows, and the label for each tool call. */
@@ -57,6 +58,9 @@ export function getToolProgressLabel(
     const host = browserHostLabel(args.url);
     if (host) return `Opening ${host}`;
   }
+  // "Typing in Conductor": the app name comes from the model's arguments.
+  const macLabel = macToolProgressLabel(toolName, args, (text) => svc.sanitizePublicOutput(text));
+  if (macLabel) return macLabel;
   const labels: Record<string, string> = {
     search_tools: 'Finding the right tools',
     load_tools: 'Loading tools',
@@ -102,6 +106,12 @@ export function getToolProgressLabel(
     queryNotionDataSource: 'Querying Notion database',
     prepareCreateNotionPage: 'Drafting Notion page',
     prepareUpdateNotionPage: 'Drafting Notion update',
+    gmailGetProfile: 'Checking Gmail account',
+    gmailListLabels: 'Loading Gmail labels',
+    gmailSearchMessages: 'Searching Gmail',
+    gmailGetMessage: 'Reading email',
+    gmailGetThread: 'Reading email thread',
+    gmailGetAttachment: 'Reading email attachment',
     searchCompanyBrain: 'Searching company brain',
     getCompanyBrainSource: 'Reading company brain source',
     listCompanyBrainImports: 'Loading company brain imports',

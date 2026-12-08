@@ -1,5 +1,4 @@
 import {
-  AgentStreamRequestSchema,
   CHAT_MESSAGE_MAX_LENGTH,
   CHAT_TEXT_PART_MAX_LENGTH,
   CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH,
@@ -90,38 +89,6 @@ describe('ChatMessageSchema', () => {
         { type: 'text', text: 'x'.repeat(CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH / 2 + 1) },
         { type: 'text', text: 'y'.repeat(CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH / 2 + 1) },
       ],
-    });
-
-    expect(result.success).toBe(false);
-  });
-});
-
-describe('AgentStreamRequestSchema', () => {
-  it('accepts iMessage source and channel metadata for agent streams', () => {
-    const result = AgentStreamRequestSchema.safeParse({
-      message: 'Can you prep me for my next meeting?',
-      source: 'imessage',
-      channelContext: {
-        platformUserId: 'imessage-user-1',
-        messageId: 'msg-1',
-        timezone: 'America/New_York',
-      },
-    });
-
-    expect(result.success).toBe(true);
-    if (!result.success) {
-      throw result.error;
-    }
-
-    expect(result.data.source).toBe('imessage');
-    expect(result.data.history).toEqual([]);
-    expect(result.data.channelContext?.platformUserId).toBe('imessage-user-1');
-  });
-
-  it('rejects unknown agent stream sources', () => {
-    const result = AgentStreamRequestSchema.safeParse({
-      message: 'hello',
-      source: 'sms',
     });
 
     expect(result.success).toBe(false);

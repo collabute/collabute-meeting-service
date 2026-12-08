@@ -28,7 +28,6 @@
 | Gap | Severity | Details |
 |-----|----------|---------|
 | **No output quality evals** | MEDIUM | No automated way to score response accuracy, completeness, hallucination rate, or helpfulness |
-| **No evals for agent endpoints** | LOW | `/api/chat/agent-stream` (Linear/Jira agents) have no test coverage |
 | **No thumbs feedback** | LOW | No mechanism for users to rate responses, which would provide ground truth for evals |
 
 ---

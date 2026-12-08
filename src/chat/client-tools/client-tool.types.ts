@@ -91,13 +91,31 @@ export const CHROME_BROWSER_CAPABILITY: BrowserCapability = {
   target: 'chrome',
 };
 
+/**
+ * The request comes from the Collabute desktop app on a Mac, which can run
+ * the mac_* tools. Web and mobile chats never send it, so Flow doesn't
+ * reach for a Mac the user isn't sitting at. A malformed value is dropped.
+ */
+export const MacClientCapabilitySchema = z
+  .object({ version: z.number().int().min(1).max(1_000) })
+  .optional()
+  .catch(undefined);
+
 export const ClientCapabilitiesSchema = z
   .object({
     browser: BrowserCapabilitySchema.optional(),
+    mac: MacClientCapabilitySchema,
   })
   .optional();
 
 export type ClientCapabilities = z.infer<typeof ClientCapabilitiesSchema>;
+
+export const SUPPORTED_MAC_CLIENT_VERSION = 1;
+
+/** True when the request comes from a desktop app that can use the Mac (typed or spoken). */
+export function clientOffersMacControl(capabilities: ClientCapabilities | undefined): boolean {
+  return capabilities?.mac?.version === SUPPORTED_MAC_CLIENT_VERSION;
+}
 
 export const SUPPORTED_BROWSER_CAPABILITY_VERSION = 1;
 

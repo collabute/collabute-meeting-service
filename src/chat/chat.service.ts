@@ -16,6 +16,7 @@ import {
   ARTIFACT_STREAM_TIMEOUT,
   BACKGROUND_JOB_STREAM_TIMEOUT,
   CLIENT_TOOL_STREAM_TIMEOUT,
+  MAC_CONTROL_STREAM_TIMEOUT,
 } from '../ai';
 import { CalendarSyncService } from '../calendar';
 import { CaldavWriteService } from '../calendar/providers/caldav/caldav-write.service';
@@ -46,6 +47,15 @@ import { AgentJobsStore } from '../agent-jobs/agent-jobs.store';
 import { MacAgentJobsService } from '../agent-jobs/mac-agent-jobs.service';
 import { MAC_AGENT_LABELS, MacAgentsService } from './client-tools/mac-agents.service';
 import { macAgentsPrompt } from './mac-agent-tools';
+import { spokenRequestOnly } from './voice-turn.helpers';
+import {
+  MAC_CONTROL_MAX_STEPS,
+  MacTurnBudget,
+  macControlPrompt,
+  withMacControlSteps,
+} from './mac-control-tools';
+import { MAC_TOOL_NAME_SET } from './client-tools/mac-control';
+import { macActionCard } from './chat-mac-actions';
 import { BACKGROUND_JOB_PROMPT } from '../agent-jobs/agent-jobs.types';
 import { AgentSandboxService } from '../agent-sandbox/agent-sandbox.service';
 import { FileProcessingService } from '../file-processing/file-processing.service';
@@ -54,8 +64,6 @@ import {
   type ChatStreamEvent,
   type UserContext,
   type ChatIntent,
-  type AgentChannelSource,
-  type AgentChannelContext,
 } from './chat.types';
 import {
   type DisambiguationPromptResult,
@@ -91,6 +99,7 @@ import {
   ClientToolBridge,
   ClientToolEventChannel,
   buildBrowserAgentPromptSection,
+  clientOffersMacControl,
   getSupportedBrowserCapability,
   isBrowserToolName,
   mergeClientToolEvents,
@@ -131,7 +140,6 @@ import { createId } from '@paralleldrive/cuid2';
 import {
   sanitizePublicUnknown,
   redactPiiForLogs,
-  redactChannelContextForTelemetry,
   sanitizeUntrustedText,
   sanitizePublicOutput,
   sanitizeMemoryInjectionResponse,
@@ -202,13 +210,13 @@ import {
   buildSystemPromptSections,
   buildCoreSystemPrompt,
   buildSystemPrompt,
-  buildAgentChannelPromptAddendum,
   appendScopeContextToSystemPrompt,
   appendOpenScheduleToSystemPrompt,
   appendConversationSummaryToSystemPrompt,
   buildPrepGoalPromptSection,
   buildFolderInstructionsPromptSection,
   buildRetrySystemNote,
+  type SystemPromptSectionOptions,
 } from './chat-system-prompt';
 import {
   getConversationHistory,
@@ -354,7 +362,7 @@ export class ChatService {
     readonly actionDispatcher: ActionDispatcherService,
     readonly cloudBrowser?: AgentSandboxService,
     @Optional() readonly browserExtension?: BrowserExtensionService,
-    @Optional() private readonly macAgents?: MacAgentsService,
+    @Optional() readonly macAgents?: MacAgentsService,
     @Optional() readonly macAgentJobs?: MacAgentJobsService,
     @Optional() readonly inboxClient?: InboxClient,
     @Optional() readonly websocket?: WebSocketService,
@@ -428,6 +436,9 @@ export class ChatService {
     }
 
     const record = sanitizePublicUnknown(this, result) as Record<string, unknown>;
+    // A Mac action held for the user: the card with its approve and decline buttons.
+    const macCard = macActionCard(record);
+    if (macCard) return { ...macCard, openByDefault: true };
     const resultType = typeof record.type === 'string' ? record.type : 'unknown';
     return {
       ...record,
@@ -435,18 +446,6 @@ export class ChatService {
       openByDefault:
         AUTO_EXPAND_TOOL_NAMES.has(toolName) || AUTO_EXPAND_RESULT_TYPES.has(resultType),
     };
-  }
-
-  private buildAgentAnalyticsSurface(source: AgentChannelSource): string {
-    switch (source) {
-      case 'slack':
-        return 'homepage-agent-slack';
-      case 'imessage':
-        return 'homepage-agent-imessage';
-      case 'agent':
-      default:
-        return 'homepage-agent';
-    }
   }
 
   private async appendEvidenceItemsToRun(run: Run | null, items: EvidenceItem[]): Promise<void> {
@@ -658,6 +657,8 @@ export class ChatService {
       );
     textContent = cleanMessage(textContent, 'user_message');
     routingText = cleanMessage(routingText, 'user_instruction');
+    // Keyword routing reads only what was said, not the screen note.
+    const intentText = spokenRequestOnly(routingText);
     durableUserContent = cleanMessage(durableUserContent, 'user_message_summary');
 
     if (!textContent) {
@@ -750,10 +751,34 @@ export class ChatService {
       replayOptions?.backgroundJobId || !this.macAgentJobs
         ? null
         : await this.macAgents?.available(userContext.userId).catch(() => null);
+    // Flow's own hands on the Mac: live chats from the desktop app (typed or
+    // spoken), with someone there to watch, whether or not a coding agent is
+    // signed in. Web and mobile chats never reach for the Mac.
+    const macControl =
+      unattendedRun || !this.macAgents || !clientOffersMacControl(input.clientCapabilities)
+        ? null
+        : await this.macAgents.macControl(userContext.userId).catch(() => null);
+    // Mac calls stop before the turn's stream timeout would cut the answer off.
+    const macBudget = macControl ? new MacTurnBudget(MAC_CONTROL_STREAM_TIMEOUT.totalMs) : null;
     // What runs there now, so "tell it…" and "stop it" find the run in any chat.
-    const macPrompt = macAgents
-      ? macAgentsPrompt(await this.agentJobs.listForUser(userContext.userId, 10).catch(() => []))
-      : null;
+    const macPrompt =
+      [
+        macControl
+          ? macControlPrompt(macControl.capability, {
+              spoken: replayOptions?.spoken === true,
+              codingAgents: Boolean(macAgents),
+            })
+          : null,
+        macAgents
+          ? macAgentsPrompt(
+              await this.agentJobs.listForUser(userContext.userId, 10).catch(() => []),
+              Date.now(),
+              { macControl: Boolean(macControl) },
+            )
+          : null,
+      ]
+        .filter(Boolean)
+        .join('\n\n') || null;
     const toolSessionContext: ChatToolSessionContext = {
       ...buildChatToolSessionContext(
         input,
@@ -769,6 +794,8 @@ export class ChatService {
       unattended: unattendedRun,
       untrustedInput,
       macAgents,
+      macControl,
+      macBudget,
       letterSurfaces: replayOptions?.letterSurfaces === true,
     };
     const allToolsForRouting = this.buildTools(
@@ -778,7 +805,7 @@ export class ChatService {
       authorizationSettings,
     );
     const routedPlan = await this.planToolsForMessage(
-      routingText,
+      intentText,
       conversationScope,
       allToolsForRouting,
       mentionedIntegrations,
@@ -792,13 +819,13 @@ export class ChatService {
       conversationId,
       conversationScope,
       buildRouteScopePatch(
-        routingText,
+        intentText,
         effectiveRoutedPlan.primaryIntent,
         effectiveRoutedPlan.selectedTools,
       ),
     );
     const posthogPreflight = await this.maybeBuildPosthogIntegrationPreflight(
-      routingText,
+      intentText,
       userContext,
       conversationId,
       effectiveRoutedPlan,
@@ -1066,6 +1093,8 @@ export class ChatService {
         : {}),
       memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
       macAgents,
+      macControl,
+      macBudget,
       letterSurfaces: replayOptions?.letterSurfaces === true,
     };
     const allTools = this.buildTools(
@@ -1118,6 +1147,7 @@ export class ChatService {
             : replayOptions?.backgroundJobId || !this.macAgentJobs
               ? undefined
               : null,
+          macControl: Boolean(macControl),
           vercelConnected: authorizationSettings.hasVercelConnected,
           posthogConnected: authorizationSettings.hasPosthogConnected,
           posthogProjectName: authorizationSettings.posthogProjectName,
@@ -1142,7 +1172,7 @@ export class ChatService {
         // registered set is reachable via the capability index + search/load tools.
         const routedMaxSteps =
           this.resolveMaxStepsForMessage(
-            routingText,
+            intentText,
             plan.intent,
             plan.maxSteps,
             dynamicTooling.warmStartTools,
@@ -1164,14 +1194,23 @@ export class ChatService {
                 }),
             })}`
           : '';
+        const promptOptions: SystemPromptSectionOptions = {
+          spoken: replayOptions?.spoken === true,
+        };
         const systemPromptBody = environmentSection
           ? this.buildCoreSystemPrompt(
               userContext,
               dynamicTooling.warmStartTools,
               environmentSection,
               evidenceSection,
+              promptOptions,
             )
-          : this.buildSystemPrompt(userContext, dynamicTooling.warmStartTools, evidenceSection);
+          : this.buildSystemPrompt(
+              userContext,
+              dynamicTooling.warmStartTools,
+              evidenceSection,
+              promptOptions,
+            );
         const systemPromptBase = `${systemPromptBody}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
         }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
@@ -1202,26 +1241,49 @@ export class ChatService {
             `using ${Object.keys(attemptTools).length} tools (filtered from ${Object.keys(allTools).length}), maxSteps=${effectiveMaxSteps}, retryCount=${currentRetryCount}`,
         );
 
+        // The Mac calls' clock runs to this route's stream timeouts.
+        macBudget?.setLimits(
+          browserIntentRun
+            ? CLIENT_TOOL_STREAM_TIMEOUT
+            : isCoreRoute(plan.routeReason) || artifactRun
+              ? ARTIFACT_STREAM_TIMEOUT
+              : MAC_CONTROL_STREAM_TIMEOUT,
+        );
+
         return this.aiService.streamChatWithTools({
           model: effectiveModel,
           messages,
           tools: attemptTools,
           activeTools: dynamicTooling.activeTools,
-          prepareStep: dynamicTooling.prepareStep,
+          // Old Mac reads shrink to stubs, and the Mac tools go once time is short.
+          prepareStep: macControl
+            ? withMacControlSteps(dynamicTooling.prepareStep, {
+                budget: macBudget,
+                toolNames: Object.keys(attemptTools),
+              })
+            : dynamicTooling.prepareStep,
           maxSteps: effectiveMaxSteps,
           // A turn routed elsewhere can still load the browser tools; once it
           // touches a page it gets the browser budget instead of stopping
           // mid-task after a snapshot and a click.
-          ...(browserCapability
+          // The same for the user's Mac: read, act, read again to check.
+          ...(browserCapability || macControl
             ? {
                 extendSteps: {
-                  maxSteps: Math.max(effectiveMaxSteps, BROWSER_INTENT_MAX_STEPS),
-                  toolNames: BROWSER_TOOL_NAME_SET,
+                  maxSteps: Math.max(
+                    effectiveMaxSteps,
+                    browserCapability ? BROWSER_INTENT_MAX_STEPS : 0,
+                    macControl ? MAC_CONTROL_MAX_STEPS : 0,
+                  ),
+                  toolNames: new Set([
+                    ...(browserCapability ? BROWSER_TOOL_NAME_SET : []),
+                    ...(macControl ? MAC_TOOL_NAME_SET : []),
+                  ]),
                 },
               }
             : {}),
           toolChoice: this.shouldRequireToolCallForPlan(
-            routingText,
+            intentText,
             plan,
             dynamicTooling.warmStartTools,
           )
@@ -1265,6 +1327,13 @@ export class ChatService {
               : artifactRun
               ? { timeout: ARTIFACT_STREAM_TIMEOUT }
               : {
+                  // The SDK's chunk timer keeps running while a tool runs,
+                  // and a Mac script or Shortcut may take a minute. The idle
+                  // watchdog still ends a stalled model after 45 seconds, as
+                  // before, unless one of those is running.
+                  ...(macControl
+                    ? { timeout: MAC_CONTROL_STREAM_TIMEOUT, idleTimeout: CORE_IDLE_TIMEOUT }
+                    : {}),
                   // Chat turns answer without extended thinking: on DEV a
                   // three-round turn spent ~9.5 of 13.3 s thinking at "high".
                   providerOptions: {
@@ -1858,457 +1927,6 @@ export class ChatService {
   }
 
   /**
-   * Stream chat for agent clients (Slack, iMessage, API)
-   * Uses externally-provided history instead of Redis lookup
-   * Generates a conversation ID when the caller has none
-   */
-  async *streamAgentChat(
-    message: string,
-    history: Array<{ role: 'user' | 'assistant'; content: string }>,
-    userContext: UserContext,
-    existingConversationId?: string,
-    requestedSource?: AgentChannelSource,
-    channelContext?: AgentChannelContext,
-    abortSignal?: AbortSignal,
-  ): AsyncGenerator<ChatStreamEvent> {
-    if (!this.aiService.isAvailable()) {
-      yield { type: 'error', error: 'AI service not configured' };
-      return;
-    }
-
-    // Generate or use existing conversation ID
-    const conversationId = existingConversationId || `conv_${crypto.randomUUID()}`;
-    const source = requestedSource ?? 'agent';
-    const safeChannelContext = redactChannelContextForTelemetry(channelContext);
-
-    // iMessage requests originate outside an authenticated app session. They must
-    // carry the canonical RBAC claims resolved by communication-service; never fall
-    // back to the legacy empty-permissions compatibility behavior for this channel.
-    if (source === 'imessage' && !userContext.permissions?.length) {
-      this.logger.error(
-        `Rejected iMessage agent request without RBAC claims for ${userContext.userId}`,
-      );
-      yield { type: 'error', error: 'Authorization context unavailable' };
-      return;
-    }
-
-    // Up-front conversation id (mobile parses this; desktop ignores unknown
-    // types and continues to read the id from `done.content` below).
-    yield { type: 'conversation_id', conversationId };
-
-    const safeMessage =
-      this.sanitizeUntrustedText(message, {
-        source: `${source}_user_message`,
-        userContext,
-        traceId: conversationId,
-      }) || message.trim();
-    // Memory only needs the message, so it loads while the scope, the trace
-    // and the history are prepared, instead of after them: the gateway may
-    // spend up to its embedding budget ranking memories by meaning.
-    const memoryPromise = this.gatewayMemory.getMemory({
-      userId: userContext.userId,
-      organizationId: userContext.organizationId,
-      intentType: 'chat',
-      query: safeMessage,
-    });
-    // Early returns below never await it.
-    memoryPromise.catch(() => undefined);
-    let conversationScope = await this.getConversationScopeMemory(conversationId);
-    // Create PostHog trace
-    const trace = this.analytics.createTrace({
-      name: 'agent-chat',
-      userId: userContext.userId,
-      sessionId: conversationId,
-      input: {
-        message: safeMessage,
-        historyLength: history.length,
-        source,
-        channelContext: safeChannelContext,
-      },
-      metadata: {
-        organizationId: userContext.organizationId,
-        userName: userContext.userName,
-        source,
-      },
-    });
-
-    let preparedHistory = history;
-    let conversationSummary: ConversationSummary | null = null;
-    ({ history: preparedHistory, summary: conversationSummary } =
-      await this.prepareConversationContext(conversationId, history));
-
-    // Memory-enriched context, started above.
-    const rawMemory = await memoryPromise;
-    const memory = this.sanitizeMemoryInjectionResponse(rawMemory, userContext, conversationId);
-
-    // Use provided history + new message
-    const fullHistory = [...preparedHistory, { role: 'user' as const, content: safeMessage }];
-    await this.saveConversationHistory(conversationId, fullHistory);
-
-    this.logger.debug(
-      `Agent chat from user ${userContext.userId} (${source}): ${redactPiiForLogs(safeMessage.substring(0, 50))}...`,
-    );
-
-    const authorizationSettings = await this.resolveOrganizationToolSettings(userContext);
-    let agentUntrustedInput: string | null = null;
-    if (source === 'imessage') {
-      if (channelContext?.prepAnswer) agentUntrustedInput = 'meeting title';
-    } else if (history.length > 0) {
-      agentUntrustedInput = 'channel history';
-    }
-    // createArtifact progress events, merged into the stream below.
-    const toolEventChannel = new ClientToolEventChannel();
-    const allTools = this.buildTools(
-      userContext,
-      trace,
-      {
-        posthogProjectId: conversationScope.posthog?.projectId,
-        userMessage: safeMessage,
-        // Slack and Teams threads label everyone's messages `user`: other
-        // people's words can't change what Flow remembers, and every follow-up
-        // carries them again. iMessage is one-to-one, but a prep answer's
-        // meeting title is calendar data from any invitee.
-        untrustedInput: agentUntrustedInput,
-        untrustedInputPersists: agentUntrustedInput === 'channel history',
-        memoryIndexNames: memoryIndexNames(rawMemory.memoryIndex),
-        artifacts: {
-          conversationId,
-          emit: (event) => toolEventChannel.push(event),
-          abortSignal,
-        },
-      },
-      authorizationSettings,
-    );
-    const routedPlan = await this.planToolsForMessage(safeMessage, {}, allTools);
-    let tools: Record<string, ToolDefinition> = routedPlan.tools;
-    // Same rule as streamChat: only runs that warm-start createArtifact get the
-    // long stream timeouts, so other runs must not reach it via load_tools.
-    const artifactRun = routedPlan.selectedTools.includes('createArtifact');
-    if (!artifactRun) {
-      delete allTools.createArtifact;
-    }
-    // Progressive disclosure: the prompt describes the warm-start tools; register
-    // the full authorized set + the search_tools/load_tools meta-tools so the model can
-    // discover and activate anything else on demand.
-    const restrictToWarmStart = this.shouldRestrictToWarmStart(
-      safeMessage,
-      routedPlan.routeReason,
-    );
-    const evidenceSection =
-      [
-        new EvidenceBuilder()
-          .addFromMemory(memory, safeMessage)
-          .addFromAgentMemories(memory, safeMessage, routedPlan.intent)
-          .addFromAgentUserContext(memory.userContext, userContext.userId)
-          .prune(MAX_EVIDENCE_PROMPT_TOKENS)
-          .buildPromptSection(),
-        buildMemoryIndexPromptSection(memory.memoryIndex, {
-          // Routine previews only get their warm-start tools, so no memory_read there.
-          memoryReadAvailable:
-            !restrictToWarmStart && Boolean(allTools[FLOW_MEMORY_READ_TOOL_NAME]),
-        }),
-      ]
-        .filter(Boolean)
-        .join('\n\n') || null;
-
-    let systemPrompt = this.buildSystemPrompt(userContext, tools, evidenceSection);
-
-    const registeredTools = restrictToWarmStart
-      ? this.pickToolsByNames(routedPlan.selectedTools, allTools)
-      : allTools;
-    const dynamicTooling = this.buildDynamicToolingContext(
-      registeredTools,
-      routedPlan.selectedTools,
-      { restrictToWarmStart },
-    );
-    tools = dynamicTooling.tools;
-    systemPrompt = `${systemPrompt}\n\n${dynamicTooling.capabilityIndex}`;
-
-    conversationScope = await this.mergeAndSaveConversationScope(
-      conversationId,
-      conversationScope,
-      buildRouteScopePatch(safeMessage, routedPlan.primaryIntent, routedPlan.selectedTools),
-    );
-    systemPrompt = this.appendConversationSummaryToSystemPrompt(systemPrompt, conversationSummary);
-    systemPrompt = this.appendScopeContextToSystemPrompt(systemPrompt, conversationScope);
-    const artifactsPromptSection = artifactRun
-      ? await buildConversationArtifactsPromptSection(this, conversationId, userContext)
-      : null;
-    if (artifactsPromptSection) {
-      systemPrompt = `${systemPrompt}\n\n${artifactsPromptSection}`;
-    }
-    const channelPromptAddendum = this.buildAgentChannelPromptAddendum(source, safeChannelContext);
-    if (channelPromptAddendum) {
-      systemPrompt = `${systemPrompt}\n\n${channelPromptAddendum}`;
-    }
-
-    try {
-      const messages = [
-        ...fullHistory.map((m) => ({
-          role: m.role as 'user' | 'assistant',
-          content: m.content,
-        })),
-      ];
-
-      const generation = trace?.generation({
-        name: 'agent-chat-completion',
-        model: DEFAULT_CHAT_MODEL,
-        input: messages,
-        metadata: {
-          toolCount: Object.keys(tools).length,
-          intent: routedPlan.intent,
-          primaryIntent: routedPlan.primaryIntent,
-          candidateIntents: routedPlan.candidateIntents,
-          routeReason: routedPlan.routeReason,
-          eligibleToolNames: routedPlan.eligibleToolNames,
-          selectedToolNames: routedPlan.selectedTools,
-          retryMode: routedPlan.retryMode,
-        },
-      });
-
-      let fullResponse = '';
-      let sawConnectPrompt = false;
-      const toolCalls: ToolCallData[] = [];
-      const pendingToolArgs = new Map<string, Record<string, unknown>>();
-      const effectivePlan = routedPlan;
-      const effectiveTools = tools;
-      const retryCount = 0;
-      let unavailableToolName: string | undefined;
-
-      const createAttemptStream = (
-        plan: RoutedMessagePlan,
-        attemptTools: Record<string, ToolDefinition>,
-        currentSystemPrompt: string,
-        currentRetryCount: number,
-        currentUnavailableToolName?: string,
-      ): AsyncGenerator<StreamEvent> => {
-        const effectiveMaxSteps =
-          this.resolveMaxStepsForMessage(
-            safeMessage,
-            plan.intent,
-            plan.maxSteps,
-            dynamicTooling.warmStartTools,
-          ) + (restrictToWarmStart ? 0 : DYNAMIC_TOOLING_STEP_HEADROOM);
-
-        return this.aiService.streamChatWithTools({
-          model: DEFAULT_CHAT_MODEL,
-          messages,
-          instructions:
-            currentRetryCount > 0 && currentUnavailableToolName
-              ? `${currentSystemPrompt}${this.buildRetrySystemNote(currentUnavailableToolName)}`
-              : currentSystemPrompt,
-          tools: attemptTools,
-          activeTools: dynamicTooling.activeTools,
-          prepareStep: dynamicTooling.prepareStep,
-          maxSteps: effectiveMaxSteps,
-          toolChoice: this.shouldRequireToolCallForPlan(
-            safeMessage,
-            plan,
-            dynamicTooling.warmStartTools,
-          )
-            ? 'required'
-            : 'auto',
-          ...(artifactRun ? { timeout: ARTIFACT_STREAM_TIMEOUT } : {}),
-          analytics: this.buildHomepageAnalyticsContext(userContext, {
-            traceId: conversationId,
-            surface: this.buildAgentAnalyticsSurface(source),
-            properties: {
-              source,
-              channelContext: safeChannelContext,
-              intent: plan.intent,
-              primaryIntent: plan.primaryIntent,
-              candidateIntents: plan.candidateIntents,
-              routeReason: plan.routeReason,
-              eligibleToolNames: plan.eligibleToolNames,
-              selectedToolNames: plan.selectedTools,
-              retryCount: currentRetryCount,
-              unavailableToolName: currentUnavailableToolName,
-              toolCount: Object.keys(attemptTools).length,
-            },
-          }),
-          abortSignal,
-        });
-      };
-
-      // Stream directly from the AI SDK. Pre-collecting for retry hides every
-      // token/tool event from the client until the model run is finished.
-      const eventSource: AsyncGenerator<StreamEvent | ToolSideEvent> = mergeClientToolEvents(
-        createAttemptStream(effectivePlan, effectiveTools, systemPrompt, retryCount),
-        toolEventChannel,
-      );
-
-      const finalizeSuccessfulAgentResponse = async (): Promise<void> => {
-        generation?.end({
-          output: fullResponse,
-          metadata: { toolCalls, retryCount, unavailableToolName },
-        });
-
-        trace?.update({
-          output: { response: fullResponse, toolCalls, retryCount, unavailableToolName },
-        });
-
-        if (fullResponse) {
-          const updatedHistory = [
-            ...fullHistory,
-            { role: 'assistant' as const, content: fullResponse },
-          ];
-          await this.saveConversationHistory(conversationId, updatedHistory);
-          this.extractAndStoreAgentMemories(userContext, conversationId, updatedHistory.slice(-12));
-        }
-
-
-        this.analytics.flush().catch(() => {});
-        this.aiService.flushLlmAnalytics().catch(() => {});
-      };
-
-      for await (const event of eventSource) {
-        switch (event.type) {
-          case 'client_tool_call':
-            // No client tools on agent channels; nothing to forward.
-            break;
-
-          case 'artifact':
-            yield { type: 'artifact', artifact: event.artifact };
-            break;
-
-          case 'tool_call':
-            if (event.toolCall?.id) {
-              pendingToolArgs.set(
-                event.toolCall.id,
-                (event.toolCall.arguments ?? {}) as Record<string, unknown>,
-              );
-            }
-            yield {
-              type: 'tool_call',
-              toolCall: event.toolCall,
-            };
-            break;
-
-          case 'tool_result': {
-            if (!event.toolResult) break;
-            const result = event.toolResult.result as Record<string, unknown>;
-            const toolName = event.toolResult.name || 'unknown';
-            const uiResult = this.buildUiToolResult(toolName, result);
-            toolCalls.push({
-              id: event.toolResult.id,
-              toolName,
-              arguments: pendingToolArgs.get(event.toolResult.id) ?? {},
-              result: this.observableToolResult(toolName, result),
-              success: !result.error,
-            });
-            unavailableToolName =
-              unavailableToolName || getUnavailableToolName(result.error, toolName);
-            pendingToolArgs.delete(event.toolResult.id);
-            // Update the conversation scope from the tool result
-            conversationScope = await this.mergeAndSaveConversationScope(
-              conversationId,
-              conversationScope,
-              buildScopePatchFromToolResult(toolName, result),
-            );
-            yield {
-              type: 'tool_result',
-              toolResult: {
-                id: event.toolResult.id,
-                name: toolName,
-                result: uiResult,
-              },
-            };
-            if (result.type === 'company_brain_preview' && result.requiresConfirmation === true) {
-              const previewMessage = this.sanitizePublicOutput(
-                "Review the company-brain import preview above and confirm when you're ready.",
-              );
-              fullResponse = previewMessage;
-              yield { type: 'chunk', content: previewMessage };
-              this.schedulePostStreamFinalization(
-                'agent company brain preview response',
-                finalizeSuccessfulAgentResponse,
-              );
-              yield { type: 'done', content: conversationId };
-              return;
-            }
-            if (result.type === 'connect_prompt' || result.notConnected === true) {
-              sawConnectPrompt = true;
-            }
-            break;
-          }
-
-          case 'chunk':
-            if (event.content) {
-              const publicContent = this.sanitizePublicOutput(event.content);
-              fullResponse += publicContent;
-              yield { type: 'chunk', content: publicContent };
-            }
-            break;
-
-          case 'error':
-            if (sawConnectPrompt) {
-              if (!fullResponse) {
-                const fallback = this.sanitizePublicOutput(
-                  buildFallbackResponse(toolCalls, false),
-                );
-                fullResponse = fallback;
-                yield { type: 'chunk', content: fallback };
-              }
-              this.schedulePostStreamFinalization(
-                'agent integration fallback response',
-                finalizeSuccessfulAgentResponse,
-              );
-              yield { type: 'done', content: conversationId };
-              return;
-            }
-            generation?.end({ output: null, statusMessage: event.error });
-            trace?.update({
-              output: { error: event.error, retryCount, unavailableToolName },
-            });
-            // Full detail stays in logs/traces; the client gets a safe message.
-            this.logger.error(`Agent model stream error: ${event.error ?? 'unknown'}`);
-            yield {
-              type: 'error',
-              error: toUserFacingStreamError(event.error ?? 'Failed to generate response'),
-            };
-            return;
-
-          case 'done':
-            // Fallback: if tools ran but model returned no text, yield a fallback message
-            if (!fullResponse && toolCalls.length > 0) {
-              const failedTools = toolCalls.filter((t) => t.result && 'error' in t.result);
-              const allToolsFailed = failedTools.length === toolCalls.length;
-              const fallback = this.sanitizePublicOutput(
-                buildFallbackResponse(toolCalls, allToolsFailed),
-              );
-              fullResponse = fallback;
-              yield { type: 'chunk', content: fallback };
-            }
-
-            if (!fullResponse && toolCalls.length === 0) {
-              const fallback = this.sanitizePublicOutput(
-                "I got stuck before I could run the workspace lookup. Try that once more, and I'll search the connected workspace sources directly.",
-              );
-              fullResponse = fallback;
-              yield { type: 'chunk', content: fallback };
-            }
-
-            this.schedulePostStreamFinalization('agent response', finalizeSuccessfulAgentResponse);
-
-            // Return conversation ID in done event for client to store
-            yield { type: 'done', content: conversationId };
-            break;
-        }
-      }
-    } catch (error) {
-      if (abortSignal?.aborted) {
-        return;
-      }
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.error(`Agent chat streaming error: ${errorMessage}`);
-      trace?.update({ output: { error: errorMessage } });
-      this.analytics.flush().catch(() => {});
-      this.aiService.flushLlmAnalytics().catch(() => {});
-      yield { type: 'error', error: 'Failed to generate response' };
-    }
-  }
-
-  /**
    * Non-streaming chat for simpler use cases
    */
   async getResponse(
@@ -2618,13 +2236,6 @@ export class ChatService {
     return sanitizePublicOutput(value);
   }
 
-  private buildAgentChannelPromptAddendum(
-    source: AgentChannelSource,
-    channelContext?: AgentChannelContext,
-  ): string {
-    return buildAgentChannelPromptAddendum(source, channelContext);
-  }
-
   private sanitizeMemoryInjectionResponse(
     memory: MemoryInjectionResponse,
     userContext: UserContext,
@@ -2748,12 +2359,15 @@ export class ChatService {
     return recordTrustOutcomeForPending(this, userContext, pending, outcome, modifications, autoExecuted);
   }
 
-  buildSystemPromptSections(tools: Record<string, ToolDefinition>): {
+  buildSystemPromptSections(
+    tools: Record<string, ToolDefinition>,
+    options?: SystemPromptSectionOptions,
+  ): {
     capabilities: string;
     toolGuidance: string;
     conditionalSections: string;
   } {
-    return buildSystemPromptSections(tools);
+    return buildSystemPromptSections(tools, options);
   }
 
   private buildCoreSystemPrompt(
@@ -2761,16 +2375,25 @@ export class ChatService {
     tools: Record<string, ToolDefinition>,
     environmentSection: string,
     evidenceSection?: string | null,
+    options?: SystemPromptSectionOptions,
   ): string {
-    return buildCoreSystemPrompt(this, userContext, tools, environmentSection, evidenceSection);
+    return buildCoreSystemPrompt(
+      this,
+      userContext,
+      tools,
+      environmentSection,
+      evidenceSection,
+      options,
+    );
   }
 
   private buildSystemPrompt(
     userContext: UserContext,
     tools: Record<string, ToolDefinition>,
     evidenceSection?: string | null,
+    options?: SystemPromptSectionOptions,
   ): string {
-    return buildSystemPrompt(this, userContext, tools, evidenceSection);
+    return buildSystemPrompt(this, userContext, tools, evidenceSection, options);
   }
 
   getConversationScopeMemory(

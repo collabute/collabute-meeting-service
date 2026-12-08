@@ -26,6 +26,8 @@ export interface ChatEnvironmentFacts {
     agents: ReadonlyArray<{ label: string; signedIn: boolean }>;
     projects: readonly string[];
   } | null;
+  /** Flow can see and use the user's Mac itself (mac_* tools). */
+  macControl?: boolean;
   vercelConnected: boolean;
   posthogConnected: boolean;
   posthogProjectName?: string | null;
@@ -80,15 +82,24 @@ export function buildChatEnvironmentSection(facts: ChatEnvironmentFacts): string
   }
 
   // Mac
+  const macHands =
+    'You can see and use it yourself with the mac_* tools: what is on screen or in an app, and doing things in apps, are yours to do directly.';
   if (facts.mac) {
     const agents = facts.mac.agents
       .map((agent) => `${agent.label}${agent.signedIn ? '' : ' (not signed in)'}`)
       .join(', ');
     const projects = facts.mac.projects.slice(0, MAX_PROJECTS_LISTED).join(', ');
     lines.push(
-      `- Mac: online${agents ? `, with ${agents}` : ''}. Work in an app on the Mac, or in code, goes to delegateToAgent.` +
+      `- Mac: online${agents ? `, with ${agents}` : ''}. ` +
+        (facts.macControl
+          ? `${macHands} Code work, and long multi-step jobs in apps, go to delegateToAgent.`
+          : 'Work in an app on the Mac, or in code, goes to delegateToAgent.') +
         (projects ? ` Projects there: ${projects}.` : '') +
         ` While a job runs there: ${STOP_OR_STEER_RULE.replace(/^Stop or steer: a/, 'a')}`,
+    );
+  } else if (facts.macControl) {
+    lines.push(
+      `- Mac: online. ${macHands} No coding agent is signed in there, so code work can't be handed to one.`,
     );
   } else if (facts.mac === null) {
     // Offline, or online with no agent signed in: the service can't tell which.

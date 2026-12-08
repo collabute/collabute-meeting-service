@@ -444,9 +444,27 @@ export function needsPosthogIntegrationPreflight(
   routedPlan: RoutedMessagePlan,
   mentionedIntegrations: IntegrationMentionProvider[] = [],
 ): boolean {
+  // Never short-circuit a multi-domain turn (e.g. "summarize today's meeting
+  // and check our conversion rate"): let the other tools answer and let the
+  // PostHog tool emit its connect card in-stream.
+  const otherCandidates = (routedPlan.candidateIntents ?? []).filter(
+    (intent) => intent !== 'posthog' && intent !== 'general',
+  );
+  if (otherCandidates.length > 0) return false;
+
+  const otherMentions = mentionedIntegrations.filter((provider) => provider !== 'posthog');
+  if (otherMentions.length > 0) return false;
+
   if (routedPlan.primaryIntent === 'posthog') return true;
   if (mentionedIntegrations.includes('posthog')) return true;
-  if (messageNeedsPosthog(message)) return true;
+  if (
+    messageNeedsPosthog(message) &&
+    !/\b(meeting|meetings|transcript|calendar|linear|notion|github|vercel|gmail|email|emails)\b/i.test(
+      message,
+    )
+  ) {
+    return true;
+  }
   return routedPlan.selectedTools.includes('prepareCreateSchedule') && messageNeedsPosthog(message);
 }
 

@@ -88,6 +88,9 @@ import {
   executeFeatureRequestTool,
 } from './chat-product-insights-tools';
 import { buildMacAgentTools } from './mac-agent-tools';
+import { buildMacControlTools, redactMacTracePayload } from './mac-control-tools';
+import { MAC_TOOL_NAME_SET } from './client-tools/mac-control';
+import { prepareMacAction } from './chat-mac-actions';
 import { buildCloudBrowserTools } from '../agent-sandbox/cloud-browser.tools';
 import { prepareCloudBrowserClick } from './chat-browser-clicks';
 import {
@@ -190,7 +193,9 @@ export function buildTools(
       ? redactCompanyBrainTracePayload(payload)
       : BROWSER_TOOL_NAME_SET.has(toolName)
         ? redactBrowserTracePayload(payload)
-        : redactMeetingTranscriptTracePayload(toolName, payload);
+        : MAC_TOOL_NAME_SET.has(toolName)
+          ? redactMacTracePayload(payload)
+          : redactMeetingTranscriptTracePayload(toolName, payload);
   const unattended = Boolean(sessionContext?.backgroundJobId || sessionContext?.unattended);
   // This turn's memory writes: refused once outside content reached the model.
   const memoryGuard = new MemoryWriteGuard({
@@ -634,9 +639,14 @@ export function buildTools(
 
     searchMeetings: {
       description:
-        'Search recorded meetings by keyword. Use when the user references a topic/name and needs the matching meeting.',
+        'Search recorded meetings semantically and by keyword across titles, summaries, transcripts, decisions, and action items. Returns matching meetings with relevant snippets and speakers. Use whenever the user references a topic, person, project, or decision from past meetings.',
       inputSchema: z.object({
-        query: z.string().min(1).describe('Keyword to search in meeting titles'),
+        query: z
+          .string()
+          .min(1)
+          .describe(
+            'Topic, keyword, person, or question to search across meeting titles, summaries, and transcripts',
+          ),
         limit: z.number().min(1).max(10).default(5).describe('Maximum meetings to return'),
       }),
       execute: wrapWithSpan('searchMeetings', async (args: unknown) => {
@@ -912,9 +922,16 @@ export function buildTools(
             'User edits to apply before execution. Ignored for connector actions (prepare_linear_*); to change one, prepare it again.',
           ),
       }),
-      execute: wrapWithSpan('confirmAction', (args: unknown) =>
-        svc.executeConfirmAction(userContext, args as Record<string, unknown>),
-      ),
+      execute: wrapWithSpan('confirmAction', async (args: unknown) => {
+        const input = args as Record<string, unknown>;
+        // Marked as the model's: a Mac action held for the user is approved
+        // only by the user's own answer, never through this tool.
+        return svc.executeConfirmAction(userContext, {
+          ...input,
+          pendingId: String(input.pendingId ?? '').trim(),
+          source: 'model',
+        });
+      }),
     },
 
     // ========================================================================
@@ -1434,13 +1451,17 @@ export function buildTools(
   // Long, many-step work goes to a background job that reports back when
   // it's done. Not inside a job: jobs don't start jobs.
   if (!sessionContext?.backgroundJobId) {
+    // Jobs only get the cloud browser when it is configured (see the job tools below).
+    const cloudBrowserNote = svc.cloudBrowser?.isAvailable()
+      ? ', or anything done on a website (looking things up on sites, their orders, bookings or ' +
+        'accounts): jobs get a cloud browser signed in to the sites the user saved.'
+      : '.';
     tools.startBackgroundJob = {
       description:
         'Start a background job for work that takes many steps or more than about 20 seconds: going through ' +
         'many emails, tasks or meetings, researching and writing something up, doing the same thing for ' +
         'several people, or anything the user wants done "in the background" or to be told about "when it\'s ' +
-        'done", or anything done on a website (looking things up on sites, their orders, bookings or ' +
-        'accounts): jobs get a cloud browser signed in to the sites the user saved. ' +
+        `done"${cloudBrowserNote} ` +
         'The job runs on its own with the same tools, and tells the user when it finishes or needs ' +
         "their OK. After starting it, reply in one short sentence, e.g. \"On it. I'll let you know when it's " +
         'done." Do not use it for something you can answer or do right now in a step or two.',
@@ -1489,6 +1510,22 @@ export function buildTools(
       store: svc.agentJobs,
     });
     for (const [toolName, tool] of Object.entries(macTools)) {
+      tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };
+    }
+  }
+
+  // Flow's own hands on the user's Mac: only in live chats, while the
+  // desktop reports Mac control (whether or not a coding agent is signed in).
+  const macControl = sessionContext?.macControl;
+  if (macControl && svc.macAgents && !sessionContext?.backgroundJobId) {
+    const macControlTools = buildMacControlTools({
+      userContext,
+      macAgents: svc.macAgents,
+      target: macControl,
+      budget: sessionContext?.macBudget ?? null,
+      holdForApproval: (held) => prepareMacAction(svc, userContext, held),
+    });
+    for (const [toolName, tool] of Object.entries(macControlTools)) {
       tools[toolName] = { ...tool, execute: wrapWithSpan(toolName, tool.execute) };
     }
   }

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { activeTabPromptTitle, activeTabPromptUrl } from './client-tools/browser-tools';
+import { macApprovalQuestion } from './chat-mac-actions';
+import { MacClientCapabilitySchema } from './client-tools/client-tool.types';
 import { letterTitle } from './surfaces/surface-from-tool-result';
 import type { FlowSurface } from './surfaces/surface.schema';
 import { SURFACE_SPOKEN, surfaceLanguage, type SurfaceLanguage } from './surfaces/surface-language';
@@ -33,6 +35,12 @@ export const VoiceTurnSchema = z.object({
    * or nothing, is English; an unknown value never fails the request.
    */
   language: z.unknown().optional().transform(surfaceLanguage),
+  /**
+   * The desktop app on a Mac sends `{ mac: { version: 1 } }`: only then may
+   * the turn use the mac_* tools. Mobile never sends it; anything malformed
+   * is dropped. Other capabilities (the browser) aren't taken from voice.
+   */
+  clientCapabilities: z.object({ mac: MacClientCapabilitySchema }).optional().catch(undefined),
 });
 
 /** A parsed voice turn; `language` may be left out when built directly (English). */
@@ -44,6 +52,14 @@ export type VoiceTurnInput = Omit<z.infer<typeof VoiceTurnSchema>, 'language'> &
 export interface VoicePendingConfirmation {
   pendingId: string;
   kind: string;
+  /** A held Mac action: what it will do, for the notch ("Send to Ana"). */
+  title?: string;
+  /**
+   * A held Mac action: the start of the text or script it would paste, type
+   * or run. Untrusted (from the screen or the model): show it as data.
+   */
+  preview?: string;
+  previewUntrusted?: true;
 }
 
 /** An integration the request needs that isn't connected (tool `connect_prompt`). */
@@ -131,6 +147,18 @@ export function buildVoiceMessage(input: VoiceTurnInput): string {
 }
 
 /**
+ * The words the user said, without the screen note buildVoiceMessage adds.
+ * Keyword routing reads this: the note's own wording ("the user’s screen")
+ * matched the insights keywords, so every spoken turn with a note was routed
+ * to product insights.
+ */
+export function spokenRequestOnly(text: string): string {
+  const noteAt = text.indexOf(SPOKEN_SCREEN_NOTE_HEADER);
+  if (noteAt === -1) return text;
+  return text.slice(0, noteAt).trim() || text;
+}
+
+/**
  * What buildVoiceMessage folds in from the screen besides the user's words,
  * or null when nothing: selected text is page content, so the turn can't
  * change what Flow remembers without asking. The window title and URL are
@@ -147,9 +175,20 @@ export function pendingConfirmationFrom(
   if (!result || typeof result !== 'object') return null;
   const record = result as Record<string, unknown>;
   if (record.requiresConfirmation !== true || typeof record.pendingId !== 'string') return null;
+  const kind = typeof record.type === 'string' ? record.type : (toolResult?.name ?? 'action');
+  if (kind !== 'mac_action') return { pendingId: record.pendingId, kind };
+  // The chat card says `preview`; the raw tool result `untrustedPreview`.
+  const preview =
+    typeof record.preview === 'string'
+      ? record.preview
+      : typeof record.untrustedPreview === 'string'
+        ? record.untrustedPreview
+        : '';
   return {
     pendingId: record.pendingId,
-    kind: typeof record.type === 'string' ? record.type : (toolResult?.name ?? 'action'),
+    kind,
+    ...(typeof record.title === 'string' && record.title ? { title: record.title } : {}),
+    ...(preview ? { preview, previewUntrusted: true as const } : {}),
   };
 }
 
@@ -159,8 +198,17 @@ export function fallbackSpokenReply(
   needsConfirmation: boolean,
   surface?: FlowSurface | null,
   language: SurfaceLanguage = 'en',
+  confirmation?: VoicePendingConfirmation | null,
 ): z.infer<typeof SpokenReplySchema> {
   if (surface) return surfaceSpokenReply(surface, needsConfirmation, language);
+  // A held Mac action asks what it will do, with the start of its text.
+  if (needsConfirmation && confirmation?.title) {
+    return {
+      spoken: macApprovalQuestion(confirmation.title, confirmation.preview),
+      title: 'Needs your OK',
+      detail: '',
+    };
+  }
   const plain = answer
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')

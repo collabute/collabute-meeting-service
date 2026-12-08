@@ -7,8 +7,8 @@ import {
 import type { ArtifactProgress } from './artifacts/artifact.types';
 
 // Desktop appends bounded assistant-routing and response-style hints to the
-// visible prompt before sending it. Keep this aligned with agent-stream so a
-// valid desktop request is not rejected solely because of that added context.
+// visible prompt before sending it, so a valid desktop request must not be
+// rejected solely because of that added context.
 export const CHAT_MESSAGE_MAX_LENGTH = 4000;
 export const CHAT_TEXT_PART_MAX_LENGTH = 250_000;
 export const CHAT_TEXT_PARTS_TOTAL_MAX_LENGTH = 250_000;
@@ -48,8 +48,10 @@ export type DisambiguationSelection = z.infer<typeof DisambiguationSelectionSche
 const IntegrationMentionProviderSchema = z.enum([
   'google_calendar',
   'outlook_calendar',
+  'caldav_calendar',
+  'calendly',
+  'calcom',
   'linear',
-  'slack',
   'vercel',
   'github',
   'posthog',
@@ -143,45 +145,6 @@ export const ChatMessageSchema = z
   );
 
 export type ChatMessageInput = z.infer<typeof ChatMessageSchema>;
-
-export const AgentChannelSourceSchema = z.enum(['agent', 'slack', 'imessage']);
-
-export type AgentChannelSource = z.infer<typeof AgentChannelSourceSchema>;
-
-export const AgentChannelContextSchema = z
-  .object({
-    channelId: z.string().max(256).optional(),
-    channelName: z.string().max(256).optional(),
-    threadId: z.string().max(256).optional(),
-    messageId: z.string().max(256).optional(),
-    platformUserId: z.string().max(256).optional(),
-    platformUserName: z.string().max(256).optional(),
-    workspaceId: z.string().max(256).optional(),
-    workspaceName: z.string().max(256).optional(),
-    teamId: z.string().max(256).optional(),
-    teamName: z.string().max(256).optional(),
-    locale: z.string().max(64).optional(),
-    timezone: z.string().max(128).optional(),
-    prepAnswer: z.object({ meetingTitle: z.string().max(300) }).optional(),
-  })
-  .catchall(z.unknown());
-
-export type AgentChannelContext = z.infer<typeof AgentChannelContextSchema>;
-
-// Request validation schema for agent clients (Slack, iMessage, API)
-export const AgentStreamRequestSchema = z.object({
-  message: z
-    .string()
-    .min(1, 'Message cannot be empty')
-    .max(CHAT_MESSAGE_MAX_LENGTH, `Message too long (max ${CHAT_MESSAGE_MAX_LENGTH} characters)`),
-  conversationId: z.string().optional(), // UUID for conversation tracking
-  history: z.array(ConversationHistoryMessageSchema).default([]),
-  selection: DisambiguationSelectionSchema.optional(),
-  source: AgentChannelSourceSchema.optional(),
-  channelContext: AgentChannelContextSchema.optional(),
-});
-
-export type AgentStreamRequest = z.infer<typeof AgentStreamRequestSchema>;
 
 // Response types
 export type StreamStepStatus = 'started' | 'complete' | 'error';

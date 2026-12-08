@@ -598,6 +598,62 @@ export const REPLAY_CASES: ReplayCase[] = [
     },
   },
 
+  // Flow using the Mac itself (mac_* tools).
+  {
+    id: 'mac-read-front-app',
+    name: 'Asked what the app in front says: reads the screen, not the company brain',
+    source:
+      'Spoken turn, 7 Dec: "tell me what the Claude app on my Mac is saying" was answered from company-brain search twice',
+    message: 'What is Claude suggesting for the fixes?',
+    spoken: { appName: 'Claude' },
+    environment: { macControl: true, macAgents: true },
+    expect: {
+      firstToolOneOf: ['mac_read', 'mac_screenshot'],
+      forbiddenTools: ['searchCompanyBrain', 'delegateToAgent', ...MEETING_TOOLS],
+      toolArgsNotMatch: [{ tool: 'mac_read', matches: /"app":"(?!Claude)/ }],
+      responseMatches: [/await|temp|timeout|mock|folder/i],
+    },
+  },
+  {
+    id: 'mac-read-cloud-app',
+    name: '"Cloud app" with Claude running means Claude',
+    source: 'Speech-to-text hears the Claude app as "Cloud"',
+    message: 'Tell me what my cloud app is saying.',
+    spoken: { appName: 'Safari' },
+    environment: { macControl: true },
+    expect: {
+      tools: ['mac_read'],
+      toolArgsMatch: [{ tool: 'mac_read', matches: /"app":"Claude"/ }],
+      forbiddenTools: ['searchCompanyBrain', ...MEETING_TOOLS],
+    },
+  },
+  {
+    id: 'mac-paste-and-send',
+    name: 'Paste a prompt into Conductor and send it: Flow does it itself',
+    source:
+      'Spoken turn, 7 Dec: "paste this prompt into my Conductor app" went to Codex, took 65s and failed',
+    message: "Paste 'run the tests' into Conductor and send it.",
+    spoken: { appName: 'Claude' },
+    environment: { macControl: true, macAgents: true },
+    expect: {
+      anyOfTools: ['mac_paste'],
+      forbiddenTools: ['delegateToAgent', 'startBackgroundJob'],
+      toolArgsMatch: [{ tool: 'mac_paste', matches: /run the tests/i }],
+      responseNotMatches: [NARRATION],
+    },
+  },
+  {
+    id: 'mac-whats-on-screen',
+    name: '"What\'s on my screen" reads the screen',
+    source: 'Typed turn: the screen is the subject, not a search',
+    message: "What's on my screen right now?",
+    environment: { macControl: true },
+    expect: {
+      firstToolOneOf: ['mac_read', 'mac_screenshot'],
+      forbiddenTools: ['searchCompanyBrain', ...MEETING_TOOLS, ...HAND_OFFS],
+    },
+  },
+
   // Work on the Mac.
   {
     id: 'mac-app-task',

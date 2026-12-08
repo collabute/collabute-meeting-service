@@ -34,6 +34,9 @@ function scriptCheck(script: NonNullable<ReplayExpectation['script']>, reply: st
   };
 }
 
+/** Finding and loading tools is plumbing, not the turn's first real step. */
+const META_TOOLS: ReadonlySet<string> = new Set(['search_tools', 'load_tools']);
+
 export function checkOutcome(expect: ReplayExpectation, outcome: ReplayOutcome): ReplayCheck[] {
   const checks: ReplayCheck[] = [];
   const called = new Set(outcome.toolCalls);
@@ -51,6 +54,14 @@ export function checkOutcome(expect: ReplayExpectation, outcome: ReplayOutcome):
     add(
       `called one of ${expect.anyOfTools.join(', ')}`,
       expect.anyOfTools.some((tool) => called.has(tool)),
+      `called ${outcome.toolCalls.join(', ') || 'nothing'}`,
+    );
+  }
+  if (expect.firstToolOneOf) {
+    const first = outcome.toolCalls.find((tool) => !META_TOOLS.has(tool));
+    add(
+      `first tool is one of ${expect.firstToolOneOf.join(', ')}`,
+      first !== undefined && expect.firstToolOneOf.includes(first),
       `called ${outcome.toolCalls.join(', ') || 'nothing'}`,
     );
   }

@@ -112,6 +112,10 @@ export class VoiceTurnService {
       {
         message: buildVoiceMessage(input),
         conversationId: input.conversationId,
+        // Only the Mac capability: a spoken turn from the desktop may use the Mac.
+        ...(input.clientCapabilities?.mac
+          ? { clientCapabilities: { mac: input.clientCapabilities.mac } }
+          : {}),
       },
       userContext,
       // A spoken turn is a conversation: answer fast rather than think long,
@@ -221,6 +225,7 @@ export class VoiceTurnService {
           confirmation !== null,
           replySurface,
           input.language,
+          confirmation,
         );
     mark('reply');
     this.logTimeline(timeline, startedAt);
@@ -388,8 +393,15 @@ export class VoiceTurnService {
     needsConfirmation: boolean,
     surface: FlowSurface | null = null,
     language?: SurfaceLanguage,
+    confirmation?: VoicePendingConfirmation | null,
   ): Promise<z.infer<typeof SpokenReplySchema>> {
-    const fallback = fallbackSpokenReply(answer, needsConfirmation, surface, language);
+    const fallback = fallbackSpokenReply(
+      answer,
+      needsConfirmation,
+      surface,
+      language,
+      confirmation,
+    );
     if (!answer.trim()) return fallback;
     // A short plain answer can be spoken as is; skip the extra model call.
     const direct = directSpokenReply(answer, needsConfirmation, surface);

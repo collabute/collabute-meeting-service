@@ -236,6 +236,17 @@ export const ARTIFACT_STREAM_TIMEOUT: StreamTimeoutConfig = {
   chunkMs: 4.5 * 60 * 1000,
 };
 
+/**
+ * Chat turns that can use the user's Mac: AppleScript and Shortcuts get up
+ * to a minute inside one tool call while the chunk timer runs, and a read →
+ * act → check loop is many short rounds.
+ */
+export const MAC_CONTROL_STREAM_TIMEOUT: StreamTimeoutConfig = {
+  totalMs: 6 * 60 * 1000,
+  stepMs: 2 * 60 * 1000,
+  chunkMs: 90 * 1000,
+};
+
 /** A background job that can also create a file: the longer of each limit. */
 export const ARTIFACT_JOB_STREAM_TIMEOUT: StreamTimeoutConfig = {
   totalMs: Math.max(BACKGROUND_JOB_STREAM_TIMEOUT.totalMs, ARTIFACT_STREAM_TIMEOUT.totalMs),
