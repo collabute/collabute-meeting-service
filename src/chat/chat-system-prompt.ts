@@ -51,7 +51,19 @@ export function hasAnyTool(toolNames: string[], candidates: Set<string>): boolea
   return toolNames.some((toolName) => candidates.has(toolName));
 }
 
-export function buildSystemPromptSections(tools: Record<string, ToolDefinition>): {
+export interface SystemPromptSectionOptions {
+  /**
+   * The answer is read aloud. SPOKEN_ANSWER_PROMPT then asks for a short
+   * yes/no question after a prepared action, so the written-chat rule against
+   * one is left out.
+   */
+  spoken?: boolean;
+}
+
+export function buildSystemPromptSections(
+  tools: Record<string, ToolDefinition>,
+  options: SystemPromptSectionOptions = {},
+): {
   capabilities: string;
   toolGuidance: string;
   conditionalSections: string;
@@ -140,7 +152,7 @@ export function buildSystemPromptSections(tools: Record<string, ToolDefinition>)
     0,
     '- Workspace context is already in this prompt; answer from it directly when it is enough, without calling a tool first.',
     '- For broad org/workplace status questions (catch me up, what is going on at my org): combine getRecentMeetings, getUpcomingCalendarEvents, and Linear tools (when connected), calling them in parallel in one step. Synthesize across domains; do not stop after a single tool or integration gate.',
-    '- Slack is send-only: you cannot read, search or summarize Slack. Never offer, suggest or imply checking Slack; look in meetings, Linear and the company brain instead.',
+    '- Slack is not supported here: you cannot read, search, or message Slack. Never offer, suggest, or imply checking or messaging Slack; look in meetings, Linear and the company brain instead.',
   );
   if (capabilities.length === 1) {
     capabilities.push('- Workspace context and collaboration tools');
@@ -149,7 +161,7 @@ export function buildSystemPromptSections(tools: Record<string, ToolDefinition>)
   if (toolNames.includes('prepareCreateSchedule')) {
     capabilities.push('- Scheduled automations and recurring reports');
     toolGuidance.push(
-      '- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, Slack delivery, etc.) are connected and scoped.',
+      '- For recurring reports/reminders: use prepareCreateSchedule after required integrations (PostHog, etc.) are connected and scoped.',
     );
     conditionalSections.push(`## Schedule / Automation Rules
 - Before prepareCreateSchedule for analytics reports, ensure PostHog (or other required integrations) is connected and a project is selected.
@@ -274,7 +286,11 @@ PostHog tools are read-only and require a PostHog projectId for project data.
     mutationGuidelines.push(
       ``,
       `- Show the preview to the user and wait for them to confirm in the UI (Confirm/Cancel buttons).`,
-      `- The preview card IS the confirmation UI. Do not also ask a yes/no question in your text (e.g. "Want me to go ahead?", "Should I proceed?"). Your text is a static snapshot that will NOT update when the user responds, so a live question becomes misleading and stale the instant they click Confirm/Cancel on the card — it will look like their click was never registered. End with a brief neutral statement instead (e.g. "Review the preview above and confirm when you're ready.").`,
+      ...(options.spoken
+        ? []
+        : [
+            `- The preview card IS the confirmation UI. Do not also ask a yes/no question in your text (e.g. "Want me to go ahead?", "Should I proceed?"). Your text is a static snapshot that will NOT update when the user responds, so a live question becomes misleading and stale the instant they click Confirm/Cancel on the card — it will look like their click was never registered. End with a brief neutral statement instead (e.g. "Review the preview above and confirm when you're ready.").`,
+          ]),
       `- ONLY call confirmAction when the user explicitly confirms in a follow-up message (e.g., "yes", "confirm", "create it", "go ahead") instead of using the card. Never call confirmAction without the user saying they want to proceed.`,
       `- If the user cancels or says "no", do NOT call confirmAction. Acknowledge the cancellation.`,
       `- If task titles, descriptions, or surrounding context mention Vercel, Slack, meetings, billing, deployments, logs, APIs, or other product domains, that does not change the requested action. Still use the appropriate mutation tools.`,
@@ -335,6 +351,7 @@ export function buildCoreSystemPrompt(
   tools: Record<string, ToolDefinition>,
   environmentSection: string,
   evidenceSection?: string | null,
+  options: SystemPromptSectionOptions = {},
 ): string {
   const base = buildCoreSystemPromptBase({
     userName: userContext.userName || 'the user',
@@ -342,7 +359,7 @@ export function buildCoreSystemPrompt(
     organizationName: userContext.organizationName || 'their company',
     currentDateTime: currentDateTimeForPrompt(),
     environment: environmentSection,
-    conditionalSections: svc.buildSystemPromptSections(tools).conditionalSections,
+    conditionalSections: svc.buildSystemPromptSections(tools, options).conditionalSections,
   });
   return evidenceSection ? `${base}\n\n${evidenceSection}` : base;
 }
@@ -352,10 +369,11 @@ export function buildSystemPrompt(
   userContext: UserContext,
   tools: Record<string, ToolDefinition>,
   evidenceSection?: string | null,
+  options: SystemPromptSectionOptions = {},
 ): string {
   const dateTimeStr = currentDateTimeForPrompt();
 
-  const sections = svc.buildSystemPromptSections(tools);
+  const sections = svc.buildSystemPromptSections(tools, options);
   let basePrompt = CHAT_SYSTEM_PROMPT.replaceAll('{{userName}}', userContext.userName || 'User')
     .replaceAll('{{userEmail}}', userContext.userEmail)
     .replaceAll('{{organizationName}}', userContext.organizationName || 'Unknown')

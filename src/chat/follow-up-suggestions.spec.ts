@@ -15,7 +15,7 @@ describe('normalizeFollowUpSuggestions', () => {
           'Show the latest Vercel deploy',
           'This fourth item is dropped',
         ],
-      })
+      }),
     ).toEqual([
       'Draft a Linear ticket for the billing gap',
       'a'.repeat(FOLLOW_UP_SUGGESTION_MAX_CHARS),
@@ -24,9 +24,7 @@ describe('normalizeFollowUpSuggestions', () => {
   });
 
   it('returns empty when there are fewer than two usable items', () => {
-    expect(normalizeFollowUpSuggestions({ suggestions: ['Only one'] })).toEqual(
-      [],
-    );
+    expect(normalizeFollowUpSuggestions({ suggestions: ['Only one'] })).toEqual([]);
     expect(normalizeFollowUpSuggestions({ suggestions: [] })).toEqual([]);
     expect(normalizeFollowUpSuggestions(null)).toEqual([]);
   });
@@ -79,7 +77,7 @@ describe('isSubstantiveFollowUpSource', () => {
 });
 
 describe('Slack follow-ups', () => {
-  it('drops chips that would read Slack and keeps chips that send', () => {
+  it('drops all Slack chips because Collabute does not connect to Slack', () => {
     expect(
       normalizeFollowUpSuggestions({
         suggestions: [
@@ -87,8 +85,9 @@ describe('Slack follow-ups', () => {
           'Summarize #launch on Slack',
           'Send the recap to #launch on Slack',
           'What did we decide in standup?',
+          'Draft a Linear issue for the blocker',
         ],
       }),
-    ).toEqual(['Send the recap to #launch on Slack', 'What did we decide in standup?']);
+    ).toEqual(['What did we decide in standup?', 'Draft a Linear issue for the blocker']);
   });
 });

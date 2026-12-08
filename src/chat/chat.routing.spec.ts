@@ -7,6 +7,11 @@ import type { MemoryInjectionResponse } from '../common/clients/gateway-memory.c
 import { resetNotifyUserRepeatsForTest } from './notify-user-tool';
 import { CHROME_BROWSER_CAPABILITY } from './client-tools/client-tool.types';
 import { buildVoiceMessage } from './voice-turn.helpers';
+import { PROMPT_CACHE_BREAKPOINT } from '../ai/openrouter-provider';
+import { buildSystemPromptSections } from './chat-system-prompt';
+import { buildDurableUserContent } from './chat-input-content';
+import { getMentionedIntents } from './chat-routing';
+import { ProviderContextSchema } from './chat.types';
 
 jest.mock('../ai', () => {
   const timeout = (minutes: number) => ({
@@ -392,6 +397,73 @@ describe('ChatService smart routing', () => {
     });
   });
 
+  describe('PostHog preflight on a turn that also asks about something else', () => {
+    const disconnected = {
+      hasVercelConnected: true,
+      hasPosthogConnected: false,
+      hasNotionConnected: true,
+      hasInsightsFeature: true,
+      hasVercelBillingAccess: true,
+    };
+
+    it.each([
+      [
+        'another routed intent',
+        'how is our conversion rate trending?',
+        { primaryIntent: 'posthog', candidateIntents: ['meeting', 'posthog'] },
+        ['posthog'],
+      ],
+      [
+        'another mentioned integration',
+        'compare the funnel with what Linear says shipped',
+        { primaryIntent: 'posthog', candidateIntents: ['posthog'] },
+        ['posthog', 'linear'],
+      ],
+      [
+        'another domain named in the message',
+        "summarize today's meeting and check our conversion rate",
+        { primaryIntent: 'general', candidateIntents: [] },
+        [],
+      ],
+    ])('lets the turn run when it has %s', async (_label, message, plan, mentions) => {
+      const result = await service.maybeBuildPosthogIntegrationPreflight(
+        message,
+        userContext,
+        'conversation-1',
+        { ...plan, selectedTools: ['getRecentMeetings', 'posthogAskAnalytics'] },
+        {},
+        disconnected,
+        mentions,
+      );
+
+      expect(result).toBeNull();
+      expect(service.mcpToolBridge.getPosthogStatus).not.toHaveBeenCalled();
+    });
+
+    it('still shows the connect card for a PostHog-only turn', async () => {
+      service.mcpToolBridge.getPosthogStatus.mockResolvedValue({
+        isConnected: false,
+        status: 'disconnected',
+      });
+
+      const result = await service.maybeBuildPosthogIntegrationPreflight(
+        'how is our conversion rate trending?',
+        userContext,
+        'conversation-1',
+        {
+          primaryIntent: 'posthog',
+          candidateIntents: ['posthog'],
+          selectedTools: ['posthogAskAnalytics'],
+        },
+        {},
+        disconnected,
+        ['posthog'],
+      );
+
+      expect(result).toMatchObject({ type: 'connect_prompt', integrationType: 'posthog' });
+    });
+  });
+
   it('routes Linear task creation with "message" in task content to task tools', async () => {
     const plan = await (
       service as unknown as { planToolsForMessage: Function }
@@ -596,6 +668,36 @@ describe('ChatService smart routing', () => {
       });
     },
   );
+
+  it('drops the written-chat rule against a yes/no question on a spoken turn', async () => {
+    const systemFor = async (replayOptions?: { spoken: boolean }) => {
+      service.aiService.streamChatWithTools.mockReturnValueOnce(
+        makeAsyncGenerator([{ type: 'chunk', content: 'Done.' }, { type: 'done' }]),
+      );
+      for await (const _event of service.streamChat(
+        { message: 'cancel my 3pm meeting tomorrow' },
+        userContext,
+        replayOptions,
+      )) {
+        // Drain the stream.
+      }
+      const request = service.aiService.streamChatWithTools.mock.calls.at(-1)[0] as {
+        messages: Array<{ role: string; content: unknown }>;
+      };
+      return String(request.messages[0].content);
+    };
+
+    const written = await systemFor();
+    expect(written).toContain('Do not also ask a yes/no question');
+
+    const spoken = await systemFor({ spoken: true });
+    expect(spoken).not.toContain('Do not also ask a yes/no question');
+    // Only the spoken-answer section asks for the question.
+    expect(spoken.match(/yes\/no question/gi)).toHaveLength(1);
+    expect(spoken).toContain(
+      "If you prepared an action that needs the user's OK, end with a short yes/no question.",
+    );
+  });
 
   describe('meeting-scoped chat context', () => {
     const liveMeeting = {
@@ -2595,12 +2697,25 @@ describe('ChatService smart routing', () => {
     expect(service.buildTools).toHaveBeenCalledTimes(1);
     expect(service.aiService.streamChatWithTools).toHaveBeenCalledTimes(1);
     const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
-      instructions: string;
+      instructions?: string;
+      messages: Array<{ role: string; content: unknown; providerOptions?: unknown }>;
+      providerOptions?: unknown;
       tools: Record<string, ToolDefinition>;
       analytics?: {
         properties?: Record<string, unknown>;
       };
     };
+    // As in streamChat: the system prompt is the cached first message, and
+    // the turn thinks as little as a chat turn.
+    expect(firstCall.instructions).toBeUndefined();
+    expect(firstCall.messages[0]).toMatchObject({
+      role: 'system',
+      providerOptions: PROMPT_CACHE_BREAKPOINT,
+    });
+    expect(firstCall.providerOptions).toEqual({
+      openrouter: { reasoning: { effort: 'none' } },
+    });
+    const systemPrompt = String(firstCall.messages[0].content);
 
     expect(Object.keys(firstCall.tools)).toEqual(
       expect.arrayContaining([
@@ -2609,11 +2724,11 @@ describe('ChatService smart routing', () => {
         'fetchWebPage',
       ]),
     );
-    expect(firstCall.instructions).toContain('public web search');
-    expect(firstCall.instructions).toContain('iMessage Channel Style');
-    expect(firstCall.instructions).toContain('Write plain text only');
-    expect(firstCall.instructions).toContain('confident, playful voice');
-    expect(firstCall.instructions).toContain('Mutation tools still require the normal confirmation flow');
+    expect(systemPrompt).toContain('public web search');
+    expect(systemPrompt).toContain('iMessage Channel Style');
+    expect(systemPrompt).toContain('Write plain text only');
+    expect(systemPrompt).toContain('confident, playful voice');
+    expect(systemPrompt).toContain('Mutation tools still require the normal confirmation flow');
     expect(firstCall.analytics?.properties).toMatchObject({
       aiSurface: 'homepage-agent-imessage',
       source: 'imessage',
@@ -2646,16 +2761,17 @@ describe('ChatService smart routing', () => {
 
     const firstCall = service.aiService.streamChatWithTools.mock.calls[0][0] as {
       activeTools: string[];
-      instructions: string;
+      messages: Array<{ role: string; content: unknown }>;
       tools: Record<string, ToolDefinition>;
     };
+    const systemPrompt = String(firstCall.messages[0].content);
 
     expect(firstCall.activeTools).toEqual(expect.arrayContaining(['webSearch', 'fetchWebPage']));
     expect(Object.keys(firstCall.tools)).toEqual(
       expect.arrayContaining(['webSearch', 'fetchWebPage']),
     );
-    expect(firstCall.instructions).toContain('iMessage Channel Style');
-    expect(firstCall.instructions).toContain('use webSearch, then fetchWebPage');
+    expect(systemPrompt).toContain('iMessage Channel Style');
+    expect(systemPrompt).toContain('use webSearch, then fetchWebPage');
   });
 
   it('rejects iMessage agent requests that omit canonical permission claims', async () => {
@@ -2885,9 +3001,10 @@ describe('ChatService smart routing', () => {
       expect((session as { notifyUser?: boolean }).notifyUser).toBeFalsy();
     }
     const request = service.aiService.streamChatWithTools.mock.calls[0][0] as {
-      instructions: string;
+      messages: Array<{ role: string; content: unknown }>;
     };
-    expect(request.instructions).not.toContain('## Messaging the user');
+    expect(request.messages[0].role).toBe('system');
+    expect(String(request.messages[0].content)).not.toContain('## Messaging the user');
   });
 
   it("merges a voice turn's on-screen context with the turn's documents", async () => {
@@ -3604,3 +3721,43 @@ describe('ChatService code-work routing', () => {
   });
 });
 
+describe('spoken confirmations', () => {
+  const tools = { getRecentMeetings: makeTool(), confirmAction: makeTool() };
+
+  it('keeps the no yes/no question rule for written chat', () => {
+    expect(buildSystemPromptSections(tools).conditionalSections).toContain(
+      'Do not also ask a yes/no question',
+    );
+  });
+
+  it('leaves it out when the answer is spoken, which asks for one', () => {
+    const spoken = buildSystemPromptSections(tools, { spoken: true }).conditionalSections;
+    expect(spoken).not.toContain('Do not also ask a yes/no question');
+    // The spoken-answer prompt says it once; this section does not repeat it.
+    expect(spoken).not.toMatch(/yes\/no question/i);
+    expect(spoken).toContain('wait for them to confirm in the UI');
+  });
+});
+
+describe('integration mentions', () => {
+  it('maps CalDAV and booking mentions to the calendar intent', () => {
+    expect(getMentionedIntents(['caldav_calendar', 'calendly', 'calcom'])).toEqual(['calendar']);
+  });
+
+  it('drops a Slack mention, which has no tools', () => {
+    expect(
+      ProviderContextSchema.parse({
+        mentionedIntegrations: ['slack', 'calendly', 'linear'],
+      }),
+    ).toEqual({ mentionedIntegrations: ['calendly', 'linear'] });
+  });
+});
+
+describe('saved user message', () => {
+  it('drops [assistant_hint] blocks', () => {
+    const text = 'Give me a summary\n\n[assistant_hint]\nUse openmoji icons\n[/assistant_hint]\n';
+    expect(buildDurableUserContent({} as never, { message: text }, text, [])).toBe(
+      'Give me a summary',
+    );
+  });
+});

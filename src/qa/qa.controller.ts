@@ -81,6 +81,12 @@ export class QaController {
         user.organizationId,
         user.email,
         abortController.signal,
+        {
+          userName: user.name ?? null,
+          organizationName: user.organizationName ?? null,
+          role: user.role,
+          permissions: user.permissions,
+        },
       );
 
       for await (const event of generator) {

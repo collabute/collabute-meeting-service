@@ -639,9 +639,14 @@ export function buildTools(
 
     searchMeetings: {
       description:
-        'Search recorded meetings by keyword. Use when the user references a topic/name and needs the matching meeting.',
+        'Search recorded meetings semantically and by keyword across titles, summaries, transcripts, decisions, and action items. Returns matching meetings with relevant snippets and speakers. Use whenever the user references a topic, person, project, or decision from past meetings.',
       inputSchema: z.object({
-        query: z.string().min(1).describe('Keyword to search in meeting titles'),
+        query: z
+          .string()
+          .min(1)
+          .describe(
+            'Topic, keyword, person, or question to search across meeting titles, summaries, and transcripts',
+          ),
         limit: z.number().min(1).max(10).default(5).describe('Maximum meetings to return'),
       }),
       execute: wrapWithSpan('searchMeetings', async (args: unknown) => {
@@ -1446,13 +1451,17 @@ export function buildTools(
   // Long, many-step work goes to a background job that reports back when
   // it's done. Not inside a job: jobs don't start jobs.
   if (!sessionContext?.backgroundJobId) {
+    // Jobs only get the cloud browser when it is configured (see the job tools below).
+    const cloudBrowserNote = svc.cloudBrowser?.isAvailable()
+      ? ', or anything done on a website (looking things up on sites, their orders, bookings or ' +
+        'accounts): jobs get a cloud browser signed in to the sites the user saved.'
+      : '.';
     tools.startBackgroundJob = {
       description:
         'Start a background job for work that takes many steps or more than about 20 seconds: going through ' +
         'many emails, tasks or meetings, researching and writing something up, doing the same thing for ' +
         'several people, or anything the user wants done "in the background" or to be told about "when it\'s ' +
-        'done", or anything done on a website (looking things up on sites, their orders, bookings or ' +
-        'accounts): jobs get a cloud browser signed in to the sites the user saved. ' +
+        `done"${cloudBrowserNote} ` +
         'The job runs on its own with the same tools, and tells the user when it finishes or needs ' +
         "their OK. After starting it, reply in one short sentence, e.g. \"On it. I'll let you know when it's " +
         'done." Do not use it for something you can answer or do right now in a step or two.',

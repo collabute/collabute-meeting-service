@@ -220,6 +220,7 @@ import {
   buildPrepGoalPromptSection,
   buildFolderInstructionsPromptSection,
   buildRetrySystemNote,
+  type SystemPromptSectionOptions,
 } from './chat-system-prompt';
 import {
   getConversationHistory,
@@ -1209,14 +1210,23 @@ export class ChatService {
                 }),
             })}`
           : '';
+        const promptOptions: SystemPromptSectionOptions = {
+          spoken: replayOptions?.spoken === true,
+        };
         const systemPromptBody = environmentSection
           ? this.buildCoreSystemPrompt(
               userContext,
               dynamicTooling.warmStartTools,
               environmentSection,
               evidenceSection,
+              promptOptions,
             )
-          : this.buildSystemPrompt(userContext, dynamicTooling.warmStartTools, evidenceSection);
+          : this.buildSystemPrompt(
+              userContext,
+              dynamicTooling.warmStartTools,
+              evidenceSection,
+              promptOptions,
+            );
         const systemPromptBase = `${systemPromptBody}\n\n${dynamicTooling.capabilityIndex}${browserPromptSection}${
           replayOptions?.spoken ? `\n\n${SPOKEN_ANSWER_PROMPT}` : ''
         }${replayOptions?.backgroundJobId ? `\n\n${BACKGROUND_JOB_PROMPT}` : ''}${
@@ -2165,13 +2175,23 @@ export class ChatService {
             dynamicTooling.warmStartTools,
           ) + (restrictToWarmStart ? 0 : DYNAMIC_TOOLING_STEP_HEADROOM);
 
+        const attemptSystemPrompt =
+          currentRetryCount > 0 && currentUnavailableToolName
+            ? `${currentSystemPrompt}${this.buildRetrySystemNote(currentUnavailableToolName)}`
+            : currentSystemPrompt;
+
         return this.aiService.streamChatWithTools({
           model: DEFAULT_CHAT_MODEL,
-          messages,
-          instructions:
-            currentRetryCount > 0 && currentUnavailableToolName
-              ? `${currentSystemPrompt}${this.buildRetrySystemNote(currentUnavailableToolName)}`
-              : currentSystemPrompt,
+          // As in streamChat: the system prompt is the first message, with the
+          // cache breakpoint, so repeat turns reuse the cached prompt.
+          messages: [
+            {
+              role: 'system' as const,
+              content: attemptSystemPrompt,
+              providerOptions: PROMPT_CACHE_BREAKPOINT,
+            },
+            ...messages,
+          ],
           tools: attemptTools,
           activeTools: dynamicTooling.activeTools,
           prepareStep: dynamicTooling.prepareStep,
@@ -2183,7 +2203,20 @@ export class ChatService {
           )
             ? 'required'
             : 'auto',
-          ...(artifactRun ? { timeout: ARTIFACT_STREAM_TIMEOUT } : {}),
+          ...(artifactRun
+            ? { timeout: ARTIFACT_STREAM_TIMEOUT }
+            : {
+                // Same thinking as streamChat's chat turns (none unless
+                // CHAT_TURN_REASONING_EFFORT says otherwise), not the
+                // provider's "high" default.
+                providerOptions: {
+                  openrouter: {
+                    reasoning: {
+                      effort: chatTurnReasoningEffort(),
+                    },
+                  },
+                },
+              }),
           analytics: this.buildHomepageAnalyticsContext(userContext, {
             traceId: conversationId,
             surface: this.buildAgentAnalyticsSurface(source),
@@ -2830,12 +2863,15 @@ export class ChatService {
     return recordTrustOutcomeForPending(this, userContext, pending, outcome, modifications, autoExecuted);
   }
 
-  buildSystemPromptSections(tools: Record<string, ToolDefinition>): {
+  buildSystemPromptSections(
+    tools: Record<string, ToolDefinition>,
+    options?: SystemPromptSectionOptions,
+  ): {
     capabilities: string;
     toolGuidance: string;
     conditionalSections: string;
   } {
-    return buildSystemPromptSections(tools);
+    return buildSystemPromptSections(tools, options);
   }
 
   private buildCoreSystemPrompt(
@@ -2843,16 +2879,25 @@ export class ChatService {
     tools: Record<string, ToolDefinition>,
     environmentSection: string,
     evidenceSection?: string | null,
+    options?: SystemPromptSectionOptions,
   ): string {
-    return buildCoreSystemPrompt(this, userContext, tools, environmentSection, evidenceSection);
+    return buildCoreSystemPrompt(
+      this,
+      userContext,
+      tools,
+      environmentSection,
+      evidenceSection,
+      options,
+    );
   }
 
   private buildSystemPrompt(
     userContext: UserContext,
     tools: Record<string, ToolDefinition>,
     evidenceSection?: string | null,
+    options?: SystemPromptSectionOptions,
   ): string {
-    return buildSystemPrompt(this, userContext, tools, evidenceSection);
+    return buildSystemPrompt(this, userContext, tools, evidenceSection, options);
   }
 
   getConversationScopeMemory(

@@ -80,8 +80,10 @@ export interface ChatClientToolContext {
 export type IntegrationMentionProvider =
   | 'google_calendar'
   | 'outlook_calendar'
+  | 'caldav_calendar'
+  | 'calendly'
+  | 'calcom'
   | 'linear'
-  | 'slack'
   | 'vercel'
   | 'github'
   | 'posthog'

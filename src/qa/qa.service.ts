@@ -23,6 +23,14 @@ import {
   type QaStreamEvent,
 } from './qa.types';
 
+/** Who is asking, from the request user; used for tool access as in Home chat. */
+export interface QaUserIdentity {
+  userName?: string | null;
+  organizationName?: string | null;
+  role?: string;
+  permissions?: string[];
+}
+
 interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
@@ -74,6 +82,7 @@ export class QaService {
     organizationId?: string,
     userEmail?: string,
     abortSignal?: AbortSignal,
+    identity?: QaUserIdentity,
   ): AsyncGenerator<QaStreamEvent> {
     if (!organizationId) {
       yield { type: 'error', error: 'Meeting chat requires organization context.' };
@@ -81,12 +90,16 @@ export class QaService {
     }
 
     const questionText = input.question?.trim() || '';
+    // Role and permissions gate tools the same way as in Home chat; without
+    // them every write tool would be allowed.
     const userContext = {
       userId,
-      userName: null as string | null,
+      userName: identity?.userName ?? null,
       userEmail: userEmail ?? '',
       organizationId,
-      organizationName: null as string | null,
+      organizationName: identity?.organizationName ?? null,
+      role: identity?.role,
+      permissions: identity?.permissions,
     };
 
     const history = input.selection ? [] : await this.getConversationHistory(meetingId, userId);
@@ -104,6 +117,8 @@ export class QaService {
         conversationId: meetingChatConversationId(meetingId, userId),
         history,
         selection: input.selection,
+        providerContext: input.providerContext,
+        // Never clientCapabilities (Mac/browser tools): see AskQuestionSchema.
       },
       userContext,
       undefined,
