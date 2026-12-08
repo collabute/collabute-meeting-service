@@ -7697,7 +7697,7 @@ exports[`ChatService model-facing surface buildTools live chat with Mac control 
     "name": "mac_paste",
   },
   {
-    "description": "Presses a key or shortcut on the Mac, e.g. "return", "escape", "cmd+n", "cmd+shift+t", optionally in the app named, repeated if asked.",
+    "description": "Presses a key or shortcut on the Mac, e.g. "return", "escape", "cmd+n", "cmd+shift+t", optionally in the app named, repeated if asked. Keys that can send, run or answer a prompt wait for the user's OK: Return in most apps, any key in a terminal, and any standalone key in an AI app (send prompts there with mac_paste submit: true instead).",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
