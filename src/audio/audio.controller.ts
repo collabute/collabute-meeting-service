@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -19,6 +20,7 @@ import {
   type LocalCaptureFence,
   type LocalCaptureRelease,
 } from './audio.types';
+import { isMuLawMimeType, normalizeMuLawChunk } from './audio-codec';
 import {
   REALTIME_TRANSCRIPTION_ACTIVE,
   type LiveTranscriptionProvider,
@@ -42,8 +44,9 @@ export class AudioController {
   async uploadChunk(
     @CurrentUser() user: RequestUser,
     @Param('meetingId') meetingId: string,
-    @Body(new ZodValidationPipe(AudioChunkUploadSchema)) data: AudioChunkUpload,
+    @Body(new ZodValidationPipe(AudioChunkUploadSchema)) upload: AudioChunkUpload,
   ) {
+    const data = this.normalizeUpload(upload);
     await this.assertMeetingWriteAccess(user, meetingId, 'upload audio to');
     await this.assertLocalOwnership(user, meetingId, data.ownership);
     const result = await this.audioService.uploadChunk(meetingId, user.organizationId, data, () =>
@@ -94,6 +97,16 @@ export class AudioController {
       }
     }
     return result;
+  }
+
+  /** Watch clients send compact μ-law; everything downstream stays on 16 kHz Float32. */
+  private normalizeUpload(upload: AudioChunkUpload): AudioChunkUpload {
+    if (!isMuLawMimeType(upload.mimeType)) return upload;
+    try {
+      return normalizeMuLawChunk(upload);
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : 'Invalid μ-law audio');
+    }
   }
 
   @Get('chunks')

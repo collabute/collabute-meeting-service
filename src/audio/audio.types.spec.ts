@@ -25,7 +25,17 @@ describe('AudioChunkUploadSchema', () => {
     { ...valid, mimeType: 'text/plain' },
     { ...valid, endTime: valid.startTime },
     { ...valid, mimeType: 'audio/x-float32', sampleRate: undefined },
+    { ...valid, mimeType: 'audio/x-mulaw', samples: undefined },
+    { ...valid, mimeType: 'audio/x-mulaw', sampleRate: 44_100 },
+    { ...valid, mimeType: 'audio/x-mulaw', channels: 2 },
   ])('rejects malformed upload input', (input) => {
     expect(AudioChunkUploadSchema.safeParse(input).success).toBe(false);
+  });
+
+  it('accepts an 8 kHz μ-law live chunk', () => {
+    expect(
+      AudioChunkUploadSchema.safeParse({ ...valid, mimeType: 'audio/x-mulaw', sampleRate: 8_000 })
+        .success,
+    ).toBe(true);
   });
 });

@@ -101,6 +101,40 @@ describe('AudioController durable ingest and access', () => {
     );
   });
 
+  it('normalises Watch μ-law chunks to 16 kHz Float32 before storing and streaming them', async () => {
+    const mulaw = {
+      ...payload,
+      data: Buffer.from([0xff, 0x80, 0x00, 0xff]).toString('base64'),
+      mimeType: 'audio/x-mulaw',
+      sampleRate: 8_000,
+      samples: 4,
+    };
+
+    await expect(controller.uploadChunk(user, 'meeting-1', mulaw)).resolves.toMatchObject({
+      status: 'TRANSCRIBED',
+    });
+
+    const stored = audioService.uploadChunk.mock.calls[0][2];
+    expect(stored).toMatchObject({ mimeType: 'audio/x-float32', sampleRate: 16_000, samples: 8 });
+    expect(Buffer.from(stored.data, 'base64').length).toBe(8 * 4);
+    expect(provider.processAudioChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ sampleRate: 16_000, samples: 8, data: stored.data }),
+    );
+  });
+
+  it('rejects μ-law chunks whose metadata does not match the bytes', async () => {
+    await expect(
+      controller.uploadChunk(user, 'meeting-1', {
+        ...payload,
+        data: Buffer.from([0xff, 0xff]).toString('base64'),
+        mimeType: 'audio/x-mulaw',
+        sampleRate: 8_000,
+        samples: 4,
+      }),
+    ).rejects.toThrow('byte length');
+    expect(audioService.uploadChunk).not.toHaveBeenCalled();
+  });
+
   it('releases the claim and returns a retryable failure when the provider rejects audio', async () => {
     provider.processAudioChunk.mockRejectedValue(new Error('provider unavailable'));
 
