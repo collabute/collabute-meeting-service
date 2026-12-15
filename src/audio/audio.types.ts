@@ -31,15 +31,29 @@ export const AudioChunkUploadSchema = z
     path: ['endTime'],
   })
   .superRefine((chunk, context) => {
-    if (chunk.mimeType.toLowerCase() !== 'audio/x-float32') return;
+    const mimeType = chunk.mimeType.toLowerCase().split(';')[0]!.trim();
+    const isFloat32 = mimeType === 'audio/x-float32';
+    const isMuLaw = mimeType === 'audio/x-mulaw' || mimeType === 'audio/basic';
+    if (!isFloat32 && !isMuLaw) return;
+    const label = isFloat32 ? 'Float32' : 'μ-law';
     for (const key of ['source', 'timestamp', 'sampleRate', 'channels', 'samples'] as const) {
       if (chunk[key] === undefined) {
         context.addIssue({
           code: 'custom',
-          message: `${key} is required for Float32 audio`,
+          message: `${key} is required for ${label} audio`,
           path: [key],
         });
       }
+    }
+    if (isMuLaw && chunk.sampleRate !== undefined && ![8_000, 16_000].includes(chunk.sampleRate)) {
+      context.addIssue({
+        code: 'custom',
+        message: 'μ-law audio must be 8 kHz or 16 kHz',
+        path: ['sampleRate'],
+      });
+    }
+    if (isMuLaw && chunk.channels !== undefined && chunk.channels !== 1) {
+      context.addIssue({ code: 'custom', message: 'μ-law audio must be mono', path: ['channels'] });
     }
   });
 
